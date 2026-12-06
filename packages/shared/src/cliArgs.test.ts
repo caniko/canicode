@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseCliArgs, tokenizeCliArgs } from "./cliArgs.ts";
+import { normalizeOptionalFlagValue, parseCliArgs, tokenizeCliArgs } from "./cliArgs.ts";
 
 describe("tokenizeCliArgs", () => {
   it("preserves escaped double quotes outside quoted values", () => {
@@ -84,3 +84,31 @@ describe("parseCliArgs", () => {
     );
   });
 });
+
+it.each([
+  [
+    ["serve", "--wg"],
+    ["serve", "--wg="],
+  ],
+  [
+    ["serve", "--wg", "--lan"],
+    ["serve", "--wg=", "--lan"],
+  ],
+  [
+    ["serve", "--wg", "wg0", "--lan"],
+    ["serve", "--wg", "wg0", "--lan"],
+  ],
+  [
+    ["serve", "--wg=wg0"],
+    ["serve", "--wg=wg0"],
+  ],
+  [
+    ["serve", "--wg", "--", "--wg"],
+    ["serve", "--wg=", "--", "--wg"],
+  ],
+])(
+  "normalizes bare optional flags in %j without changing valued or positional flags",
+  (args, expected) => {
+    expect(normalizeOptionalFlagValue(args, "--wg")).toEqual(expected);
+  },
+);

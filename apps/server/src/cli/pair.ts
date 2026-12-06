@@ -34,6 +34,9 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 import packageJson from "../../package.json" with { type: "json" };
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import { resolveBinary } from "../native/CanicodeNativeBinary.ts";
+import { parseEdgeUrl } from "../native/NativeRuntimeConfig.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { resolveBaseDir } from "../os-jank.ts";
@@ -51,7 +54,7 @@ import {
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
-import { baseDirFlag, DurationFromString } from "./config.ts";
+import { baseDirFlag, DurationFromString, wgFlag } from "./config.ts";
 import { hostShellWord, resolveHostCliCommand } from "./invocation.ts";
 
 const WELL_KNOWN_ENVIRONMENT_PATH = "/.well-known/t3/environment";
@@ -184,6 +187,76 @@ const resolveDirectPairingBaseUrl = (
     platform,
   });
 
+const decodeWireguardAddresses = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ addresses: Schema.NonEmptyArray(Schema.String) })),
+);
+
+const resolveWireguardPairingBase = Effect.fn("pair.resolveWireguardPairingBase")(function* (
+  { state, descriptor }: DiscoveredPairTarget,
+  wg: Option.Option<string>,
+) {
+  const env = yield* HostProcess.Environment;
+  const configuredEdge = yield* Config.String("CANICODE_EDGE_URL").pipe(
+    Config.withDefault(env.CANICODE_EDGE_URL ?? ""),
+  );
+  const edge = state.edgeUrl ?? (configuredEdge.trim() || undefined);
+  if (edge) {
+    const url = parseEdgeUrl(edge);
+    if (!url) {
+      return yield* new CliError.UserError({
+        cause: "The WireGuard edge URL must be an HTTP(S) origin.",
+      });
+    }
+    return url.origin;
+  }
+  const configuredInterface = yield* Config.String("CANICODE_WG_INTERFACE").pipe(
+    Config.withDefault(env.CANICODE_WG_INTERFACE ?? ""),
+  );
+  const iface = Option.getOrUndefined(wg) || state.wgInterface || configuredInterface.trim();
+  if (Option.isNone(wg) && !iface) return undefined;
+  const binary = yield* resolveBinary(env);
+  if (!binary) {
+    return yield* new CliError.UserError({
+      cause:
+        "WireGuard discovery requires canicode-native; set CANICODE_NATIVE_BIN to the executable.",
+    });
+  }
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const result = yield* runner.run({
+    command: binary,
+    args: ["wg-address", iface ? `--wg=${iface}` : "--wg"],
+    timeout: "5 seconds",
+    maxOutputBytes: 64 * 1024,
+  });
+  if (result.code !== 0) {
+    return yield* new CliError.UserError({
+      cause: result.stderr.trim() || "Could not discover an active WireGuard address.",
+    });
+  }
+  const { addresses } = yield* decodeWireguardAddresses(result.stdout);
+  const cert = yield* Config.String("CANICODE_TLS_CERT").pipe(
+    Config.withDefault(env.CANICODE_TLS_CERT ?? ""),
+  );
+  const key = yield* Config.String("CANICODE_TLS_KEY").pipe(
+    Config.withDefault(env.CANICODE_TLS_KEY ?? ""),
+  );
+  const https = state.tlsEnabled ?? Boolean(cert.trim() && key.trim());
+  const candidate = `${https ? "https" : "http"}://${formatHostForUrl(addresses[0])}:${state.port}`;
+  const probed = yield* probeEnvironmentDescriptor(candidate).pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  );
+  if (
+    probed._tag !== "descriptor" ||
+    probed.descriptor.environmentId !== descriptor.environmentId
+  ) {
+    return yield* new CliError.UserError({
+      cause:
+        "The running server has no active WireGuard edge. Start it with `canicode serve --wg` or set CANICODE_EDGE_URL.",
+    });
+  }
+  return candidate;
+}, Effect.provide(ProcessRunner.layer));
+
 export class DevServerNotProxiableError extends Schema.TaggedError<DevServerNotProxiableError>()(
   "DevServerNotProxiableError",
   { devUrl: Schema.String },
@@ -259,6 +332,7 @@ const probeEnvironmentDescriptor: (
     }
     const descriptor = yield* HttpClientResponse.filterStatusOk(response).pipe(
       Effect.flatMap(HttpClientResponse.schemaBodyJson(ExecutionEnvironmentDescriptor)),
+      Effect.timeout(PAIR_PROBE_TIMEOUT),
       Effect.mapError(() => ({ _tag: "not-a-t3-server" }) as const),
     );
     return { _tag: "descriptor", descriptor } as const;
@@ -595,6 +669,7 @@ export const pairCommand = Command.make("pair", {
   label: labelFlag,
   tailscale: tailscaleFlag,
   tailscaleServePort: tailscaleServePortFlag,
+  wg: wgFlag,
 }).pipe(
   Command.withDescription(
     "Mint a pairing token for a running T3 Code server and print it as a QR code.",
@@ -641,7 +716,9 @@ export const pairCommand = Command.make("pair", {
         pairingBaseUrl = resolved.baseUrl;
         notes.push(...resolved.notes);
       } else {
-        pairingBaseUrl = resolveDirectPairingBaseUrl(target.state, yield* HostProcess.Platform);
+        pairingBaseUrl =
+          (yield* resolveWireguardPairingBase(target, flags.wg)) ??
+          resolveDirectPairingBaseUrl(target.state, yield* HostProcess.Platform);
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {
           notes.push(
             "This URL is only reachable from this machine. To reach it from your other devices, run `t3 up`, or re-run with --tailscale.",
@@ -670,7 +747,7 @@ export const pairCommand = Command.make("pair", {
       yield* Console.log(
         formatPairOutput({
           serverLabel: target.descriptor.label,
-          origin: target.state.origin,
+          origin: pairingBaseUrl,
           pairingUrl,
           token: issued.credential,
           expiresAt: issued.expiresAt,

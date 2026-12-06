@@ -47,6 +47,7 @@ type Resume = (effect: Effect.Effect<unknown, NativeError>) => void;
 
 const decodeEnvelope = Schema.decodeUnknownResult(Schema.fromJsonString(Protocol.envelope));
 const decodePeerProxy = Schema.decodeUnknownEffect(Protocol.wgPeerProxy);
+const decodeMeshPingInput = Schema.decodeUnknownEffect(Protocol.peerMeshPingInput);
 const decodeVerifyOutput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Protocol.verifyPeerUrl),
 );
@@ -334,6 +335,11 @@ function makeClient(
   const empty = operation<Record<string, never>>();
   const health = empty("health", "health", Protocol.health);
   const mesh = empty("peerMeshStatus", "peerMesh.status", Protocol.peerMeshStatus);
+  const ping = operation<typeof Protocol.peerMeshPingInput.Type>()(
+    "peerMeshPing",
+    "peerMesh.ping",
+    Protocol.peerMeshPing,
+  );
   const verify = operation<VerifyInput>()(
     "verifyPeerUrlIpc",
     "wg.verifyPeerUrl",
@@ -472,6 +478,13 @@ function makeClient(
       Schema.Null,
     ),
     peerMeshStatus: () => mesh({}),
+    peerMeshPing: (input: typeof Protocol.peerMeshPingInput.Type) =>
+      decodeMeshPingInput(input).pipe(
+        Effect.mapError(
+          (cause) => new NativeError({ op: "peerMesh.ping", reason: "protocol", cause }),
+        ),
+        Effect.flatMap(ping),
+      ),
   };
 }
 
@@ -491,6 +504,12 @@ const make = Effect.fn("CanicodeNativeClient.make")(function* (
     env.CANICODE_TLS_KEY = config.tls.key;
   }
   if (config.disableProcessMonitor) env.CANICODE_DISABLE_PROCESS_MONITOR = "1";
+  // An unset opt-in lets the native helper activate from a legacy key alone.
+  if (config.peerMesh === true) {
+    env.CANICODE_PEER_MESH_ENABLED = "1";
+  } else if (config.peerMesh === false) {
+    env.CANICODE_PEER_MESH_ENABLED = "0";
+  }
   const events = yield* PubSub.bounded<Protocol.NativeEvent>(512);
   const transport = makeTransport(binary, socketPath, env, events, platform);
   yield* Effect.addFinalizer(() =>

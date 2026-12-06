@@ -14,6 +14,7 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
+import { ActiveEdge } from "./native/NativeRuntimeConfig.ts";
 import {
   acceptsPrivateNetworkConnection,
   closeNonPrivateNetworkConnections,
@@ -137,11 +138,15 @@ describe("closeNonPrivateNetworkConnections", () => {
 });
 
 describe("headlessServeOutput", () => {
-  const output = (serviceManaged: boolean, suppressStartupPairing = false) =>
+  const output = (serviceManaged: boolean, suppressStartupPairing = false, edgeUrl?: string) =>
     Effect.gen(function* () {
       let issued = 0;
       const text = yield* headlessServeOutput({ serviceManaged }).pipe(
         Effect.provideService(SuppressStartupPairing, suppressStartupPairing),
+        Effect.provideService(
+          ActiveEdge,
+          edgeUrl ? { edgeUrl, tlsEnabled: edgeUrl.startsWith("https:") } : undefined,
+        ),
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -166,6 +171,19 @@ describe("headlessServeOutput", () => {
       );
       return { text, issued };
     });
+
+  it.effect.each([
+    { edgeUrl: "http://10.50.0.1:3773", warning: true },
+    { edgeUrl: "https://wg.example.net:9443", warning: false },
+  ])("advertises $edgeUrl and reports plaintext only when applicable", ({ edgeUrl, warning }) =>
+    Effect.gen(function* () {
+      const { text } = yield* output(false, false, edgeUrl);
+      expect(text).toContain(`Connection string: ${edgeUrl}`);
+      expect(text).toContain(`Pairing URL: ${edgeUrl}/pair#token=FIXTURECODE1`);
+      expect(text).toContain("App link: canicode://pair?");
+      expect(text.includes("uses plain HTTP")).toBe(warning);
+    }),
+  );
 
   it.effect("prints pairing details for a server run in a terminal", () =>
     Effect.gen(function* () {

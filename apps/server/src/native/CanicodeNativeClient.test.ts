@@ -21,6 +21,7 @@ async function withHelper(
     receipt: string,
   ) => Promise<void>,
   platform = process.platform,
+  peerMesh?: boolean,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "canicode-native-test-"));
   const bin = join(dir, "native-fixture.cjs");
@@ -57,6 +58,19 @@ input.on("line", (line) => {
   } else if (op === "sqlite.vacuum") {
     if (params.dbPath !== "/fixture/statev2.sqlite") throw new Error("expected the server database");
     result = null;
+  } else if (op === "peerMesh.status") {
+    const variables = ["CANICODE_PEER_MESH_ENABLED", "CANICODE_PEER_MESH_KEY",
+      "CANICODE_PEER_MESH_PORT", "CANICODE_PEER_MESH_PEERS",
+      "CANICODE_MESH_KEY", "CANICODE_MESH_PORT", "CANICODE_MESH_PEERS"];
+    result = { peerId: "", listenAddrs: [], allowlist: [],
+      error: variables.map((key) => process.env[key]).join("|") };
+  } else if (op === "peerMesh.ping") {
+    if (params.address !== "/ip4/192.0.2.1/udp/3774/quic-v1") throw new Error("expected QUIC address");
+    if (params.peerId === "listed" && params.nonce === 42) {
+      result = { ok: true, peerId: params.peerId, rttMs: 2, peerStatus: params.peerId };
+    } else {
+      result = { ok: false, peerId: params.peerId, error: "peer is not allowlisted" };
+    }
   } else {
     throw new Error("unexpected op: " + op);
   }
@@ -72,7 +86,11 @@ input.on("line", (line) => {
       const client = await Effect.runPromise(
         Effect.provideService(
           CanicodeNativeClient.make(
-            { wgInterface: "wg-default", allowedCidrs: ["192.0.2.0/24"] },
+            {
+              wgInterface: "wg-default",
+              allowedCidrs: ["192.0.2.0/24"],
+              ...(peerMesh !== undefined ? { peerMesh } : {}),
+            },
             platform,
           ),
           Scope.Scope,
@@ -112,6 +130,67 @@ if (process.platform !== "win32") {
         await Effect.runPromise(client.sqliteVacuum({ dbPath: "/fixture/statev2.sqlite" })),
       ).toBeNull();
     });
+  });
+
+  it("preserves mesh configuration and decodes both ping outcomes across IPC", async () => {
+    const env = {
+      CANICODE_PEER_MESH_ENABLED: "0",
+      CANICODE_PEER_MESH_KEY: "/preferred",
+      CANICODE_PEER_MESH_PORT: "3774",
+      CANICODE_PEER_MESH_PEERS: "listed",
+      CANICODE_MESH_KEY: "/legacy",
+      CANICODE_MESH_PORT: "3775",
+      CANICODE_MESH_PEERS: "legacy",
+    };
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    await withHelper(false, async (client) => {
+      expect(await Effect.runPromise(client.peerMeshStatus())).toMatchObject({
+        listenAddrs: [],
+        error: Object.values(env).join("|"),
+      });
+      const address = "/ip4/192.0.2.1/udp/3774/quic-v1";
+      expect(
+        await Effect.runPromise(client.peerMeshPing({ peerId: "listed", address, nonce: 42 })),
+      ).toEqual({ ok: true, peerId: "listed", rttMs: 2, peerStatus: "listed" });
+      expect(await Effect.runPromise(client.peerMeshPing({ peerId: "unlisted", address }))).toEqual(
+        { ok: false, peerId: "unlisted", error: "peer is not allowlisted" },
+      );
+    });
+  });
+
+  it("keeps the explicit mesh flag unset for legacy key-only configuration", async () => {
+    vi.stubEnv("CANICODE_PEER_MESH_ENABLED", undefined);
+    vi.stubEnv("CANICODE_PEER_MESH_KEY", undefined);
+    vi.stubEnv("CANICODE_PEER_MESH_PORT", undefined);
+    vi.stubEnv("CANICODE_PEER_MESH_PEERS", undefined);
+    vi.stubEnv("CANICODE_MESH_KEY", "/legacy");
+    vi.stubEnv("CANICODE_MESH_PORT", undefined);
+    vi.stubEnv("CANICODE_MESH_PEERS", undefined);
+    await withHelper(false, async (client) => {
+      expect(await Effect.runPromise(client.peerMeshStatus())).toMatchObject({
+        error: "||||/legacy||",
+      });
+    });
+  });
+
+  it("lets explicit peerMesh option override CANICODE_PEER_MESH_ENABLED env", async () => {
+    vi.stubEnv("CANICODE_PEER_MESH_ENABLED", "false");
+    vi.stubEnv("CANICODE_PEER_MESH_KEY", "/preferred");
+    vi.stubEnv("CANICODE_PEER_MESH_PORT", undefined);
+    vi.stubEnv("CANICODE_PEER_MESH_PEERS", undefined);
+    vi.stubEnv("CANICODE_MESH_KEY", undefined);
+    vi.stubEnv("CANICODE_MESH_PORT", undefined);
+    vi.stubEnv("CANICODE_MESH_PEERS", undefined);
+    await withHelper(
+      false,
+      async (client) => {
+        expect(await Effect.runPromise(client.peerMeshStatus())).toMatchObject({
+          error: "1|/preferred|||||",
+        });
+      },
+      "linux",
+      true,
+    );
   });
 
   it("on Unix closes stdio before SIGTERM and lets the helper exit gracefully", async () => {

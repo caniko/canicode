@@ -5,6 +5,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -15,6 +16,30 @@ import { SERVICE_LAUNCHER_CONTEXT_ENV } from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
+
+it.effect("persists edge metadata without replacing the loopback control origin", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-runtime-edge-" });
+    const path = `${dir}/server.json`;
+    const base = { config: { host: "127.0.0.1", devUrl: undefined }, port: 49821 };
+    const edge = { edgeUrl: "https://wg.example.net:3773", wgInterface: "wg7", tlsEnabled: true };
+    for (const active of [undefined, edge]) {
+      const state = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+        ...base,
+        edge: active,
+      });
+      yield* ServerRuntimeState.persistServerRuntimeState({ path, state });
+      const persisted = Option.getOrThrow(
+        yield* ServerRuntimeState.readPersistedServerRuntimeState(path),
+      );
+      assert.equal(persisted.origin, "http://127.0.0.1:49821");
+      assert.equal(persisted.edgeUrl, active?.edgeUrl);
+      assert.equal(persisted.wgInterface, active?.wgInterface);
+      assert.equal(persisted.tlsEnabled, active?.tlsEnabled);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 const startBesideBootService = Effect.fn("test.startBesideBootService")(function* (input: {
   readonly platform: "darwin" | "linux";

@@ -5,6 +5,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
@@ -16,9 +17,17 @@ import { CLOUD_ENDPOINT_RUNTIME_CONFIG, CLOUD_LINK_REVOKED } from "../cloud/conf
 import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
+import { optionsFromEnvironment, parseEdgeUrl } from "../native/NativeRuntimeConfig.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import {
+  peerMeshFlag,
+  portFlag,
+  projectLocationFlags,
+  resolveCliAuthConfig,
+  wgCidrFlag,
+  wgFlag,
+} from "./config.ts";
 import {
   connectSubcommands,
   disconnectCloud,
@@ -45,6 +54,7 @@ interface Setup {
   /** An installed service with no CANICODE_LAN or CANICODE_HOST keeps the old default: on. */
   readonly lanFromOldDefault: boolean;
   readonly host: string | undefined;
+  readonly edge: boolean;
 }
 
 /**
@@ -81,13 +91,16 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
     : null;
   // Another home's service doesn't read this home's service.env.
   const servesThisHome = service.installed && service.otherBaseDir === undefined;
+  const edge = optionsFromEnvironment(entries).edge?.enabled === true;
   return {
     service,
     connect,
     connectRevoked,
-    lan: Option.getOrElse(lan, () => servesThisHome),
-    lanFromOldDefault: Option.isNone(lan) && servesThisHome && entries.CANICODE_HOST === undefined,
+    lan: Option.getOrElse(lan, () => servesThisHome && !edge),
+    lanFromOldDefault:
+      Option.isNone(lan) && servesThisHome && !edge && entries.CANICODE_HOST === undefined,
     host: entries.CANICODE_HOST,
+    edge,
   } satisfies Setup;
 });
 
@@ -98,9 +111,13 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
  */
 export const planRoutes = (
   setup: { readonly installed: boolean; readonly connect: boolean | null; readonly lan: boolean },
-  flags: { readonly connect: Option.Option<boolean>; readonly lan: Option.Option<boolean> },
+  flags: {
+    readonly connect: Option.Option<boolean>;
+    readonly lan: Option.Option<boolean>;
+    readonly nativeConfigured?: boolean;
+  },
 ) => {
-  const ask = Option.isNone(flags.connect) && Option.isNone(flags.lan);
+  const ask = Option.isNone(flags.connect) && Option.isNone(flags.lan) && !flags.nativeConfigured;
   const start = {
     connect: setup.connect === true || (ask && !setup.installed && setup.connect !== null),
     lan: setup.lan,
@@ -174,6 +191,7 @@ const formatSetup = (setup: Setup, hints: Hints) => {
                 : "off",
           ] as const,
         ]),
+    ...(setup.edge ? [["WireGuard edge", "configured"] as const] : []),
     [
       "Local network",
       setup.host !== undefined
@@ -199,13 +217,13 @@ const formatSetup = (setup: Setup, hints: Hints) => {
   ].join("\n");
 };
 
-const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints) =>
+const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints, edge = false) =>
   [
     ...(routes.connect
       ? ["On your other device, sign in to T3 Connect with the same account."]
       : []),
-    ...(routes.lan ? [`Run \`${hints.pair}\`. Use the code on your other device.`] : []),
-    ...(routes.connect || routes.lan
+    ...(routes.lan || edge ? [`Run \`${hints.pair}\`. Use the code on your other device.`] : []),
+    ...(routes.connect || routes.lan || edge
       ? []
       : [
           serviceInstalled
@@ -216,10 +234,23 @@ const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints
 
 const interactiveTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
+function serviceEnvValue(value: string) {
+  if (/[\r\n\0]/u.test(value)) return undefined;
+  if (/^[\w.,:/\\@%+=-]*$/u.test(value)) return value;
+  for (const quote of ["'", '"', "`"]) {
+    if (!value.includes(quote)) return `${quote}${value}${quote}`;
+  }
+  return undefined;
+}
+
 const setUp = Effect.fn("cli.up")(function* (flags: {
   readonly baseDir: Option.Option<string>;
   readonly connect: Option.Option<boolean>;
   readonly lan: Option.Option<boolean>;
+  readonly wgInterface?: Option.Option<string>;
+  readonly wgCidrs?: ReadonlyArray<string>;
+  readonly peerMesh?: Option.Option<boolean>;
+  readonly port?: Option.Option<number>;
   readonly yes: boolean;
   readonly headless: boolean;
 }) {
@@ -238,6 +269,81 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       baseDir,
     });
   }
+  const { entries: previousEnv } = yield* CliService.readServiceEnv(baseDir);
+  const shellEnv = yield* HostProcess.Environment;
+  const nativeChanges: Record<string, string | undefined> = {};
+  for (const name of [
+    "CANICODE_WG_ENABLED",
+    "CANICODE_WG_INTERFACE",
+    "CANICODE_EDGE_URL",
+    "CANICODE_WG_CIDRS",
+    "CANICODE_PEER_MESH_ENABLED",
+    "CANICODE_TLS_CERT",
+    "CANICODE_TLS_KEY",
+    "CANICODE_PORT",
+  ] as const) {
+    if (shellEnv[name] !== undefined) nativeChanges[name] = shellEnv[name];
+  }
+  for (const suffix of ["KEY", "PORT", "PEERS"] as const) {
+    const name = `CANICODE_PEER_MESH_${suffix}`;
+    const value = shellEnv[name] ?? shellEnv[`CANICODE_MESH_${suffix}`];
+    if (value !== undefined) nativeChanges[name] = value;
+  }
+  if (Option.isSome(flags.wgInterface ?? Option.none())) {
+    nativeChanges.CANICODE_WG_ENABLED = "true";
+    const iface = Option.getOrUndefined(flags.wgInterface ?? Option.none())?.trim();
+    if (iface) nativeChanges.CANICODE_WG_INTERFACE = iface;
+  }
+  if (flags.wgCidrs?.length) nativeChanges.CANICODE_WG_CIDRS = flags.wgCidrs.join(",");
+  const peerMesh = Option.getOrUndefined(flags.peerMesh ?? Option.none());
+  if (peerMesh !== undefined) nativeChanges.CANICODE_PEER_MESH_ENABLED = String(peerMesh);
+  const port = Option.getOrUndefined(flags.port ?? Option.none());
+  if (port !== undefined) nativeChanges.CANICODE_PORT = String(port);
+  const path = yield* Path.Path;
+  for (const name of ["CANICODE_TLS_CERT", "CANICODE_TLS_KEY", "CANICODE_PEER_MESH_KEY"] as const) {
+    const value = nativeChanges[name]?.trim();
+    if (value) nativeChanges[name] = path.resolve(value);
+  }
+  const nextEnv = { ...previousEnv, ...nativeChanges };
+  const native = optionsFromEnvironment(nextEnv);
+  if (native.edge?.externalEdgeUrl && !parseEdgeUrl(native.edge.externalEdgeUrl)) {
+    return yield* new CliError.UserError({ cause: "CANICODE_EDGE_URL must be an HTTP(S) origin." });
+  }
+  if (Boolean(nextEnv.CANICODE_TLS_CERT?.trim()) !== Boolean(nextEnv.CANICODE_TLS_KEY?.trim())) {
+    return yield* new CliError.UserError({
+      cause: "Set both CANICODE_TLS_CERT and CANICODE_TLS_KEY to configure WireGuard edge TLS.",
+    });
+  }
+  if (
+    native.edge?.requireWireguard &&
+    !native.edge.externalEdgeUrl &&
+    (yield* HostProcess.Platform) === "win32"
+  ) {
+    return yield* new CliError.UserError({
+      cause:
+        "Interface-bound WireGuard ingress is not supported on Windows; use an external CANICODE_EDGE_URL.",
+    });
+  }
+  const nativeWrites: Record<string, string | undefined> = {};
+  const nativeRollback: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(nativeChanges)) {
+    const previous = previousEnv[name];
+    if (previous === value) continue;
+    const formatted = value === undefined ? undefined : serviceEnvValue(value);
+    const priorFormatted = previous === undefined ? undefined : serviceEnvValue(previous);
+    if (
+      (value !== undefined && formatted === undefined) ||
+      (previous !== undefined && priorFormatted === undefined)
+    ) {
+      return yield* new CliError.UserError({
+        cause: `${name} cannot be written safely to service.env.`,
+      });
+    }
+    nativeWrites[name] = formatted;
+    nativeRollback[name] = priorFormatted;
+  }
+  const nativeChanged = Object.keys(nativeWrites).length > 0;
+  const edge = native.edge?.enabled === true;
   if (before.connect === null && Option.getOrElse(flags.connect, () => false)) {
     return yield* new CliError.UserError({
       cause: "connect",
@@ -251,7 +357,14 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     hasCloudPublicConfig &&
     (yield* CliState.readCliDesiredCloudLink) &&
     (yield* CliState.readCliDesiredLinkMode) === "publish_only";
-  const plan = planRoutes({ ...before, installed: before.service.installed }, flags);
+  const plan = planRoutes(
+    {
+      ...before,
+      installed: before.service.installed,
+      lan: before.lan && !(edge && before.lanFromOldDefault),
+    },
+    { ...flags, nativeConfigured: edge || nativeChanged },
+  );
   const interactive = !flags.yes && interactiveTerminal();
   let routes = plan.routes;
   if (plan.ask.length > 0 && interactive) {
@@ -281,6 +394,11 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     });
   }
   if (routes.connect && !current.connect) yield* requireConnectAllowed;
+  if (edge) {
+    const policy = yield* ManagedPolicy.ManagedPolicy;
+    if (!ManagedLimits.allowsRemoteClients(policy))
+      return yield* ManagedLimits.refuseRemoteClients(policy);
+  }
   if (routes.lan && !current.lan) {
     const policy = yield* ManagedPolicy.ManagedPolicy;
     if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -288,7 +406,14 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     }
   }
   // Nothing to run in the background, but a route left on still gets turned off.
-  if (!before.service.installed && !routes.connect && !routes.lan) {
+  if (
+    !before.service.installed &&
+    !routes.connect &&
+    !routes.lan &&
+    !edge &&
+    !native.peerMesh &&
+    !nativeChanged
+  ) {
     if (current.connect || before.connectRevoked) {
       yield* disconnectCloud({ clearAuthorization: false });
     }
@@ -307,7 +432,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   const restart =
     before.service.installed &&
     (before.service.current || newer) &&
-    (needsRestart(current, routes) || stopped);
+    (needsRestart(current, routes) || nativeChanged || stopped);
   // An older or broken service is reinstalled, which restarts it too.
   const update = before.service.installed && !before.service.current && !newer && !stopped;
   if ((restart || update) && interactive && !stopped) {
@@ -337,15 +462,15 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     !routes.connect && (current.connect || before.connectRevoked)
       ? (yield* disconnectCloud({ clearAuthorization: false })).status === "failed"
       : false;
-  const previousLan = (yield* CliService.readServiceEnv(baseDir)).entries.CANICODE_LAN;
+  const previousLan = previousEnv.CANICODE_LAN;
   // Also with no service manager: the file records the choice that `t3 status` shows.
-  yield* CliService.writeServiceEnv(baseDir, { CANICODE_LAN: String(routes.lan) });
+  yield* CliService.writeServiceEnv(baseDir, { CANICODE_LAN: String(routes.lan), ...nativeWrites });
   // When the service step fails, an installed service still runs with the old
   // value, so the file goes back to match it.
   // A new T3 Connect link is undone too, with any tunnel the failed start saved, so a
   // rerun sees it as a change and restarts. The sign-in stays.
   const restoreServiceEnv = before.service.installed
-    ? CliService.writeServiceEnv(baseDir, { CANICODE_LAN: previousLan }).pipe(
+    ? CliService.writeServiceEnv(baseDir, { CANICODE_LAN: previousLan, ...nativeRollback }).pipe(
         Effect.andThen(
           !routes.connect || current.connect
             ? Effect.void
@@ -371,7 +496,18 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       ...baseDirArgs,
       // Explicit either way, so a CANICODE_LAN in the shell cannot override the choice.
       routes.lan ? "--lan" : "--no-lan",
+      ...(native.edge?.requireWireguard
+        ? [native.wgInterface ? `--wg=${native.wgInterface}` : "--wg"]
+        : []),
+      ...(native.allowedCidrs ?? []).flatMap((cidr) => ["--wg-cidr", cidr]),
+      ...(native.peerMesh ? ["--peer-mesh"] : []),
+      ...(nextEnv.CANICODE_PORT ? ["--port", nextEnv.CANICODE_PORT] : []),
     ]);
+    for (const name of ["CANICODE_EDGE_URL", "CANICODE_TLS_CERT", "CANICODE_TLS_KEY"] as const) {
+      const value = nextEnv[name];
+      if (value)
+        yield* Console.log(`Set ${name} to the value in service.env before running this command.`);
+    }
     yield* Console.log(`${reason} Keep this command running:\n  ${command}`);
     // A host wins over --lan and --no-lan, as it does in service.env.
     const shellHost = (yield* HostProcess.Environment).CANICODE_HOST;
@@ -451,12 +587,17 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       { connect: after.connect === true, lan: after.lan },
       after.service.installed,
       hints,
+      after.edge,
     )}`,
   );
 });
 
 export const upCommand = Command.make("up", {
   ...projectLocationFlags,
+  wgInterface: wgFlag,
+  wgCidrs: wgCidrFlag,
+  peerMesh: peerMeshFlag,
+  port: portFlag,
   connect: Flag.Boolean("connect").pipe(
     Flag.withDescription(
       "Allow access through T3 Connect with your T3 account. Turn off with --no-connect.",
@@ -524,6 +665,7 @@ const setupJson = (setup: Setup) =>
         inheritedDefault: setup.lanFromOldDefault,
         hostOverride: setup.host ?? null,
       },
+      ...(setup.edge ? { wireGuardEdge: { configured: true } } : {}),
     },
     null,
     2,

@@ -113,3 +113,22 @@ export function parseCliArgs(
 
   return { flags, positionals };
 }
+
+/** Effect CLI string flags require a value; encode an omitted optional value as empty. */
+export function normalizeOptionalFlagValue(
+  args: readonly string[],
+  flag: string,
+): readonly string[] {
+  const operands = args.indexOf("--");
+  const end = operands === -1 ? args.length : operands;
+  const needsValue = (index: number) =>
+    args[index] === flag && (index + 1 === end || args[index + 1]?.startsWith("-"));
+  const first = args.findIndex((_, index) => index < end && needsValue(index));
+  if (first === -1) return args;
+  const normalized = args.slice(0, first);
+  for (let index = first; index < end; index++) {
+    normalized.push(needsValue(index) ? `${flag}=` : args[index]!);
+  }
+  if (operands !== -1) normalized.push(...args.slice(end));
+  return normalized;
+}
