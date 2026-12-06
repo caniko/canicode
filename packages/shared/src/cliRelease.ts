@@ -14,8 +14,8 @@ export const CLI_RELEASE_ARCHIVES = {
   "darwin-x64": "darwin-x64.tar.gz",
   "linux-arm64": "linux-arm64.tar.gz",
   "linux-x64": "linux-x64.tar.gz",
-  "win32-arm64": "windows-arm64.zip",
-  "win32-x64": "windows-x64.zip",
+  "win32-arm64": "win32-arm64.zip",
+  "win32-x64": "win32-x64.zip",
 } as const;
 
 export type CliArchivePlatformKey = keyof typeof CLI_RELEASE_ARCHIVES;

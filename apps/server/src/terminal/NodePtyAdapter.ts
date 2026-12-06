@@ -1,168 +1,20 @@
-import * as NodeModule from "node:module";
-import * as NodeNet from "node:net";
+import { StringDecoder } from "node:string_decoder";
 
-import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+
+import { CanicodeNativeClient, type NativeError } from "../native/CanicodeNativeClient.ts";
+import type { NativeEvent } from "../native/NativeProtocol.ts";
 
 const NATIVE_ADAPTER = "Canicode native PTY";
-
-interface NativeDisposable {
-  dispose(): void;
-}
-
-interface NativePty {
-  readonly pid: number;
-  readonly ptsName?: string;
-  readonly _socket?: NodeNet.Socket;
-  readonly _agent?: { kill(): void };
-  write(data: string | Buffer): void;
-  resize(cols: number, rows: number): void;
-  kill(signal?: string): void;
-  onData(callback: (data: string) => void): NativeDisposable;
-  onExit(callback: (event: { exitCode: number; signal?: number }) => void): NativeDisposable;
-}
-
-interface NativePtyModule {
-  spawn(
-    shell: string,
-    args: string[],
-    options: { cwd: string; cols: number; rows: number; env: NodeJS.ProcessEnv; name: string },
-  ): NativePty;
-}
-
-class NodePtyCancelError extends Schema.TaggedError<NodePtyCancelError>()("NodePtyCancelError", {
-  terminalPid: Schema.Number,
-  cause: Schema.Defect(),
-}) {
-  override get message(): string {
-    return `Failed to cancel Windows terminal startup for ${this.terminalPid}.`;
-  }
-}
-
-type NodePtyModuleLoader = (input: {
-  platform: NodeJS.Platform;
-  architecture: string;
-  launcherPath: string | undefined;
-}) => Promise<NativePtyModule>;
-
-// The SEA resolves native addons from disk. npm puts optional packages beside its launcher.
-const requireNative = NodeModule.createRequire(import.meta.url);
-const loadNodePty: NodePtyModuleLoader = async ({ platform, architecture, launcherPath }) => {
-  const platformPackage = `@canicode/native-${platform}-${architecture}`;
-  for (const [resolveFrom, candidates] of [
-    [requireNative, ["./canicode.node", "@canicode/native", platformPackage]],
-    ...(launcherPath
-      ? [[NodeModule.createRequire(launcherPath), ["@canicode/native", platformPackage]] as const]
-      : []),
-  ] as const) {
-    for (const name of candidates) {
-      let filename: string;
-      try {
-        filename = resolveFrom.resolve(name);
-      } catch (cause) {
-        if (cause instanceof Error && "code" in cause && cause.code === "MODULE_NOT_FOUND")
-          continue;
-        throw cause;
-      }
-      const loaded: unknown = resolveFrom(filename);
-      if (
-        typeof loaded === "object" &&
-        loaded !== null &&
-        "spawn" in loaded &&
-        typeof loaded.spawn === "function"
-      ) {
-        return loaded as NativePtyModule;
-      }
-      throw new Error(`${name} does not export the native PTY spawn API.`);
-    }
-  }
-  throw new Error(`Could not find canicode.node, @canicode/native, or ${platformPackage}.`);
-};
-
-export const NodePtyModuleLoaderRef = Context.Reference<NodePtyModuleLoader>(
-  "server/terminal/NodePtyModuleLoader",
-  { defaultValue: () => loadNodePty },
-);
-
-// A deferred Windows backend reports its PID after the ConPTY data pipe connects.
-const waitForWindowsPid = (process: NativePty, trackedProcess: NodePtyProcess, shell: string) =>
-  Effect.callback<void, PtyAdapter.PtySpawnError>((resume) => {
-    const hasPid = () => Number.isInteger(process.pid) && process.pid > 0;
-    const failure = (cause: unknown) =>
-      Effect.fail(new PtyAdapter.PtySpawnError({ adapter: NATIVE_ADAPTER, shell, cause }));
-
-    if (hasPid()) {
-      resume(Effect.void);
-      return;
-    }
-
-    if (!("_socket" in process) || !(process._socket instanceof NodeNet.Socket)) {
-      resume(failure(new Error("Windows PTY readiness socket is unavailable.")));
-      return;
-    }
-
-    const socket = process._socket;
-    const onReady = () => {
-      cleanup();
-      resume(
-        hasPid()
-          ? Effect.void
-          : failure(new Error("Windows PTY became ready without a valid PID.")),
-      );
-    };
-    const onError = (cause: Error) => {
-      cleanup();
-      resume(failure(cause));
-    };
-    const onClose = () => onError(new Error("Windows PTY closed before its PID was available."));
-    let stopExit = () => {};
-    const cleanup = () => {
-      socket.off("ready_datapipe", onReady);
-      socket.off("error", onError);
-      socket.off("close", onClose);
-      stopExit();
-    };
-    socket.once("ready_datapipe", onReady);
-    socket.once("error", onError);
-    socket.once("close", onClose);
-    stopExit = trackedProcess.onExit(({ exitCode }) =>
-      onError(
-        new Error(`Windows PTY exited before its PID was available (exit code ${exitCode}).`),
-      ),
-    );
-    return Effect.sync(cleanup);
-  });
-
-// The private agent cancels pending connections before a child exists; public kill waits for first output.
-const killStartingWindowsPty = (process: NativePty) =>
-  Effect.try({
-    try: () => {
-      if (
-        "_agent" in process &&
-        typeof process._agent === "object" &&
-        process._agent !== null &&
-        "kill" in process._agent &&
-        typeof process._agent.kill === "function"
-      ) {
-        process._agent.kill();
-      } else {
-        process.kill();
-      }
-    },
-    catch: (cause) => new NodePtyCancelError({ terminalPid: process.pid, cause }),
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("failed to cancel Windows terminal startup", {
-        terminalPid: process.pid,
-        cause: error,
-      }),
-    ),
-  );
+const MAX_WRITE_BYTES = 256 * 1024;
+const MAX_STARTUP_BYTES = 1024 * 1024;
 
 const MAX_PENDING_STARTUP_SEQUENCE = 256;
 const LEADING_STARTUP_SEQUENCE =
@@ -231,145 +83,211 @@ function createWindowsInitialClearRewriter() {
   return { push, flush };
 }
 
-class NodePtyProcess implements PtyAdapter.PtyProcess {
-  private readonly process: NativePty;
-  private readonly platform: NodeJS.Platform;
-  private exitEvent: PtyAdapter.PtyExitEvent | undefined;
-  private readonly dataFlushers = new Set<() => void>();
+class TerminalEvents {
+  private readonly decoder = new StringDecoder("utf8");
+  private readonly clear;
+  private readonly dataListeners = new Set<(data: string) => void>();
   private readonly exitListeners = new Set<(event: PtyAdapter.PtyExitEvent) => void>();
-  private readonly exitSubscription: NativeDisposable;
+  private startup: string[] | undefined = [];
+  private startupBytes = 0;
+  private exitEvent: PtyAdapter.PtyExitEvent | undefined;
 
-  constructor(process: NativePty, platform: NodeJS.Platform) {
-    this.process = process;
-    this.platform = platform;
-    this.exitSubscription = process.onExit((event) => {
-      if (this.exitEvent) return;
-      this.exitEvent = { exitCode: event.exitCode, signal: event.signal ?? null };
-      this.exitSubscription.dispose();
-      for (const flush of this.dataFlushers) flush();
-      this.dataFlushers.clear();
-      for (const listener of this.exitListeners) listener(this.exitEvent);
-      this.exitListeners.clear();
-    });
+  constructor(platform: NodeJS.Platform) {
+    this.clear = platform === "win32" ? createWindowsInitialClearRewriter() : undefined;
   }
 
-  get pid(): number {
-    return this.process.pid;
+  get exited(): boolean {
+    return this.exitEvent !== undefined;
   }
 
-  get device(): string | undefined {
-    return "ptsName" in this.process && typeof this.process.ptsName === "string"
-      ? this.process.ptsName
-      : undefined;
+  private emit(data: string): boolean {
+    if (data.length === 0) return true;
+    if (this.startup) {
+      this.startupBytes += Buffer.byteLength(data);
+      if (this.startupBytes > MAX_STARTUP_BYTES) return false;
+      this.startup.push(data);
+    } else {
+      for (const listener of this.dataListeners) listener(data);
+    }
+    return true;
   }
 
-  write(data: string | Buffer): void {
-    this.process.write(data);
+  output(data: string): boolean {
+    const text = this.decoder.write(Buffer.from(data, "base64"));
+    return this.emit(this.clear ? this.clear.push(text) : text);
   }
 
-  resize(cols: number, rows: number): void {
-    this.process.resize(cols, rows);
-  }
-
-  kill(signal?: string): void {
-    // Windows terminates the process tree without a POSIX signal.
-    this.process.kill(this.platform === "win32" ? undefined : signal);
+  exit(exitCode: number): void {
+    if (this.exitEvent) return;
+    const tail = this.decoder.end();
+    this.emit(this.clear ? this.clear.push(tail) + this.clear.flush() : tail);
+    this.exitEvent = { exitCode, signal: null };
+    for (const listener of this.exitListeners) listener(this.exitEvent);
+    this.dataListeners.clear();
+    this.exitListeners.clear();
   }
 
   onData(callback: (data: string) => void): () => void {
-    if (this.platform !== "win32") {
-      const disposable = this.process.onData(callback);
-      return () => {
-        disposable.dispose();
-      };
-    }
-
-    const rewriter = createWindowsInitialClearRewriter();
-    const flush = () => {
-      const tail = rewriter.flush();
-      if (tail.length > 0) callback(tail);
-    };
-    this.dataFlushers.add(flush);
-    const disposable = this.process.onData((data) => {
-      const rewritten = rewriter.push(data);
-      if (rewritten.length > 0) callback(rewritten);
-    });
+    const startup = this.startup;
+    this.startup = undefined;
+    if (startup) for (const chunk of startup) callback(chunk);
+    if (!this.exitEvent) this.dataListeners.add(callback);
     return () => {
-      this.dataFlushers.delete(flush);
-      disposable.dispose();
+      this.dataListeners.delete(callback);
     };
   }
 
   onExit(callback: (event: PtyAdapter.PtyExitEvent) => void): () => void {
-    if (this.exitEvent) {
-      callback(this.exitEvent);
-      return () => {};
-    }
-    this.exitListeners.add(callback);
+    if (this.exitEvent) callback(this.exitEvent);
+    else this.exitListeners.add(callback);
     return () => {
       this.exitListeners.delete(callback);
     };
   }
-
-  disposeExitSubscription(): void {
-    this.exitSubscription.dispose();
-    this.dataFlushers.clear();
-    this.exitListeners.clear();
-  }
 }
 
-const make = Effect.fn("NodePtyAdapter.make")(function* () {
-  const loadNodePtyModule = yield* NodePtyModuleLoaderRef;
-  const platform = yield* HostProcess.Platform;
-  const architecture = yield* HostProcess.Architecture;
+type Command = Effect.Effect<unknown, NativeError>;
 
-  const launcherPath = (yield* HostProcess.Environment).CANICODE_NPM_LAUNCHER_PATH;
-  let nodePty: NativePtyModule | undefined;
+const make = Effect.fn("NodePtyAdapter.make")(function* () {
+  const native = yield* CanicodeNativeClient;
+  const platform = yield* HostProcess.Platform;
+  const scope = yield* Scope.Scope;
+  let nextSessionId = 0;
 
   return PtyAdapter.PtyAdapter.of({
     spawn: Effect.fn("NodePtyAdapter.spawn")(function* (input) {
-      const backend = (nodePty ??= yield* Effect.tryPromise({
-        try: () => loadNodePtyModule({ platform, architecture, launcherPath }),
-        catch: (cause) =>
-          new PtyAdapter.PtySpawnError({
-            adapter: `${NATIVE_ADAPTER} (backend unavailable for ${platform}-${architecture})`,
-            shell: input.shell,
-            cause,
-          }),
-      }));
-      // ConPTY needs TERM set explicitly to avoid missing or 16-color values.
-      const env =
-        platform === "win32" && input.env["TERM"] === undefined
-          ? { ...input.env, TERM: "xterm-256color" }
-          : input.env;
-      const ptyProcess = yield* Effect.try({
-        try: () => {
-          const nativeProcess = backend.spawn(input.shell, input.args ?? [], {
-            cwd: input.cwd,
-            cols: input.cols,
-            rows: input.rows,
-            env,
-            name: "xterm-256color",
-          });
-          return { nativeProcess, process: new NodePtyProcess(nativeProcess, platform) };
-        },
-        catch: (cause) =>
-          new PtyAdapter.PtySpawnError({
-            adapter: NATIVE_ADAPTER,
-            shell: input.shell,
-            cause,
-          }),
+      const sessionId = `terminal:${++nextSessionId}`;
+      const session = { sessionId };
+      const events = new TerminalEvents(platform);
+      const commands = yield* Queue.dropping<Command>(256);
+      const close = native.ptyClose(session);
+      const acceptEvent = Effect.fn("NodePtyAdapter.acceptEvent")(function* ({
+        event,
+        payload,
+      }: NativeEvent) {
+        if (
+          typeof payload !== "object" ||
+          payload === null ||
+          !("sessionId" in payload) ||
+          payload.sessionId !== sessionId
+        )
+          return true;
+
+        if (
+          event === "pty.output" &&
+          "dataBase64" in payload &&
+          typeof payload.dataBase64 === "string"
+        ) {
+          if (events.output(payload.dataBase64)) return true;
+          yield* Effect.logWarning("PTY startup output exceeded buffer limit", session);
+          return false;
+        }
+        if (event === "pty.exit" && "exitCode" in payload && typeof payload.exitCode === "number") {
+          events.exit(payload.exitCode);
+          return false;
+        }
+        if (event === "pty.error") {
+          yield* Effect.logWarning("Native PTY session failed", payload);
+          return false;
+        }
+        return true;
       });
-      if (platform === "win32") {
-        yield* waitForWindowsPid(ptyProcess.nativeProcess, ptyProcess.process, input.shell).pipe(
-          Effect.onError(() =>
-            Effect.sync(() => ptyProcess.process.disposeExitSubscription()).pipe(
-              Effect.andThen(killStartingWindowsPty(ptyProcess.nativeProcess)),
-            ),
-          ),
-        );
+
+      const env: Record<string, string> = { TERM: "xterm-256color" };
+      for (const [key, value] of Object.entries(input.env)) {
+        if (value !== undefined) env[key] = value;
       }
-      return ptyProcess.process;
+
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // A short-lived command can emit output and exit before its spawn reply.
+          const watcher = yield* Effect.gen(function* () {
+            yield* Queue.take(commands).pipe(
+              Effect.flatMap((command) =>
+                command.pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning("Native PTY command failed", session, error),
+                  ),
+                ),
+              ),
+              Effect.forever,
+              Effect.forkChild,
+            );
+            yield* Stream.runForEachWhile(native.subscribeEvents(), acceptEvent);
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Native PTY event stream failed", session, error),
+            ),
+            Effect.ensuring(
+              Effect.suspend(() => {
+                if (events.exited) return Effect.void;
+                events.exit(1);
+                return Effect.ignore(close);
+              }),
+            ),
+            restore,
+            Effect.forkIn(scope, { startImmediately: true }),
+          );
+          const result = yield* restore(
+            native.ptySpawn({
+              ...session,
+              cwd: input.cwd,
+              cols: input.cols,
+              rows: input.rows,
+              shell: input.shell,
+              args: input.args ?? [],
+              env,
+              replaceEnv: true,
+            }),
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new PtyAdapter.PtySpawnError({
+                  adapter: NATIVE_ADAPTER,
+                  shell: input.shell,
+                  cause,
+                }),
+            ),
+            Effect.onError(() => Fiber.interrupt(watcher)),
+          );
+          const enqueue = (command: Command) => {
+            if (!events.exited && !Queue.offerUnsafe(commands, command)) {
+              throw new Error("Native PTY command queue is full");
+            }
+          };
+          return {
+            pid: result.pid,
+            device: result.device ?? undefined,
+            write(data) {
+              const bytes = typeof data === "string" ? Buffer.from(data) : data;
+              enqueue(
+                Effect.gen(function* () {
+                  for (let offset = 0; offset < bytes.length; offset += MAX_WRITE_BYTES) {
+                    yield* native.ptyWrite({
+                      ...session,
+                      dataBase64: bytes.toString("base64", offset, offset + MAX_WRITE_BYTES),
+                    });
+                  }
+                }),
+              );
+            },
+            resize(cols, rows) {
+              enqueue(native.ptyResize({ ...session, cols, rows }));
+            },
+            kill(signal) {
+              if (platform === "win32" || signal === undefined || signal === "SIGKILL") {
+                enqueue(close);
+              } else if (signal === "SIGHUP" || signal === "SIGINT" || signal === "SIGTERM") {
+                enqueue(native.ptySignal({ ...session, signal }));
+              } else {
+                throw new Error(`Unsupported PTY signal: ${signal}`);
+              }
+            },
+            onData: (callback) => events.onData(callback),
+            onExit: (callback) => events.onExit(callback),
+          } satisfies PtyAdapter.PtyProcess;
+        }),
+      );
     }),
   });
 });

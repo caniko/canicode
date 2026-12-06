@@ -264,7 +264,8 @@ impl Message<Pair> for Controller {
 
 pub(crate) struct StartOAuth {
     pub(crate) id: String,
-    pub(crate) state: String,
+    pub(crate) state: Option<String>,
+    pub(crate) ip: std::net::IpAddr,
     pub(crate) port: u16,
     pub(crate) path: String,
 }
@@ -276,7 +277,7 @@ impl Message<StartOAuth> for Controller {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.flows
-            .start(request.id, request.state, request.port, &request.path)
+            .start(request.id, request.state, request.ip, request.port, &request.path)
             .await
     }
 }

@@ -311,18 +311,20 @@ impl Lifecycle {
         let birth = process_birth(pid);
         let result = async {
             let deadline = Instant::now() + STARTUP;
-            let running = loop {
+            let (running, server_birth) = loop {
                 if let Some(status) = child.try_wait()? {
                     bail!("Server exited with {status}; see server.log in CANICODE_HOME");
                 }
                 if let Some(record) = self.running()? {
-                    if record.pid != pid
-                        || record.port != port
-                        || record.server_version != self.expected
-                    {
+                    if record.port != port || record.server_version != self.expected {
                         bail!("The running server does not match the process started by Canicode");
                     }
-                    break record;
+                    let server_birth = birth
+                        .and_then(|birth| launched_server_birth(pid, birth, record.pid))
+                        .context(
+                            "The running server is not the Canicode launcher or its direct child",
+                        )?;
+                    break (record, server_birth);
                 }
                 if Instant::now() >= deadline {
                     bail!("Canicode server startup timed out; see server.log in CANICODE_HOME");
@@ -330,6 +332,9 @@ impl Lifecycle {
                 sleep(RETRY).await;
             };
             let mut state = self.state_for(&running)?;
+            if state.process_started_at != Some(server_birth) {
+                bail!("The Canicode server process changed during startup");
+            }
             let (descriptor, mut http) = self.descriptor(&state).await?;
             state.bearer_token = self.issue_session().await?;
             if !self.authenticated(&state, &mut http).await {
@@ -445,7 +450,7 @@ impl Lifecycle {
         else {
             return Ok(None);
         };
-        let Some((_, started)) = process_identity(record.pid) else {
+        let Some(identity) = process_identity(record.pid) else {
             return Ok(None);
         };
         let expected_origin = format!("http://{LOOPBACK}:{}", record.port);
@@ -454,7 +459,7 @@ impl Lifecycle {
         }
         // A stale runtime file may name a reused PID. Its replacement cannot predate the record.
         let created = chrono::DateTime::parse_from_rfc3339(&record.started_at)?.timestamp();
-        if i64::try_from(started).is_ok_and(|birth| birth > created) {
+        if i64::try_from(identity.started).is_ok_and(|birth| birth > created) {
             return Ok(None);
         }
         Ok(Some(record))
@@ -500,11 +505,68 @@ fn home_directory_name(version: &str) -> &'static str {
 }
 
 pub(crate) fn home() -> Result<PathBuf> {
-    let home = env::var_os("CANICODE_HOME")
+    let user_home = env::home_dir()
+        .context("No user home directory")?
+        .canonicalize()?;
+    let requested = env::var_os("CANICODE_HOME")
         .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(home_directory_name(built_version()))))
-        .context("No home directory; set CANICODE_HOME")?;
+        .map_or_else(
+            || user_home.join(home_directory_name(built_version())),
+            PathBuf::from,
+        );
+    claim_home(&requested, &user_home)
+}
+
+fn canonical_home_path(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound) =>
+        {
+            match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => Ok(canonical_home_path(parent)?.join(name)),
+                _ => Err(error),
+            }
+        }
+        result => result,
+    }
+}
+
+fn claim_home(requested: &Path, user_home: &Path) -> Result<PathBuf> {
+    let requested = std::path::absolute(requested)?;
+    let upstream = user_home.join(".t3");
+    let upstream = match canonical_home_path(&upstream) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => upstream,
+        Err(error) => return Err(error.into()),
+    };
+    let check = |home: &Path| -> Result<()> {
+        let overlaps = |other: &Path| home.starts_with(other) || other.starts_with(home);
+        if home
+            .components()
+            .chain(requested.components())
+            .any(|part| part.as_os_str().eq_ignore_ascii_case(".t3"))
+            || overlaps(&upstream)
+        {
+            bail!("Refusing upstream .t3 state. Choose a separate CANICODE_HOME");
+        }
+        if user_home.starts_with(home) {
+            bail!("Choose a dedicated CANICODE_HOME directory");
+        }
+        for name in ["userdata", "dev", "runtime", "caches"] {
+            match canonical_home_path(&upstream.join(name)) {
+                Ok(state) if overlaps(&state) => {
+                    bail!("Refusing upstream .t3 state. Choose a separate CANICODE_HOME");
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    };
+    let home = canonical_home_path(&requested)?;
+    check(&home)?;
     if !home.is_dir() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -515,6 +577,8 @@ pub(crate) fn home() -> Result<PathBuf> {
         }
         builder.create(&home)?;
     }
+    let home = fs::canonicalize(home)?;
+    check(&home)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -523,7 +587,45 @@ pub(crate) fn home() -> Result<PathBuf> {
             bail!("CANICODE_HOME must be owned by this user and not writable by others");
         }
     }
-    Ok(fs::canonicalize(home)?)
+    let marker = home.join(".product-identity");
+    if !verify_home_marker(&marker)? {
+        if fs::read_dir(&home)?.next().transpose()?.is_some() {
+            if !verify_home_marker(&marker)? {
+                bail!("Cannot establish ownership of nonempty CANICODE_HOME");
+            }
+        } else {
+            let mut pending = tempfile::NamedTempFile::new_in(&home)?;
+            pending.write_all(b"canicode\n")?;
+            pending.as_file().sync_all()?;
+            match pending.persist_noclobber(&marker) {
+                Ok(_) => {}
+                Err(error)
+                    if error.error.kind() == io::ErrorKind::AlreadyExists
+                        && verify_home_marker(&marker)? => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(home)
+}
+
+fn verify_home_marker(marker: &Path) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(marker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            bail!("CANICODE_HOME requires a Canicode ownership marker");
+        }
+    }
+    if !metadata.is_file() || fs::read(marker)? != b"canicode\n" {
+        bail!("CANICODE_HOME requires a Canicode ownership marker");
+    }
+    Ok(true)
 }
 
 fn private_options() -> OpenOptions {
@@ -683,10 +785,25 @@ async fn verify_socket_owner(_: u32, _: SocketAddrV4, _: Option<SocketAddrV4>) -
 }
 
 fn process_birth(pid: u32) -> Option<u64> {
-    process_identity(pid).map(|(birth, _)| birth)
+    process_identity(pid).map(|identity| identity.birth)
 }
 
-fn process_identity(pid: u32) -> Option<(u64, u64)> {
+fn launched_server_birth(launcher: u32, launcher_birth: u64, server: u32) -> Option<u64> {
+    let candidate = process_identity(server)?;
+    let owner = process_identity(launcher)?;
+    (owner.birth == launcher_birth
+        && (server == launcher
+            || (candidate.parent == Some(launcher) && candidate.started >= owner.started)))
+        .then_some(candidate.birth)
+}
+
+struct ProcessIdentity {
+    birth: u64,
+    started: u64,
+    parent: Option<u32>,
+}
+
+fn process_identity(pid: u32) -> Option<ProcessIdentity> {
     if pid == 0 {
         return None;
     }
@@ -702,15 +819,21 @@ fn process_identity(pid: u32) -> Option<(u64, u64)> {
     }
     let started = process.start_time();
     #[cfg(target_os = "linux")]
-    {
+    let (birth, parent) = {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let (_, fields) = stat.rsplit_once(") ")?;
-        let ticks: u64 = fields.split_ascii_whitespace().nth(19)?.parse().ok()?;
-        let boot_time = System::boot_time();
-        Some((boot_time.rotate_left(32) ^ ticks, started))
-    }
+        let mut fields = fields.split_ascii_whitespace();
+        let parent = fields.nth(1)?.parse().ok()?;
+        let ticks: u64 = fields.nth(17)?.parse().ok()?;
+        (System::boot_time().rotate_left(32) ^ ticks, Some(parent))
+    };
     #[cfg(not(target_os = "linux"))]
-    Some((started, started))
+    let (birth, parent) = (started, process.parent().map(Pid::as_u32));
+    Some(ProcessIdentity {
+        birth,
+        started,
+        parent,
+    })
 }
 
 async fn terminate(pid: u32, birth: u64) -> Result<()> {
@@ -795,6 +918,64 @@ mod tests {
         assert_eq!(home_directory_name("0.1.14-nightly.20261206"), ".canicode-v2-nightly");
         assert_eq!(home_directory_name("0.1.14-preview.3"), ".canicode-v2-preview");
         assert_eq!(home_directory_name("0.1.14-pr.3"), ".canicode-v2-preview");
+    }
+
+    #[test]
+    fn claims_empty_home_and_reuses_marked_home_with_state() -> Result<()> {
+        let user_home = tempfile::tempdir()?;
+        let home = user_home.path().join(".canicode-v2");
+        fs::create_dir(&home)?;
+        let canonical = claim_home(&home, user_home.path())?;
+        assert_eq!(fs::read(canonical.join(".product-identity"))?, b"canicode\n");
+        fs::write(home.join("server.log"), "existing")?;
+        assert_eq!(claim_home(&home, user_home.path())?, canonical);
+        assert_eq!(fs::read_to_string(home.join("server.log"))?, "existing");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_foreign_nonempty_home_without_writing_a_marker() -> Result<()> {
+        let user_home = tempfile::tempdir()?;
+        let home = user_home.path().join("foreign");
+        fs::create_dir(&home)?;
+        fs::write(home.join("foreign-state"), "not Canicode")?;
+        assert!(claim_home(&home, user_home.path()).is_err());
+        assert!(!home.join(".product-identity").exists());
+        fs::write(home.join(".product-identity"), "t3code\n")?;
+        assert!(claim_home(&home, user_home.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_upstream_home_and_symlinked_descendants_before_creating_them() -> Result<()> {
+        let user_home = tempfile::tempdir()?;
+        let upstream = user_home.path().join(".t3");
+        assert!(claim_home(&upstream, user_home.path()).is_err());
+        assert!(!upstream.exists());
+        fs::create_dir(&upstream)?;
+        let alias = user_home.path().join("alias");
+        std::os::unix::fs::symlink(&upstream, &alias)?;
+        assert!(claim_home(&alias.join("new"), user_home.path()).is_err());
+        assert!(!upstream.join("new").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn accepts_live_direct_child_but_not_unrelated_or_reused_launcher() -> Result<()> {
+        let mut server = Command::new("sleep").arg("60").kill_on_drop(true).spawn()?;
+        let pid = server.id().context("test child PID")?;
+        let launcher = std::process::id();
+        let birth = process_birth(launcher).context("launcher identity")?;
+        let server_birth = process_birth(pid).context("server identity")?;
+        assert_eq!(launched_server_birth(launcher, birth, launcher), Some(birth));
+        assert_eq!(
+            launched_server_birth(launcher, birth, pid),
+            Some(server_birth)
+        );
+        assert_eq!(launched_server_birth(pid, server_birth, launcher), None);
+        assert_eq!(launched_server_birth(launcher, birth ^ 1, pid), None);
+        server.kill().await?;
+        Ok(())
     }
 
     fn lifecycle(home: PathBuf, launcher: PathBuf) -> Lifecycle {

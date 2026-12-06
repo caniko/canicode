@@ -230,8 +230,10 @@ fn quote_arg(line: &mut Vec<u16>, value: &OsStr) -> Result<()> {
 
 fn spawn(console: &Console, job: &PtyJob, spec: SpawnPty) -> Result<WinChild> {
     let mut env = BTreeMap::<_, (OsString, OsString)>::new();
-    for (name, value) in std::env::vars_os() {
-        env.insert(name.to_string_lossy().to_uppercase(), (name, value));
+    if !spec.replace_env {
+        for (name, value) in std::env::vars_os() {
+            env.insert(name.to_string_lossy().to_uppercase(), (name, value));
+        }
     }
     for (name, value) in spec.env {
         ensure!(

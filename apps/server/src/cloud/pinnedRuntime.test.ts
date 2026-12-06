@@ -110,7 +110,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped();
-      const windowsArchive = `canicode-${version}-windows-arm64.zip`;
+      const windowsArchive = `canicode-${version}-win32-arm64.zip`;
       const requests: string[] = [];
       const digest = yield* archiveHex(archiveBytes);
       const runtime = yield* ensurePinnedRuntimeInstalled({
@@ -125,7 +125,9 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
           run: ({ args }) =>
             Effect.gen(function* () {
               const stagingDir = args[args.indexOf("-C") + 1]!;
-              yield* fs.writeFileString(path.join(stagingDir, "t3.exe"), "MZ").pipe(Effect.orDie);
+              yield* fs
+                .writeFileString(path.join(stagingDir, "canicode.exe"), "MZ")
+                .pipe(Effect.orDie);
               return {
                 stdout: "",
                 stderr: "",
@@ -140,7 +142,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         }),
         validate: () => Effect.void,
       });
-      assert.equal(runtime.entryPath, path.join(runtime.versionDir, "t3.exe"));
+      assert.equal(runtime.entryPath, path.join(runtime.versionDir, "canicode.exe"));
       assert.deepEqual(requests, [
         `https://github.com/caniko/canicode/releases/download/v${version}/SHA256SUMS`,
         `https://github.com/caniko/canicode/releases/download/v${version}/${windowsArchive}`,

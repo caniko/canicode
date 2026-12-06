@@ -12,6 +12,7 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+const appleTeamId = process.env.CANICODE_APPLE_TEAM_ID?.trim();
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -38,17 +39,17 @@ if (
 
 const VARIANT_CONFIG = {
   development: {
-    iosBundleIdentifier: "com.t3tools.t3code.dev",
+    iosBundleIdentifier: "dev.canicode.mobile.dev",
     iosIcon: BRAND_ASSET_PATHS.developmentIconComposerProject,
     androidPackage: "dev.canicode.mobile.dev",
   },
   preview: {
-    iosBundleIdentifier: "com.t3tools.t3code.preview",
+    iosBundleIdentifier: "dev.canicode.mobile.nightly",
     iosIcon: BRAND_ASSET_PATHS.nightlyIconComposerProject,
     androidPackage: "dev.canicode.mobile.nightly",
   },
   production: {
-    iosBundleIdentifier: "com.t3tools.t3code",
+    iosBundleIdentifier: "dev.canicode.mobile",
     iosIcon: BRAND_ASSET_PATHS.productionIconComposerProject,
     androidPackage: "dev.canicode.mobile",
   },
@@ -96,7 +97,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "SubscriptionUsage",
         displayName: "Subscription usage",
-        description: "Subscription quotas from your connected T3 Code environments.",
+        description: "Subscription quotas from your connected Canicode environments.",
         ios: {
           configuration: {
             title: "Subscription usage",
@@ -148,7 +149,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "AgentActivity",
         displayName: "Agent Activity",
-        description: "Shows the current state of active T3 Code agents.",
+        description: "Shows the current state of active Canicode agents.",
         android: null,
         ios: {
           supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
@@ -205,8 +206,7 @@ const config: ExpoConfig = {
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
-    // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: "ARK85ZXQ4Z",
+    ...(appleTeamId ? { appleTeamId } : {}),
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },

@@ -120,8 +120,12 @@
           nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper];
           buildPhase = ''
             runHook preBuild
+            ${webBuild}
             pnpm exec vp run --filter './apps/server' build:bundle
+            mkdir -p apps/server/dist/client
+            cp -r apps/web/dist/. apps/server/dist/client/
             pnpm --filter './apps/server' deploy --legacy --offline --prod "$TMPDIR/runtime"
+            test -f "$TMPDIR/runtime/dist/client/index.html"
             runHook postBuild
           '';
           installPhase = ''

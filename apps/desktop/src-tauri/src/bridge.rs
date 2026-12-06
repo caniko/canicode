@@ -622,7 +622,8 @@ pub(crate) async fn receive_provider_callback(
         .control
         .ask(control::StartOAuth {
             id: id.clone(),
-            state: request.state,
+            state: Some(request.state),
+            ip: std::net::Ipv4Addr::LOCALHOST.into(),
             port: request.port,
             path: "/auth/callback".into(),
         })
@@ -666,6 +667,7 @@ pub(crate) async fn receive_localhost_auth_callback(
         .control
         .ask(control::StartOAuth {
             id: request.id(),
+            ip: request.bind_ip(),
             state: request.state,
             port,
             path: request.redirect.path().into(),
@@ -710,7 +712,8 @@ pub(crate) async fn start_oauth(
         .control
         .ask(control::StartOAuth {
             id: id.clone(),
-            state: expected_state,
+            state: Some(expected_state),
+            ip: std::net::Ipv4Addr::LOCALHOST.into(),
             port: port.unwrap_or(0),
             path: "/callback".into(),
         })

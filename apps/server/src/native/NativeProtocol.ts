@@ -56,7 +56,8 @@ export const wgPairingInfo = Schema.Struct({
 });
 export const ptySpawn = Schema.Struct({
   sessionId: Schema.String,
-  pid: Schema.optional(Schema.NullOr(Schema.Int)),
+  pid: Schema.Int,
+  device: optionalString,
 });
 export const ptyWrite = Schema.Struct({ written: Schema.Int });
 export const ptyResize = Schema.Struct({ resized: Schema.Boolean });
@@ -95,18 +96,6 @@ export const workspaceGitStatus = Schema.Struct({
   isBare: Schema.Boolean,
   dirtyCount: Schema.Int,
   worktrees: strings,
-});
-export const sqlitePurgeDeleted = Schema.Struct({
-  purgedThreadIds: strings,
-  deletedEvents: Schema.Int,
-  deletedMessages: Schema.Int,
-  deletedTurnItems: Schema.Int,
-  deletedSubagents: Schema.Int,
-  deletedThreads: Schema.Int,
-  walCheckpointed: Schema.Boolean,
-  checkpointDeferred: Schema.optional(Schema.Boolean),
-  requiresOfflineVacuum: Schema.optional(Schema.Boolean),
-  vacuumed: Schema.Boolean,
 });
 export const peerMeshStatus = Schema.Struct({
   peerId: Schema.String,

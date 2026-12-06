@@ -20,7 +20,10 @@
       "SELECT json_group_array(t.thread_id) AS ids,",
       "count(*) FILTER (WHERE t.deleted_at IS NULL) AS live,",
       "count(*) FILTER (WHERE NOT json_valid(t.payload_json)",
-      "OR (t.fork_run_ids_json IS NOT NULL AND NOT json_valid(t.fork_run_ids_json))) AS malformed",
+      "OR (t.fork_run_ids_json IS NOT NULL AND NOT json_valid(t.fork_run_ids_json))) AS malformed,",
+      "EXISTS (SELECT 1 FROM orchestration_v2_thread_launch_workflows",
+      "WHERE thread_id IN (SELECT id FROM descendants)",
+      "AND status NOT IN ('completed', 'succeeded', 'cancelled')) AS unsettledLaunch",
       "FROM descendants JOIN orchestration_v2_projection_threads AS t ON t.thread_id = descendants.id",
       "HAVING count(*) > 0"
     ],

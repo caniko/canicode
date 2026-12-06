@@ -344,31 +344,33 @@ export const layerBrowserApiCors = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const devOrigin = config.devUrl?.origin;
-    // Credentialed dev requests need explicit Vite/Electron origins; originless desktop/native
-    // requests and packaged servers use the non-credentialed wildcard.
+    // Trusted renderer origins can send cookies. Other packaged clients use bearer auth.
     const wildcardCors = HttpMiddleware.cors({
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
       maxAge: 600,
     });
-    const devCors = devOrigin
-      ? HttpMiddleware.cors({
-          allowedOrigins: [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
-          credentials: true,
-          allowedMethods: browserApiCorsAllowedMethods,
-          allowedHeaders: browserApiCorsAllowedHeaders,
-          maxAge: 600,
-        })
-      : undefined;
+    const credentialedOrigins: readonly string[] = devOrigin
+      ? [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins]
+      : DESKTOP_RENDERER_ORIGINS;
+    const credentialedCors = HttpMiddleware.cors({
+      allowedOrigins: credentialedOrigins,
+      credentials: true,
+      allowedMethods: browserApiCorsAllowedMethods,
+      allowedHeaders: browserApiCorsAllowedHeaders,
+      maxAge: 600,
+    });
     return HttpRouter.middleware(
       (httpEffect) => {
         const withWildcardCors = wildcardCors(httpEffect);
-        const withDevCors = devCors ? devCors(httpEffect) : undefined;
+        const withCredentialedCors = credentialedCors(httpEffect);
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
           if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
-          if (!withDevCors) return withWildcardCors;
-          if (request.headers.origin !== undefined) return withDevCors;
+          const origin = request.headers.origin;
+          if (origin !== undefined && (devOrigin || credentialedOrigins.includes(origin))) {
+            return withCredentialedCors;
+          }
           if (request.method === "OPTIONS") {
             return Effect.map(withWildcardCors, withVaryOrigin);
           }

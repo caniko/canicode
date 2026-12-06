@@ -16,11 +16,11 @@ describe("cliRelease", () => {
       "canicode-1.2.3-darwin-x64.tar.gz",
       "canicode-1.2.3-linux-arm64.tar.gz",
       "canicode-1.2.3-linux-x64.tar.gz",
-      "canicode-1.2.3-windows-arm64.zip",
-      "canicode-1.2.3-windows-x64.zip",
+      "canicode-1.2.3-win32-arm64.zip",
+      "canicode-1.2.3-win32-x64.zip",
     ]);
     expect(cliReleaseAssetUrl("1.2.3", cliArchiveFileName("1.2.3", "win32-x64"))).toBe(
-      "https://github.com/caniko/canicode/releases/download/v1.2.3/canicode-1.2.3-windows-x64.zip",
+      "https://github.com/caniko/canicode/releases/download/v1.2.3/canicode-1.2.3-win32-x64.zip",
     );
   });
 

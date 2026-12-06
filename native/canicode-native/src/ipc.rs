@@ -4,7 +4,7 @@ use crate::{
     peer_mesh::{MeshStatus, PeerMesh},
     process_monitor::{Snapshot, SnapshotRequest},
     pty::{self, ClosePty, PtyEvent, PtySignal, ResizePty, SpawnPty, WritePty},
-    sqlite_maint::{Checkpoint, PurgeDeleted, Vacuum},
+    sqlite_maint::Vacuum,
     supervisor::{GetActors, RestartPolicy, RootSupervisor},
     wg_edge::{PeerProxy, StatusRequest, VerifyPeerUrl},
     workspace,
@@ -71,8 +71,6 @@ enum Request {
     Unwatch(WatchKey),
     #[serde(rename = "workspace.gitStatus")]
     Git(workspace::GitStatus),
-    #[serde(rename = "sqlite.purgeDeleted")]
-    Purge(PurgeRequest),
     #[serde(rename = "sqlite.hardDeleteThread")]
     HardDelete(HardDeleteThread),
     #[serde(rename = "sqlite.vacuum")]
@@ -96,6 +94,8 @@ struct SpawnRequest {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    replace_env: bool,
 }
 
 #[derive(Deserialize)]
@@ -138,16 +138,6 @@ struct WatchRequest {
 #[serde(rename_all = "camelCase")]
 struct WatchKey {
     watch_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PurgeRequest {
-    db_path: PathBuf,
-    thread_ids: Option<Vec<String>>,
-    vacuum_pages: Option<u32>,
-    wal_checkpoint_mode: Option<Checkpoint>,
-    max_wal_checkpoint_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -262,12 +252,14 @@ impl Connection {
                         args: msg.args,
                         cwd: msg.cwd,
                         env: msg.env,
+                        replace_env: msg.replace_env,
                         cols: msg.cols,
                         rows: msg.rows,
                     })
                     .await
                     .map_err(actor_error)?;
                 let pid = session.pid;
+                let device = session.device.take();
                 let actor = session.actor.clone();
                 let out = self.events.clone();
                 let id = msg.session_id.clone();
@@ -309,7 +301,7 @@ impl Connection {
                         stream: OwnedTask(stream),
                     },
                 );
-                json!({"sessionId":msg.session_id,"pid":pid})
+                json!({"sessionId":msg.session_id,"pid":pid,"device":device})
             }
             Request::PtyWrite(msg) => {
                 let bytes = pty::decode_base64(&msg.data_base64)?;
@@ -338,11 +330,12 @@ impl Connection {
                 json!({"signaled":true})
             }
             Request::PtyClose(msg) => {
-                let closed = if let Some(session) = self.ptys.remove(&msg.session_id) {
+                let closed = if let Some(mut session) = self.ptys.remove(&msg.session_id) {
                     if session.actor.is_alive() {
                         let _ = session.actor.ask(ClosePty).await;
                     }
                     session.actor.wait_for_shutdown().await;
+                    let _ = (&mut session.stream.0).await;
                     true
                 } else {
                     false
@@ -409,19 +402,6 @@ impl Connection {
             Request::Git(msg) => {
                 serde_json::to_value(actors.workspace.ask(msg).await.map_err(actor_error)?)?
             }
-            Request::Purge(msg) => serde_json::to_value(
-                actors
-                    .sqlite
-                    .ask(PurgeDeleted {
-                        database: msg.db_path,
-                        thread_ids: msg.thread_ids,
-                        vacuum_pages: msg.vacuum_pages.unwrap_or(256),
-                        checkpoint: msg.wal_checkpoint_mode.unwrap_or_default(),
-                        max_wal_checkpoint_bytes: msg.max_wal_checkpoint_bytes,
-                    })
-                    .await
-                    .map_err(actor_error)?,
-            )?,
             Request::HardDelete(msg) => {
                 serde_json::to_value(actors.sqlite.ask(msg).await.map_err(actor_error)?)?
             }

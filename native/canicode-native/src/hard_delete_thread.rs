@@ -121,13 +121,18 @@ pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
         .closure
         .prepare(&transaction)?
         .query_row(recipe.closure.params(&bindings), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
         })
         .optional()?;
-    let Some((ids, live, malformed)) = closure else {
+    let Some((ids, live, malformed, unsettled_launch)) = closure else {
         return Ok(HardDeleteResult::default());
     };
-    if live > 0 {
+    if live > 0 || unsettled_launch {
         return Ok(HardDeleteResult::default());
     }
     if malformed > 0 {
@@ -172,4 +177,52 @@ pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
         removed,
         invalid_ownership: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsettled_descendant_launch_retains_parent_and_history() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let db_path = directory.path().join("state.sqlite");
+        let db = Connection::open(&db_path)?;
+        db.execute_batch(
+            r#"CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT, fork_run_ids_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_subagents (thread_id TEXT, child_thread_id TEXT);
+            CREATE TABLE orchestration_v2_thread_launch_workflows (thread_id TEXT, status TEXT);
+            CREATE TABLE orchestration_events (stream_id TEXT);
+            INSERT INTO orchestration_v2_projection_threads VALUES
+                ('parent', 'deleted', '{}', NULL),
+                ('child', 'deleted', '{"lineage":{"relationshipToParent":"subagent","parentThreadId":"parent"}}', NULL);
+            INSERT INTO orchestration_v2_thread_launch_workflows VALUES ('child', 'running');
+            INSERT INTO orchestration_events VALUES ('parent'), ('child');"#,
+        )?;
+        let result = hard_delete(HardDeleteThread {
+            db_path,
+            thread_id: "parent".into(),
+            prune_projection: "event-log-pruned-through".into(),
+            schema_version: 1,
+        })?;
+        assert_eq!(result.removed, 0);
+        let history: i64 =
+            db.query_row("SELECT count(*) FROM orchestration_events", [], |row| {
+                row.get(0)
+            })?;
+        let threads: i64 = db.query_row(
+            "SELECT count(*) FROM orchestration_v2_projection_threads",
+            [],
+            |row| row.get(0),
+        )?;
+        let launch: String = db.query_row(
+            "SELECT status FROM orchestration_v2_thread_launch_workflows",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!((history, threads, launch.as_str()), (2, 2, "running"));
+        Ok(())
+    }
 }

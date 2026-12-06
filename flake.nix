@@ -57,8 +57,8 @@
         }).default;
       androidSdk = harbor.lib.android.mkAndroidSdk {
         inherit pkgs;
-        platformVersions = ["36"];
-        buildToolsVersions = ["36.0.0"];
+        platformVersions = ["37"];
+        buildToolsVersions = ["37.0.0"];
         ndkVersions = ["27.1.12297006"];
       };
       # Linux ARM development can use adb; the composed Android build SDK uses x86_64 host tools.

@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     io::{self, ErrorKind},
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -35,7 +35,7 @@ pub(crate) struct Flow {
     listener: TcpListener,
     pub(crate) redirect: Url,
     id: String,
-    state: String,
+    state: Option<String>,
     deadline: Instant,
     cancel: CancellationToken,
     flows: Flows,
@@ -45,18 +45,19 @@ impl Flows {
     pub(crate) async fn start(
         &self,
         id: String,
-        state: String,
+        state: Option<String>,
+        ip: IpAddr,
         port: u16,
         path: &str,
     ) -> Result<Flow> {
-        state_bytes(&state).context("Invalid OAuth state")?;
-        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+        ensure!(ip.is_loopback(), "OAuth callback must bind to loopback");
+        if let Some(state) = state.as_deref() {
+            state_bytes(state).context("Invalid OAuth state")?;
+        }
+        let listener = TcpListener::bind(SocketAddr::new(ip, port))
             .await
             .context("Could not bind the OAuth callback on loopback")?;
-        let redirect = Url::parse(&format!(
-            "http://127.0.0.1:{}{path}",
-            listener.local_addr()?.port()
-        ))?;
+        let redirect = Url::parse(&format!("http://{}{path}", listener.local_addr()?))?;
         ensure!(
             redirect.path() == path && redirect.query().is_none() && redirect.fragment().is_none(),
             "Invalid OAuth callback path"
@@ -122,7 +123,9 @@ impl Flow {
             let service = service_fn(|request: Request<Incoming>| {
                 let (status, body) = if Instant::now() >= self.deadline {
                     (StatusCode::GONE, "This sign-in has expired.")
-                } else if let Some(callback) = callback_url(&self.redirect, &self.state, &request) {
+                } else if let Some(callback) =
+                    callback_url(&self.redirect, self.state.as_deref(), &request)
+                {
                     if let Ok(mut send) = send.lock()
                         && let Some(send) = send.take()
                     {
@@ -202,7 +205,7 @@ fn single<'a>(url: &'a Url, name: &str) -> Option<std::borrow::Cow<'a, str>> {
         .filter(|value| !value.is_empty() && values.next().is_none())
 }
 
-fn is_loopback_host(request: &Request<Incoming>, port: u16) -> bool {
+fn is_loopback_host(request: &Request<Incoming>, redirect: &Url) -> bool {
     let Some((host, request_port)) = request
         .headers()
         .get(hyper::header::HOST)
@@ -211,27 +214,33 @@ fn is_loopback_host(request: &Request<Incoming>, port: u16) -> bool {
     else {
         return false;
     };
-    (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
-        && request_port.parse() == Ok(port)
+    let matches = match redirect.host_str() {
+        Some("127.0.0.1") => host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"),
+        Some("[::1]") => host == "[::1]",
+        _ => false,
+    };
+    matches && request_port.parse::<u16>().ok() == redirect.port()
 }
 
-fn callback_url(redirect: &Url, expected: &str, request: &Request<Incoming>) -> Option<Url> {
+fn callback_url(redirect: &Url, expected: Option<&str>, request: &Request<Incoming>) -> Option<Url> {
     let uri = request.uri();
     if request.method() != Method::GET
         || uri.scheme().is_some()
         || uri.authority().is_some()
         || uri.path() != redirect.path()
-        || !redirect.port().is_some_and(|port| is_loopback_host(request, port))
+        || !is_loopback_host(request, redirect)
         || uri.query()?.len() > MAX_URL
     {
         return None;
     }
     let mut url = redirect.clone();
     url.set_query(uri.query());
-    if !exact_state(expected, &single(&url, "state")?) {
-        return None;
-    }
     let present = |name| url.query_pairs().any(|(key, _)| key == name);
+    match expected {
+        Some(state) if exact_state(state, &single(&url, "state")?) => {}
+        None if !present("state") => {}
+        _ => return None,
+    }
     if (single(&url, "code").is_some() && !present("error"))
         || (single(&url, "error").is_some() && !present("code"))
     {
@@ -243,7 +252,7 @@ fn callback_url(redirect: &Url, expected: &str, request: &Request<Incoming>) -> 
 
 pub(crate) struct LoopbackRequest {
     pub(crate) redirect: Url,
-    pub(crate) state: String,
+    pub(crate) state: Option<String>,
 }
 
 impl LoopbackRequest {
@@ -264,7 +273,7 @@ impl LoopbackRequest {
         )
         .ok()?;
         if redirect.scheme() != "http"
-            || !matches!(redirect.host_str(), Some("localhost" | "127.0.0.1"))
+            || !matches!(redirect.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
             || !redirect.port().is_some_and(|port| port >= 1024)
             || !redirect.username().is_empty()
             || redirect.password().is_some()
@@ -273,13 +282,35 @@ impl LoopbackRequest {
         {
             return None;
         }
-        let state = single(&authorize, "state")?.into_owned();
-        state_bytes(&state)?;
+        let state = match single(&authorize, "state") {
+            Some(state) => {
+                state_bytes(&state)?;
+                Some(state.into_owned())
+            }
+            None if !authorize.query_pairs().any(|(key, _)| key == "state")
+                && single(&authorize, "code_challenge").is_some() =>
+            {
+                None
+            }
+            None => return None,
+        };
         Some(Self { redirect, state })
     }
 
     pub(crate) fn id(&self) -> String {
-        format!("localhost:{}:{}", self.redirect, self.state)
+        format!(
+            "localhost:{}:{}",
+            self.redirect,
+            self.state.as_deref().unwrap_or("")
+        )
+    }
+
+    pub(crate) fn bind_ip(&self) -> IpAddr {
+        if self.redirect.host_str() == Some("[::1]") {
+            Ipv6Addr::LOCALHOST.into()
+        } else {
+            Ipv4Addr::LOCALHOST.into()
+        }
     }
 }
 
@@ -348,22 +379,32 @@ mod tests {
     const STATE: &str = "expected-callback-state";
 
     #[test]
-    fn generic_auth_requires_a_state_and_a_local_redirect() -> Result<()> {
-        let raw = |redirect: &str, state: Option<&str>| -> Result<String> {
+    fn generic_auth_requires_a_local_redirect_and_state_or_pkce() -> Result<()> {
+        let raw = |redirect: &str, state: Option<&str>, pkce: bool| -> Result<String> {
             let mut url = Url::parse("https://provider.example/oauth")?;
             url.query_pairs_mut().append_pair("redirect_uri", redirect);
             if let Some(state) = state {
                 url.query_pairs_mut().append_pair("state", state);
             }
+            if pkce {
+                url.query_pairs_mut().append_pair("code_challenge", "challenge");
+            }
             Ok(url.into())
         };
         let loopback = "http://localhost:8765/omp/callback";
-        assert!(LoopbackRequest::parse(&raw(loopback, None)?).is_none());
-        assert!(LoopbackRequest::parse(&raw(loopback, Some("short"))?).is_none());
-        assert!(LoopbackRequest::parse(&raw("http://192.0.2.1:8765/callback", Some(STATE))?).is_none());
-        let parsed = LoopbackRequest::parse(&raw(loopback, Some(STATE))?).context("loopback redirect")?;
+        assert!(LoopbackRequest::parse(&raw(loopback, None, false)?).is_none());
+        assert!(LoopbackRequest::parse(&raw(loopback, Some("short"), true)?).is_none());
+        assert!(LoopbackRequest::parse(&raw("http://[::2]:8765/callback", None, true)?).is_none());
+        let parsed = LoopbackRequest::parse(&raw(loopback, Some(STATE), false)?)
+            .context("loopback redirect")?;
         assert_eq!(parsed.redirect.as_str(), loopback);
-        assert_eq!(parsed.state, STATE);
+        assert_eq!(parsed.state.as_deref(), Some(STATE));
+        let ipv6 = "http://[::1]:8765/omp/callback";
+        let stateless =
+            LoopbackRequest::parse(&raw(ipv6, None, true)?).context("IPv6 PKCE redirect")?;
+        assert_eq!(stateless.redirect.as_str(), ipv6);
+        assert_eq!(stateless.bind_ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert_eq!(stateless.state, None);
         Ok(())
     }
 
@@ -371,7 +412,13 @@ mod tests {
     async fn rejects_invalid_states_and_stops_after_the_valid_callback() -> Result<()> {
         let flows = Flows::default();
         let flow = flows
-            .start("test".into(), STATE.into(), 0, "/callback")
+            .start(
+                "test".into(),
+                Some(STATE.into()),
+                Ipv4Addr::LOCALHOST.into(),
+                0,
+                "/callback",
+            )
             .await?;
         let redirect = flow.redirect.clone();
         let task = tokio::spawn(flow.receive());
@@ -396,10 +443,50 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn stateless_pkce_receives_ipv6_callback_without_state() -> Result<()> {
+        let flow = Flows::default()
+            .start("pkce".into(), None, Ipv6Addr::LOCALHOST.into(), 0, "/callback")
+            .await?;
+        let redirect = flow.redirect.clone();
+        let task = tokio::spawn(flow.receive());
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        assert_eq!(
+            client
+                .get(format!("{redirect}?code=wrong&state=unexpected"))
+                .send()
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            client
+                .get(format!("{redirect}?code=wrong"))
+                .header(
+                    "Host",
+                    format!("example.test:{}", redirect.port().context("test port")?),
+                )
+                .send()
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let callback = format!("{redirect}?code=good");
+        assert_eq!(client.get(&callback).send().await?.status(), StatusCode::OK);
+        assert_eq!(task.await??.as_str(), callback);
+        Ok(())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn expires_and_closes_loopback_socket_at_ten_minutes() -> Result<()> {
         let flow = Flows::default()
-            .start("test".into(), STATE.into(), 0, "/callback")
+            .start(
+                "test".into(),
+                Some(STATE.into()),
+                Ipv4Addr::LOCALHOST.into(),
+                0,
+                "/callback",
+            )
             .await?;
         let address = flow.listener.local_addr()?;
         let task = tokio::spawn(flow.receive());
@@ -418,7 +505,13 @@ mod tests {
     async fn cancellation_releases_listener_and_flow_id() -> Result<()> {
         let flows = Flows::default();
         let flow = flows
-            .start("test".into(), STATE.into(), 0, "/callback")
+            .start(
+                "test".into(),
+                Some(STATE.into()),
+                Ipv4Addr::LOCALHOST.into(),
+                0,
+                "/callback",
+            )
             .await?;
         let port = flow.listener.local_addr()?.port();
         flows.cancel("test");
@@ -427,7 +520,13 @@ mod tests {
             "Sign-in cancelled"
         );
         let _replacement = flows
-            .start("test".into(), STATE.into(), port, "/callback")
+            .start(
+                "test".into(),
+                Some(STATE.into()),
+                Ipv4Addr::LOCALHOST.into(),
+                port,
+                "/callback",
+            )
             .await?;
         Ok(())
     }

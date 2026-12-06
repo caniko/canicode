@@ -6,6 +6,8 @@
 }: let
   cfg = config.services.canicode;
   tlsEnabled = cfg.tls.certFile != null && cfg.tls.keyFile != null;
+  wireguardCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
+  wireguardRouting = cfg.wireguard.interface != null || cfg.wireguard.trustedCidrs != [];
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
   credentialPath = lib.types.nullOr (lib.types.strMatching "/[^:%\n\r]+");
 in {
@@ -24,9 +26,9 @@ in {
 
     wireguard = {
       interface = lib.mkOption {
-        type = lib.types.strMatching "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}";
+        type = lib.types.nullOr (lib.types.strMatching "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}");
         default = "wg0";
-        description = "WireGuard interface bound by WgEdgeActor alongside 127.0.0.1.";
+        description = "WireGuard interface bound by WgEdgeActor alongside 127.0.0.1. Null lets the native edge discover an interface.";
       };
 
       trustedCidrs = lib.mkOption {
@@ -94,18 +96,17 @@ in {
 
     systemd.services.canicode = {
       description = "Canicode (C²) Server (WireGuard-first)";
-      after = [
-        "network-online.target"
-        "wireguard-${cfg.wireguard.interface}.service"
-      ];
+      after = ["network-online.target"] ++ lib.optional (cfg.wireguard.interface != null) "wireguard-${cfg.wireguard.interface}.service";
       wants = ["network-online.target"];
       wantedBy = ["multi-user.target"];
 
       environment =
         {
           CANICODE_HOME = "/var/lib/canicode";
-          CANICODE_WG_INTERFACE = cfg.wireguard.interface;
           DO_NOT_TRACK = "1";
+        }
+        // lib.optionalAttrs (cfg.wireguard.interface != null) {
+          CANICODE_WG_INTERFACE = cfg.wireguard.interface;
         }
         // lib.optionalAttrs (cfg.wireguard.trustedCidrs != []) {
           CANICODE_WG_CIDRS = lib.concatStringsSep "," cfg.wireguard.trustedCidrs;
@@ -134,7 +135,11 @@ in {
         ProtectControlGroups = true;
         ProtectKernelLogs = true;
         RestrictSUIDSGID = true;
-        CapabilityBoundingSet = "";
+        CapabilityBoundingSet =
+          if wireguardRouting
+          then wireguardCapabilities
+          else "";
+        AmbientCapabilities = lib.optionals wireguardRouting wireguardCapabilities;
         RestrictAddressFamilies = [
           "AF_UNIX"
           "AF_INET"
@@ -148,18 +153,20 @@ in {
 
     systemd.services.canicode-edge = lib.mkIf (cfg.wireguard.edgePort != null) {
       description = "Canicode WireGuard edge";
-      after = ["canicode.service" "wireguard-${cfg.wireguard.interface}.service"];
+      after = ["canicode.service"] ++ lib.optional (cfg.wireguard.interface != null) "wireguard-${cfg.wireguard.interface}.service";
       requires = ["canicode.service"];
       partOf = ["canicode.service"];
       wantedBy = ["multi-user.target"];
-      environment.CANICODE_WG_INTERFACE = cfg.wireguard.interface;
+      environment = lib.optionalAttrs (cfg.wireguard.interface != null) {
+        CANICODE_WG_INTERFACE = cfg.wireguard.interface;
+      };
       serviceConfig =
         {
           ExecStart = "${lib.getExe packages.canicode-native} edge --upstream 127.0.0.1:${toString cfg.port} --port ${toString cfg.wireguard.edgePort}";
           DynamicUser = true;
           NoNewPrivileges = true;
-          CapabilityBoundingSet = ["CAP_NET_RAW"];
-          AmbientCapabilities = ["CAP_NET_RAW"];
+          CapabilityBoundingSet = wireguardCapabilities;
+          AmbientCapabilities = wireguardCapabilities;
           ProtectSystem = "strict";
           ProtectHome = true;
           RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK"];

@@ -23,6 +23,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
+import {
+  makeNativeSqliteMaintBridge,
+  SqliteMaintBridge,
+} from "../persistence/Services/SqliteMaintService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -433,6 +437,42 @@ it.effect("a deleted thread leaves neither a stream nor a projection", () =>
     assert.deepEqual(yield* projections.getThreadProjection(live.id), liveProjection);
     assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("uses the native retention decision instead of deleting a tombstone in SQL", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const deleted = makeThread(ThreadId.make("thread:native-retained"), now);
+    yield* writeThread(deleted, now);
+    yield* deleteThread(deleted, now);
+    const history = yield* remainingEventIds(deleted.id);
+
+    assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+    assert.isNotEmpty(history);
+    assert.deepEqual(yield* remainingEventIds(deleted.id), history);
+  }).pipe(
+    Effect.provide(
+      layerTest.pipe(
+        Layer.provide(
+          Layer.effect(
+            SqliteMaintBridge,
+            makeNativeSqliteMaintBridge("/fixture/statev2.sqlite", {
+              health: () =>
+                Effect.succeed({
+                  version: "fixture",
+                  actors: [],
+                  wgInterfaces: [],
+                  sqliteHardDeleteThread: true,
+                }),
+              sqliteHardDeleteThread: () => Effect.succeed({ removed: 0, invalidOwnership: false }),
+              sqliteVacuum: () => Effect.succeed(null),
+            }),
+          ),
+        ),
+      ),
+    ),
+  ),
 );
 
 it.effect("a hard delete advances replay without aging unrelated recent events", () =>

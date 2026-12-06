@@ -176,6 +176,17 @@ describe("browser API CORS", () => {
 
       expect(response.status).toBe(204);
       expect(response.headers.get("access-control-allow-origin")).toBe("*");
+      for (const origin of ["tauri://localhost", "http://tauri.localhost"]) {
+        const renderer = await handler(
+          new Request("https://backend.example/api/environment", {
+            method: "OPTIONS",
+            headers: { origin, "access-control-request-method": "GET" },
+          }),
+        );
+        expect(renderer.status).toBe(204);
+        expect(renderer.headers.get("access-control-allow-origin")).toBe(origin);
+        expect(renderer.headers.get("access-control-allow-credentials")).toBe("true");
+      }
       const allowedHeaders = new Set(
         (response.headers.get("access-control-allow-headers") ?? "")
           .split(",")
@@ -228,14 +239,20 @@ describe("browser API CORS", () => {
       expect(originlessPreflight.headers.get("access-control-allow-origin")).toBe("*");
       expect(originlessPreflight.headers.get("vary")).toBe("Origin");
 
-      const allowed = await handler(
-        new Request("https://dev.example/api/environment", {
-          method: "GET",
-          headers: { origin: "http://127.0.0.1:5733" },
-        }),
-      );
-      expect(allowed.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5733");
-      expect(allowed.headers.get("access-control-allow-credentials")).toBe("true");
+      for (const origin of [
+        "http://127.0.0.1:5733",
+        "tauri://localhost",
+        "http://tauri.localhost",
+      ]) {
+        const allowed = await handler(
+          new Request("https://dev.example/api/environment", {
+            method: "GET",
+            headers: { origin },
+          }),
+        );
+        expect(allowed.headers.get("access-control-allow-origin")).toBe(origin);
+        expect(allowed.headers.get("access-control-allow-credentials")).toBe("true");
+      }
 
       const disallowed = await handler(
         new Request("https://dev.example/api/environment", {

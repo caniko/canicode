@@ -407,6 +407,7 @@ function makeClient(
       readonly shell?: string;
       readonly args?: ReadonlyArray<string>;
       readonly env?: Readonly<Record<string, string>>;
+      readonly replaceEnv?: boolean;
     }>()("ptySpawn", "pty.spawn", Protocol.ptySpawn),
     ptyWrite: operation<{ readonly sessionId: string; readonly dataBase64: string }>()(
       "ptyWrite",
@@ -459,13 +460,6 @@ function makeClient(
       "workspace.gitStatus",
       Protocol.workspaceGitStatus,
     ),
-    sqlitePurgeDeleted: operation<{
-      readonly dbPath: string;
-      readonly threadIds?: ReadonlyArray<string>;
-      readonly vacuumPages?: number;
-      readonly walCheckpointMode?: "PASSIVE" | "TRUNCATE";
-      readonly maxWalCheckpointBytes?: number;
-    }>()("sqlitePurgeDeleted", "sqlite.purgeDeleted", Protocol.sqlitePurgeDeleted),
     sqliteHardDeleteThread: operation<{
       readonly dbPath: string;
       readonly threadId: string;

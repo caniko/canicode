@@ -83,6 +83,8 @@ pub struct SpawnPty {
     pub cwd: Option<PathBuf>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub replace_env: bool,
     pub cols: u16,
     pub rows: u16,
 }
@@ -97,6 +99,7 @@ pub enum PtyEvent {
 pub struct PtySession {
     pub actor: ActorRef<PtyActor>,
     pub pid: u32,
+    pub device: Option<PathBuf>,
     pub events: broadcast::Receiver<PtyEvent>,
 }
 
@@ -158,6 +161,10 @@ impl Message<SpawnPty> for PtySupervisor {
         let (mut state, mut reader) =
             tokio::task::spawn_blocking(move || PtyActor::open(spec)).await??;
         let pid = state.process.pid;
+        #[cfg(unix)]
+        let device = state.master.tty_name();
+        #[cfg(not(unix))]
+        let device = None;
         let events = state.events.subscribe();
         let output = state.events.clone();
         let (reader_done, drained) = oneshot::channel();
@@ -192,7 +199,12 @@ impl Message<SpawnPty> for PtySupervisor {
             }
         });
         self.sessions.insert(actor.id(), actor.clone());
-        Ok(PtySession { actor, pid, events })
+        Ok(PtySession {
+            actor,
+            pid,
+            device,
+            events,
+        })
     }
 }
 
@@ -226,6 +238,9 @@ impl PtyActor {
         let (master, child, pid, reader, writer) = {
             let pair = native_pty_system().openpty(size(spec.cols, spec.rows)?)?;
             let mut command = CommandBuilder::new(spec.command);
+            if spec.replace_env {
+                command.env_clear();
+            }
             command.args(spec.args);
             if let Some(cwd) = spec.cwd {
                 command.cwd(cwd);
@@ -420,9 +435,7 @@ impl Actor for PtyActor {
         if let Some(drained) = self.drained.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), drained).await;
         }
-        if let Some(code) = code {
-            let _ = self.events.send(PtyEvent::Exit(code));
-        }
+        let _ = self.events.send(PtyEvent::Exit(code.unwrap_or(1)));
         Ok(())
     }
 }
@@ -560,7 +573,7 @@ mod tests {
         }
         let supervisor = PtySupervisor::start();
         let make = || {
-            SpawnPty { command: "/bin/sh".into(), args: vec!["-c".into(), "stty -echo; printf 'ready\\n'; while IFS= read -r line; do printf 'reply:%s\\n' \"$line\"; done".into()], cwd: None, env: BTreeMap::new(), cols: 80, rows: 24 }
+            SpawnPty { command: "/bin/sh".into(), args: vec!["-c".into(), "stty -echo; printf 'ready\\n'; while IFS= read -r line; do printf 'reply:%s\\n' \"$line\"; done".into()], cwd: None, env: BTreeMap::new(), replace_env: false, cols: 80, rows: 24 }
         };
         let mut victim = supervisor.ask(make()).await.unwrap();
         let mut sibling = supervisor.ask(make()).await.unwrap();
@@ -603,7 +616,7 @@ mod tests {
                     command: "/bin/sh".into(),
                     args: vec!["-c".into(),
                         "setsid -f /bin/sh -c 'trap \"\" TERM; printf \"detached:%s\\n\" \"$$\"; exec sleep 30'; printf 'reparented\\n'; read -r line".into()],
-                    cwd: None, env: BTreeMap::new(), cols: 80, rows: 24,
+                    cwd: None, env: BTreeMap::new(), replace_env: false, cols: 80, rows: 24,
                 }).await.map_err(|err| anyhow::anyhow!("{err}"))?;
                 let leader = Pid::from_raw(session.pid.try_into()?);
                 let mut output = Vec::new();
@@ -665,7 +678,7 @@ mod tests {
                 command: "/bin/sh".into(),
                 args: vec!["-c".into(),
                     "setsid -f /bin/sh -c 'printf \"detached:%s\\n\" \"$$\"; exit 0'; read -r line".into()],
-                cwd: None, env: BTreeMap::new(), cols: 80, rows: 24,
+                cwd: None, env: BTreeMap::new(), replace_env: false, cols: 80, rows: 24,
             }).await.map_err(|err| anyhow::anyhow!("{err}"))?;
             let mut output = Vec::new();
             let zombie = loop {

@@ -43,6 +43,27 @@ describe("extractPairingUrlFromQrPayload", () => {
       ),
     ).toBe("https://remote.example.com/pair#token=pairing-token");
   });
+
+  it("extracts the native WireGuard endpoint and preserves the token as a fragment", () => {
+    const endpoint = "http://[fd42::1]:3773/pair";
+    const token = "one+time&token";
+    const payload = `canicode://pair?${new URLSearchParams({ url: endpoint, token })}`;
+    const pairingUrl = extractPairingUrlFromQrPayload(payload);
+    expect(pairingUrl).toBe(`${endpoint}#token=one%2Btime%26token`);
+    expect(resolveRemotePairingTarget({ pairingUrl })).toEqual({
+      httpBaseUrl: "http://[fd42::1]:3773/",
+      wsBaseUrl: "ws://[fd42::1]:3773/",
+      credential: token,
+    });
+  });
+
+  it.each([
+    "canicode://pair?url=https%3A%2F%2Fexample.com",
+    "canicode://pair?url=file%3A%2F%2F%2Ftmp%2Fpair&token=token",
+    "canicode://pair?url=https%3A%2F%2Fexample.com&token=first&token=second",
+  ])("does not translate malformed native pairing links: %s", (payload) => {
+    expect(extractPairingUrlFromQrPayload(payload)).toBe(payload);
+  });
 });
 
 describe("parsePairingUrl", () => {

@@ -127,10 +127,13 @@ export const layer = Layer.effect(
             statement.sql,
             statement.params.map((name) => bindings[name]),
           );
-        const [closure] = yield* run<{ ids: string; live: number; malformed: number }>(
-          closureStatement,
-        );
-        if (closure === undefined || closure.live > 0) return 0;
+        const [closure] = yield* run<{
+          ids: string;
+          live: number;
+          malformed: number;
+          unsettledLaunch: number;
+        }>(closureStatement);
+        if (closure === undefined || closure.live > 0 || closure.unsettledLaunch > 0) return 0;
         if (closure.malformed > 0) {
           yield* Effect.logWarning("Retaining deleted thread with invalid ownership data", {
             threadId,

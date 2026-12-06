@@ -74,6 +74,23 @@ export function extractPairingUrlFromQrPayload(payload: string): string {
       if (pairingUrl.length > 0) {
         return pairingUrl;
       }
+      if (url.protocol === "canicode:" && url.hostname === "pair") {
+        const [endpoint, ...otherEndpoints] = url.searchParams.getAll("url");
+        const [token, ...otherTokens] = url.searchParams.getAll("token");
+        if (endpoint && token && otherEndpoints.length === 0 && otherTokens.length === 0) {
+          const target = new URL(endpoint);
+          if (
+            (target.protocol === "http:" || target.protocol === "https:") &&
+            !target.username &&
+            !target.password &&
+            !target.search &&
+            !target.hash
+          ) {
+            target.hash = new URLSearchParams([["token", token]]).toString();
+            return target.toString();
+          }
+        }
+      }
     }
   } catch {}
 

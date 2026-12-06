@@ -16,9 +16,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function loadConfig(variant: string | undefined) {
+async function loadConfig(variant: string | undefined, appleTeamId?: string) {
   vi.resetModules();
   vi.stubEnv("APP_VARIANT", variant);
+  vi.stubEnv("CANICODE_APPLE_TEAM_ID", appleTeamId);
   return (await import("./app.config.ts")).default;
 }
 
@@ -39,6 +40,11 @@ it.each([
   expect(config.scheme).toBe("canicode");
   expect(config.android?.package).toBe(identifier);
   expect(config.android?.googleServicesFile).toBeUndefined();
+  expect(config.ios?.bundleIdentifier).toBe(identifier);
+  expect(config.ios?.entitlements?.["keychain-access-groups"]).toEqual([
+    `$(AppIdentifierPrefix)${identifier}`,
+  ]);
+  expect(config.ios).not.toHaveProperty("appleTeamId");
   expect(config.ios?.associatedDomains).toBeUndefined();
   expect(config.updates).toEqual({ enabled: false, checkAutomatically: "NEVER" });
   expect(config.extra).toMatchObject({ relay: { url: null } });
@@ -55,4 +61,9 @@ it.each([
     expect(asset).toMatch(/^\.\/assets\/canicode-.*\.png$/);
     expect(existsSync(new URL(asset!, import.meta.url))).toBe(true);
   }
+});
+
+it("uses the Canicode signing team when configured", async () => {
+  const config = await loadConfig("production", "SIGNTEAM42");
+  expect(config.ios?.appleTeamId).toBe("SIGNTEAM42");
 });

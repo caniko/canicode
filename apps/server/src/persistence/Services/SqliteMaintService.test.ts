@@ -229,7 +229,29 @@ it.effect.each([
         `.pipe(Effect.map((rows) => rows[0]!.count));
         assert.isAbove(yield* shadowPostings, 0);
         assert.isAbove(yield* indexed, 0);
+        yield* sql`
+          INSERT INTO orchestration_v2_thread_launch_workflows (
+            command_id, thread_id, project_id, status, title, created_at, updated_at
+          ) VALUES ('launch', ${grandchild}, 'project', 'running', 'Launch', ${now}, ${now})
+        `;
+        const readRetainedEvents = sql`
+          SELECT stream_id FROM orchestration_events ORDER BY sequence
+        `;
+        const readBoundary = sql`
+          SELECT last_sequence FROM orchestration_v2_projection_metadata
+          WHERE projection_name = 'event-log-pruned-through'
+        `;
+        const eventsBefore = yield* readRetainedEvents;
+        const boundaryBefore = yield* readBoundary;
+        assert.equal(yield* maintenance.hardDelete(parent), 0);
+        assert.deepEqual(yield* readRetainedEvents, eventsBefore);
+        assert.deepEqual(yield* readBoundary, boundaryBefore);
+        assert.deepEqual(yield* sql`SELECT status FROM orchestration_v2_thread_launch_workflows`, [
+          { status: "running" },
+        ]);
+        yield* sql`UPDATE orchestration_v2_thread_launch_workflows SET status = 'completed'`;
         assert.isAbove(yield* maintenance.hardDelete(parent), 0);
+        assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_thread_launch_workflows`, []);
         assert.equal(yield* indexed, 0);
         assert.equal(yield* shadowPostings, 0);
         assert.deepEqual(

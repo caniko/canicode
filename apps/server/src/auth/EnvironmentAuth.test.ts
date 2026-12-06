@@ -825,6 +825,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           "x-forwarded-host": "box.tail1234.ts.net",
         });
         yield* upgrade({ origin: "t3code://app" });
+        yield* upgrade({ origin: "tauri://localhost" });
+        yield* upgrade({ origin: "http://tauri.localhost" });
         yield* upgrade({ origin: "http://localhost:5733" });
         yield* upgrade({});
 
@@ -859,6 +861,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           } as never);
 
         yield* post({ origin: "http://192.168.1.50:5733", "sec-fetch-site": "same-origin" });
+        yield* post({ origin: "tauri://localhost" });
+        yield* post({ origin: "http://tauri.localhost" });
         const session = yield* post({ origin: "http://localhost:13773" });
         // A client learns which session is its own, to tell its answers from another client's.
         const own = yield* serverAuth.getSessionState({
