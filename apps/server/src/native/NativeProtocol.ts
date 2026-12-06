@@ -20,6 +20,11 @@ export const health = Schema.Struct({
   actors: strings,
   wgInterfaces: strings,
   sqliteVacuum: Schema.optional(Schema.Boolean),
+  sqliteHardDeleteThread: Schema.optional(Schema.Boolean),
+});
+export const sqliteHardDeleteThread = Schema.Struct({
+  removed: Schema.Int,
+  invalidOwnership: Schema.Boolean,
 });
 export const verifyPeerUrl = Schema.Struct({
   allowed: Schema.Boolean,

@@ -258,7 +258,10 @@ import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestS
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
-import { SqliteMaintBridge, SqliteMaintError } from "./persistence/Services/SqliteMaintService.ts";
+import {
+  makeNativeSqliteMaintBridge,
+  SqliteMaintBridge,
+} from "./persistence/Services/SqliteMaintService.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
@@ -786,20 +789,7 @@ const layerNativeSqliteMaintenance = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const native = yield* CanicodeNativeClient;
-    return {
-      maintain: Effect.fn("SqliteMaintBridge.maintain")(
-        function* () {
-          const supportsVacuum = yield* native.health().pipe(
-            Effect.map((health) => health.sqliteVacuum === true),
-            Effect.catchTag("NativeError", () => Effect.succeed(false)),
-          );
-          if (!supportsVacuum) return false;
-          yield* native.sqliteVacuum({ dbPath: config.dbPath });
-          return true;
-        },
-        Effect.mapError((cause) => new SqliteMaintError({ operation: "maintain", cause })),
-      ),
-    };
+    return yield* makeNativeSqliteMaintBridge(config.dbPath, native);
   }),
 );
 

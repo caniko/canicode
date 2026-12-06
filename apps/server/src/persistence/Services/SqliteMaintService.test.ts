@@ -7,8 +7,14 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { CanicodeNativeClient } from "../../native/CanicodeNativeClient.ts";
 import * as Sqlite from "../Sqlite.ts";
-import { layer, SqliteMaintBridge, SqliteMaintService } from "./SqliteMaintService.ts";
+import {
+  layer,
+  makeNativeSqliteMaintBridge,
+  SqliteMaintBridge,
+  SqliteMaintService,
+} from "./SqliteMaintService.ts";
 
 const parent = ThreadId.make("privacy-parent");
 const child = "privacy-child";
@@ -16,14 +22,32 @@ const grandchild = "privacy-grandchild";
 const unrelated = "separate-thread";
 const now = "2026-08-01T12:00:00.000Z";
 
-it.effect(
-  "hard-deletes both descendant link forms and reclaims pages in a migrated WAL database",
-  () =>
+it.effect.each([
+  { engine: "SQLite fallback", native: false },
+  ...(process.env.CANICODE_TEST_NATIVE === "1" ? [{ engine: "Rust sidecar", native: true }] : []),
+])(
+  "$engine hard-deletes both descendant link forms and reclaims pages in a migrated WAL database",
+  ({ native }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped();
-      const database = Sqlite.layerFromPath(path.join(directory, "statev2.sqlite"));
+      const dbPath = path.join(directory, "statev2.sqlite");
+      const database = Sqlite.layerFromPath(dbPath);
+      const maintenanceLayer = layer.pipe(
+        Layer.provide(
+          Layer.effect(
+            SqliteMaintBridge,
+            Effect.gen(function* () {
+              const client = native
+                ? yield* CanicodeNativeClient.make()
+                : yield* CanicodeNativeClient;
+              if (native) assert.isTrue((yield* client.health()).sqliteHardDeleteThread);
+              return yield* makeNativeSqliteMaintBridge(dbPath, client);
+            }),
+          ).pipe(Layer.provide(CanicodeNativeClient.layerDisabled)),
+        ),
+      );
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const maintenance = yield* SqliteMaintService;
@@ -291,7 +315,7 @@ it.effect(
         yield* maintenance.maintain();
         assert.isAbove(before - (yield* freePages), 1);
         assert.deepEqual(yield* sql`PRAGMA journal_mode`, [{ journal_mode: "wal" }]);
-      }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(database))));
+      }).pipe(Effect.provide(maintenanceLayer.pipe(Layer.provideMerge(database))));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

@@ -57,6 +57,6 @@ Do NOT port:
 | `apps/web/src/branding.ts` | Canicode branding is unchanged; download links require explicit configuration. |
 | `packages/ssh/src/tunnel.ts` | Kept Canicode archive and mirror recovery instructions. |
 
-Native SQLite vacuum uses a bounded IPC operation. Hard-delete stays with the
-SQLite service: the sidecar's legacy purge does not preserve the server's
-retention, replay, and resource-cleanup invariants.
+SQLite maintenance uses bounded native IPC when the sidecar advertises support.
+The server fallback and the native hard-delete transaction share the same SQL
+recipe so retention, replay, and resource-cleanup rules do not diverge.

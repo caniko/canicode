@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod darwin_process;
+mod hard_delete_thread;
 pub mod ipc;
 pub mod pairing;
 pub mod peer_mesh;

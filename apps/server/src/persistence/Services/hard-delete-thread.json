@@ -1,0 +1,547 @@
+{
+  "closure": {
+    "sql": [
+      "WITH RECURSIVE deletion_edges(parent_id, child_id) AS MATERIALIZED (",
+      "SELECT thread_id, child_thread_id FROM orchestration_v2_projection_subagents",
+      "WHERE child_thread_id IS NOT NULL",
+      "UNION ALL",
+      "SELECT CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END, t.thread_id",
+      "FROM orchestration_v2_projection_threads AS t",
+      "WHERE CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.relationshipToParent') END = 'subagent'",
+      "OR CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.sideChat') END = 1",
+      "),",
+      "descendants(id) AS (",
+      "SELECT ?",
+      "UNION",
+      "SELECT child.thread_id FROM descendants",
+      "JOIN deletion_edges ON parent_id = descendants.id",
+      "JOIN orchestration_v2_projection_threads AS child ON child.thread_id = child_id",
+      ")",
+      "SELECT json_group_array(t.thread_id) AS ids,",
+      "count(*) FILTER (WHERE t.deleted_at IS NULL) AS live,",
+      "count(*) FILTER (WHERE NOT json_valid(t.payload_json)",
+      "OR (t.fork_run_ids_json IS NOT NULL AND NOT json_valid(t.fork_run_ids_json))) AS malformed",
+      "FROM descendants JOIN orchestration_v2_projection_threads AS t ON t.thread_id = descendants.id",
+      "HAVING count(*) > 0"
+    ],
+    "params": ["threadId"]
+  },
+  "retained": {
+    "sql": [
+      "WITH RECURSIVE run_ownership(holder, owner, through_ordinal) AS MATERIALIZED (",
+      "SELECT fork.thread_id, CASE WHEN json_valid(fork.payload_json) THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END,",
+      "coalesce(run.ordinal, 9007199254740991)",
+      "FROM orchestration_v2_projection_threads AS fork",
+      "LEFT JOIN orchestration_v2_projection_runs AS run",
+      "ON run.run_id = CASE WHEN json_valid(fork.payload_json) THEN json_extract(fork.payload_json, '$.forkedFrom.runId') END",
+      "WHERE CASE WHEN json_valid(fork.payload_json) THEN json_extract(fork.payload_json, '$.forkedFrom.type') END = 'run'",
+      "UNION ALL",
+      "SELECT fork.thread_id, run.thread_id, run.ordinal",
+      "FROM orchestration_v2_projection_threads AS fork",
+      "JOIN json_each(CASE WHEN json_valid(fork.fork_run_ids_json) THEN fork.fork_run_ids_json END) AS member",
+      "JOIN orchestration_v2_projection_runs AS run ON run.run_id = member.value",
+      "WHERE fork.thread_id <> run.thread_id",
+      "UNION ALL",
+      "SELECT target_thread_id, source_thread_id, 9007199254740991",
+      "FROM orchestration_v2_projection_context_transfers",
+      "WHERE type = 'merge_back' AND status = 'pending'",
+      "), retained_run_owners(id) AS (",
+      "SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL",
+      "UNION",
+      "SELECT owner FROM retained_run_owners JOIN run_ownership ON holder = id",
+      "WHERE owner IS NOT NULL",
+      ")",
+      "SELECT 1 FROM retained_run_owners WHERE id IN (SELECT value FROM json_each(?))",
+      "UNION ALL",
+      "SELECT 1 FROM orchestration_v2_effect_outbox",
+      "WHERE thread_id IN (SELECT value FROM json_each(?)) AND (",
+      "(status IN ('pending', 'queued', 'running')",
+      "AND effect_type NOT IN ('thread-content.purge', 'thread-title.generate'))",
+      "OR (status = 'failed' AND effect_type = 'attachment.cleanup')",
+      ")",
+      "UNION ALL",
+      "SELECT 1 FROM orchestration_v2_projection_subagents AS task",
+      "JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = task.thread_id",
+      "WHERE task.child_thread_id IN (SELECT value FROM json_each(?)) AND parent.thread_id NOT IN (SELECT value FROM json_each(?))",
+      "AND parent.deleted_at IS NULL AND (task.status IN ('idle', 'pending', 'running', 'waiting')",
+      "OR NOT json_valid(task.payload_json))",
+      "UNION ALL",
+      "SELECT 1 FROM orchestration_v2_projection_subagents AS task",
+      "WHERE task.thread_id IN (SELECT value FROM json_each(?)) AND (task.origin = 'app_owned' AND task.child_thread_id IS NULL",
+      "AND CASE WHEN json_valid(task.payload_json) THEN",
+      "json_type(task.payload_json, '$.remoteChild') = 'object'",
+      "AND (",
+      "json_type(task.payload_json, '$.result') = 'null'",
+      "OR (task.status IN ('cancelled', 'interrupted')",
+      "AND json_type(task.payload_json, '$.remoteChild.stoppedThere') IS NOT 'true')",
+      "OR json_type(task.payload_json, '$.remoteChild.stoppedThere') = 'false'",
+      ")",
+      "END)",
+      "UNION ALL",
+      "SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes AS scope",
+      "WHERE scope.thread_id IN (SELECT value FROM json_each(?)) AND NOT json_valid(scope.payload_json)",
+      "UNION ALL",
+      "SELECT 1 FROM orchestration_v2_projection_subagents AS task",
+      "WHERE task.thread_id IN (SELECT value FROM json_each(?)) AND NOT json_valid(task.payload_json)",
+      "LIMIT 1"
+    ],
+    "params": [
+      "threadIds",
+      "threadIds",
+      "threadIds",
+      "threadIds",
+      "threadIds",
+      "threadIds",
+      "threadIds"
+    ]
+  },
+  "enableSecureDelete": {
+    "sql": ["PRAGMA secure_delete = ON"]
+  },
+  "searchExists": {
+    "sql": ["SELECT 1 FROM sqlite_schema WHERE name = 'orchestration_v2_message_search'"]
+  },
+  "enableSecureSearch": {
+    "sql": [
+      "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search, rank)",
+      "VALUES ('secure-delete', 1)"
+    ]
+  },
+  "beforeBindings": [
+    {
+      "sql": [
+        "INSERT INTO deleted_thread_worktrees (thread_id, resource_key, workspace_root, ownership_json, teardown_failed)",
+        "SELECT t.thread_id, json_array(p.workspace_root, CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END, CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.branch') END),",
+        "p.workspace_root, json_patch(json_object(",
+        "'id', t.thread_id,",
+        "'projectId', t.project_id,",
+        "'branch', CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.branch') END,",
+        "'worktreePath', CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END,",
+        "'lineage', CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage') END",
+        "), json_object('linkOrigin', CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.linkOrigin') END)),",
+        "EXISTS (",
+        "SELECT 1 FROM orchestration_v2_effect_outbox AS effect",
+        "WHERE effect.thread_id = t.thread_id AND effect.status = 'failed'",
+        "AND effect.effect_type IN ('provider-session.detach', 'terminal.cleanup', 'preview.cleanup')",
+        ")",
+        "FROM orchestration_v2_projection_threads AS t",
+        "JOIN projection_projects AS p ON p.project_id = t.project_id",
+        "WHERE t.thread_id IN (SELECT value FROM json_each(?)) AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL",
+        "ON CONFLICT(thread_id, resource_key) DO UPDATE SET",
+        "teardown_failed = MAX(teardown_failed, excluded.teardown_failed)"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "INSERT INTO deleted_thread_checkpoint_refs (",
+        "thread_id, resource_key, scope_id, worktree_path, workspace_root, cwd, teardown_failed",
+        ")",
+        "SELECT t.thread_id, json_array(scope.scope_id, CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END, p.workspace_root, CASE WHEN json_valid(scope.payload_json) THEN json_extract(scope.payload_json, '$.cwd') END),",
+        "coalesce(scope.scope_id, ''), CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END, p.workspace_root, CASE WHEN json_valid(scope.payload_json) THEN json_extract(scope.payload_json, '$.cwd') END, EXISTS (",
+        "SELECT 1 FROM orchestration_v2_effect_outbox AS effect",
+        "WHERE effect.thread_id = t.thread_id AND effect.status = 'failed'",
+        "AND effect.effect_type IN ('provider-session.detach', 'terminal.cleanup', 'preview.cleanup')",
+        ")",
+        "FROM orchestration_v2_projection_threads AS t",
+        "LEFT JOIN projection_projects AS p ON p.project_id = t.project_id",
+        "LEFT JOIN orchestration_v2_projection_checkpoint_scopes AS scope ON scope.thread_id = t.thread_id",
+        "WHERE t.thread_id IN (SELECT value FROM json_each(?)) AND (",
+        "p.workspace_root IS NOT NULL OR CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL OR CASE WHEN json_valid(scope.payload_json) THEN json_extract(scope.payload_json, '$.cwd') END IS NOT NULL",
+        ")",
+        "ON CONFLICT(thread_id, resource_key) DO UPDATE SET",
+        "teardown_failed = MAX(teardown_failed, excluded.teardown_failed)"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": ["INSERT OR IGNORE INTO deleted_thread_provider_logs SELECT value FROM json_each(?)"],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "INSERT OR IGNORE INTO purged_legacy_threads (thread_id)",
+        "SELECT thread_id FROM orchestration_v2_legacy_imports WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "INSERT INTO orchestration_v2_projection_metadata (",
+        "projection_name, schema_version, last_sequence, updated_at",
+        ")",
+        "SELECT ?, ?,",
+        "MAX(sequence), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        "FROM orchestration_events",
+        "WHERE aggregate_kind = 'thread' AND application_event_version = 2 AND stream_id IN (SELECT value FROM json_each(?))",
+        "HAVING MAX(sequence) IS NOT NULL",
+        "ON CONFLICT(projection_name) DO UPDATE SET",
+        "last_sequence = MAX(last_sequence, excluded.last_sequence), updated_at = excluded.updated_at"
+      ],
+      "params": ["pruneProjection", "schemaVersion", "threadIds"]
+    },
+    {
+      "sql": [
+        "DELETE FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "UPDATE orchestration_command_receipts",
+        "SET aggregate_id = 'purged', command_type = 'purged',",
+        "accepted_at = '1970-01-01T00:00:00.000Z', result_sequence = 0, error = NULL",
+        "WHERE aggregate_kind = 'thread' AND aggregate_id IN (SELECT value FROM json_each(?))",
+        "AND status = 'rejected'"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "DELETE FROM orchestration_command_receipts",
+        "WHERE aggregate_kind = 'thread' AND aggregate_id IN (SELECT value FROM json_each(?)) AND command_type = 'legacy'"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM orchestration_v2_projection_subagents WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "UPDATE orchestration_v2_projection_subagents",
+        "SET child_thread_id = NULL, payload_json = CASE WHEN json_valid(payload_json)",
+        "THEN json_set(payload_json, '$.childThreadId', NULL) ELSE payload_json END",
+        "WHERE child_thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "DELETE FROM orchestration_v2_projection_context_transfers WHERE source_thread_id IN (SELECT value FROM json_each(?)) OR target_thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds", "threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "UPDATE workflow_steps SET thread_id = NULL, turn_id = NULL",
+        "WHERE thread_id IN (SELECT value FROM json_each(?)) AND environment_id IS NULL"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "DELETE FROM workflow_run_references WHERE kind = 'thread' AND key IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "UPDATE workflow_runs",
+        "SET subject_kind = NULL, subject_key = NULL, subject_url = NULL, subject_json = NULL",
+        "WHERE subject_kind = 'thread' AND subject_key IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"]
+    },
+    {
+      "sql": [
+        "DELETE FROM \"scheduled_task_webhook_deliveries\" WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id IN (SELECT value FROM json_each(?)))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"scheduled_task_webhook_relay_deliveries\" WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id IN (SELECT value FROM json_each(?)))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"scheduled_task_webhook_replay_keys\" WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id IN (SELECT value FROM json_each(?)))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"scheduled_task_webhook_pending\" WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id IN (SELECT value FROM json_each(?)))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": ["DELETE FROM scheduled_tasks WHERE thread_id IN (SELECT value FROM json_each(?))"],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "UPDATE scheduled_tasks",
+        "SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL",
+        "WHERE pending_outcome_thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"]
+    }
+  ],
+  "removeBindings": {
+    "sql": [
+      "DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id IN (SELECT value FROM json_each(?))",
+      "RETURNING provider_session_id"
+    ],
+    "params": ["threadIds"]
+  },
+  "afterBindings": [
+    {
+      "sql": [
+        "UPDATE orchestration_v2_projection_provider_sessions AS session",
+        "SET thread_id = (coalesce(",
+        "(SELECT MIN(binding.thread_id) FROM orchestration_v2_projection_provider_session_bindings AS binding",
+        "WHERE binding.provider_session_id = session.provider_session_id),",
+        "(SELECT MIN(provider_thread.thread_id)",
+        "FROM orchestration_v2_projection_provider_threads AS provider_thread",
+        "WHERE provider_thread.provider_session_id = session.provider_session_id",
+        "AND provider_thread.thread_id NOT IN (SELECT value FROM json_each(?)))",
+        "))",
+        "WHERE (thread_id IN (SELECT value FROM json_each(?)) OR (thread_id IS NULL AND provider_session_id IN (SELECT value FROM json_each(?)))) AND (coalesce(",
+        "(SELECT MIN(binding.thread_id) FROM orchestration_v2_projection_provider_session_bindings AS binding",
+        "WHERE binding.provider_session_id = session.provider_session_id),",
+        "(SELECT MIN(provider_thread.thread_id)",
+        "FROM orchestration_v2_projection_provider_threads AS provider_thread",
+        "WHERE provider_thread.provider_session_id = session.provider_session_id",
+        "AND provider_thread.thread_id NOT IN (SELECT value FROM json_each(?)))",
+        ")) IS NOT NULL"
+      ],
+      "params": ["threadIds", "threadIds", "providerSessionIds", "threadIds"]
+    },
+    {
+      "sql": [
+        "DELETE FROM orchestration_v2_projection_provider_sessions AS session",
+        "WHERE (thread_id IN (SELECT value FROM json_each(?)) OR (thread_id IS NULL AND provider_session_id IN (SELECT value FROM json_each(?)))) AND (coalesce(",
+        "(SELECT MIN(binding.thread_id) FROM orchestration_v2_projection_provider_session_bindings AS binding",
+        "WHERE binding.provider_session_id = session.provider_session_id),",
+        "(SELECT MIN(provider_thread.thread_id)",
+        "FROM orchestration_v2_projection_provider_threads AS provider_thread",
+        "WHERE provider_thread.provider_session_id = session.provider_session_id",
+        "AND provider_thread.thread_id NOT IN (SELECT value FROM json_each(?)))",
+        ")) IS NULL"
+      ],
+      "params": ["threadIds", "providerSessionIds", "threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"provider_session_runtime\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"projection_thread_messages\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"projection_thread_sessions\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"projection_thread_pull_requests\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"projection_threads\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_events\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_command_receipts\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_effect_outbox\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_legacy_imports\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_turn_item_positions\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_turn_items\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_messages\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_plans\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_run_attempts\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_nodes\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_runs\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_turn_item_counts\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_thread_item_counts\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_provider_turns\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_provider_threads\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_runtime_requests\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_checkpoints\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_checkpoint_scopes\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_context_handoffs\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_thread_launch_workflows\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"mcp_app_model_context\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": ["DELETE FROM \"agent_feedback\" WHERE thread_id IN (SELECT value FROM json_each(?))"],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"pending_settle_scripts\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    },
+    {
+      "sql": [
+        "DELETE FROM \"orchestration_v2_projection_threads\" WHERE thread_id IN (SELECT value FROM json_each(?))"
+      ],
+      "params": ["threadIds"],
+      "counted": true
+    }
+  ],
+  "optimizeSearch": {
+    "sql": [
+      "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)",
+      "VALUES ('optimize')"
+    ]
+  }
+}

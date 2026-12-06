@@ -1,3 +1,4 @@
+use crate::hard_delete_thread::{HardDeleteResult, HardDeleteThread, hard_delete};
 use anyhow::{Context as _, Result, bail};
 use piying::{
     Actor,
@@ -69,6 +70,18 @@ impl Message<PurgeDeleted> for SqliteMaintActor {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         tokio::task::spawn_blocking(move || purge(msg)).await?
+    }
+}
+
+impl Message<HardDeleteThread> for SqliteMaintActor {
+    type Reply = Result<HardDeleteResult>;
+
+    async fn handle(
+        &mut self,
+        msg: HardDeleteThread,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        tokio::task::spawn_blocking(move || hard_delete(msg)).await?
     }
 }
 

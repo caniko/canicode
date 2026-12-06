@@ -466,6 +466,12 @@ function makeClient(
       readonly walCheckpointMode?: "PASSIVE" | "TRUNCATE";
       readonly maxWalCheckpointBytes?: number;
     }>()("sqlitePurgeDeleted", "sqlite.purgeDeleted", Protocol.sqlitePurgeDeleted),
+    sqliteHardDeleteThread: operation<{
+      readonly dbPath: string;
+      readonly threadId: string;
+      readonly pruneProjection: string;
+      readonly schemaVersion: number;
+    }>()("sqliteHardDeleteThread", "sqlite.hardDeleteThread", Protocol.sqliteHardDeleteThread),
     sqliteVacuum: operation<{ readonly dbPath: string }>()(
       "sqliteVacuum",
       "sqlite.vacuum",
