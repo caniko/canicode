@@ -80,18 +80,19 @@ final class HybridT3Clerk: HybridT3ClerkSpec {
           onDismiss.callAndForget(())
           return
         }
+        let clerk = Clerk.shared
         let controller = AuthHostingController(onDismissed: { onDismiss.callAndForget(()) })
         controller.rootView = AnyView(
           AccountSheet(
             connectPage: page.viewController,
-            signedIn: Clerk.shared.user != nil,
+            signedIn: clerk.user != nil,
             onSignedIn: { onSignedIn.callAndForget(()) },
             onSignedOut: { [weak controller] in
               onSignedOut.callAndForget(())
               controller?.dismiss(animated: true)
             }
           )
-          .environment(Clerk.shared)
+          .environment(clerk)
           .modifier(T3ClerkThemeModifier())
         )
         controller.modalPresentationStyle = .pageSheet
@@ -109,7 +110,9 @@ final class HybridT3Clerk: HybridT3ClerkSpec {
 
   func getUser() throws -> ClerkUser? {
     return MainActor.assumeIsolated {
-      guard Self.configured, let user = Clerk.shared.user else { return nil }
+      guard Self.configured else { return nil }
+      let clerk = Clerk.shared
+      guard let user = clerk.user else { return nil }
       return ClerkUser(id: user.id, primaryEmail: user.primaryEmailAddress?.emailAddress)
     }
   }

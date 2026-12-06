@@ -5,11 +5,11 @@ Hermes renderer with UIKit/AndroidX hosts. React Native is not involved. The app
 `@t3tools/client-runtime` unchanged. Only the host layers in `src/platform`, `src/connection` and
 `src/cloud` are Nitro-specific.
 
-Scope: pair by link or sign in to T3 Connect; a cross-environment thread list; a thread view with
+Scope: pair by link; a cross-environment thread list; a thread view with
 markdown, collapsed work and a keyboard-following, growing composer with dictation and a model picker;
 send a message; pull requests and issues across environments, with merge, approve, state actions and
-comments; usage (cost, tokens and limits); agent notifications through T3 Connect; `t3nitro://` links
-(`t3nitro-dev://` for Debug) to the RN app's paths that have a screen here; and the RN app's Settings
+comments; usage (cost, tokens and limits); and `canicode:` and `t3nitro://` links
+(`t3nitro-dev://` for Debug) to the RN app's paths that have a screen here. The app has the RN Settings
 list, minus pages that need native work (keyboard, language). Layout follows `apps/mobile`, and the
 colors come from its generated theme. App preferences (theme, follow-up, project grouping) live in `preferences.json` in the
 cache directory, since the RN app keeps them outside client-runtime too.
@@ -18,10 +18,8 @@ Native modules in `Modules/`:
 
 - `T3Platform`: random bytes, digests, P-256 DPoP keys, Keychain storage, cache files, and the app
   delegate's opened URLs, APNs token and notification taps (`ios/T3AppEvents.swift`, held until
-  JavaScript listens so a cold-start link or tap still lands). The relay uses the bundle id this app
-  registers as the APNs topic, so pushes need the Push Notifications capability on the
-  `com.t3tools.nitrotrial` App IDs and a relay APNs key from the same team. Universal links are not
-  set up, since they need the `app.t3.codes` association file.
+  JavaScript listens so a cold-start link or tap still lands). Canicode builds do not configure a
+  hosted account or relay, so relay push notifications and universal links are not available.
   `src/connection/cache.ts` keeps client-runtime's shell, thread and server-config records as files
   under `Library/Caches` (the RN app keeps them in SQLite), so a thread opened after a relaunch
   paints from its cached snapshot during the push. Android stubs the files as empty.
@@ -44,7 +42,7 @@ Native modules in `Modules/`:
   `KeyboardInsetView` follows `keyboardLayoutGuide` in its own layout pass, which UIKit runs
   inside the keyboard's animation and during interactive dismissal; the composer and the thread
   list's inset move there, not from JS keyboard events, which arrive late and with the wrong curve.
-  `WebView` is a WKWebView for HTML renders, MCP apps and the legal pages. It has no API to run
+  `WebView` is a WKWebView for HTML renders and MCP apps. It has no API to run
   script on demand: `postToPage` delivers a JSON value as a `message` event, and only the top
   frame reaches the native bridge, so the MCP relay page (`features/thread/McpApp.tsx`) keeps
   `apps/mobile`'s sandboxed-iframe and secret-envelope model unchanged. Android is a stub.
@@ -123,7 +121,7 @@ Release builds compile part of the JavaScript into the binary, so they are not s
     CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build
   ```
 
-- Android: the modules have Kotlin implementations, but secure storage and Clerk are stubs.
+- Android: the modules have Kotlin implementations, but secure storage is a stub.
 
 ## Running against a dev server on another machine
 
