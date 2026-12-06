@@ -2,7 +2,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
-import type * as NodeOS from "node:os";
+import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -14,12 +14,14 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as DirectEndpoints from "./DirectEndpoints.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 import { resolveBoundEndpoints } from "./DirectEndpoints.ts";
+
+vi.mock("node:os", { spy: true });
 
 const INTERFACES: ReturnType<typeof NodeOS.networkInterfaces> = {
   lo0: [
@@ -198,14 +200,15 @@ const serveProbeResponse = (request: HttpClientRequest.HttpClientRequest, status
     new Response(status === 200 ? T3_DESCRIPTOR_BODY : null, { status }),
   );
 
-const layerServeConfig = (host = "127.0.0.1") =>
+const layerServeConfig = (host = "127.0.0.1", privateNetworkOnly = false) =>
   Layer.effect(
     ServerConfig.ServerConfig,
     Effect.map(ServerConfig.ServerConfig, (config) => ({
       ...config,
       host,
       port: 3773,
-      tailscaleServeEnabled: true,
+      privateNetworkOnly,
+      tailscaleServeEnabled: !privateNetworkOnly,
       tailscaleServePort: 443,
     })),
   ).pipe(
@@ -218,6 +221,27 @@ const layerServeConfig = (host = "127.0.0.1") =>
       }),
     ),
   );
+
+effectIt.effect("managed wildcard binds do not advertise LAN endpoints or probe over HTTP", () =>
+  Effect.gen(function* () {
+    const service = yield* DirectEndpoints.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerServeConfig("0.0.0.0", true),
+          NodeFileSystem.layer,
+          layerTailscaleUp,
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unexpected HTTP probe")),
+          ),
+        ),
+      ),
+    );
+    vi.mocked(NodeOS.networkInterfaces).mockReturnValueOnce(INTERFACES);
+    const endpoints = yield* service.resolve();
+    expect(endpoints).toEqual([{ kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }]);
+  }),
+);
 
 describe("DirectEndpoints Tailscale Serve", () => {
   effectIt.effect(

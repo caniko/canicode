@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { OtlpEndpointCheckResult, OtlpSignal, ServerObservability } from "@t3tools/contracts";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useState } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
@@ -127,14 +127,7 @@ function TelemetryExportForm() {
   const canCheck =
     canEdit && environment?.serverConfig?.environment.capabilities.otlpEndpointCheck === true;
   const running = environment?.serverConfig?.observability;
-  const [checks, setChecks] = useState<Partial<Record<SignalKey, EndpointCheck>>>(() =>
-    Object.fromEntries(
-      SIGNALS.flatMap((descriptor) => {
-        const url = runningOverride(running, descriptor)?.url ?? saved[descriptor.key];
-        return isHttpUrl(url) ? [[descriptor.key, { url, result: null }]] : [];
-      }),
-    ),
-  );
+  const [checks, setChecks] = useState<Partial<Record<SignalKey, EndpointCheck>>>({});
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
   const checkOtlpEndpoint = useAtomCommand(serverEnvironment.checkOtlpEndpoint);
   const values = { ...saved, ...draft };
@@ -160,18 +153,6 @@ function TelemetryExportForm() {
     setChecks((previous) => ({ ...previous, [key]: attempt }));
     void sendCheck(key, signal, attempt);
   };
-
-  const sendPendingChecks = useEffectEvent(() => {
-    for (const { key, signal } of SIGNALS) {
-      const check = checks[key];
-      if (check?.result === null) void sendCheck(key, signal, check);
-    }
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends pending endpoint check requests once the environment can run them
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- State changes only after the response arrives.
-    if (canCheck) sendPendingChecks();
-  }, [canCheck]);
 
   return (
     <SettingsSection title={gt`OpenTelemetry export`} id="telemetry-export">

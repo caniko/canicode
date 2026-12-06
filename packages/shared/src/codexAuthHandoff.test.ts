@@ -21,9 +21,10 @@ const authorizationUrl = () => {
   }).toString();
   return url.toString();
 };
+const trustedOrigin = "https://canicode.example";
 const input = {
   authorizationUrl: authorizationUrl(),
-  returnUrl: "https://app.t3.codes/welcome#agents:remote-environment",
+  returnUrl: `${trustedOrigin}/welcome#agents:remote-environment`,
   environmentId: EnvironmentId.make("remote-environment"),
   instanceId: ProviderInstanceId.make("work-codex"),
   flowId: "flow-one",
@@ -32,10 +33,13 @@ const callbackUrl = `http://127.0.0.1:54213/auth/callback?state=${"a".repeat(43)
 
 describe("Codex desktop handoff", () => {
   it("keeps the hosted return route, account, and environment with the code in a fragment", () => {
-    expect(readCodexAuthHandoff(codexAuthHandoffUrl(input), false)).toEqual(input);
-    const delivery = codexAuthDeliveryUrl(input, callbackUrl);
+    const handoff = codexAuthHandoffUrl(input);
+    expect(readCodexAuthHandoff(handoff, false)).toBeUndefined();
+    expect(readCodexAuthHandoff(handoff, false, "https://other.example")).toBeUndefined();
+    expect(readCodexAuthHandoff(handoff, false, trustedOrigin)).toEqual(input);
+    const delivery = codexAuthDeliveryUrl(input, callbackUrl, trustedOrigin);
     expect(new URL(delivery).search).toBe("");
-    expect(readCodexAuthDelivery(delivery)).toEqual({
+    expect(readCodexAuthDelivery(delivery, trustedOrigin)).toEqual({
       callbackUrl,
       environmentId: input.environmentId,
       instanceId: input.instanceId,
@@ -52,6 +56,7 @@ describe("Codex desktop handoff", () => {
       readCodexAuthHandoff(
         codexAuthHandoffUrl({ ...input, returnUrl: "https://attacker.example/welcome" }),
         false,
+        trustedOrigin,
       ),
     ).toBeUndefined();
     expect(
@@ -61,6 +66,7 @@ describe("Codex desktop handoff", () => {
           authorizationUrl: input.authorizationUrl.replace("auth.openai.com", "attacker.example"),
         }),
         false,
+        trustedOrigin,
       ),
     ).toBeUndefined();
   });

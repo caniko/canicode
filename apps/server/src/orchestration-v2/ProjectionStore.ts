@@ -143,6 +143,11 @@ import {
   type ThreadHistoryPrefix,
 } from "./threadHistoryPaging.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import {
+  deletionClosure,
+  openRemoteTask,
+  runOwnershipEdges,
+} from "../persistence/ThreadRetention.ts";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
   "ProjectionStoreApplyEventError",
@@ -586,7 +591,10 @@ export interface ProjectionStoreV2Shape {
   /** Files thread deletion may remove; `includeShownByLiveFork` adds ones a live fork shows. */
   readonly getThreadAttachmentIds: (
     threadId: ThreadId,
-    options?: { readonly includeShownByLiveFork?: boolean },
+    options?: {
+      readonly includeShownByLiveFork?: boolean;
+      readonly deletingThreadIds?: ReadonlyArray<ThreadId>;
+    },
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
   readonly getThreadHistoryPage: (
     threadId: ThreadId,
@@ -615,13 +623,10 @@ export interface ProjectionStoreV2Shape {
   readonly findAppOwnedTaskThreadId: (
     taskId: NodeId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
-  /** Undeleted subagents and side chats in the thread's root family, archived or not, with their parent. */
+  /** Live members of the deletion closure, other than the root, in parent-first lock order. */
   readonly listLiveNestedThreads: (
     threadId: ThreadId,
-  ) => Effect.Effect<
-    ReadonlyArray<{ readonly threadId: ThreadId; readonly parentThreadId: ThreadId }>,
-    ProjectionStoreV2Error
-  >;
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
@@ -7161,31 +7166,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
-    // Subagents and side chats share their parent's root, so the root index bounds the read.
-    const listLiveNestedThreads: ProjectionStoreV2Shape["listLiveNestedThreads"] = (threadId) =>
-      sql<{ readonly thread_id: string; readonly parent_thread_id: string }>`SELECT
-          t.thread_id,
-          json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id
-        FROM orchestration_v2_projection_threads t
-        WHERE CASE WHEN json_valid(t.payload_json)
-            THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END = (
-            SELECT json_extract(member.payload_json, '$.lineage.rootThreadId')
-            FROM orchestration_v2_projection_threads member
-            WHERE member.thread_id = ${threadId}
-          )
-          AND t.deleted_at IS NULL
-          AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
-          AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-            OR json_extract(t.payload_json, '$.lineage.sideChat') = 1)
-        ORDER BY t.thread_id`.pipe(
-        Effect.map((rows) =>
-          rows.map((row) => ({
-            threadId: ThreadId.make(row.thread_id),
-            parentThreadId: ThreadId.make(row.parent_thread_id),
-          })),
-        ),
-        Effect.mapError(controlReadError(threadId)),
-      );
+    const listLiveNestedThreads: ProjectionStoreV2Shape["listLiveNestedThreads"] = Effect.fn(
+      "ProjectionStore.listLiveNestedThreads",
+    )(
+      function* (threadId) {
+        const edges = yield* sql<{
+          parent_id: string;
+          child_id: string;
+          live: number;
+        }>`
+          WITH RECURSIVE ${deletionClosure(sql, threadId)}
+          SELECT edge.parent_id, child.thread_id AS child_id, child.deleted_at IS NULL AS live
+          FROM descendants JOIN deletion_edges AS edge ON edge.parent_id = descendants.id
+          JOIN orchestration_v2_projection_threads AS child ON child.thread_id = edge.child_id
+          ORDER BY edge.child_id
+        `;
+        const children = Map.groupBy(edges, (edge) => edge.parent_id);
+        const seen = new Set<string>([threadId]);
+        const queue: string[] = [threadId];
+        const live: ThreadId[] = [];
+        for (const id of queue) {
+          for (const child of children.get(id) ?? []) {
+            if (seen.has(child.child_id)) continue;
+            seen.add(child.child_id);
+            queue.push(child.child_id);
+            if (child.live) live.push(ThreadId.make(child.child_id));
+          }
+        }
+        return live;
+      },
+      (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
     const hasPendingDelegatedCompletion: ProjectionStoreV2Shape["hasPendingDelegatedCompletion"] =
       Effect.fn("ProjectionStore.hasPendingDelegatedCompletion")((childThreadId) =>
         sql`SELECT 1 FROM orchestration_v2_projection_subagents AS task
@@ -7240,47 +7251,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       );
 
-    // A run fork shows its source's history through the fork run without copying it, and every
-    // run fork below it shows that history too. Returns the last source run live forks show, with
-    // and without `leavingForkId`.
-    const lastRunsShownByLiveForks = (threadId: ThreadId, leavingForkId: ThreadId) =>
-      sql<{ with_fork: number | null; without_fork: number | null }>`
-        WITH RECURSIVE showing(thread_id, deleted_at, through) AS (
-          SELECT fork.thread_id, fork.deleted_at, fork_run.ordinal
-          FROM orchestration_v2_projection_context_transfers AS transfer
-          JOIN orchestration_v2_projection_threads AS fork
-            ON fork.thread_id = transfer.target_thread_id
-          JOIN orchestration_v2_projection_runs AS fork_run
-            ON fork_run.run_id = json_extract(fork.payload_json, '$.forkedFrom.runId')
-          WHERE transfer.source_thread_id = ${threadId}
-            AND transfer.type = 'fork'
-            AND fork_run.thread_id = ${threadId}
-            AND json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
-            AND json_extract(fork.payload_json, '$.forkedFrom.threadId') = ${threadId}
-            AND json_extract(fork.payload_json, '$.lineage.sideChat') IS NOT 1
+    const lastRetainedRun = (threadId: ThreadId, leaving: ReadonlyArray<ThreadId>) =>
+      sql<{ through: number | null }>`
+        WITH RECURSIVE ${runOwnershipEdges(sql)}, holders(id, through) AS (
+          SELECT holder, through_ordinal FROM run_ownership WHERE owner = ${threadId}
           UNION
-          SELECT child.thread_id, child.deleted_at, showing.through
-          FROM showing
-          JOIN orchestration_v2_projection_context_transfers AS transfer
-            ON transfer.source_thread_id = showing.thread_id AND transfer.type = 'fork'
-          JOIN orchestration_v2_projection_threads AS child
-            ON child.thread_id = transfer.target_thread_id
-          WHERE json_extract(child.payload_json, '$.forkedFrom.type') = 'run'
-            AND json_extract(child.payload_json, '$.forkedFrom.threadId') = showing.thread_id
-            AND json_extract(child.payload_json, '$.lineage.sideChat') IS NOT 1
+          SELECT holder, through FROM holders JOIN run_ownership ON owner = holders.id
         )
-        SELECT
-          MAX(through) AS with_fork,
-          MAX(CASE WHEN thread_id <> ${leavingForkId} THEN through END) AS without_fork
-        FROM showing
-        WHERE deleted_at IS NULL
-      `.pipe(Effect.map((rows) => rows[0] ?? { with_fork: null, without_fork: null }));
+        SELECT MAX(through) AS through
+        FROM holders JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = holders.id
+        WHERE thread.deleted_at IS NULL
+          AND thread.thread_id NOT IN (SELECT value FROM json_each(${encodeIdList(leaving)}))
+      `.pipe(Effect.map((rows) => rows[0]?.through ?? -2));
 
     // A row with no run predates every run (-1), so any live fork shows it.
     const runOrdinalBetween = (runIdColumn: string, from: number, through: number) => sql`
       COALESCE((
         SELECT run.ordinal FROM orchestration_v2_projection_runs AS run
-        WHERE run.run_id = ${sql.literal(runIdColumn)}
+        WHERE run.run_id = ${sql(runIdColumn)}
       ), -1) BETWEEN ${from} AND ${through}
     `;
 
@@ -7349,55 +7337,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       "ProjectionStore.getThreadAttachmentIds",
     )(
       function* (threadId, options) {
-        const deletedSources = yield* sql<{ thread_id: ThreadId }>`
-          WITH RECURSIVE source(thread_id) AS (
-            SELECT json_extract(thread.payload_json, '$.forkedFrom.threadId')
-            FROM orchestration_v2_projection_threads AS thread
-            WHERE thread.thread_id = ${threadId}
-              AND json_extract(thread.payload_json, '$.forkedFrom.type') = 'run'
-              AND json_extract(thread.payload_json, '$.lineage.sideChat') IS NOT 1
-            UNION
-            SELECT json_extract(thread.payload_json, '$.forkedFrom.threadId')
-            FROM orchestration_v2_projection_threads AS thread
-            JOIN source USING (thread_id)
-            WHERE thread.deleted_at IS NOT NULL
-              AND json_extract(thread.payload_json, '$.forkedFrom.type') = 'run'
-              AND json_extract(thread.payload_json, '$.lineage.sideChat') IS NOT 1
-          )
-          SELECT thread.thread_id
-          FROM source
-          JOIN orchestration_v2_projection_threads AS thread USING (thread_id)
-          WHERE thread.deleted_at IS NOT NULL
-        `;
-        const afterRun = (ordinal: number | null) => (ordinal === null ? -1 : ordinal + 1);
-        const own = yield* lastRunsShownByLiveForks(threadId, threadId);
-        const released = yield* Effect.forEach(
-          options?.includeShownByLiveFork ? [] : deletedSources,
-          ({ thread_id: source }) =>
-            lastRunsShownByLiveForks(source, threadId).pipe(
-              Effect.flatMap((shown) =>
-                shown.with_fork === null
-                  ? Effect.succeed([])
-                  : unshownRunAttachmentIds(source, afterRun(shown.without_fork), shown.with_fork),
-              ),
+        const deletingThreadIds = options?.deletingThreadIds ?? [threadId];
+        const own = options?.includeShownByLiveFork
+          ? -2
+          : yield* lastRetainedRun(threadId, deletingThreadIds);
+        const deletedSources = options?.includeShownByLiveFork
+          ? []
+          : yield* sql<{ thread_id: ThreadId; through: number }>`
+              WITH RECURSIVE ${runOwnershipEdges(sql)}, sources(thread_id, through) AS (
+                SELECT owner, through_ordinal FROM run_ownership WHERE holder = ${threadId}
+                UNION
+                SELECT owner, through_ordinal FROM sources JOIN run_ownership ON holder = sources.thread_id
+              )
+              SELECT source.thread_id, MAX(source.through) AS through FROM sources AS source
+              JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = source.thread_id
+              WHERE thread.deleted_at IS NOT NULL AND source.thread_id <> ${threadId}
+              GROUP BY source.thread_id
+            `;
+        const released = yield* Effect.forEach(deletedSources, ({ thread_id: source, through }) =>
+          lastRetainedRun(source, deletingThreadIds).pipe(
+            Effect.flatMap((retained) =>
+              retained >= through
+                ? Effect.succeed([])
+                : unshownRunAttachmentIds(source, retained + 1, through),
             ),
+          ),
         );
         // A guest's waiting files are pending uploads that no message row holds yet.
         const guestFiles = yield* sql<{ id: string }>`
           SELECT DISTINCT json_extract(attachment.value, '$.id') AS id
           FROM orchestration_v2_projection_threads AS thread,
-            json_each(thread.payload_json, '$.guestShare.messages') AS message,
+            json_each(CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json END, '$.guestShare.messages') AS message,
             json_each(message.value, '$.attachments') AS attachment
           WHERE thread.thread_id = ${threadId}
             AND json_extract(message.value, '$.status') = 'pending'
         `;
         return [
           ...new Set([
-            ...(yield* unshownRunAttachmentIds(
-              threadId,
-              options?.includeShownByLiveFork ? -1 : afterRun(own.with_fork),
-              Number.MAX_SAFE_INTEGER,
-            )),
+            ...(own === Number.MAX_SAFE_INTEGER
+              ? []
+              : yield* unshownRunAttachmentIds(threadId, own + 1, Number.MAX_SAFE_INTEGER)),
             ...guestFiles.map((row) => row.id),
             ...released.flat(),
           ]),
@@ -9720,18 +9699,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readonly thread_id: string;
       readonly subagent_id: string;
     }>`
-      SELECT thread_id, subagent_id FROM orchestration_v2_projection_subagents
-      WHERE origin = 'app_owned'
-        AND child_thread_id IS NULL
-        AND json_type(payload_json, '$.remoteChild') = 'object'
-        AND (
-          json_type(payload_json, '$.result') = 'null'
-          OR (
-            json_extract(payload_json, '$.status') IN ('cancelled', 'interrupted')
-            AND json_type(payload_json, '$.remoteChild.stoppedThere') IS NOT 'true'
-          )
-          OR json_type(payload_json, '$.remoteChild.stoppedThere') = 'false'
-        )
+      SELECT thread_id, subagent_id FROM orchestration_v2_projection_subagents AS task
+      WHERE ${openRemoteTask(sql)}
     `.pipe(
       Effect.map((rows) =>
         rows.map((row) => ({

@@ -178,6 +178,11 @@ const make = Effect.gen(function* () {
     const write = (mode: AgentFeedbackMode) =>
       sql.withTransaction(
         Effect.gen(function* () {
+          if (report.threadId !== null) {
+            const live = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${report.threadId} AND deleted_at IS NULL`;
+            if (live.length === 0) return yield* storageError("Feedback thread is no longer live.");
+          }
           if (!report.userRequested) {
             const limited = yield* overLimit(runId);
             if (limited !== undefined) return yield* new FeedbackLimitError({ scope: limited });
@@ -214,7 +219,8 @@ const make = Effect.gen(function* () {
         Effect.mapError((error) =>
           error._tag === "FeedbackLimitError" ||
           error._tag === "FeedbackOffError" ||
-          error._tag === "FeedbackNotRequestedError"
+          error._tag === "FeedbackNotRequestedError" ||
+          error._tag === "FeedbackStorageError"
             ? error
             : storageError(error),
         ),

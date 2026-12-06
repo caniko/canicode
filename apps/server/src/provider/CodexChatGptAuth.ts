@@ -10,6 +10,7 @@ import { codexCallbackUrl } from "@t3tools/shared/codexAuthHandoff";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Signature from "effect/crypto/Signature";
@@ -129,6 +130,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
 }) {
   const analytics = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const trustedWebOrigin = yield* hostedAppUrlConfig.pipe(Effect.orElseSucceed(() => undefined));
   const track = Effect.fn("CodexChatGptAuth.track")(function* <A, E extends ProviderSetupError, R>(
     event: "auth" | "transfer",
     properties: Readonly<Record<string, string>>,
@@ -561,7 +563,8 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     const nonce = yield* randomToken(32);
     const verifier = yield* randomToken(64);
     const returnUrl =
-      codexAuthReturnUrl(context.returnUrl) ?? codexAuthReturnUrl(options.defaultReturnUrl);
+      codexAuthReturnUrl(context.returnUrl, trustedWebOrigin) ??
+      codexAuthReturnUrl(options.defaultReturnUrl, trustedWebOrigin);
     const pageNonce = yield* randomToken(24);
     const callback = Promise.withResolvers<{ url: URL; response?: NodeHttp.ServerResponse }>();
     const clientCallback = context.callbackMode === "client";
@@ -828,7 +831,15 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
                   "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${pageNonce}'; base-uri 'none'; frame-ancestors 'none'`,
                   "x-content-type-options": "nosniff",
                 })
-                .end(codexAuthCallbackPage(Exit.isSuccess(result), returnUrl, pageNonce), resolve);
+                .end(
+                  codexAuthCallbackPage(
+                    Exit.isSuccess(result),
+                    returnUrl,
+                    pageNonce,
+                    trustedWebOrigin,
+                  ),
+                  resolve,
+                );
             }),
         ),
       ),

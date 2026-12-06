@@ -316,6 +316,26 @@ it.effect("thread resume skips unknown types, synchronizes, and receives the liv
   resumeSkipsUnknownTypes("thread"),
 );
 
+it.effect("thread resume identifies a purged thread without offering an empty replay", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:purged");
+    const error = yield* subscribeOrchestrationV2Thread({ threadId, afterSequence: 10 }).pipe(
+      Effect.flip,
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: () =>
+          Effect.fail(
+            new Orchestrator.OrchestratorProjectionError({
+              threadId,
+              cause: new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId }),
+            }),
+          ),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    );
+    assert.equal(error.missing, true);
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 // Shell updates batch through `Stream.groupedWithin`, whose window needs real time to close.
 it.live("shell resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("shell"),

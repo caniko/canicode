@@ -80,6 +80,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     traceBatchWindowMs: 1_000,
     traceMaxBytes: 10 * 1024 * 1024,
     traceMaxFiles: 10,
+    otlpEnabled: false,
     otlpTracesUrl: undefined,
     otlpMetricsUrl: undefined,
     otlpLogsUrl: undefined,
@@ -389,6 +390,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
                 env: {
                   T3CODE_NO_BROWSER: "false",
                   T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
+                  T3CODE_OTLP_PROTOCOL: "invalid",
+                  T3CODE_OTLP_EXPORT_INTERVAL_MS: "invalid",
                 },
               }),
             ),
@@ -544,6 +547,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
               ConfigProvider.layer(
                 ConfigProvider.fromEnv({
                   env: {
+                    CANICODE_OTLP_ENABLED: "1",
                     T3CODE_OTLP_TRACES_URL: "http://t3:4318/v1/traces",
                     T3CODE_OTLP_HEADERS: "x-key=secret",
                     OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://otel-traces:4318/custom",
@@ -573,6 +577,33 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         });
         expect(resolved.otlpLogsVariable).toBeUndefined();
       }),
+  );
+
+  it.effect("falls back to the legacy OTLP opt-in only when the new flag is unset or empty", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      const endpoint = "http://collector:4318/v1/traces";
+      for (const flag of [undefined, "", "0", "false"]) {
+        const resolved = yield* resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    ...(flag === undefined ? {} : { CANICODE_OTLP_ENABLED: flag }),
+                    T3CODE_OTLP_ENABLED: "1",
+                    T3CODE_OTLP_TRACES_URL: endpoint,
+                  },
+                }),
+              ),
+            ),
+          ),
+        );
+        expect(resolved.otlpTracesUrl).toBe(flag ? undefined : endpoint);
+      }
+    }),
   );
 
   it.effect("listens on private networks per T3CODE_LAN, else under the service launcher", () =>

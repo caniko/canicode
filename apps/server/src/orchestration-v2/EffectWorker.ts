@@ -994,11 +994,17 @@ export const layerWithOptions = (
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
             return true;
           }
+          const removedMaintenanceJob =
+            effect.request.type === "thread-content.purge" ||
+            effect.request.type === "thread-title.generate";
+          const leaseWasRemoved = removedMaintenanceJob
+            ? Effect.map(outbox.get(effect.id), Option.isNone)
+            : Effect.succeed(false);
           if (Exit.isSuccess(exit)) {
             return yield* Effect.gen(function* () {
               const completed = yield* outbox.succeed({ effectId: effect.id, workerId });
               if (!completed) {
-                if (yield* wasCancelled(effect.id)) return true;
+                if ((yield* wasCancelled(effect.id)) || (yield* leaseWasRemoved)) return true;
                 return yield* new OrchestrationEffectWorkerError({
                   operation: "complete",
                   effectId: effect.id,
@@ -1036,7 +1042,7 @@ export const layerWithOptions = (
                   })
                   .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (!updated) {
-            if (yield* wasCancelled(effect.id)) return true;
+            if ((yield* wasCancelled(effect.id)) || (yield* leaseWasRemoved)) return true;
             return yield* new OrchestrationEffectWorkerError({
               operation: "reschedule",
               effectId: effect.id,

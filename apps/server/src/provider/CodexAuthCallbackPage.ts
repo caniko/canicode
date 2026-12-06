@@ -13,8 +13,9 @@ export function codexAuthCallbackPage(
   success: boolean,
   returnUrl: string | undefined,
   nonce: string,
+  trustedWebOrigin?: string,
 ) {
-  const destination = codexAuthReturnUrl(returnUrl);
+  const destination = codexAuthReturnUrl(returnUrl, trustedWebOrigin);
   const title = success ? "You're signed in" : "Sign-in couldn't finish";
   const description = success
     ? destination

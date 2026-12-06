@@ -11,6 +11,7 @@ import * as OtlpLogger from "effect/observability/OtlpLogger";
 
 import * as ServerConfig from "./config.ts";
 import * as OtlpExportFailures from "./observability/OtlpExportFailures.ts";
+import { selfHostedOtlpUrl } from "./observability/selfHostedOtlp.ts";
 
 // HTTP errors logged with --log-ws-events carry the request URL and its connection ticket.
 const redactingCredentials = <Output>(logger: Logger.Logger<unknown, Output>) =>
@@ -55,11 +56,12 @@ export const layer = Effect.gen(function* () {
   const layerMinimumLogLevel = Layer.succeed(References.MinimumLogLevel, config.logLevel);
 
   const logs = config.otlpLogsExport;
+  const logUrl = selfHostedOtlpUrl(config.otlpEnabled, config.otlpLogsUrl);
   const otlpLogger =
-    config.otlpLogsUrl === undefined
+    logUrl === undefined
       ? undefined
       : OtlpLogger.make({
-          url: config.otlpLogsUrl,
+          url: logUrl,
           exportInterval: `${logs.exportIntervalMs} millis`,
           headers: logs.headers,
           resource: ServerConfig.otlpResource(config, hostName),

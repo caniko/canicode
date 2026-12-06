@@ -14,8 +14,11 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import * as Sqlite from "./persistence/Sqlite.ts";
+import * as SqliteMaint from "./persistence/Services/SqliteMaintService.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
+import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
   type WorktreeKeepWhen,
@@ -27,6 +30,7 @@ import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -343,6 +347,7 @@ const cleanupFixture = (
     let sessionLive = true;
     let sessionLiveChecks = 0;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
+    let afterCheckpointListing: Effect.Effect<void, SqlError> = Effect.void;
     let outboxStatus: string | null = null;
     let scheduledThreadIds: string[] = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
@@ -372,7 +377,13 @@ const cleanupFixture = (
               (input.args.includes("remove") || input.args.includes("--porcelain"))
             )
               yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");
-            return yield* git.execute(input);
+            const result = yield* git.execute(input);
+            if (input.operation === "StorageCleanup.listCheckpointRefs") {
+              const hook = afterCheckpointListing;
+              afterCheckpointListing = Effect.void;
+              yield* hook.pipe(Effect.orDie);
+            }
+            return result;
           }),
         statusDetailsLocal: (...args) => {
           fullStatusCalls++;
@@ -466,7 +477,8 @@ const cleanupFixture = (
         sqlOverride ??
           (((strings: TemplateStringsArray) =>
             Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
+              strings.join("").includes('AS "scopeId"') ||
+              strings.join("").includes("AS deleted, 0 AS purged")
                 ? []
                 : openSessionCwd !== null &&
                     strings.join("").includes("projection_provider_sessions")
@@ -486,14 +498,15 @@ const cleanupFixture = (
                         }),
                       },
                     ]
-                  : outboxStatus !== null &&
-                      strings.join("").includes("orchestration_v2_effect_outbox")
-                    ? [{ status: outboxStatus }]
-                    : strings.join("").includes("deleted_at IS NOT NULL")
-                      ? deletedThreads.map((thread) => ({
-                          payload_json: JSON.stringify(thread),
-                          workspaceRoot: repo,
-                        }))
+                  : strings.join("").includes("deleted_at IS NOT NULL")
+                    ? deletedThreads.map((thread) => ({
+                        payload_json: JSON.stringify(thread),
+                        workspaceRoot: repo,
+                        resourceKey: null,
+                      }))
+                    : outboxStatus !== null &&
+                        strings.join("").includes("orchestration_v2_effect_outbox")
+                      ? [{ status: outboxStatus }]
                       : strings.join("").includes('AS "worktreePath"')
                         ? [
                             ...threads.flatMap((thread) => thread.worktreePath ?? []),
@@ -584,6 +597,9 @@ const cleanupFixture = (
       threadBranches: () => threads.map((thread) => thread.branch),
       setOnLiveCheck: (hook: Effect.Effect<void>) => {
         onLiveCheck = hook;
+      },
+      afterCheckpointListing: (hook: typeof afterCheckpointListing) => {
+        afterCheckpointListing = hook;
       },
       setOutboxStatus: (status: string | null) => {
         outboxStatus = status;
@@ -694,7 +710,10 @@ const legacyCheckpointRef = (threadId: string, turn: number) =>
 const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup, sql);
+  const fixture = yield* cleanupFixture(
+    { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true, logsAfterDays: 1 },
+    sql,
+  );
   const { repo, worktree, command } = fixture;
   const timestamp = DateTime.formatIso(at(0));
   yield* sql`INSERT INTO projection_projects ${sql.insert({
@@ -723,7 +742,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
       archived_at: options.archived ? timestamp : null,
       deleted_at: options.deleted ? timestamp : null,
       payload_json: JSON.stringify({
-        worktreePath: worktree,
+        ...shell({ id: ThreadId.make(id), branch: "feature", worktreePath: worktree }),
         forkedFrom: options.source ? { type: "run", threadId: options.source } : null,
       }),
     })}`;
@@ -761,36 +780,54 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
 });
 
 describe("checkpoint ref cleanup", () => {
-  it.live("prunes refs owned by deleted threads after their worktree is removed", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, repo, worktree, command, addThread, listRefs } =
-          yield* checkpointCleanupFixture();
-        const deleted = yield* addThread("deleted", { deleted: true });
-        yield* addThread("imported-deleted", { deleted: true, legacyOnly: true });
-        const active = yield* addThread("active");
-        const retained = [
-          ...active,
-          ...(yield* addThread("archived", { archived: true })),
-          legacyCheckpointRef("unknown-owner", 0),
-        ];
-        const fs = yield* FileSystem.FileSystem;
-        const indexRoot = CheckpointCaptureIndex.storeRoot(yield* Path.Path, `${repo}/.git`);
-        const captureIndexOf = (ref: string) =>
-          `${indexRoot}/${CheckpointCaptureIndex.scopeDirectoryPrefix(ref.slice(0, ref.lastIndexOf("/") + 1))}cwd`;
-        for (const ref of [deleted.at(-1)!, active.at(-1)!]) {
-          yield* fs.makeDirectory(captureIndexOf(ref), { recursive: true });
-        }
-        yield* command(repo, ["update-ref", retained.at(-1)!, "HEAD"]);
-        yield* command(repo, ["pack-refs", "--all"]);
-        yield* command(repo, ["worktree", "remove", worktree]);
-        yield* service.runNow;
-        expect(yield* listRefs()).toEqual(retained.sort());
-        // A deleted thread's capture index goes with its refs; a live thread keeps its own.
-        expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
-        expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
-    ),
+  it.live(
+    "cleans owned refs and expired logs after SQLite hard deletion and worktree removal",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, repo, worktree, command, addThread, listRefs, sql } =
+            yield* checkpointCleanupFixture();
+          const deleted = yield* addThread("deleted", { deleted: true });
+          yield* addThread("imported-deleted", { deleted: true, legacyOnly: true });
+          const active = yield* addThread("active");
+          const retained = [
+            ...active,
+            ...(yield* addThread("archived", { archived: true })),
+            legacyCheckpointRef("unknown-owner", 0),
+          ];
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          const deletedLog = providerThreadLogPath(config.providerEventLogPath, "deleted");
+          const liveLog = providerThreadLogPath(config.providerEventLogPath, "active");
+          yield* fs.makeDirectory(path.dirname(deletedLog), { recursive: true });
+          for (const log of [deletedLog, liveLog]) {
+            yield* fs.writeFileString(log, "{}\n");
+            yield* fs.utimes(log, 1, 1);
+          }
+          const indexRoot = CheckpointCaptureIndex.storeRoot(path, `${repo}/.git`);
+          const captureIndexOf = (ref: string) =>
+            `${indexRoot}/${CheckpointCaptureIndex.scopeDirectoryPrefix(ref.slice(0, ref.lastIndexOf("/") + 1))}cwd`;
+          for (const ref of [deleted.at(-1)!, active.at(-1)!]) {
+            yield* fs.makeDirectory(captureIndexOf(ref), { recursive: true });
+          }
+          yield* command(repo, ["update-ref", retained.at(-1)!, "HEAD"]);
+          yield* command(repo, ["pack-refs", "--all"]);
+          yield* command(repo, ["worktree", "remove", worktree]);
+          const maintenance = yield* SqliteMaint.SqliteMaintService;
+          expect(yield* maintenance.hardDelete(ThreadId.make("deleted"))).toBeGreaterThan(0);
+          yield* service.runNow;
+          expect(yield* listRefs()).toEqual(retained.sort());
+          expect(yield* sql`SELECT * FROM deleted_thread_checkpoint_refs`).toEqual([]);
+          expect(yield* sql`SELECT * FROM deleted_thread_worktrees`).toEqual([]);
+          expect(yield* fs.exists(deletedLog)).toBe(false);
+          expect(yield* fs.exists(liveLog)).toBe(true);
+          expect(yield* sql`SELECT * FROM deleted_thread_provider_logs`).toEqual([]);
+          // A deleted thread's capture index goes with its refs; a live thread keeps its own.
+          expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
+          expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
+        }).pipe(Effect.provide(Layer.provideMerge(SqliteMaint.layer, Sqlite.layerMemory))),
+      ),
   );
 
   it.live("keeps deleted fork ancestry while a live or archived descendant needs it", () =>
@@ -809,6 +846,27 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("keeps a checkpoint ref if its thread was re-imported after listing", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs, afterCheckpointListing } =
+          yield* checkpointCleanupFixture();
+        const refs = yield* addThread("re-imported", { deleted: true });
+        const maintenance = yield* SqliteMaint.SqliteMaintService;
+        expect(yield* maintenance.hardDelete(ThreadId.make("re-imported"))).toBeGreaterThan(0);
+        afterCheckpointListing(
+          sql`INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES ('re-imported', 'project-1', 'Re-imported', 'codex', 'full-access', 'default',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '{}')`.pipe(Effect.asVoid),
+        );
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual(refs.toSorted());
+      }).pipe(Effect.provide(Layer.provideMerge(SqliteMaint.layer, Sqlite.layerMemory))),
+    ),
+  );
+
   it.live("cleans many deleted checkpoint scopes without removing live refs", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -821,6 +879,99 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(retained.toSorted());
       }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("keeps a checkout if hard purge records a teardown hold after selection", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, sql, addThread, setTaskFolders, setThreads } =
+          yield* checkpointCleanupFixture();
+        const id = ThreadId.make("purged-during-worktree-sweep");
+        yield* addThread(id, { deleted: true });
+        setThreads([]);
+        const maintenance = yield* SqliteMaint.SqliteMaintService;
+        let purged = false;
+        setTaskFolders({
+          find: (target) =>
+            Effect.gen(function* () {
+              if (!purged && target === worktree) {
+                purged = true;
+                const now = DateTime.formatIso(at(0));
+                yield* sql`INSERT INTO orchestration_v2_effect_outbox (
+                  effect_id, command_id, thread_id, effect_type, payload_json, status, attempt_count,
+                  available_at, created_at, updated_at
+                ) VALUES ('failed-detach', 'delete', ${id}, 'terminal.cleanup', '{}',
+                  'failed', 3, ${now}, ${now}, ${now})`;
+                expect(yield* maintenance.hardDelete(id)).toBeGreaterThan(0);
+              }
+              return null;
+            }).pipe(Effect.orDie),
+          remove: () => Effect.die("Not a task folder"),
+        });
+
+        const report = yield* service.runNow;
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({
+            path: worktree,
+            outcome: "kept",
+            reason: "Thread deletion is still pending",
+          }),
+        );
+        expect(yield* fs.exists(worktree)).toBe(true);
+        expect(
+          yield* sql`SELECT teardown_failed FROM deleted_thread_worktrees WHERE thread_id = ${id}`,
+        ).toEqual([{ teardown_failed: 1 }]);
+      }).pipe(Effect.provide(Layer.provideMerge(SqliteMaint.layer, Sqlite.layerMemory))),
+    ),
+  );
+
+  it.live("retires a deleted thread's task folder record when its root is gone", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, worktree, sql, addThread, setTaskFolders, setThreads } =
+          yield* checkpointCleanupFixture();
+        const context = yield* Layer.build(
+          layerTaskFoldersWithGit({ workspaceRoot: repo, trackedFolders: [], thread: null }).pipe(
+            Layer.provide(NodeCrypto.layer),
+          ),
+        );
+        const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+        const store = Context.get(context, TaskFolderStore.TaskFolderStore);
+        yield* store.put({
+          root: worktree,
+          projectId: ProjectId.make("project-1"),
+          projectRoot: repo,
+          anchor: repo,
+          projectPath: worktree,
+          projectIsWorktree: true,
+          repositories: [],
+        });
+        const id = ThreadId.make("missing-task-root");
+        yield* addThread(id, { deleted: true });
+        expect(yield* (yield* SqliteMaint.SqliteMaintService).hardDelete(id)).toBeGreaterThan(0);
+        setTaskFolders(taskFolders);
+        yield* fs.remove(worktree, { recursive: true });
+        expect(yield* taskFolders.find(worktree)).not.toBeNull();
+        const path = yield* Path.Path;
+        setThreads([
+          shell({
+            id: ThreadId.make("live-task-folder-user"),
+            worktreePath: path.join(worktree, "nested"),
+          }),
+        ]);
+        yield* service.runNow;
+        expect(yield* taskFolders.find(worktree)).not.toBeNull();
+
+        setThreads([]);
+
+        yield* service.runNow;
+
+        expect(yield* taskFolders.find(worktree)).toBeNull();
+        expect(
+          yield* sql`SELECT thread_id FROM deleted_thread_worktrees WHERE thread_id = ${id}`,
+        ).toEqual([]);
+      }).pipe(Effect.provide(Layer.provideMerge(SqliteMaint.layer, Sqlite.layerMemory))),
     ),
   );
 });

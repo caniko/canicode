@@ -46,6 +46,7 @@ import type {
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import { bundledModelRates } from "./bundledModelRates.ts";
 import {
   canonicalModelFilter,
   makeUsageDayFormatter,
@@ -55,12 +56,7 @@ import {
   UsageAggregator,
   type PreAggregatedFileRollup,
 } from "./usageAggregation.ts";
-import {
-  createOverrideRateTable,
-  isUnlistedModel,
-  parseRateTable,
-  type RateTable,
-} from "./usagePricing.ts";
+import { createOverrideRateTable, parseRateTable, type RateTable } from "./usagePricing.ts";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
@@ -84,8 +80,6 @@ const LITELLM_RATES_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const LITELLM_RATES_API_URL =
   "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main";
-
-const RATES_TTL_MS = 24 * 60 * 60 * 1000;
 
 const RATES_REFRESH_FLOOR_MS = 60 * 1000;
 
@@ -191,10 +185,8 @@ interface FileMeta {
   readonly maxTimestampMs: number;
   readonly uniqueDedupeKeys: readonly string[];
   readonly hasDedupeKey: boolean;
-  readonly allHaveDedupeKey: boolean;
   readonly hasInternalDuplicateKey: boolean;
   readonly hasUnresolvedTier: boolean;
-  readonly models: readonly { readonly model: string; readonly rateModel?: string }[];
   readonly sessionIds: readonly string[];
   isolatedAtCollisionVersion: number;
   isolated: boolean;
@@ -208,12 +200,9 @@ function getFileMeta(entry: CachedFile): FileMeta {
   let minTimestampMs = Number.POSITIVE_INFINITY;
   let maxTimestampMs = Number.NEGATIVE_INFINITY;
   let hasUnresolvedTier = false;
-  let allHaveDedupeKey = true;
   let hasInternalDuplicateKey = false;
   const dedupeKeys = new Set<string>();
   const sessionIds = new Set<string>();
-  const modelSeen = new Set<string>();
-  const models: Array<{ readonly model: string; readonly rateModel?: string }> = [];
   const visit = (records: readonly UsageRecord[]) => {
     for (const record of records) {
       if (record.timestampMs < minTimestampMs) minTimestampMs = record.timestampMs;
@@ -221,21 +210,9 @@ function getFileMeta(entry: CachedFile): FileMeta {
       if (record.dedupeKey !== null) {
         if (dedupeKeys.has(record.dedupeKey)) hasInternalDuplicateKey = true;
         else dedupeKeys.add(record.dedupeKey);
-      } else {
-        allHaveDedupeKey = false;
       }
       if (record.unresolvedServiceTierTurnId !== undefined) hasUnresolvedTier = true;
       if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
-      const modelKey =
-        record.rateModel === undefined ? record.model : `${record.model}\0${record.rateModel}`;
-      if (!modelSeen.has(modelKey)) {
-        modelSeen.add(modelKey);
-        models.push(
-          record.rateModel === undefined
-            ? { model: record.model }
-            : { model: record.model, rateModel: record.rateModel },
-        );
-      }
     }
   };
   visit(entry.records);
@@ -246,10 +223,8 @@ function getFileMeta(entry: CachedFile): FileMeta {
     maxTimestampMs,
     uniqueDedupeKeys,
     hasDedupeKey: uniqueDedupeKeys.length > 0,
-    allHaveDedupeKey,
     hasInternalDuplicateKey,
     hasUnresolvedTier,
-    models,
     sessionIds: [...sessionIds],
     isolatedAtCollisionVersion: -1,
     isolated: false,
@@ -504,19 +479,18 @@ export const make = Effect.gen(function* () {
       Effect.map((value) => value.trim() || hostname),
       Effect.orElseSucceed(() => hostname),
     ));
-  let rates: RateTable = new Map();
+  let rates: RateTable = bundledModelRates;
   let ratesVersion = 0;
   let persistedRatesVersion = 0;
   let ratesFileUpdatedSinceBoot = false;
   let ratesFetchedAtMs: number | null = null;
   let ratesLastFailedAtMs: number | null = null;
-  let ratesStatus: UsagePricing["status"] = "unavailable";
-  let backgroundRatesRefreshRunning = false;
+  let ratesStatus: UsagePricing["status"] = "cached";
   const ratesLock = yield* Semaphore.make(1);
 
   const pricing = (): UsagePricing => ({
     status: ratesStatus,
-    source: LITELLM_RATES_URL,
+    source: ratesFetchedAtMs === null ? "Bundled pricing" : LITELLM_RATES_URL,
     fetchedAt:
       ratesFetchedAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(ratesFetchedAtMs)),
     knownModels: rates.size,
@@ -541,7 +515,7 @@ export const make = Effect.gen(function* () {
       Effect.map((saved) => {
         const parsed = parseRateTable(saved.document);
         if (parsed.size === 0) return;
-        rates = parsed;
+        rates = new Map([...bundledModelRates, ...parsed]);
         ratesVersion += 1;
         persistedRatesVersion = ratesVersion;
         ratesFetchedAtMs = saved.fetchedAtMs;
@@ -563,7 +537,7 @@ export const make = Effect.gen(function* () {
       return;
     }
 
-    rates = fetched.parsed;
+    rates = new Map([...bundledModelRates, ...fetched.parsed]);
     ratesVersion += 1;
     ratesFileUpdatedSinceBoot = true;
     ratesFetchedAtMs = now;
@@ -582,88 +556,19 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const ensureRates = Effect.fn("UsageService.ensureRates")(function* (force: boolean) {
+  const refreshRates = Effect.gen(function* () {
     yield* loadSavedRates;
-    const now = yield* Clock.currentTimeMillis;
-    const maxAgeMs = force ? RATES_REFRESH_FLOOR_MS : RATES_TTL_MS;
-    if (ratesFetchedAtMs !== null && now - ratesFetchedAtMs < maxAgeMs) return;
-    if (ratesLastFailedAtMs !== null && now - ratesLastFailedAtMs < RATES_REFRESH_FLOOR_MS) return;
-
-    // When cached rates are already available, refresh stale tables in the background so a slow
-    // GitHub fetch never stalls Usage tab loads; forced refreshes and cold starts still await.
-    if (!force && rates.size > 0) {
-      ratesStatus = "cached";
-      yield* Effect.uninterruptible(
-        Effect.suspend(() => {
-          if (backgroundRatesRefreshRunning) return Effect.void;
-          backgroundRatesRefreshRunning = true;
-          return ratesLock
-            .withPermit(
-              Effect.gen(function* () {
-                const insideNow = yield* Clock.currentTimeMillis;
-                if (ratesFetchedAtMs !== null && insideNow - ratesFetchedAtMs < RATES_TTL_MS) {
-                  return;
-                }
-                if (
-                  ratesLastFailedAtMs !== null &&
-                  insideNow - ratesLastFailedAtMs < RATES_REFRESH_FLOOR_MS
-                ) {
-                  return;
-                }
-                yield* fetchAndSaveRates();
-              }),
-            )
-            .pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  backgroundRatesRefreshRunning = false;
-                }),
-              ),
-              Effect.forkDetach,
-              Effect.asVoid,
-            );
-        }),
-      );
-      return;
-    }
-
     yield* ratesLock.withPermit(
       Effect.gen(function* () {
-        const insideNow = yield* Clock.currentTimeMillis;
-        if (ratesFetchedAtMs !== null && insideNow - ratesFetchedAtMs < maxAgeMs) return;
-        if (
-          ratesLastFailedAtMs !== null &&
-          insideNow - ratesLastFailedAtMs < RATES_REFRESH_FLOOR_MS
-        ) {
-          return;
+        const now = yield* Clock.currentTimeMillis;
+        const lastAttempt = ratesLastFailedAtMs ?? ratesFetchedAtMs;
+        if (lastAttempt === null || now - lastAttempt >= RATES_REFRESH_FLOOR_MS) {
+          yield* fetchAndSaveRates();
         }
-        yield* fetchAndSaveRates();
       }),
     );
-  });
-
-  // Rates are kept for RATES_TTL_MS, so a model released after the table was fetched would stay unpriced
-  // that long. A scan that meets a model the table does not list refetches early: once per model against
-  // a fresh table, with loadRates keeping RATES_REFRESH_FLOOR_MS between attempts.
-  const checkedUnlistedModels = new Set<string>();
-  const refreshForUnlistedModels = Effect.fn("UsageService.refreshForUnlistedModels")(function* (
-    models: ReadonlySet<string>,
-  ) {
-    const unlisted = [...models].filter(
-      (model) => !checkedUnlistedModels.has(model) && isUnlistedModel(rates, model),
-    );
-    if (unlisted.length === 0) return;
-    yield* ensureRates(true);
-    const now = yield* Clock.currentTimeMillis;
-    // A failed fetch leaves the models unchecked, so a later scan tries again.
-    if (ratesFetchedAtMs === null || now - ratesFetchedAtMs >= RATES_REFRESH_FLOOR_MS) return;
-    for (const model of unlisted) checkedUnlistedModels.add(model);
-  });
-
-  const refreshRates = ensureRates(true).pipe(
-    Effect.map(pricing),
-    Effect.withSpan("UsageService.refreshRates"),
-  );
+    return pricing();
+  }).pipe(Effect.withSpan("UsageService.refreshRates"));
 
   const readSettings = settingsService.getSettings.pipe(
     Effect.catchCause(
@@ -1724,13 +1629,6 @@ export const make = Effect.gen(function* () {
     const windowEndMs =
       hourlyWindow?.untilTimeMs ??
       Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 + MTIME_SLACK_MS;
-    const strictTzMarginMs = 15 * 60 * 60 * 1000;
-    const strictWindowMinMs =
-      hourlyWindow?.sinceTimeMs ?? Date.parse(`${input.sinceDay}T00:00:00Z`) + strictTzMarginMs;
-    const strictWindowMaxMs =
-      hourlyWindow !== null
-        ? hourlyWindow.untilTimeMs - 1
-        : Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 - strictTzMarginMs;
 
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
@@ -1748,7 +1646,7 @@ export const make = Effect.gen(function* () {
         );
       const [, collected] = yield* Effect.all(
         [
-          fromMemory ? loadSavedRates : provisional ? ensureRates(false) : Effect.void,
+          provisional ? loadSavedRates : Effect.void,
           collectDirs(
             resolved,
             windowStartMs,
@@ -1770,7 +1668,7 @@ export const make = Effect.gen(function* () {
       };
     });
     const [{ scannedDirs, effectiveScannedAtMs, fromMemory }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
+      [collect, provisional ? Effect.void : loadSavedRates],
       { concurrency: 2 },
     );
 
@@ -1888,44 +1786,8 @@ export const make = Effect.gen(function* () {
       cacheDirty = true;
     }
 
-    // The models priced below, as UsageAggregator resolves them: an alias replaces rateModel.
-    const rateModels = new Set<string>();
-    const addRateModel = (rawModel: string, rateModel: string | undefined) => {
-      const alias = modelAliases.get(rawModel);
-      const model = alias ?? rawModel;
-      if (priceOverrides.has(model.trim())) return;
-      rateModels.add(alias === undefined ? (rateModel ?? model) : model);
-    };
-    for (const files of filesByDir) {
-      for (const file of files) {
-        if (
-          file.cached !== undefined &&
-          !file.preFiltered &&
-          !getFileMeta(file.cached).hasUnresolvedTier
-        ) {
-          const meta = getFileMeta(file.cached);
-          if (
-            meta.allHaveDedupeKey ||
-            (meta.minTimestampMs >= strictWindowMinMs && meta.maxTimestampMs <= strictWindowMaxMs)
-          ) {
-            for (const item of meta.models) addRateModel(item.model, item.rateModel);
-            continue;
-          }
-          for (const record of file.records) {
-            if (record.dedupeKey !== null || inWindow(record.timestampMs)) {
-              addRateModel(record.model, record.rateModel);
-            }
-          }
-          continue;
-        }
-        for (const record of file.records) addRateModel(record.model, record.rateModel);
-      }
-    }
-    // Capture fileCacheVersion before refreshForUnlistedModels or resolveServiceTiers can yield
-    // to concurrent scans that replace collected file snapshots.
+    // Capture before resolveServiceTiers can yield to concurrent scans.
     let scanFileCacheVersion = fileCacheVersion;
-    // A saved answer prices with saved rates and the full scan after it refetches.
-    if (!fromMemory) yield* refreshForUnlistedModels(rateModels);
 
     // Snapshot rates and pricing metadata together before resolveServiceTiers can yield to a concurrent refresh.
     const scanRates = rates;

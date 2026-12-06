@@ -56,7 +56,7 @@ const checkWith = (
     ServerConfig.ServerConfig,
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
-      return ServerConfig.make({ ...config, ...overrides });
+      return ServerConfig.make({ ...config, otlpEnabled: true, ...overrides });
     }),
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-otlp-check-" })));
   const layer = OtlpEndpointCheck.layer.pipe(
@@ -75,6 +75,30 @@ const check = (input: Parameters<OtlpEndpointCheck.OtlpEndpointCheck["Service"][
   });
 
 describe("OtlpEndpointCheck", () => {
+  it.effect(
+    "rejects a receiver when export is disabled and rejects hosted collectors even with opt-in",
+    () =>
+      Effect.gen(function* () {
+        for (const [enabled, url, disabled = false] of [
+          [false, "https://collector.example.com/v1/traces"],
+          [true, "https://collector.example.com/v1/traces", true],
+          [true, "https://api.axiom.co./v1/traces"],
+          [true, "https://ingest.t3.codes/v1/traces"],
+          [true, "https://app.posthog.com/v1/traces"],
+          [true, "https://api.anthropic.com/api/oauth/usage?account=test"],
+          [true, "https://api.anthropic.com/api/oauth/%75sage/"],
+        ] as const) {
+          const { layer, requests } = checkWith(200, {
+            otlpEnabled: enabled,
+            otlpTracesUrl: url,
+            otelEnvironment: { ...OtelEnvironment.none, disabled },
+          });
+          const result = yield* check({ signal: "traces", url }).pipe(Effect.provide(layer));
+          assert.deepStrictEqual(result, { _tag: "Unreachable", timedOut: false });
+          assert.deepStrictEqual(requests, []);
+        }
+      }),
+  );
   it.effect("keeps T3 credentials paired with each running signal endpoint", () => {
     const signalExport = { ...DEFAULT_SIGNAL_EXPORT, headers: { "x-api-key": "secret" } };
     const { requests, layer } = checkWith(200, {

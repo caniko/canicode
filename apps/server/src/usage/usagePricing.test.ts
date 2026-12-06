@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
+import { bundledModelRates } from "./bundledModelRates.ts";
 import {
   cacheSavingsUsd,
   createOverrideRateTable,
@@ -31,6 +32,16 @@ describe("usage pricing", () => {
     totals,
     reportedCostUsd,
     speed,
+  });
+
+  it.each([
+    ["claude-haiku-4-5-20251001", "claude-haiku-4-5"],
+    ["claude-sonnet-4-6-20251117", "claude-sonnet-4-6"],
+    ["claude-opus-4-6-20251117", "claude-opus-4-6"],
+  ])("prices dated transcripts %s at the bundled rate for %s", (dated, canonical) => {
+    const usage = priceUsage(bundledModelRates, record(dated));
+    expect(usage.costSource).toBe("modelPriced");
+    expect(usage).toEqual(priceUsage(bundledModelRates, record(canonical)));
   });
 
   it("uses custom token rates ahead of public and provider-reported costs", () => {

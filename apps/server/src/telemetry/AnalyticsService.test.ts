@@ -99,6 +99,14 @@ const recordTwentyEvents = Effect.gen(function* () {
   }
 });
 
+it.effect("never accepts analytics events in the server's no-op layer", () =>
+  Effect.gen(function* () {
+    const analytics = yield* AnalyticsService.AnalyticsService;
+    assert.isFalse(yield* analytics.record("test.disabled", { privateValue: "local-only" }));
+    yield* analytics.flush;
+  }).pipe(Effect.provide(AnalyticsService.layerNoop)),
+);
+
 const analyticsLayerWith = (
   client: HttpClient.HttpClient,
   policy?: ManagedPolicyDocument,

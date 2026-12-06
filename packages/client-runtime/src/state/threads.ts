@@ -1254,6 +1254,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           yield* Queue.offer(resubscribes, undefined);
         }),
         onExpectedFailure: Effect.fn("EnvironmentThreadState.onExpectedFailure")(function* (cause) {
+          const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
+          if (
+            failure?._tag === "OrchestrationV2GetThreadProjectionError" &&
+            failure.missing === true
+          ) {
+            yield* applyLock.withPermits(1)(setDeleted());
+            return;
+          }
           const retryOverHttp = !isAuthorizationFailure(cause) && (yield* failedSocketOnlyOpen);
           if (!retryOverHttp) yield* setStreamError(formatThreadError(cause));
         }),

@@ -36,6 +36,22 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+it("defaults to local-only provider discovery and approval for new Connect devices", () => {
+  expect(decodeServerSettings({})).toMatchObject({
+    enableProviderUpdateChecks: false,
+    requireConnectDeviceApproval: true,
+  });
+  expect(
+    decodeServerSettings({
+      enableProviderUpdateChecks: true,
+      requireConnectDeviceApproval: false,
+    }),
+  ).toMatchObject({
+    enableProviderUpdateChecks: true,
+    requireConnectDeviceApproval: false,
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

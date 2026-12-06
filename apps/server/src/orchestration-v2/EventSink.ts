@@ -820,16 +820,26 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
-          // Planning does not lock the source. Once deletion commits, maintenance
-          // can remove its checkpoints, so a new fork must not revive that history.
-          if (input.commandType === "thread.fork") {
+          if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
             for (const event of input.events) {
-              if (event.type !== "thread.created" || event.payload.forkedFrom?.type !== "run")
-                continue;
-              const sourceId = event.payload.forkedFrom.threadId;
+              const fork =
+                event.type === "thread.created" && event.payload.forkedFrom?.type === "run"
+                  ? event.payload.forkedFrom
+                  : undefined;
+              const merge =
+                event.type === "context-transfer.created" && event.payload.type === "merge_back"
+                  ? event.payload
+                  : undefined;
+              const sourceId = fork?.threadId ?? merge?.sourceThreadId;
+              if (sourceId === undefined) continue;
               const source = yield* sql`
-                SELECT 1 FROM orchestration_v2_projection_threads
-                WHERE thread_id = ${sourceId} AND deleted_at IS NULL
+                SELECT 1 FROM orchestration_v2_projection_threads AS thread
+                WHERE thread.thread_id = ${sourceId} AND deleted_at IS NULL
+                  AND (${merge === undefined ? 1 : 0} OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS run
+                    WHERE run.run_id = ${merge?.sourcePoint.runId ?? null} AND run.thread_id = thread.thread_id
+                      AND run.status IN ('completed', 'waiting')
+                  ))
               `;
               if (source.length === 0) {
                 const receipt: CommandReceiptStore.CommandReceiptV2 = {
@@ -839,7 +849,10 @@ const layerBase: Layer.Layer<
                   acceptedAt: input.acceptedAt,
                   resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
                   status: "rejected",
-                  error: "Cannot fork a missing or deleted thread.",
+                  error:
+                    merge === undefined
+                      ? "Cannot fork a missing or deleted thread."
+                      : "Cannot merge back: the source thread or run is no longer available for merge-back.",
                 };
                 yield* commandReceipts.upsert(receipt);
                 return {
@@ -875,6 +888,39 @@ const layerBase: Layer.Layer<
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
           yield* effectOutbox.enqueue(input.effects);
+          // Settling a merge-back removes its retention edge. Record cleanup in the same
+          // transaction so hard purge cannot delete the attachment references first.
+          let cleanedSources: Set<ThreadId> | undefined;
+          let effectCount = input.effects.length;
+          for (const { event } of storedEvents) {
+            if (
+              event.type !== "context-transfer.updated" ||
+              event.payload.type !== "merge_back" ||
+              event.payload.status === "pending"
+            ) {
+              continue;
+            }
+            cleanedSources ??= new Set();
+            const sourceId = event.payload.sourceThreadId;
+            if (cleanedSources.has(sourceId)) continue;
+            cleanedSources.add(sourceId);
+            const deleted = yield* sql`
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${sourceId} AND deleted_at IS NOT NULL
+            `;
+            if (deleted.length === 0) continue;
+            const attachmentIds = yield* projectionStore.getThreadAttachmentIds(sourceId);
+            if (attachmentIds.length === 0) continue;
+            yield* effectOutbox.enqueue([
+              {
+                id: `effect:${input.commandId}:merge-back-attachment.cleanup:${sourceId}`,
+                commandId: input.commandId,
+                threadId: sourceId,
+                request: { type: "attachment.cleanup", attachmentIds },
+              },
+            ]);
+            effectCount++;
+          }
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,
@@ -885,20 +931,45 @@ const layerBase: Layer.Layer<
             error: null,
           };
           yield* commandReceipts.upsert(receipt);
-          const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
-              ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
-          return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
+          const cancelledEffectIds: string[] = [];
+          if (input.cancelUnsettledEffects !== undefined) {
+            cancelledEffectIds.push(
+              ...(yield* effectOutbox.cancelUnsettled({
+                threadId: input.threadId,
+                ...input.cancelUnsettledEffects,
+              })),
+            );
+          }
+          for (const { event } of storedEvents) {
+            if (event.type !== "thread.deleted") continue;
+            // These jobs can reopen a runtime or write content after its teardown.
+            cancelledEffectIds.push(
+              ...(yield* effectOutbox.cancelUnsettled({
+                threadId: event.threadId,
+                effectTypes: [
+                  "provider-runtime.continue",
+                  "thread-title.generate",
+                  "provider-turn.start",
+                  "provider-turn.restart",
+                ],
+                reason: "Thread deleted.",
+              })),
+            );
+          }
+          return {
+            receipt,
+            storedEvents,
+            outcomes,
+            committed: true as const,
+            cancelledEffectIds,
+            effectCount,
+          };
         }),
         (result) =>
           Effect.gen(function* () {
             yield* effectOutbox.signalCancellations(result.cancelledEffectIds);
-            if (result.committed && input.effects.length > 0) {
-              yield* effectOutbox.notifyAvailable(input.effects.length);
+            if (result.committed && result.effectCount > 0) {
+              yield* effectOutbox.notifyAvailable(result.effectCount);
             }
             if (result.committed) yield* publishStoredEvents(result.storedEvents, result.outcomes);
           }),

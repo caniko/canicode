@@ -12,6 +12,7 @@ import * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as OtlpMetrics from "effect/observability/OtlpMetrics";
 import * as OtlpTracer from "effect/observability/OtlpTracer";
 import * as Statement from "effect/sql/Statement";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ResourceAttribution from "../resourceTelemetry/ResourceAttribution.ts";
@@ -19,6 +20,16 @@ import * as ServerLogger from "../serverLogger.ts";
 import * as BrowserTraceCollector from "./BrowserTraceCollector.ts";
 import * as HeapAttribution from "./HeapAttribution.ts";
 import * as OtlpExportFailures from "./OtlpExportFailures.ts";
+import { selfHostedOtlpUrl } from "./selfHostedOtlp.ts";
+
+export const layerNoop = Layer.mergeAll(
+  Layer.succeed(References.TracerEnabled, false),
+  Layer.succeed(BrowserTraceCollector.BrowserTraceCollector, {
+    record: Effect.fn("BrowserTraceCollector.record")(() => Effect.void),
+  }),
+  SharedObservability.layerOtlpSerialization("http/json"),
+  ServerLogger.layer,
+);
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -26,6 +37,8 @@ export const layer = Layer.unwrap(
 
     const traces = config.otlpTracesExport;
     const metrics = config.otlpMetricsExport;
+    const traceUrl = selfHostedOtlpUrl(config.otlpEnabled, config.otlpTracesUrl);
+    const metricsUrl = selfHostedOtlpUrl(config.otlpEnabled, config.otlpMetricsUrl);
     // Keep serialization in context for the browser trace forwarder's exporter.
     const layerSerialization = SharedObservability.layerOtlpSerialization(traces.protocol);
     const resource = ServerConfig.otlpResource(config, yield* HostProcess.Hostname);
@@ -56,10 +69,10 @@ export const layer = Layer.unwrap(
             }),
         });
         const delegate =
-          config.otlpTracesUrl === undefined
+          traceUrl === undefined
             ? undefined
             : yield* OtlpTracer.make({
-                url: config.otlpTracesUrl,
+                url: traceUrl,
                 exportInterval: `${traces.exportIntervalMs} millis`,
                 headers: traces.headers,
                 resource,
@@ -88,10 +101,10 @@ export const layer = Layer.unwrap(
     ).pipe(Layer.provide(OtlpExporter.layerFlusher), Layer.provideMerge(layerSerialization));
 
     const metricsLayer =
-      config.otlpMetricsUrl === undefined
+      metricsUrl === undefined
         ? Layer.empty
         : OtlpMetrics.layer({
-            url: config.otlpMetricsUrl,
+            url: metricsUrl,
             exportInterval: `${metrics.exportIntervalMs} millis`,
             headers: metrics.headers,
             resource,
@@ -113,4 +126,4 @@ export const layer = Layer.unwrap(
       ),
     );
   }),
-);
+).pipe(Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" })));

@@ -11,6 +11,15 @@ describe("hostedPairing", () => {
     vi.unstubAllEnvs();
   });
 
+  it("uses the environment origin and a fragment-only credential when no hosted app is configured", () => {
+    vi.stubEnv("VITE_HOSTED_APP_URL", "");
+    const url = new URL(
+      buildHostedPairingUrl({ host: "https://local.example:3773", token: "pairing-token" }),
+    );
+    expect(url.href).toBe("https://local.example:3773/pair#token=pairing-token");
+    expect(hasHostedPairingRequest(url)).toBe(false);
+  });
+
   it("reads hosted pairing host and query token parameters", () => {
     const url = new URL("https://app.t3.codes/pair?host=100.64.1.2:3773&token=ABCD1234");
 

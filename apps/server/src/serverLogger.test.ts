@@ -132,10 +132,22 @@ const logInSpanThrough = (
   });
 
 describe("ServerLoggerLive", () => {
+  it.effect("does not export logs without opt-in or to hosted collectors", () =>
+    Effect.gen(function* () {
+      for (const config of [
+        { otlpLogsUrl: "https://collector.example.com/v1/logs" },
+        { otlpEnabled: true, otlpLogsUrl: "https://api.axiom.co/v1/logs" },
+      ]) {
+        const { requests } = yield* logInSpanThrough(config);
+        assert.deepEqual(requests, []);
+      }
+    }),
+  );
+
   it.effect("exports logged request failures without their connection tickets", () =>
     Effect.gen(function* () {
       const { requests } = yield* logInSpanThrough(
-        { otlpLogsUrl: "https://collector.example.com/v1/logs" },
+        { otlpEnabled: true, otlpLogsUrl: "https://collector.example.com/v1/logs" },
         Effect.logError(
           Cause.die(
             new Error("RequestParseError (GET /ws?wsTicket=ticket-secret&dpop=proof-secret)"),
@@ -160,7 +172,7 @@ describe("ServerLoggerLive", () => {
     it.effect("prints the full URL but keeps its token out of exported log records", () =>
       Effect.gen(function* () {
         const { requests } = yield* logInSpanThrough(
-          { otlpLogsUrl: "https://collector.example.com/v1/logs" },
+          { otlpEnabled: true, otlpLogsUrl: "https://collector.example.com/v1/logs" },
           announce,
         );
 

@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   type AgentSessionSource,
   type ServerSettingsError,
+  CommandId,
   EventId,
   ProjectId,
   ProviderDriverKind,
@@ -513,6 +514,7 @@ it.effect("re-import brings back a deleted import thread with its continued tran
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
     const first = candidate(
       CLAUDE_MODEL_SELECTION,
       "8b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
@@ -521,18 +523,33 @@ it.effect("re-import brings back a deleted import thread with its continued tran
     const threadId = importId(first);
     yield* (yield* makeImporter([first])).run;
     const { thread } = yield* projections.getThreadRecords(threadId, []);
-    yield* sink.write({
+    const deleteCommandId = CommandId.make(`${threadId}:delete-command`);
+    const deletion = {
+      commandId: deleteCommandId,
+      commandType: "thread.delete",
+      acceptedAt: now,
+      threadId,
+      effects: [],
       events: [
         {
           id: EventId.make(`${threadId}:deleted`),
-          type: "thread.deleted",
+          type: "thread.deleted" as const,
           threadId,
           providerInstanceId: thread.providerInstanceId,
           occurredAt: now,
           payload: { ...thread, deletedAt: now, updatedAt: now },
         },
       ],
-    });
+    };
+    const accepted = yield* sink.commitCommand(deletion);
+    expect(accepted.committed).toBe(true);
+    for (const commandType of ["thread.delete", "legacy"]) {
+      const commandId = CommandId.make(`previously-rejected:${commandType}`);
+      yield* sql`INSERT INTO orchestration_command_receipts (
+        command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error
+      ) VALUES (${commandId}, 'thread', ${threadId}, ${commandType},
+        ${timestamp}, ${accepted.receipt.resultSequence}, 'rejected', 'Private text from the original command')`;
+    }
     const continued = candidate(
       CLAUDE_MODEL_SELECTION,
       first.source.providerSessionId,
@@ -546,6 +563,31 @@ it.effect("re-import brings back a deleted import thread with its continued tran
     );
 
     yield* (yield* makeImporter([continued])).run;
+    expect(yield* sink.commitCommand(deletion)).toMatchObject({
+      committed: false,
+      receipt: accepted.receipt,
+      storedEvents: [],
+    });
+    for (const commandType of ["thread.delete", "legacy"]) {
+      const commandId = CommandId.make(`previously-rejected:${commandType}`);
+      expect(
+        yield* sink.commitCommand({
+          ...deletion,
+          commandId,
+          events: [
+            { ...deletion.events[0]!, id: EventId.make(`previously-rejected-event:${commandType}`) },
+          ],
+        }),
+      ).toMatchObject({
+        committed: false,
+        receipt: { commandId, status: "rejected", error: null },
+        storedEvents: [],
+      });
+      expect(
+        yield* sql`SELECT aggregate_id FROM orchestration_command_receipts
+          WHERE command_id = ${commandId} AND aggregate_id = ${threadId}`,
+      ).toEqual([]);
+    }
     const reimported = yield* projections.getThreadRecords(threadId, ["messages"]);
     expect({
       deletedAt: reimported.thread.deletedAt,

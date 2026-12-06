@@ -1,8 +1,9 @@
+import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
-import { HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { OtlpExporter, OtlpSerialization, OtlpTracer } from "effect/observability";
 
 import { settleAsyncResult, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -62,7 +63,27 @@ const CLIENT_TRACING_RESOURCE = {
 } as const;
 
 const layerDelegateRuntime = Layer.mergeAll(
-  PrimaryEnvironmentHttpLayer.layer,
+  Layer.effect(
+    HttpClient.HttpClient,
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient;
+      const init = yield* FetchHttpClient.RequestInit;
+      return client.pipe(
+        HttpClient.transform((execute, request) =>
+          Effect.suspend(() =>
+            request.url === requestedUrl
+              ? execute.pipe(
+                  Effect.provideService(FetchHttpClient.RequestInit, {
+                    ...init,
+                    redirect: "error",
+                  }),
+                )
+              : Effect.interrupt,
+          ),
+        ),
+      );
+    }),
+  ).pipe(Layer.provide(PrimaryEnvironmentHttpLayer.layer)),
   OtlpExporter.layerFlusher,
   OtlpSerialization.layerJson,
   Layer.succeed(HttpClient.TracerDisabledWhen, () => true),
@@ -70,27 +91,27 @@ const layerDelegateRuntime = Layer.mergeAll(
 
 let activeRuntime: ManagedRuntime.ManagedRuntime<never, never> | null = null;
 let activeScope: Scope.Closeable | null = null;
-let activeConfigKey: string | null = null;
+let activeUrl: string | null = null;
+let requestedUrl: string | null = null;
 let pendingConfiguration = Promise.resolve();
 
-export function configureClientTracing(): Promise<void> {
-  if (activeConfigKey !== null) {
-    return pendingConfiguration;
-  }
-  pendingConfiguration = pendingConfiguration.finally(() => applyClientTracingConfig());
+export function configureClientTracing(enabled: boolean): Promise<void> {
+  const url = enabled ? resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces") : null;
+  if (url === requestedUrl) return pendingConfiguration;
+  requestedUrl = url;
+  ClientTracer.setDelegate(null);
+  pendingConfiguration = pendingConfiguration.finally(applyClientTracingConfig);
   return pendingConfiguration;
 }
 
 async function applyClientTracingConfig(): Promise<void> {
-  const otlpTracesUrl = resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces");
+  const otlpTracesUrl = requestedUrl;
   const exportIntervalMs = DEFAULT_EXPORT_INTERVAL_MS;
-  const nextConfigKey = `${otlpTracesUrl}|${exportIntervalMs}`;
-
-  if (activeConfigKey === nextConfigKey && ClientTracer.hasDelegate()) {
+  if (activeUrl === otlpTracesUrl && (otlpTracesUrl === null || ClientTracer.hasDelegate())) {
     return;
   }
 
-  activeConfigKey = nextConfigKey;
+  activeUrl = null;
 
   const previousRuntime = activeRuntime;
   const previousScope = activeScope;
@@ -100,6 +121,7 @@ async function applyClientTracingConfig(): Promise<void> {
   activeScope = null;
 
   await disposeTracerRuntime(previousRuntime, previousScope);
+  if (otlpTracesUrl === null || otlpTracesUrl !== requestedUrl) return;
 
   const runtime = ManagedRuntime.make(layerDelegateRuntime);
   const scope = runtime.runSync(Scope.make());
@@ -129,6 +151,11 @@ async function applyClientTracingConfig(): Promise<void> {
     });
     return;
   }
+  if (otlpTracesUrl !== requestedUrl) {
+    await disposeTracerRuntime(runtime, scope);
+    return;
+  }
+  activeUrl = otlpTracesUrl;
 
   ClientTracer.setDelegate(delegateResult.value);
   activeRuntime = runtime;
@@ -144,5 +171,5 @@ async function disposeTracerRuntime(
   }
 
   await settleAsyncResult(() => runtime.runPromiseExit(Scope.close(scope, Exit.void)));
-  runtime.dispose();
+  await runtime.dispose();
 }
