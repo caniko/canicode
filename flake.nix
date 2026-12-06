@@ -40,18 +40,23 @@
       nativeLibraries =
         [pkgs.openssl]
         ++ lib.optionals isLinux (with pkgs; [
+          at-spi2-atk
+          cairo
+          dbus
+          gdk-pixbuf
           glib
+          glib-networking
           gtk3
-          webkitgtk_4_1
-          libsoup_3
           libayatana-appindicator
           librsvg
+          libsoup_3
+          pango
+          webkitgtk_4_1
         ]);
       rustShell =
         (rust.mkDevShells {
           inherit pkgs craneLib cross;
-          pkgConfigDeps = nativeLibraries;
-          packages = [pkgs.protobuf] ++ nativeLibraries;
+          packages = [pkgs.pkg-config pkgs.protobuf];
           opencodeLsp.enable = false;
           enableOsxcrossEnv = false;
         }).default;
@@ -96,8 +101,14 @@
             [pkgs.jdk17 pkgs.librsvg pkgs.wireguard-tools]
             ++ lib.optional (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.android-tools) pkgs.android-tools
             ++ lib.optional useAndroidSdk androidSdk.androidsdk;
+          mkShellArgs = {
+            buildInputs = nativeLibraries;
+          };
           env = androidEnv;
-          extraShellHook = preCommit.shellHook;
+          extraShellHook = ''
+            unset NIX_CFLAGS_COMPILE NIX_CFLAGS_COMPILE_FOR_BUILD NIX_LDFLAGS NIX_LDFLAGS_FOR_BUILD
+            ${preCommit.shellHook}
+          '';
         };
         ci = core.devShell.mkShell {
           inherit pkgs;
