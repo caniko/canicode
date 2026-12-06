@@ -102,7 +102,7 @@
         ci = core.devShell.mkShell {
           inherit pkgs;
           shells = [nodeShell harbor.devShells.${system}.ci];
-          packages = [rustToolchain pkgs.cargo-nextest pkgs.cargo-audit pkgs.librsvg pkgs.oxlint pkgs.typescript-go treefmt.config.build.wrapper];
+          packages = [rustToolchain pkgs.cargo-nextest pkgs.cargo-audit pkgs.librsvg pkgs.oxlint pkgs.typescript treefmt.config.build.wrapper];
         };
       };
       formatter = treefmt.config.build.wrapper;

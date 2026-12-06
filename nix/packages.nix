@@ -75,20 +75,12 @@
           // {
             cargoExtraArgs = "--locked --package canicode-native --bin canicode-native";
             meta.mainProgram = "canicode-native";
-            buildInputs = [pkgs.openssl];
             installPhaseCommand = ''
               targetDir="''${CARGO_TARGET_DIR:-target}/''${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
               install -Dm755 "$targetDir/canicode-native" "$out/bin/canicode-native"
             '';
           };
-        targetArgs = lib.genAttrs ["windows" "windows-aarch64"] (target: {
-          buildInputs = [
-            (
-              if target == "windows"
-              then cross.mingwOpenssl
-              else cross.windowsAarch64.pkgsCross.openssl
-            )
-          ];
+        targetArgs = lib.genAttrs ["windows" "windows-aarch64"] (_: {
           installPhaseCommand = ''
             install -Dm755 "''${CARGO_TARGET_DIR:-target}/$CARGO_BUILD_TARGET/release/canicode-native.exe" "$out/bin/canicode-native.exe"
           '';
