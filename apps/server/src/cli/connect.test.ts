@@ -103,12 +103,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-unlink-test-" });
+        yield* fs.writeFileString(`${baseDir}/.product-identity`, "canicode\n");
         const state = yield* makePersistedServerRuntimeState({
           config: { host: "127.0.0.1", devUrl: undefined },
           port: address.port,
         });
         yield* persistServerRuntimeState({
-          path: `${baseDir}/userdata/server-runtime.json`,
+          path: `${baseDir}/userdata/server.json`,
           state: { ...state, pid: recordedPid },
         });
         if (options?.command === "status") {

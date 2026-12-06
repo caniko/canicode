@@ -28,13 +28,17 @@ import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import { Command, Flag, GlobalFlag } from "effect/cli";
+import * as CliError from "effect/cli/CliError";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import packageJson from "../../package.json" with { type: "json" };
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { resolveBaseDir } from "../os-jank.ts";
+import * as ExternalLauncher from "../process/externalLauncher.ts";
+import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import {
   type PersistedServerRuntimeState,
   isProcessAlive,
@@ -271,6 +275,7 @@ interface DiscoveredPairTarget {
 
 const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
   explicitBaseDir: string | undefined,
+  options: { readonly matchVersion?: boolean } = {},
 ) {
   const bases: Array<string> = [];
   let inLinkedWorktree = false;
@@ -278,16 +283,13 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
   if (hasExplicitBaseDir) {
     bases.push(yield* resolveBaseDir(explicitBaseDir));
   } else {
-    // Same precedence as dev-runner: inside a linked worktree only its own
-    // `.t3` counts. Minting opens the target database with this checkout's
-    // migrations, so falling back to the shared home could migrate the live
-    // install with unreleased schema.
+    // Dev worktrees never fall back to a live installation when minting a token.
     const worktreeHome = yield* resolveWorktreeT3Home(yield* HostProcess.WorkingDirectory);
     if (worktreeHome !== undefined) {
-      bases.push(worktreeHome);
+      bases.push(yield* resolveBaseDir(worktreeHome));
       inLinkedWorktree = true;
     } else {
-      const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+      const envHome = yield* Config.String("CANICODE_HOME").pipe(Config.option);
       bases.push(yield* resolveBaseDir(Option.getOrUndefined(envHome)));
     }
   }
@@ -310,8 +312,23 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
       if (!isProcessAlive(state.value.pid)) {
         continue;
       }
+      if (
+        options.matchVersion &&
+        (state.value.serverVersion !== packageJson.version ||
+          state.value.ownerId === undefined ||
+          !isServerOwnershipHeld(statePath))
+      ) {
+        continue;
+      }
       const probed = yield* probeEnvironmentDescriptor(state.value.origin);
       if (probed._tag !== "descriptor") {
+        continue;
+      }
+      if (
+        options.matchVersion &&
+        (probed.descriptor.serverVersion !== packageJson.version ||
+          probed.descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION)
+      ) {
         continue;
       }
       return {
@@ -492,14 +509,57 @@ const mintPairingLink = Effect.fn("pair.mintPairingLink")(function* (input: {
       label: Option.getOrElse(input.label, () => "t3 pair"),
       ...(Option.isSome(input.ttl) ? { ttl: input.ttl.value } : {}),
     });
-  }).pipe(
-    Effect.provide(
-      EnvironmentAuth.layerRuntime.pipe(
-        Layer.provide(ServerConfig.layer(input.config)),
-        Layer.provide(Layer.succeed(References.MinimumLogLevel, input.config.logLevel)),
-      ),
-    ),
+  }).pipe(Effect.provide(pairAuthLayer(input.config)));
+});
+
+const pairAuthLayer = (config: ServerConfig.ServerConfig["Service"]) =>
+  EnvironmentAuth.layerRuntime.pipe(
+    Layer.provide(ServerConfig.layer(config)),
+    Layer.provide(Layer.succeed(References.MinimumLogLevel, config.logLevel)),
   );
+
+export const attachMatchingServer = Effect.fn("pair.attachMatchingServer")(function* (
+  baseDir: string,
+  noBrowser: boolean,
+  projectPath?: string,
+) {
+  const target = yield* discoverPairTarget(baseDir, { matchVersion: true }).pipe(
+    Effect.catchTags({ NoRunningServerError: () => Effect.undefined }),
+    Effect.provide(FetchHttpClient.layer),
+  );
+  if (target === undefined) return false;
+  if (projectPath !== undefined) {
+    return yield* new CliError.UserError({
+      cause: projectPath,
+      userMessage:
+        "Canicode is already running. Add the project in the running app, or stop the server before starting Canicode with a project path.",
+    });
+  }
+  const origin = new URL(target.state.devUrl ?? target.state.origin).origin;
+  if (noBrowser) {
+    const { command } = yield* resolveHostCliCommand("pair", ["--base-dir", baseDir]);
+    yield* Console.log(
+      `Canicode ${packageJson.version} is running at ${origin}. To pair a new browser, run \`${command}\`.`,
+    );
+    return true;
+  }
+  const config = yield* makePairServerConfig({ target, logLevel: "Warn" });
+  const issued = yield* Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    return yield* auth.issueStartupPairingCredential();
+  }).pipe(Effect.provide(pairAuthLayer(config)));
+  yield* Console.log(`Pairing URL: ${buildPairingUrl(origin, issued.credential)}`);
+  const launcher = yield* ExternalLauncher.ExternalLauncher.pipe(
+    Effect.provide(ExternalLauncher.layer),
+  );
+  yield* launcher
+    .launchBrowser(origin)
+    .pipe(
+      Effect.catch(() =>
+        Console.log(`Open ${origin} in your browser and use the pairing URL above.`),
+      ),
+    );
+  return true;
 });
 
 const ttlFlag = Flag.String("ttl").pipe(
@@ -559,7 +619,7 @@ export const pairCommand = Command.make("pair", {
         return yield* new IncompatibleServerProtocolError({
           serverVersion: target.descriptor.serverVersion,
           serverProtocolVersion,
-          pairCommand: `npx t3@${target.descriptor.serverVersion} pair${baseDirArgs}`,
+          pairCommand: `npx @canicode/cli@${target.descriptor.serverVersion} pair${baseDirArgs}`,
         });
       }
 

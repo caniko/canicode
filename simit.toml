@@ -1,0 +1,57 @@
+[ci]
+platform = "github"
+provider = "actions"
+runtime = "nix"
+nix_builds = [
+  ".#checks.x86_64-linux.formatting",
+  ".#checks.aarch64-linux.formatting",
+  ".#checks.aarch64-darwin.formatting",
+  ".#checks.x86_64-darwin.formatting",
+]
+runner = "ubuntu-latest"
+workflow_templates = { ".github/workflows/canicode-guardrails.yml" = ".simit/workflows/canicode-guardrails.yml.in", ".github/workflows/canicode-windows.yml" = ".simit/workflows/canicode-windows.yml.in" }
+workflow_variables = { rust_version = "1.98.1" }
+
+[ci.nix_build]
+only = true
+system_runners = { aarch64-darwin = "macos-15", aarch64-linux = "ubuntu-24.04-arm", x86_64-darwin = "macos-15-intel", x86_64-linux = "ubuntu-24.04" }
+timeout_minutes = 30
+max_parallel = 2
+max_jobs = 1
+cores = 2
+extra_setup = ["nix flake check --no-build --no-update-lock-file"]
+
+[flake]
+mode = "custom"
+backend = "generic"
+
+[flake.expected_outputs]
+packages = [
+  "canicode-native",
+  "canicode-desktop",
+  "canicode-server",
+  "canicode-cli",
+  "canicode-android-apk",
+  "default",
+  "release-bundle",
+]
+dev_shells = ["default", "ci"]
+checks = ["formatting", "pre-commit"]
+top_level = ["nixosModules", "homeManagerModules"]
+
+[release.github]
+repo = "caniko/canicode"
+target_branch = "main"
+
+[release.artifacts]
+runner = "ubuntu-24.04"
+version_attr = "canicode-cli"
+# The Nix bundle publishes only canicode-native-* add-on archives.
+nix_bundle_attrs = ["release-bundle"]
+checksum_globs = ["*.tar.gz", "*.zip"]
+
+[winget]
+package_id = "Caniko.Canicode"
+download_repo = "caniko/canicode"
+# WinGet takes the runnable CLI ZIP from scripts/build-cli-archive.ts, not the Nix bundle.
+zip_archive = "canicode-{version}-win32-x64.zip"

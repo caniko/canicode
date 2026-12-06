@@ -181,8 +181,10 @@ export const triageCommand = Command.make("triage", {
     Effect.gen(function* () {
       // Triage is a user-facing feature: always the userdata state, never dev.
       const explicitBaseDir = Option.getOrUndefined(flags.baseDir);
-      const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
-      const baseDir = yield* resolveBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome));
+      const envHome = yield* Config.String("CANICODE_HOME").pipe(Config.option);
+      const baseDir = yield* resolveBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome), {
+        claim: true,
+      });
       const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {});
 
       const session = yield* writeTriageSession({

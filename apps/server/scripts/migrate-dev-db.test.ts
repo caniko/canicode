@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -297,5 +299,37 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       ).pipe(Effect.flip);
       assert.equal(error._tag, "MigrateDevDbSharedHomeError");
     }),
+  );
+
+  it.effect.each([".canicode-v2", ".canicode-v2-nightly", ".canicode-v2-preview", "custom"])(
+    "refuses to seed the live home %s through an alias",
+    (name) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const home = path.join(root, name);
+        const alias = (yield* HostProcess.Platform) === "win32" ? home : path.join(root, "alias");
+        yield* fs.makeDirectory(home);
+        if (alias !== home) yield* fs.symlink(home, alias);
+        const error = yield* runMigrateDevDb({
+          baseDir: alias,
+          source: path.join(root, "missing.sqlite"),
+          projects: 5,
+          threadsPerProject: 10,
+        }).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, root),
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: name === "custom" ? { CANICODE_HOME: "~/custom" } : {},
+              }),
+            ),
+          ),
+          Effect.flip,
+        );
+        assert.equal(error._tag, "MigrateDevDbSharedHomeError");
+        assert.deepEqual(yield* fs.readDirectory(home), []);
+      }),
   );
 });

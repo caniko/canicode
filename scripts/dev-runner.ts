@@ -8,6 +8,12 @@ import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { ensureProductHome } from "@t3tools/shared/productHome";
+import {
+  applyProductEnvironment,
+  DEFAULT_HOME_DIRECTORY,
+  DEV_HOME_DIRECTORY,
+} from "@t3tools/shared/productIdentity";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,6 +32,7 @@ import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-
 import { loadRepoEnv } from "./lib/public-config.ts";
 
 Object.assign(process.env, loadRepoEnv());
+applyProductEnvironment(process.env);
 
 const BASE_SERVER_PORT = 13773;
 const BASE_WEB_PORT = 5733;
@@ -75,7 +82,7 @@ function backendLoopbackHost(host: string | undefined): string {
 }
 
 export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
-  path.join(NodeOS.homedir(), ".t3"),
+  path.join(NodeOS.homedir(), DEFAULT_HOME_DIRECTORY),
 );
 
 const MODE_ARGS = {
@@ -130,7 +137,7 @@ export class DevRunnerConfigurationError extends Schema.TaggedError<DevRunnerCon
 export class DevRunnerInvalidPortOffsetError extends Schema.TaggedError<DevRunnerInvalidPortOffsetError>()(
   "DevRunnerInvalidPortOffsetError",
   {
-    configKey: Schema.Literal("T3CODE_PORT_OFFSET"),
+    configKey: Schema.Literal("CANICODE_PORT_OFFSET"),
     portOffset: Schema.Number,
     minimum: Schema.Number,
   },
@@ -226,8 +233,8 @@ const optionalIntegerConfig = (name: string): Config.Config<number | undefined> 
     Config.map((value) => Option.getOrUndefined(value)),
   );
 const OffsetConfig = Config.all({
-  portOffset: optionalIntegerConfig("T3CODE_PORT_OFFSET"),
-  devInstance: optionalStringConfig("T3CODE_DEV_INSTANCE"),
+  portOffset: optionalIntegerConfig("CANICODE_PORT_OFFSET"),
+  devInstance: optionalStringConfig("CANICODE_DEV_INSTANCE"),
 });
 
 export function resolveOffset(config: {
@@ -242,7 +249,7 @@ export function resolveOffset(config: {
     if (config.portOffset < 0) {
       return Effect.fail(
         new DevRunnerInvalidPortOffsetError({
-          configKey: "T3CODE_PORT_OFFSET",
+          configKey: "CANICODE_PORT_OFFSET",
           portOffset: config.portOffset,
           minimum: 0,
         }),
@@ -250,7 +257,7 @@ export function resolveOffset(config: {
     }
     return Effect.succeed({
       offset: config.portOffset,
-      source: `T3CODE_PORT_OFFSET=${config.portOffset}`,
+      source: `CANICODE_PORT_OFFSET=${config.portOffset}`,
     });
   }
 
@@ -259,12 +266,12 @@ export function resolveOffset(config: {
     if (/^\d+$/.test(seed)) {
       return Effect.succeed({
         offset: Number(seed),
-        source: `numeric T3CODE_DEV_INSTANCE=${seed}`,
+        source: `numeric CANICODE_DEV_INSTANCE=${seed}`,
       });
     }
 
     const offset = ((Hash.string(seed) >>> 0) % MAX_HASH_OFFSET) + 1;
-    return Effect.succeed({ offset, source: `hashed T3CODE_DEV_INSTANCE=${seed}` });
+    return Effect.succeed({ offset, source: `hashed CANICODE_DEV_INSTANCE=${seed}` });
   }
 
   const worktreePath = config.worktreePath?.trim();
@@ -292,7 +299,7 @@ const resolveBaseDir = Effect.fn("dev-runner.resolveBaseDir")(function* (
     return path.resolve(configured);
   }
 
-  return yield* DEFAULT_T3_HOME;
+  return path.join(yield* HostProcess.WorkingDirectory, DEV_HOME_DIRECTORY);
 });
 
 interface CreateDevRunnerEnvInput {
@@ -336,25 +343,27 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
     T3CODE_DEV_WEB_HOST: DEV_WEB_LOOPBACK_HOST,
     VITE_DEV_SERVER_URL: devUrl?.toString() ?? `http://${DEV_WEB_LOOPBACK_HOST}:${webPort}`,
   };
+  applyProductEnvironment(output);
+  output.T3CODE_DEV_WEB_HOST = DEV_WEB_LOOPBACK_HOST;
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
-  if (configuredBaseDir !== undefined && !isLiveHome) {
-    output.T3CODE_HOME = resolvedBaseDir;
-  } else {
+  const isLiveHome =
+    resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, DEFAULT_HOME_DIRECTORY);
+  if (isLiveHome) {
+    delete output.CANICODE_HOME;
     delete output.T3CODE_HOME;
+  } else {
+    output.CANICODE_HOME = resolvedBaseDir;
   }
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
   // Dev-runner servers are never launcher-managed (serviceLauncherClient.ts resolveStartup).
-  delete output.T3_SERVICE_LAUNCHER_CONTEXT;
-  delete output.T3_BOOT_SERVICE_UNIT;
+  delete output.CANICODE_SERVICE_LAUNCHER_CONTEXT;
+  delete output.CANICODE_BOOT_SERVICE_UNIT;
 
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.
-  output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+  output.T3CODE_TELEMETRY_ENABLED ??= "false";
 
   if (!isDesktopMode) {
     output.T3CODE_PORT = String(serverPort);
@@ -674,7 +683,9 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
         );
       }
     }
-    const source = path.join(yield* HostProcess.HomeDirectory, ".t3", "userdata", "statev2.sqlite");
+    const home = yield* HostProcess.HomeDirectory;
+    const installedHome = path.join(home, DEFAULT_HOME_DIRECTORY);
+    const source = path.join(installedHome, "userdata", "statev2.sqlite");
     // A V1 state.sqlite counts as data too: the server imports it only while
     // statev2.sqlite is missing, so seeding would hide it.
     if (
@@ -683,19 +694,25 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
       !(yield* exists(path.join(stateDir, "state.sqlite")))
     ) {
       const info = yield* fs.stat(source).pipe(Effect.option);
-      if (Option.isSome(info)) {
+      const ownedSource = yield* Effect.try({
+        try: () => ensureProductHome(installedHome, { homeDirectory: home }),
+        catch: (cause) => new DevRunnerConfigurationError({ configKeys: ["seed source"], cause }),
+      }).pipe(Effect.isSuccess);
+      if (Option.isSome(info) && ownedSource) {
         if (Number(info.value.size) > LARGE_DEV_DATABASE_BYTES) {
           yield* Effect.logWarning(
             `[dev-runner] ${source} exceeds 500 MiB; skipping automatic database seeding and starting with an empty database. Run \`vp run migrate-dev-db\` manually with dev stopped if needed; it may use substantial disk space before pruning.`,
           );
         } else {
           yield* Effect.logInfo(
-            `[dev-runner] seeding ${input.worktreeHome} from ${source} (read-only). --no-seed or T3CODE_DEV_SEED=0 skips this.`,
+            `[dev-runner] seeding ${input.worktreeHome} from ${source} (read-only). --no-seed or CANICODE_DEV_SEED=0 skips this.`,
           );
+          const seedEnv: NodeJS.ProcessEnv = { ...input.env };
+          delete seedEnv.CANICODE_HOME;
           yield* runRepoScript(
             "apps/server/scripts/migrate-dev-db.ts",
             ["--base-dir", input.worktreeHome, "--source", source],
-            input.env,
+            seedEnv,
           );
         }
       }
@@ -770,7 +787,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     Effect.mapError(
       (cause) =>
         new DevRunnerConfigurationError({
-          configKeys: ["T3CODE_PORT_OFFSET", "T3CODE_DEV_INSTANCE"],
+          configKeys: ["CANICODE_PORT_OFFSET", "CANICODE_DEV_INSTANCE"],
           cause,
         }),
     ),
@@ -805,9 +822,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   });
 
   const hostEnvironment = yield* HostProcess.Environment;
-  // A dev server started inside a worktree defaults to that worktree's own
-  // (gitignored) `.t3` — see @t3tools/shared/devHome for why this must
-  // outrank an ambient T3CODE_HOME. `--home-dir` still wins.
+  // A worktree's own dev home precedes an ambient CANICODE_HOME. --home-dir still wins.
   const worktreeHome = yield* resolveWorktreeT3Home(yield* HostProcess.WorkingDirectory);
   // Trim before choosing: `--home-dir ""` is not a selection, and treating it
   // as one would skip the worktree default and land on the shared home —
@@ -815,7 +830,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const resolvedT3Home =
     (input.t3Home?.trim() || undefined) ??
     worktreeHome ??
-    (hostEnvironment.T3CODE_HOME?.trim() || undefined);
+    (hostEnvironment.CANICODE_HOME?.trim() || undefined);
   const env = yield* createDevRunnerEnv({
     mode: input.mode,
     baseEnv: hostEnvironment,
@@ -834,7 +849,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     serverOffset !== offset || webOffset !== offset
       ? ` selectedOffset(server=${serverOffset},web=${webOffset})`
       : "";
-  const baseDir = env.T3CODE_HOME ?? (yield* DEFAULT_T3_HOME);
+  const baseDir = env.CANICODE_HOME ?? (yield* DEFAULT_T3_HOME);
 
   yield* Effect.logInfo(
     `[dev-runner] mode=${input.mode} source=${source}${selectionSuffix} serverPort=${String(env.T3CODE_PORT)} webPort=${String(env.PORT)} baseDir=${baseDir}`,
@@ -849,9 +864,14 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
 
   // Same state directory as the server's deriveServerPaths, so `dev:web` (no server) skips it.
   if (input.mode !== "dev:web") {
+    const homeDirectory = yield* HostProcess.HomeDirectory;
+    yield* Effect.try({
+      try: () => ensureProductHome(baseDir, { claim: true, homeDirectory }),
+      catch: (cause) => new DevRunnerConfigurationError({ configKeys: ["CANICODE_HOME"], cause }),
+    });
     const path = yield* Path.Path;
     yield* acquireDevRunnerLock(
-      env.T3CODE_HOME ? path.join(env.T3CODE_HOME, "userdata") : path.join(baseDir, "dev"),
+      env.CANICODE_HOME ? path.join(env.CANICODE_HOME, "userdata") : path.join(baseDir, "dev"),
       `pid ${String(process.pid)}, ${input.mode}, server port ${String(env.T3CODE_PORT)}, web port ${String(env.PORT)}`,
     );
   }
@@ -939,6 +959,20 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
       }
     }
   }
+  // Vite still consumes internal T3CODE_* names. Forward only the settings created here or
+  // mapped from CANICODE_* above to the server's public environment.
+  for (const [name, value] of Object.entries(env)) {
+    if (
+      name.startsWith("CANICODE_") &&
+      name !== "CANICODE_HOME" &&
+      !(`T3CODE_${name.slice("CANICODE_".length)}` in env)
+    ) {
+      delete env[name];
+    }
+    if (name.startsWith("T3CODE_") && name !== "T3CODE_HOME") {
+      env[`CANICODE_${name.slice("T3CODE_".length)}`] = value;
+    }
+  }
 
   // After sharing, so the warm step sees the same bundled-dev env as Vite.
   yield* prepareFirstStart({
@@ -1011,7 +1045,7 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   t3Home: Flag.String("home-dir").pipe(
     Flag.withDescription(
-      "Explicit T3 Code data directory; runtime state is stored under userdata (equivalent to T3CODE_HOME). Inside a git worktree this defaults to that worktree's own .t3 so dev state stays off the shared home.",
+      "Canicode development data directory (CANICODE_HOME). Defaults to the checkout's .canicode-dev.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),
@@ -1022,14 +1056,14 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   autoBootstrapProjectFromCwd: Flag.Boolean("auto-bootstrap-project-from-cwd").pipe(
     Flag.withDescription(
-      "Auto-bootstrap toggle (equivalent to T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD).",
+      "Auto-bootstrap toggle (equivalent to CANICODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD).",
     ),
-    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD")),
+    Flag.withFallbackConfig(optionalBooleanConfig("CANICODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD")),
   ),
   logWebSocketEvents: Flag.Boolean("log-websocket-events").pipe(
-    Flag.withDescription("WebSocket event logging toggle (equivalent to T3CODE_LOG_WS_EVENTS)."),
+    Flag.withDescription("WebSocket event logging toggle (equivalent to CANICODE_LOG_WS_EVENTS)."),
     Flag.withAlias("log-ws-events"),
-    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_LOG_WS_EVENTS")),
+    Flag.withFallbackConfig(optionalBooleanConfig("CANICODE_LOG_WS_EVENTS")),
   ),
   host: Flag.String("host").pipe(
     Flag.withDescription(
@@ -1066,9 +1100,9 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   seed: Flag.Boolean("seed").pipe(
     Flag.withDescription(
-      "Seed an empty worktree database from ~/.t3 on first start (read-only, via migrate-dev-db) if the source is at most 500 MiB. On by default; --no-seed or T3CODE_DEV_SEED=0 skips it.",
+      "Seed an empty worktree database from the owned Canicode installation (read-only) if it is at most 500 MiB. On by default; --no-seed or CANICODE_DEV_SEED=0 skips it.",
     ),
-    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_DEV_SEED")),
+    Flag.withFallbackConfig(optionalBooleanConfig("CANICODE_DEV_SEED")),
   ),
   built: Flag.Boolean("built").pipe(
     Flag.withDescription(
@@ -1079,10 +1113,10 @@ const devRunnerCli = Command.make("dev-runner", {
   memoryLimitGb: Flag.Int("memory-limit-gb").pipe(
     Flag.withSchema(NonNegativeInt),
     Flag.withDescription(
-      "Stop the dev server when it and its child processes use more than this many GiB of RAM plus swap (equivalent to T3CODE_DEV_MEMORY_LIMIT_GB). Defaults to half of RAM, at most 16. 0 turns it off. Linux only.",
+      "Stop the dev server when it and its child processes use more than this many GiB of RAM plus swap (equivalent to CANICODE_DEV_MEMORY_LIMIT_GB). Defaults to half of RAM, at most 16. 0 turns it off. Linux only.",
     ),
     Flag.withFallbackConfig(
-      Config.schema(NonNegativeInt, "T3CODE_DEV_MEMORY_LIMIT_GB").pipe(
+      Config.schema(NonNegativeInt, "CANICODE_DEV_MEMORY_LIMIT_GB").pipe(
         Config.option,
         Config.map(Option.getOrUndefined),
       ),

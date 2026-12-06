@@ -21,7 +21,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((it) => {
       const fs = yield* FileSystem.FileSystem;
       const statePath = (yield* Path.Path).join(
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-policy-show-" }),
-        "server-runtime.json",
+        "server.json",
       );
       const loaded = (organization: string) =>
         ManagedPolicy.loadedPolicy({

@@ -74,8 +74,10 @@ const runCli = (
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-workflow-cli-" });
+    yield* fs.makeDirectory(baseDir, { recursive: true });
+    yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
     yield* persistServerRuntimeState({
-      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      path: path.join(baseDir, "userdata", "server.json"),
       state: yield* makePersistedServerRuntimeState({
         config: { host: "127.0.0.1", devUrl: undefined },
         port: 3_773,

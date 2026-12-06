@@ -1,16 +1,19 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Command, GlobalFlag } from "effect/cli";
+import { Command, Flag, GlobalFlag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { stopOnLauncherLoss } from "../launcherWatch.ts";
+import { resolveBaseDir } from "../os-jank.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { SuppressStartupPairing } from "../startupAccess.ts";
 import * as AutomaticPort from "./automaticPort.ts";
 import {
   type CliServerFlags,
@@ -18,6 +21,7 @@ import {
   resolveServerConfig,
   sharedServerCommandFlags,
 } from "./config.ts";
+import { attachMatchingServer } from "./pair.ts";
 
 const encodeCommand = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 
@@ -28,15 +32,46 @@ const runServerCommand = Effect.fnUntraced(function* (
     readonly startupPresentation?: ServerConfig.StartupPresentation;
     readonly forceAutoBootstrapProjectFromCwd?: boolean;
     readonly rejectRunningServer?: boolean;
+    readonly suppressStartupPairing?: boolean;
   },
 ) {
-  // Before config resolution, which claims a port and creates directories.
+  if (
+    options?.rejectRunningServer &&
+    Option.isNone(flags.bootstrapFd) &&
+    Option.isNone(flags.devUrl)
+  ) {
+    const mode = yield* Config.String("T3CODE_MODE").pipe(Config.option);
+    const bootstrapFd = yield* Config.String("T3CODE_BOOTSTRAP_FD").pipe(Config.option);
+    const devUrl = yield* Config.String("VITE_DEV_SERVER_URL").pipe(Config.option);
+    if (
+      Option.getOrUndefined(Option.orElse(flags.mode, () => mode)) !== "desktop" &&
+      Option.isNone(bootstrapFd) &&
+      Option.isNone(devUrl)
+    ) {
+      const envHome = yield* Config.String("CANICODE_HOME").pipe(Config.option);
+      const home = yield* resolveBaseDir(
+        Option.getOrUndefined(Option.orElse(flags.baseDir, () => envHome)),
+      );
+      const noBrowser = yield* Config.Boolean("T3CODE_NO_BROWSER").pipe(Config.withDefault(false));
+      if (
+        yield* attachMatchingServer(
+          home,
+          Option.getOrElse(flags.noBrowser, () => noBrowser),
+          Option.getOrUndefined(flags.cwd),
+        )
+      )
+        return;
+    }
+  }
   const { runServer } = yield* Effect.promise(() => import("../server.ts"));
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
   const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
   const run = Effect.raceFirst(
-    runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+    runServer.pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
+      Effect.provideService(SuppressStartupPairing, options?.suppressStartupPairing ?? false),
+    ),
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   ).pipe(
     // Settings' Reclaim stops the server; repair once the database is closed, before the restart.
@@ -64,7 +99,7 @@ export const runDefaultServerCommand = Effect.fnUntraced(function* (flags: CliSe
     if (!explicitPath && (!(yield* fs.exists(cwd)) || (yield* fs.stat(cwd)).type !== "Directory")) {
       return yield* new CliError.UserError({
         cause: cwd,
-        userMessage: `Unknown command ${yield* encodeCommand(cwd)}. Use "t3 --help" for commands or an explicit path such as "t3 ./my-project" for a new directory.`,
+        userMessage: `Unknown command ${yield* encodeCommand(cwd)}. Use "canicode --help" for commands or an explicit path such as "canicode ./my-project" for a new directory.`,
       });
     }
   }
@@ -72,7 +107,7 @@ export const runDefaultServerCommand = Effect.fnUntraced(function* (flags: CliSe
 });
 
 export const startCommand = Command.make("start", { ...sharedServerCommandFlags }).pipe(
-  Command.withDescription("Same as `t3`."),
+  Command.withDescription("Same as `canicode`."),
   Command.unlisted,
   Command.withHandler((flags) => runServerCommand(flags, { rejectRunningServer: true })),
 );
@@ -80,10 +115,18 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
 // Serve never bootstraps a project, so it does not offer the flag that asks for one.
 const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
 
-export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
-  Command.withShortDescription("Run T3 Code in this terminal, with no browser."),
+export const serveCommand = Command.make("serve", {
+  ...serveCommandFlags,
+  startupPairing: Flag.Boolean("startup-pairing").pipe(
+    Flag.withDefault(true),
+    Flag.withDescription(
+      "Mint and print a startup pairing credential. Disable with --no-startup-pairing.",
+    ),
+  ),
+}).pipe(
+  Command.withShortDescription("Run Canicode in this terminal, with no browser."),
   Command.withDescription(
-    "Run T3 Code in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `t3 pair`. To set up access from your other devices, run `t3 up`.",
+    "Run Canicode in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `canicode pair`. To set up access from your other devices, run `canicode up`.",
   ),
   Command.withHandler((flags) =>
     runServerCommand(
@@ -91,6 +134,7 @@ export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
       {
         startupPresentation: "headless",
         forceAutoBootstrapProjectFromCwd: false,
+        suppressStartupPairing: !flags.startupPairing,
       },
     ),
   ),

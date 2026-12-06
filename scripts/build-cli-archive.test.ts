@@ -9,7 +9,11 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { awaitCliNotarization, signMacArchiveContents } from "./build-cli-archive.ts";
+import {
+  awaitCliNotarization,
+  cliArchiveFileName,
+  signMacArchiveContents,
+} from "./build-cli-archive.ts";
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",
@@ -17,6 +21,14 @@ const signedEnv = {
   APPLE_API_KEY_ID: "TEST",
   APPLE_API_ISSUER: "issuer",
 };
+
+it.each([
+  ["linux", "x64", "canicode-1.2.3-linux-x64.tar.gz"],
+  ["mac", "arm64", "canicode-1.2.3-darwin-arm64.tar.gz"],
+  ["win", "arm64", "canicode-1.2.3-win32-arm64.zip"],
+] as const)("names the %s %s download for the npm launcher", (platform, arch, expected) => {
+  assert.equal(cliArchiveFileName("1.2.3", platform, arch), expected);
+});
 
 type NotaryReply = { readonly exitCode: number; readonly stdout?: string };
 

@@ -3,25 +3,36 @@ import * as NodeNet from "node:net";
 
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 
-export class NodePtyModuleLoadError extends Schema.TaggedError<NodePtyModuleLoadError>()(
-  "NodePtyModuleLoadError",
-  {
-    platform: Schema.String,
-    architecture: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to load node-pty for ${this.platform}-${this.architecture}.`;
-  }
+const NATIVE_ADAPTER = "Canicode native PTY";
+
+interface NativeDisposable {
+  dispose(): void;
+}
+
+interface NativePty {
+  readonly pid: number;
+  readonly ptsName?: string;
+  readonly _socket?: NodeNet.Socket;
+  readonly _agent?: { kill(): void };
+  write(data: string | Buffer): void;
+  resize(cols: number, rows: number): void;
+  kill(signal?: string): void;
+  onData(callback: (data: string) => void): NativeDisposable;
+  onExit(callback: (event: { exitCode: number; signal?: number }) => void): NativeDisposable;
+}
+
+interface NativePtyModule {
+  spawn(
+    shell: string,
+    args: string[],
+    options: { cwd: string; cols: number; rows: number; env: NodeJS.ProcessEnv; name: string },
+  ): NativePty;
 }
 
 class NodePtyCancelError extends Schema.TaggedError<NodePtyCancelError>()("NodePtyCancelError", {
@@ -33,68 +44,57 @@ class NodePtyCancelError extends Schema.TaggedError<NodePtyCancelError>()("NodeP
   }
 }
 
-type NodePtyModuleLoader = () => Promise<typeof import("node-pty")>;
+type NodePtyModuleLoader = (input: {
+  platform: NodeJS.Platform;
+  architecture: string;
+  launcherPath: string | undefined;
+}) => Promise<NativePtyModule>;
 
-// node-pty's native addon stays external; single-executables need require to resolve disk modules and spawn helpers.
-const requireForNodePty = NodeModule.createRequire(import.meta.url);
-
-const loadNodePty: NodePtyModuleLoader = () =>
-  Promise.resolve().then(() => requireForNodePty("node-pty") as typeof import("node-pty"));
+// The SEA resolves native addons from disk. npm puts optional packages beside its launcher.
+const requireNative = NodeModule.createRequire(import.meta.url);
+const loadNodePty: NodePtyModuleLoader = async ({ platform, architecture, launcherPath }) => {
+  const platformPackage = `@canicode/native-${platform}-${architecture}`;
+  for (const [resolveFrom, candidates] of [
+    [requireNative, ["./canicode.node", "@canicode/native", platformPackage]],
+    ...(launcherPath
+      ? [[NodeModule.createRequire(launcherPath), ["@canicode/native", platformPackage]] as const]
+      : []),
+  ] as const) {
+    for (const name of candidates) {
+      let filename: string;
+      try {
+        filename = resolveFrom.resolve(name);
+      } catch (cause) {
+        if (cause instanceof Error && "code" in cause && cause.code === "MODULE_NOT_FOUND")
+          continue;
+        throw cause;
+      }
+      const loaded: unknown = resolveFrom(filename);
+      if (
+        typeof loaded === "object" &&
+        loaded !== null &&
+        "spawn" in loaded &&
+        typeof loaded.spawn === "function"
+      ) {
+        return loaded as NativePtyModule;
+      }
+      throw new Error(`${name} does not export the native PTY spawn API.`);
+    }
+  }
+  throw new Error(`Could not find canicode.node, @canicode/native, or ${platformPackage}.`);
+};
 
 export const NodePtyModuleLoaderRef = Context.Reference<NodePtyModuleLoader>(
   "server/terminal/NodePtyModuleLoader",
   { defaultValue: () => loadNodePty },
 );
 
-let didEnsureSpawnHelperExecutable = false;
-
-const resolveNodePtySpawnHelperPath = Effect.gen(function* () {
-  const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
-  const architecture = yield* HostProcess.Architecture;
-
-  const packageJsonPath = requireForNodePty.resolve("node-pty/package.json");
-  const packageDir = path.dirname(packageJsonPath);
-  const candidates = [
-    path.join(packageDir, "build", "Release", "spawn-helper"),
-    path.join(packageDir, "build", "Debug", "spawn-helper"),
-    path.join(packageDir, "prebuilds", `${platform}-${architecture}`, "spawn-helper"),
-  ];
-
-  for (const candidate of candidates) {
-    if (yield* fs.exists(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}).pipe(Effect.orElseSucceed(() => null));
-
-const ensureNodePtySpawnHelperExecutable = Effect.fn(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
-  if (platform === "win32") return;
-  if (didEnsureSpawnHelperExecutable) return;
-
-  const helperPath = yield* resolveNodePtySpawnHelperPath;
-  if (helperPath && (yield* fs.exists(helperPath))) {
-    yield* fs.chmod(helperPath, 0o755).pipe(Effect.orElseSucceed(() => undefined));
-  }
-  // Set only after the repair finishes, so a check cut off by the spawn deadline runs again.
-  didEnsureSpawnHelperExecutable = true;
-});
-
-// node-pty has no public readiness event; ready_datapipe sets pid before our listener.
-// Deferred pipe creation: https://github.com/microsoft/node-pty/pull/885
-const waitForWindowsPid = (
-  process: import("node-pty").IPty,
-  trackedProcess: NodePtyProcess,
-  shell: string,
-) =>
+// A deferred Windows backend reports its PID after the ConPTY data pipe connects.
+const waitForWindowsPid = (process: NativePty, trackedProcess: NodePtyProcess, shell: string) =>
   Effect.callback<void, PtyAdapter.PtySpawnError>((resume) => {
     const hasPid = () => Number.isInteger(process.pid) && process.pid > 0;
     const failure = (cause: unknown) =>
-      Effect.fail(new PtyAdapter.PtySpawnError({ adapter: "node-pty", shell, cause }));
+      Effect.fail(new PtyAdapter.PtySpawnError({ adapter: NATIVE_ADAPTER, shell, cause }));
 
     if (hasPid()) {
       resume(Effect.void);
@@ -139,7 +139,7 @@ const waitForWindowsPid = (
   });
 
 // The private agent cancels pending connections before a child exists; public kill waits for first output.
-const killStartingWindowsPty = (process: import("node-pty").IPty) =>
+const killStartingWindowsPty = (process: NativePty) =>
   Effect.try({
     try: () => {
       if (
@@ -232,14 +232,14 @@ function createWindowsInitialClearRewriter() {
 }
 
 class NodePtyProcess implements PtyAdapter.PtyProcess {
-  private readonly process: import("node-pty").IPty;
+  private readonly process: NativePty;
   private readonly platform: NodeJS.Platform;
   private exitEvent: PtyAdapter.PtyExitEvent | undefined;
   private readonly dataFlushers = new Set<() => void>();
   private readonly exitListeners = new Set<(event: PtyAdapter.PtyExitEvent) => void>();
-  private readonly exitSubscription: import("node-pty").IDisposable;
+  private readonly exitSubscription: NativeDisposable;
 
-  constructor(process: import("node-pty").IPty, platform: NodeJS.Platform) {
+  constructor(process: NativePty, platform: NodeJS.Platform) {
     this.process = process;
     this.platform = platform;
     this.exitSubscription = process.onExit((event) => {
@@ -272,7 +272,7 @@ class NodePtyProcess implements PtyAdapter.PtyProcess {
   }
 
   kill(signal?: string): void {
-    // node-pty terminates the Windows process tree without a POSIX signal.
+    // Windows terminates the process tree without a POSIX signal.
     this.process.kill(this.platform === "win32" ? undefined : signal);
   }
 
@@ -320,43 +320,31 @@ class NodePtyProcess implements PtyAdapter.PtyProcess {
 
 const make = Effect.fn("NodePtyAdapter.make")(function* () {
   const loadNodePtyModule = yield* NodePtyModuleLoaderRef;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
 
-  const nodePty = yield* Effect.tryPromise({
-    try: loadNodePtyModule,
-    catch: (cause) =>
-      new NodePtyModuleLoadError({
-        platform,
-        architecture,
-        cause,
-      }),
-  }).pipe(Effect.orDie);
-
-  const ensureSpawnHelperExecutable = ensureNodePtySpawnHelperExecutable().pipe(
-    Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provideService(Path.Path, path),
-    Effect.provideService(HostProcess.Platform, platform),
-    Effect.provideService(HostProcess.Architecture, architecture),
-    Effect.orElseSucceed(() => undefined),
-    // Terminal startup runs uninterruptibly; a stalled helper check must not hold its locks.
-    Effect.interruptible,
-    Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.void }),
-  );
+  const launcherPath = (yield* HostProcess.Environment).CANICODE_NPM_LAUNCHER_PATH;
+  let nodePty: NativePtyModule | undefined;
 
   return PtyAdapter.PtyAdapter.of({
     spawn: Effect.fn("NodePtyAdapter.spawn")(function* (input) {
-      yield* ensureSpawnHelperExecutable;
-      // ConPTY ignores node-pty's name option for TERM; set it explicitly to avoid missing/16-color values.
+      const backend = (nodePty ??= yield* Effect.tryPromise({
+        try: () => loadNodePtyModule({ platform, architecture, launcherPath }),
+        catch: (cause) =>
+          new PtyAdapter.PtySpawnError({
+            adapter: `${NATIVE_ADAPTER} (backend unavailable for ${platform}-${architecture})`,
+            shell: input.shell,
+            cause,
+          }),
+      }));
+      // ConPTY needs TERM set explicitly to avoid missing or 16-color values.
       const env =
         platform === "win32" && input.env["TERM"] === undefined
           ? { ...input.env, TERM: "xterm-256color" }
           : input.env;
       const ptyProcess = yield* Effect.try({
         try: () => {
-          const nativeProcess = nodePty.spawn(input.shell, input.args ?? [], {
+          const nativeProcess = backend.spawn(input.shell, input.args ?? [], {
             cwd: input.cwd,
             cols: input.cols,
             rows: input.rows,
@@ -367,7 +355,7 @@ const make = Effect.fn("NodePtyAdapter.make")(function* () {
         },
         catch: (cause) =>
           new PtyAdapter.PtySpawnError({
-            adapter: "node-pty",
+            adapter: NATIVE_ADAPTER,
             shell: input.shell,
             cause,
           }),

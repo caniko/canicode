@@ -14,6 +14,12 @@ import {
   cliArchiveFileName,
   cliReleaseDownloadBaseUrl,
 } from "@t3tools/shared/cliRelease";
+import {
+  DEFAULT_HOME_DIRECTORY,
+  PRODUCT_RELEASE_BASE_URL,
+  PRODUCT_RUNTIME_MARKER,
+} from "@t3tools/shared/productIdentity";
+import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NetService from "@t3tools/shared/Net";
@@ -83,7 +89,7 @@ const REMOTE_ARCHIVE_LOCK_WAIT_SECONDS = 360;
 const REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS = 900_000;
 const REMOTE_REUSE_READY_TIMEOUT_MS = 2_000;
 const REMOTE_PID_EXIT_WAIT_MS = 2_000;
-// The server answers HTTP before it writes server-runtime.json, which is how
+// The server answers HTTP before it writes server.json, which is how
 // a launch for another alias finds it.
 const REMOTE_RUNTIME_RECORD_WAIT_SECONDS = 10;
 // The desktop update wait runs under the home lock. Its last poll and the
@@ -131,6 +137,7 @@ export interface SshEnvironmentManagerOptions {
 interface SshTunnelEntry {
   readonly key: string;
   readonly target: DesktopSshEnvironmentTarget;
+  readonly remoteHomeDirectory: string;
   readonly remotePort: number;
   readonly remoteServerKind: "external" | "managed" | null;
   readonly localPort: number;
@@ -479,6 +486,8 @@ ensure_remote_node_path() {
 const REMOTE_RUNNER_SCRIPT = `#!/bin/sh
 set -eu
 @@T3_NODE_ENV_SCRIPT@@
+@@T3_SET_CANICODE_HOME@@
+@@T3_ENSURE_T3_HOME_SCRIPT@@
 T3_NODE_SCRIPT_PATH=@@T3_NODE_SCRIPT_PATH@@
 if [ -n "$T3_NODE_SCRIPT_PATH" ]; then
   # Dev mode: a source checkout on the remote. This is the only path that
@@ -492,26 +501,28 @@ if [ -n "$T3_NODE_SCRIPT_PATH" ]; then
 fi
 T3_ARCHIVE_VERSION=@@T3_ARCHIVE_VERSION@@
 if [ -z "$T3_ARCHIVE_VERSION" ]; then
-  printf 'No t3 release version was provided for the remote runtime.\\n' >&2
+  printf 'No canicode release version was provided for the remote runtime.\\n' >&2
   exit 1
 fi
-T3_SYSTEM_EXECUTABLE="$(command -v t3 2>/dev/null || true)"
-if [ -n "$T3_SYSTEM_EXECUTABLE" ] && T3_SYSTEM_VERSION="$("$T3_SYSTEM_EXECUTABLE" --version 2>/dev/null)" && [ "$T3_SYSTEM_VERSION" = "t3 v$T3_ARCHIVE_VERSION" ]; then
+T3_SYSTEM_EXECUTABLE="$(command -v canicode 2>/dev/null || true)"
+if [ -n "$T3_SYSTEM_EXECUTABLE" ] && T3_SYSTEM_VERSION="$("$T3_SYSTEM_EXECUTABLE" --version 2>/dev/null)" && [ "$T3_SYSTEM_VERSION" = "canicode v$T3_ARCHIVE_VERSION" ]; then
   # A matching host-provided runtime supports platforms such as musl Linux,
   # where the portable release archive cannot run.
   exec "$T3_SYSTEM_EXECUTABLE" "$@"
 fi
 # Self-contained release archive: no Node, npm, or compiler on the remote.
-# Unpacked into the pinned-runtime layout so \`t3 service install\` reuses it.
+# Unpacked into the pinned-runtime layout so \`canicode service install\` reuses it.
 T3_RELEASE_BASE_URL=@@T3_RELEASE_BASE_URL@@
 T3_RELEASE_BASE_URL_SHOWN=@@T3_RELEASE_BASE_URL_SHOWN@@
-T3_RUNTIME_DIR="$HOME/.t3/runtime/versions/$T3_ARCHIVE_VERSION"
+T3_RUNTIME_DIR="$CANICODE_HOME/runtime/versions/$T3_ARCHIVE_VERSION"
 t3_runtime_ready() {
-  [ -x "$T3_RUNTIME_DIR/t3" ] && [ "$(cat "$T3_RUNTIME_DIR/.install-complete" 2>/dev/null)" = "$T3_ARCHIVE_VERSION" ]
+  [ -f "$T3_RUNTIME_DIR/canicode" ] && [ -x "$T3_RUNTIME_DIR/canicode" ] &&
+    [ "$(cat "$T3_RUNTIME_DIR/@@T3_RUNTIME_MARKER@@" 2>/dev/null)" = "canicode" ] &&
+    [ "$(cat "$T3_RUNTIME_DIR/.install-complete" 2>/dev/null)" = "$T3_ARCHIVE_VERSION" ]
 }
 if ! t3_runtime_ready; then
-  mkdir -p "$HOME/.t3/runtime/versions"
-  T3_LOCK="$HOME/.t3/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
+  mkdir -p "$CANICODE_HOME/runtime/versions"
+  T3_LOCK="$CANICODE_HOME/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
   # uutils mkdir can report success on EEXIST, so use shell noclobber.
   # An empty lock gets a short grace period for its owner to publish a PID.
   T3_LOCK_WAITED=0
@@ -532,7 +543,7 @@ if ! t3_runtime_ready; then
       fi
     fi
     if [ "$T3_LOCK_WAITED" -ge @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ ]; then
-      printf 'Another t3 %s installation has held %s for too long.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" >&2
+      printf 'Another canicode %s installation has held %s for too long.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" >&2
       exit 1
     fi
     sleep 1
@@ -546,20 +557,20 @@ if ! t3_runtime_ready; then
     "Darwin x86_64") T3_ARCHIVE=@@T3_ARCHIVE_DARWIN_X64@@ ;;
     "Linux arm64" | "Linux aarch64") T3_ARCHIVE=@@T3_ARCHIVE_LINUX_ARM64@@ ;;
     "Linux x86_64" | "Linux amd64") T3_ARCHIVE=@@T3_ARCHIVE_LINUX_X64@@ ;;
-    *) printf 'Remote host %s has no t3 release archive.\\n' "$(uname -s) $(uname -m)" >&2; exit 1 ;;
+    *) printf 'Remote host %s has no canicode release archive.\\n' "$(uname -s) $(uname -m)" >&2; exit 1 ;;
   esac
   if ! command -v tar >/dev/null 2>&1; then
     printf 'Remote host needs tar to unpack %s. Install tar on it and try again.\\n' "$T3_ARCHIVE" >&2
     exit 1
   fi
-  T3_STAGING="$(mktemp -d "$HOME/.t3/runtime/versions/.staging-XXXXXX")"
+  T3_STAGING="$(mktemp -d "$CANICODE_HOME/runtime/versions/.staging-XXXXXX")"
   trap 'rm -rf "$T3_STAGING" "$T3_LOCK"' EXIT
   t3_fetch() {
     if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 30 --max-time "$3" "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then wget -q --timeout=30 --tries=1 "$1" -O "$2"
     else printf 'Remote host needs curl or wget to download %s.\\n' "$T3_ARCHIVE" >&2; exit 1
     fi || {
-      printf 'Could not download t3 %s from %s. Install that version on the remote host from %s, or configure a release mirror with T3CODE_RELEASE_BASE_URL.\\n' "$T3_ARCHIVE_VERSION" "$T3_RELEASE_BASE_URL_SHOWN" @@T3_RELEASES_PAGE_URL@@ >&2
+      printf 'Could not download canicode %s from %s. Install that version on the remote host from %s or with https://raw.githubusercontent.com/caniko/canicode/main/scripts/install.sh (CANICODE_VERSION=%s; CANICODE_RELEASE_BASE_URL selects a mirror).\\n' "$T3_ARCHIVE_VERSION" "$T3_RELEASE_BASE_URL_SHOWN" @@T3_RELEASES_PAGE_URL@@ "$T3_ARCHIVE_VERSION" >&2
       exit 1
     }
   }
@@ -584,10 +595,17 @@ if ! t3_runtime_ready; then
   rm -f "$T3_STAGING/$T3_ARCHIVE" "$T3_STAGING/SHA256SUMS"
   # Prove the binary runs here (libc, arch) before marking it ready, or every
   # later launch would exec a broken install instead of retrying.
-  if ! "$T3_STAGING/t3" --version >/dev/null 2>&1; then
-    printf 'The t3 %s executable does not run on this host.\\n' "$T3_ARCHIVE_VERSION" >&2; exit 1
+  if ! "$T3_STAGING/canicode" --version >/dev/null 2>&1; then
+    printf 'The canicode %s executable does not run on this host.\\n' "$T3_ARCHIVE_VERSION" >&2; exit 1
   fi
+  printf 'canicode\\n' > "$T3_STAGING/@@T3_RUNTIME_MARKER@@"
   printf '%s\\n' "$T3_ARCHIVE_VERSION" > "$T3_STAGING/.install-complete"
+  if [ -e "$T3_RUNTIME_DIR" ] || [ -L "$T3_RUNTIME_DIR" ]; then
+    if [ -L "$T3_RUNTIME_DIR" ] || [ "$(cat "$T3_RUNTIME_DIR/@@T3_RUNTIME_MARKER@@" 2>/dev/null || true)" != "canicode" ]; then
+      printf 'Refusing to replace unowned runtime %s.\\n' "$T3_RUNTIME_DIR" >&2
+      exit 1
+    fi
+  fi
   rm -rf "$T3_RUNTIME_DIR"
   mv "$T3_STAGING" "$T3_RUNTIME_DIR"
 fi
@@ -595,7 +613,7 @@ if [ -n "\${T3_LOCK:-}" ]; then
   rm -rf "$T3_LOCK"
   trap - EXIT
 fi
-exec "$T3_RUNTIME_DIR/t3" "$@"
+exec "$T3_RUNTIME_DIR/canicode" "$@"
 `;
 
 // kill -0 also passes for a zombie, a thread ID, and for root any account's process, so a PID
@@ -634,25 +652,57 @@ managed_server_running() {
   ! ps -ww -o args= -p "$$" >/dev/null 2>&1
 }`;
 
-// NFS-shared homes can link ~/.t3 to a directory that does not exist yet, and
-// mkdir -p fails with EEXIST on a dangling symlink, so create its target first.
-const REMOTE_ENSURE_T3_HOME_SCRIPT = `if [ -L "$HOME/.t3" ] && [ ! -e "$HOME/.t3" ]; then
-  (cd "$HOME" && mkdir -p "$(readlink .t3)")
+const remoteHomeDirectory = (runner?: RemoteT3RunnerOptions) =>
+  resolveChannelIdentity(runner?.archiveVersion?.trim() ?? "").homeDirectory;
+
+const setRemoteCanicodeHome = (homeDirectory: string) =>
+  `export CANICODE_HOME="$HOME"/${shellSingleQuote(homeDirectory)}`;
+
+const REMOTE_ENSURE_T3_HOME_SCRIPT = `if [ -L "$CANICODE_HOME" ] && [ ! -e "$CANICODE_HOME" ]; then
+  printf 'Canicode home is a dangling symlink: %s\\n' "$CANICODE_HOME" >&2
+  exit 1
+fi
+CANONICAL_HOME="$(cd "$HOME" && pwd -P)"
+UPSTREAM_HOME="$(cd "$HOME/.t3" 2>/dev/null && pwd -P || printf '%s/.t3' "$CANONICAL_HOME")"
+if [ -d "$CANICODE_HOME" ]; then
+  CANONICAL_CANICODE_HOME="$(cd "$CANICODE_HOME" && pwd -P)"
+  case "$CANONICAL_CANICODE_HOME/" in
+    "$CANONICAL_HOME/" | "$CANONICAL_HOME/.t3/"* | "$UPSTREAM_HOME/"*)
+      printf 'Canicode home overlaps the remote home or upstream T3: %s\\n' "$CANICODE_HOME" >&2
+      exit 1 ;;
+  esac
+fi
+for CANICODE_STATE in ssh-launch runtime runtime/versions; do
+  if [ -L "$CANICODE_HOME/$CANICODE_STATE" ]; then
+    printf 'Refusing linked Canicode directory %s\\n' "$CANICODE_HOME/$CANICODE_STATE" >&2
+    exit 1
+  fi
+done
+if [ ! -f "$CANICODE_HOME/.product-identity" ]; then
+  mkdir -p "$CANICODE_HOME"
+  if [ -z "$(ls -A "$CANICODE_HOME")" ]; then
+    (umask 077; set -C; printf 'canicode\\n' > "$CANICODE_HOME/.product-identity") 2>/dev/null || true
+  fi
+fi
+if [ -L "$CANICODE_HOME/.product-identity" ] || [ "$(cat "$CANICODE_HOME/.product-identity" 2>/dev/null || true)" != "canicode" ]; then
+  printf 'Canicode home is not owned by Canicode: %s\\n' "$CANICODE_HOME" >&2
+  exit 1
 fi`;
 
 const REMOTE_LAUNCH_SCRIPT = `set -eu
 @@T3_NODE_ENV_SCRIPT@@
 STATE_KEY="$1"
 LAUNCHER_ID="\${2:-}"
-STATE_DIR="$HOME/.t3/ssh-launch/$STATE_KEY"
-DEFAULT_SERVER_HOME="$HOME/.t3"
-DEFAULT_RUNTIME_FILE="$DEFAULT_SERVER_HOME/userdata/server-runtime.json"
+@@T3_SET_CANICODE_HOME@@
+STATE_DIR="$CANICODE_HOME/ssh-launch/$STATE_KEY"
+DEFAULT_SERVER_HOME="$CANICODE_HOME"
+DEFAULT_RUNTIME_FILE="$DEFAULT_SERVER_HOME/userdata/server.json"
 PORT_FILE="$STATE_DIR/port"
 PID_FILE="$STATE_DIR/pid"
 MANAGED_FILE="$STATE_DIR/managed"
 LOG_FILE="$STATE_DIR/server.log"
-RUNNER_FILE="$STATE_DIR/run-t3.sh"
-RUNNER_NEXT="$STATE_DIR/run-t3.next.$$"
+RUNNER_FILE="$STATE_DIR/run-canicode.sh"
+RUNNER_NEXT="$STATE_DIR/run-canicode.next.$$"
 LAUNCH_LOCK="$DEFAULT_SERVER_HOME/ssh-launch/.launch.lock"
 LAUNCH_BREAK_LOCK="$LAUNCH_LOCK.break"
 @@T3_ENSURE_T3_HOME_SCRIPT@@
@@ -942,7 +992,7 @@ if adopt_default_server && [ -n "$ADOPTED_PID" ] && [ -n "$LAUNCHER_ID" ]; then
     printf '%s\\n' "$LAUNCHER_ID" >"$STATE_DIR/launcher"
     FOREIGN_LAUNCHER=0
     RUNNER_CHANGED=1
-    if cmp -s "$RUNNER_FILE" "$SIBLING_DIR/run-t3.sh"; then
+    if cmp -s "$RUNNER_FILE" "$SIBLING_DIR/run-canicode.sh"; then
       RUNNER_CHANGED=0
     fi
     break
@@ -1065,7 +1115,7 @@ if [ -z "$REMOTE_PORT" ]; then
   # earlier launch can still hold the old log open and keep writing to it.
   rm -f "$LOG_FILE"
   (umask 077 && : >"$LOG_FILE")
-  nohup env T3CODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
+  nohup env CANICODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
@@ -1114,9 +1164,10 @@ printf '{"remotePort":%s,"serverKind":"%s"}\\n' "$REMOTE_PORT" "\${REMOTE_MANAGE
 `;
 
 const REMOTE_PAIRING_SCRIPT = `set -eu
-STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
-DEFAULT_SERVER_HOME="$HOME/.t3"
-RUNNER_FILE="$STATE_DIR/run-t3.sh"
+@@T3_SET_CANICODE_HOME@@
+STATE_DIR="$CANICODE_HOME/ssh-launch/@@T3_STATE_KEY@@"
+DEFAULT_SERVER_HOME="$CANICODE_HOME"
+RUNNER_FILE="$STATE_DIR/run-canicode.sh"
 @@T3_ENSURE_T3_HOME_SCRIPT@@
 mkdir -p "$STATE_DIR"
 cat >"$RUNNER_FILE" <<'SH'
@@ -1128,7 +1179,14 @@ PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
 `;
 
 const REMOTE_STOP_SCRIPT = `set -eu
-STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
+@@T3_SET_CANICODE_HOME@@
+STATE_DIR="$CANICODE_HOME/ssh-launch/@@T3_STATE_KEY@@"
+if [ -L "$CANICODE_HOME/.product-identity" ] ||
+   [ "$(cat "$CANICODE_HOME/.product-identity" 2>/dev/null || true)" != "canicode" ] ||
+   [ -L "$CANICODE_HOME/ssh-launch" ] || [ -L "$STATE_DIR" ]; then
+  printf '{"stopped":false}\\n'
+  exit 0
+fi
 PID_FILE="$STATE_DIR/pid"
 PORT_FILE="$STATE_DIR/port"
 MANAGED_FILE="$STATE_DIR/managed"
@@ -1160,7 +1218,11 @@ printf '{"stopped":true}\\n'
 `;
 
 const REMOTE_LOG_TAIL_SCRIPT = `set -eu
-STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
+@@T3_SET_CANICODE_HOME@@
+STATE_DIR="$CANICODE_HOME/ssh-launch/@@T3_STATE_KEY@@"
+if [ -L "$CANICODE_HOME/.product-identity" ] ||
+   [ "$(cat "$CANICODE_HOME/.product-identity" 2>/dev/null || true)" != "canicode" ] ||
+   [ -L "$CANICODE_HOME/ssh-launch" ] || [ -L "$STATE_DIR" ]; then exit 0; fi
 LOG_FILE="$STATE_DIR/server.log"
 if [ -f "$LOG_FILE" ]; then
   tail -n 80 "$LOG_FILE" 2>/dev/null || true
@@ -1172,7 +1234,7 @@ export class SshInvalidArchiveVersionError extends Schema.TaggedError<SshInvalid
   { archiveVersion: Schema.String },
 ) {
   override get message(): string {
-    return `'${this.archiveVersion}' is not an exact t3 version and cannot name a runtime directory.`;
+    return `'${this.archiveVersion}' is not an exact canicode version and cannot name a runtime directory.`;
   }
 }
 
@@ -1187,7 +1249,7 @@ export class SshMissingRunnerError extends Schema.TaggedError<SshMissingRunnerEr
   {},
 ) {
   override get message(): string {
-    return "A remote t3 runner needs an archive version or a node script path.";
+    return "A remote canicode runner needs an archive version or a node script path.";
   }
 }
 
@@ -1200,12 +1262,15 @@ export function buildRemoteT3RunnerScript(input?: RemoteT3RunnerOptions): string
   if (archiveVersion !== "" && !EXACT_ARCHIVE_VERSION.test(archiveVersion)) {
     throw new SshInvalidArchiveVersionError({ archiveVersion });
   }
-  const releaseBaseUrl = cliReleaseDownloadBaseUrl("", input?.releaseBaseUrl ?? undefined).replace(
-    /\/v$/u,
+  const releaseBaseUrl = cliReleaseDownloadBaseUrl(
     "",
-  );
+    input?.releaseBaseUrl ?? PRODUCT_RELEASE_BASE_URL,
+  ).replace(/\/v$/u, "");
   return stripTrailingNewlines(
     applyScriptPlaceholders(REMOTE_RUNNER_SCRIPT, {
+      T3_SET_CANICODE_HOME: setRemoteCanicodeHome(remoteHomeDirectory(input)),
+      T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
+      T3_RUNTIME_MARKER: PRODUCT_RUNTIME_MARKER,
       T3_NODE_SCRIPT_PATH: shellSingleQuote(nodeScriptPath),
       T3_ARCHIVE_VERSION: shellSingleQuote(archiveVersion),
       T3_ARCHIVE_DARWIN_ARM64: shellSingleQuote(cliArchiveFileName(archiveVersion, "darwin-arm64")),
@@ -1236,6 +1301,7 @@ export function buildRemoteNodeEnvScript(input?: RemoteT3RunnerOptions): string 
 
 export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
   return applyScriptPlaceholders(REMOTE_LAUNCH_SCRIPT, {
+    T3_SET_CANICODE_HOME: setRemoteCanicodeHome(remoteHomeDirectory(input)),
     T3_UPDATE_MARKER_FILE: DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
     T3_UPDATE_TTL_MS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS),
     T3_UPDATE_TTL_SECONDS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS / 1000),
@@ -1260,6 +1326,7 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
 
 function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOptions): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
+    T3_SET_CANICODE_HOME: setRemoteCanicodeHome(remoteHomeDirectory(input)),
     T3_STATE_KEY: stateKey,
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
@@ -1270,16 +1337,22 @@ function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOption
 const validLauncherId = (launcherId: string | null | undefined) =>
   typeof launcherId === "string" && /^[0-9a-f]{32}$/u.test(launcherId) ? launcherId : null;
 
-function buildRemoteStopScript(stateKey: string, launcherId: string | null): string {
+function buildRemoteStopScript(
+  stateKey: string,
+  launcherId: string | null,
+  homeDirectory: string,
+): string {
   return applyScriptPlaceholders(REMOTE_STOP_SCRIPT, {
+    T3_SET_CANICODE_HOME: setRemoteCanicodeHome(homeDirectory),
     T3_STATE_KEY: stateKey,
     T3_LAUNCHER_ID: launcherId ?? "",
     T3_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
   });
 }
 
-function buildRemoteLogTailScript(stateKey: string): string {
+function buildRemoteLogTailScript(stateKey: string, homeDirectory: string): string {
   return applyScriptPlaceholders(REMOTE_LOG_TAIL_SCRIPT, {
+    T3_SET_CANICODE_HOME: setRemoteCanicodeHome(homeDirectory),
     T3_STATE_KEY: stateKey,
   });
 }
@@ -1417,6 +1490,7 @@ const stopRemoteServer = Effect.fn("ssh/tunnel.stopRemoteServer")(function* (
   target: DesktopSshEnvironmentTarget,
   input?: SshAuth.SshAuthOptions,
   launcherId?: string | null,
+  homeDirectory = DEFAULT_HOME_DIRECTORY,
 ): Effect.fn.Return<
   void,
   SshCommandError | SshInvalidTargetError,
@@ -1429,7 +1503,7 @@ const stopRemoteServer = Effect.fn("ssh/tunnel.stopRemoteServer")(function* (
   });
   yield* runSshCommand(target, {
     remoteCommandArgs: ["sh", "-s"],
-    stdin: buildRemoteStopScript(stateKey, validLauncherId(launcherId)),
+    stdin: buildRemoteStopScript(stateKey, validLauncherId(launcherId), homeDirectory),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
@@ -1442,6 +1516,7 @@ const stopRemoteServer = Effect.fn("ssh/tunnel.stopRemoteServer")(function* (
 
 const readRemoteServerLogTail = Effect.fn("ssh/tunnel.readRemoteServerLogTail")(function* (
   target: DesktopSshEnvironmentTarget,
+  homeDirectory: string,
   input?: SshAuth.SshAuthOptions,
 ): Effect.fn.Return<
   string,
@@ -1450,7 +1525,7 @@ const readRemoteServerLogTail = Effect.fn("ssh/tunnel.readRemoteServerLogTail")(
 > {
   const result = yield* runSshCommand(target, {
     remoteCommandArgs: ["sh", "-s"],
-    stdin: buildRemoteLogTailScript(yield* remoteStateKey(target)),
+    stdin: buildRemoteLogTailScript(yield* remoteStateKey(target), homeDirectory),
     timeoutMs: 10_000,
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
@@ -1561,6 +1636,7 @@ const waitForTunnelForward = Effect.fn("ssh/tunnel.waitForTunnelForward")(functi
 const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: {
   readonly key: string;
   readonly resolvedTarget: DesktopSshEnvironmentTarget;
+  readonly remoteHomeDirectory: string;
   readonly remotePort: number;
   readonly localPort: number;
   readonly httpBaseUrl: string;
@@ -1716,6 +1792,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
   const tunnelEntry: SshTunnelEntry = {
     key: input.key,
     target: input.resolvedTarget,
+    remoteHomeDirectory: input.remoteHomeDirectory,
     remotePort: input.remotePort,
     remoteServerKind: input.remoteServerKind,
     localPort: input.localPort,
@@ -1806,7 +1883,11 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
           net.canListenOnHost(input.localPort, "127.0.0.1"),
         );
         const remoteLogTailExit = yield* Effect.exit(
-          readRemoteServerLogTail(input.resolvedTarget, input.authOptions),
+          readRemoteServerLogTail(
+            input.resolvedTarget,
+            input.remoteHomeDirectory,
+            input.authOptions,
+          ),
         );
         const processRunning = Exit.isSuccess(processRunningExit) ? processRunningExit.value : null;
         const localPortAvailable = Exit.isSuccess(localPortAvailableExit)
@@ -2085,6 +2166,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           startSshTunnel({
             key: input.key,
             resolvedTarget: input.resolvedTarget,
+            remoteHomeDirectory: remoteHomeDirectory(input.runner),
             remotePort,
             localPort,
             httpBaseUrl,
@@ -2158,6 +2240,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                 interactiveAuth: true,
               },
           launcherId,
+          tunnelEntry.remoteHomeDirectory,
         ).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerService),
           Effect.provideService(Digest.Digest, digestService),
@@ -2188,7 +2271,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   ): Effect.fn.Return<SshTunnelEntry, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     const entry = tunnels.get(key) ?? null;
 
-    if (entry !== null) {
+    if (entry !== null && entry.remoteHomeDirectory !== remoteHomeDirectory(runner)) {
+      yield* closeTunnelEntry(entry);
+    } else if (entry !== null) {
       yield* Effect.logDebug("ssh.environment.tunnel.existing.check", {
         ...sshTargetLogFields(resolvedTarget),
         key,
@@ -2392,10 +2477,16 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           }).pipe(Effect.uninterruptible);
         }
         const launcherId = yield* resolveLauncherId;
+        const homeDirectory =
+          entry?.remoteHomeDirectory ??
+          remoteHomeDirectory(
+            options.resolveCliRunner === undefined ? undefined : yield* options.resolveCliRunner,
+          );
         yield* runWithSshAuth({
           key,
           target: resolvedTarget,
-          operation: (authOptions) => stopRemoteServer(resolvedTarget, authOptions, launcherId),
+          operation: (authOptions) =>
+            stopRemoteServer(resolvedTarget, authOptions, launcherId, homeDirectory),
         });
         yield* Effect.logInfo("ssh.environment.disconnect.succeeded", {
           ...sshTargetLogFields(resolvedTarget),

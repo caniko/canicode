@@ -96,12 +96,14 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     });
   }
   const contentDir = path.join(scratch, root);
-  const executable = path.join(contentDir, platform === "win32" ? "t3.exe" : "t3");
+  const executable = path.join(contentDir, platform === "win32" ? "canicode.exe" : "canicode");
   const bundledLibatomic = path.join(contentDir, "lib/libatomic.so.1");
   for (const required of [
     executable,
     path.join(contentDir, "client/index.html"),
     path.join(contentDir, "client/.vite/manifest.json"),
+    path.join(contentDir, "LICENSE"),
+    path.join(contentDir, "NOTICE.md"),
     ...(platform === "linux" ? [bundledLibatomic, `${bundledLibatomic}.LICENSE`] : []),
   ]) {
     if (!(yield* fs.exists(required))) {
@@ -136,9 +138,9 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     });
   }
 
-  // The service launcher loads outside the embedded CLI; without T3CODE_HOME it exits right away.
+  // The service launcher loads outside the embedded CLI; without CANICODE_HOME it exits right away.
   const launcher = yield* runExecutable(executable, ["__service-launcher"], contentDir);
-  if (launcher.exitCode !== 1 || !launcher.stderr.includes("T3CODE_HOME is required")) {
+  if (launcher.exitCode !== 1 || !launcher.stderr.includes("CANICODE_HOME is required")) {
     return yield* new CliArchiveSmokeError({
       step: "running __service-launcher",
       detail: `exit ${String(launcher.exitCode)}\n${launcher.stdout}${launcher.stderr}`,
@@ -151,19 +153,27 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   const server = yield* spawner.spawn(
     ChildProcess.make(
       executable,
-      ["serve", "--host", "127.0.0.1", "--port", String(port), "--no-browser"],
+      [
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--no-browser",
+        "--no-startup-pairing",
+      ],
       {
         cwd: contentDir,
         env: {
           PATH: "",
-          HOME: home,
-          USERPROFILE: home,
+          HOME: scratch,
+          USERPROFILE: scratch,
           TMPDIR: scratch,
           TEMP: scratch,
-          T3CODE_HOME: home,
+          CANICODE_HOME: home,
           // The archive has a release channel built in, so its events would
           // look like a real new install.
-          T3CODE_TELEMETRY_ENABLED: "false",
+          CANICODE_TELEMETRY_ENABLED: "false",
         },
         extendEnv: false,
       },

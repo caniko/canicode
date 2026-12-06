@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { ensureProductHome } from "@t3tools/shared/productHome";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
@@ -793,6 +794,11 @@ const startServer = Effect.fn("serverMetrics.startServer")(function* (
   }
   if (options.forge !== undefined) yield* options.forge.setupProject(project);
   const baseDir = path.join(directory, "base");
+  yield* Effect.try({
+    try: () => ensureProductHome(baseDir, { claim: true, homeDirectory: environment.home }),
+    catch: (cause) =>
+      new MetricsError({ message: `Could not claim fixture home ${baseDir}: ${String(cause)}` }),
+  });
   // Branch names come from Claude too, so a worktree launch's naming call reaches the fake API.
   yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
   const seeded =
@@ -823,7 +829,8 @@ const startServer = Effect.fn("serverMetrics.startServer")(function* (
     ANTHROPIC_API_KEY: "sk-bench",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     OTEL_SDK_DISABLED: "true",
-    T3CODE_DEV_SEED: "0",
+    CANICODE_HOME: baseDir,
+    CANICODE_DEV_SEED: "0",
     ...options.forge?.env,
   };
   const port = yield* freePort;
@@ -912,7 +919,7 @@ const startServer = Effect.fn("serverMetrics.startServer")(function* (
   );
   // The server answers HTTP before it records its runtime state, and until then the CLI
   // finds no server, tries to make changes locally, and exits 78 on the server's lock.
-  yield* fs.exists(path.join(baseDir, "userdata/server-runtime.json")).pipe(
+  yield* fs.exists(path.join(baseDir, "userdata/server.json")).pipe(
     Effect.filterOrFail((recorded) => recorded),
     Effect.retry({ schedule: Schedule.spaced(Duration.millis(100)), times: 3_000 }),
     Effect.catch(() =>

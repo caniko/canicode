@@ -6,9 +6,7 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as NodePtyAdapter from "./NodePtyAdapter.ts";
@@ -57,7 +55,7 @@ function preparePendingProcess() {
 
 const spawnInput = { shell: "powershell.exe", cwd: ".", cols: 80, rows: 24, env: {} };
 
-const fakeNodePty = { spawn } as unknown as typeof import("node-pty");
+const fakeNodePty = { spawn };
 
 const layerTestFor = (platform: NodeJS.Platform = "win32") =>
   NodePtyAdapter.layer.pipe(
@@ -108,24 +106,26 @@ it.effect("waits for the Windows PID without requiring output", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["exit"] as const)("fails Windows startup on %s and cleans up", (failure) =>
-  Effect.gen(function* () {
-    const { nativeProcess, subscribed } = preparePendingProcess();
-    const adapter = yield* PtyAdapter.PtyAdapter;
-    const fiber = yield* adapter.spawn(spawnInput).pipe(Effect.result, Effect.forkChild);
-    yield* subscribed;
-    if (failure === "exit") nativeProcess.events.emit("exit", { exitCode: 1 });
-    else if (failure === "error") nativeProcess._socket.emit("error", new Error("pipe failed"));
-    else nativeProcess._socket.emit(failure === "close" ? "close" : "ready_datapipe");
-    const result = yield* Fiber.join(fiber);
-    assert.equal(result._tag, "Failure");
-    if (result._tag === "Failure") assert.instanceOf(result.failure, PtyAdapter.PtySpawnError);
-    assert.equal(nativeProcess._socket.listenerCount("ready_datapipe"), 0);
-    assert.equal(nativeProcess._socket.listenerCount("error"), 0);
-    assert.equal(nativeProcess._socket.listenerCount("close"), 0);
-    assert.equal(nativeProcess.events.listenerCount("exit"), 0);
-    assert.equal(nativeProcess._agent.kill.mock.calls.length, 1);
-  }).pipe(Effect.provide(layerTest)),
+it.effect.each(["exit", "error", "close", "ready_datapipe"] as const)(
+  "fails Windows startup on %s and cleans up",
+  (failure) =>
+    Effect.gen(function* () {
+      const { nativeProcess, subscribed } = preparePendingProcess();
+      const adapter = yield* PtyAdapter.PtyAdapter;
+      const fiber = yield* adapter.spawn(spawnInput).pipe(Effect.result, Effect.forkChild);
+      yield* subscribed;
+      if (failure === "exit") nativeProcess.events.emit("exit", { exitCode: 1 });
+      else if (failure === "error") nativeProcess._socket.emit("error", new Error("pipe failed"));
+      else nativeProcess._socket.emit(failure === "close" ? "close" : "ready_datapipe");
+      const result = yield* Fiber.join(fiber);
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure") assert.instanceOf(result.failure, PtyAdapter.PtySpawnError);
+      assert.equal(nativeProcess._socket.listenerCount("ready_datapipe"), 0);
+      assert.equal(nativeProcess._socket.listenerCount("error"), 0);
+      assert.equal(nativeProcess._socket.listenerCount("close"), 0);
+      assert.equal(nativeProcess.events.listenerCount("exit"), 0);
+      assert.equal(nativeProcess._agent.kill.mock.calls.length, 1);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("replays an exit to late subscribers and respects unsubscription", () =>
@@ -145,46 +145,23 @@ it.effect("replays an exit to late subscribers and respects unsubscription", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("retries the spawn-helper repair after a stalled check times out", () =>
+it.effect("boots without a native module and reports an unavailable backend on spawn", () =>
   Effect.gen(function* () {
-    let stalled = true;
-    const chmod = vi.fn();
-    const fileSystem = Layer.effect(
-      FileSystem.FileSystem,
-      Effect.map(FileSystem.FileSystem, (fs) => ({
-        ...fs,
-        exists: () => (stalled ? Effect.never : Effect.succeed(true)),
-        chmod: (path: string) => Effect.sync(() => chmod(path)),
-      })),
-    ).pipe(Layer.provide(NodeServices.layer));
-    const adapter = yield* PtyAdapter.PtyAdapter.pipe(
-      Effect.provide(
-        NodePtyAdapter.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              NodeServices.layer,
-              fileSystem,
-              Layer.succeed(HostProcess.Platform, "linux"),
-              Layer.succeed(HostProcess.Architecture, "x64"),
-              Layer.succeed(NodePtyAdapter.NodePtyModuleLoaderRef, () =>
-                Promise.resolve(fakeNodePty),
-              ),
-            ),
+    const adapter = yield* PtyAdapter.PtyAdapter;
+    const error = yield* adapter.spawn(spawnInput).pipe(Effect.flip);
+    assert.instanceOf(error, PtyAdapter.PtySpawnError);
+    assert.include(error.message, "Canicode native PTY (backend unavailable");
+  }).pipe(
+    Effect.provide(
+      NodePtyAdapter.layer.pipe(
+        Layer.provide(
+          Layer.succeed(NodePtyAdapter.NodePtyModuleLoaderRef, () =>
+            Promise.reject(new Error("Native module not installed.")),
           ),
         ),
       ),
-    );
-    const input = { ...spawnInput, shell: "/bin/sh" };
-
-    const first = yield* adapter.spawn(input).pipe(Effect.forkChild({ startImmediately: true }));
-    yield* TestClock.adjust("5 seconds");
-    yield* Fiber.join(first);
-    assert.strictEqual(chmod.mock.calls.length, 0);
-
-    stalled = false;
-    yield* adapter.spawn(input);
-    assert.strictEqual(chmod.mock.calls.length, 1);
-  }),
+    ),
+  ),
 );
 
 it.effect.each([

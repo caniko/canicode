@@ -50,22 +50,22 @@ const run = Effect.fn("test.run")(function* (
 const serveFakeRelease = Effect.fn("test.serveFakeRelease")(function* (
   root: string,
   executable = `#!/bin/sh
-if [ -n "$T3CODE_TEST_CALLS" ]; then echo "$*|$T3CODE_NPM_LAUNCHER_PATH" >> "$T3CODE_TEST_CALLS"; fi
+if [ -n "$CANICODE_TEST_CALLS" ]; then echo "$*|$CANICODE_NPM_LAUNCHER_PATH" >> "$CANICODE_TEST_CALLS"; fi
 if [ "$1" = "--version" ]; then echo "${VERSION}"; exit 0; fi
-echo "stub $* launcher=$T3CODE_NPM_LAUNCHER_PATH"
+echo "stub $* launcher=$CANICODE_NPM_LAUNCHER_PATH"
 exit 7
 `,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const key = `${yield* HostProcess.Platform}-${yield* HostProcess.Architecture}`;
-  const stem = `t3-${VERSION}-${key}`;
+  const stem = `canicode-${VERSION}-${key}`;
   const archiveName = `${stem}.tar.gz`;
   yield* fs.makeDirectory(path.join(root, "release", stem, "node_modules/native"), {
     recursive: true,
   });
-  yield* fs.writeFileString(path.join(root, "release", stem, "t3"), executable);
-  yield* fs.chmod(path.join(root, "release", stem, "t3"), 0o755);
+  yield* fs.writeFileString(path.join(root, "release", stem, "canicode"), executable);
+  yield* fs.chmod(path.join(root, "release", stem, "canicode"), 0o755);
   const tar = yield* run("tar", ["-czf", archiveName, stem], {
     cwd: path.join(root, "release"),
     env: { PATH: (yield* HostProcess.Environment).PATH },
@@ -131,11 +131,26 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         const manifest = yield* decodeManifest(
           yield* fs.readFileString(path.join(output.packageDir, "package.json")),
         );
-        assert.equal(manifest.name, "t3");
+        assert.equal(manifest.name, "@canicode/cli");
         assert.equal(manifest.version, VERSION);
-        assert.deepStrictEqual(manifest.bin, { t3: "./bin/t3.mjs" });
+        assert.deepStrictEqual(manifest.bin, {
+          canicode: "./bin/canicode.mjs",
+          c2: "./bin/canicode.mjs",
+        });
         assert.isUndefined(manifest.dependencies);
-        assert.isUndefined(manifest.optionalDependencies);
+        assert.deepStrictEqual(
+          manifest.optionalDependencies,
+          Object.fromEntries(
+            [
+              "linux-x64",
+              "linux-arm64",
+              "darwin-x64",
+              "darwin-arm64",
+              "win32-x64",
+              "win32-arm64",
+            ].map((key) => [`@canicode/native-${key}`, VERSION]),
+          ),
+        );
         assert.isAbove(npmReleaseDatabaseMigration(manifest) ?? 0, 0);
 
         const installed = path.join(root, "installed");
@@ -146,6 +161,13 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         });
         assert.equal(unpack.exitCode, 0, unpack.stderr);
         const packageDir = path.join(installed, "package");
+        for (const name of ["LICENSE", "NOTICE.md"]) {
+          const source = yield* path.fromFileUrl(new URL(`../${name}`, import.meta.url));
+          assert.equal(
+            yield* fs.readFileString(path.join(packageDir, name)),
+            yield* fs.readFileString(source),
+          );
+        }
 
         const release = yield* serveFakeRelease(root);
         // regression: #32897
@@ -153,11 +175,11 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         const home = path.join(root, "home");
         const env = {
           PATH: (yield* HostProcess.Environment).PATH,
-          T3CODE_HOME: home,
-          T3CODE_TEST_CALLS: path.join(root, "calls"),
-          T3CODE_RELEASE_BASE_URL: release.baseUrl,
+          CANICODE_HOME: home,
+          CANICODE_TEST_CALLS: path.join(root, "calls"),
+          CANICODE_RELEASE_BASE_URL: release.baseUrl,
         };
-        const launcher = path.join(packageDir, "bin/t3.mjs");
+        const launcher = path.join(packageDir, "bin/canicode.mjs");
         const first = yield* run(process.execPath, [launcher, "serve", "a b"], {
           cwd: root,
           env,
@@ -165,7 +187,7 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         assert.equal(first.stdout.trim(), `stub serve a b launcher=${launcher}`, first.stderr);
         assert.equal(first.exitCode, 7);
         assert.deepStrictEqual(
-          (yield* fs.readFileString(env.T3CODE_TEST_CALLS)).trim().split("\n"),
+          (yield* fs.readFileString(env.CANICODE_TEST_CALLS)).trim().split("\n"),
           ["--version|", `serve a b|${launcher}`],
         );
         const versionDir = path.join(home, "runtime/versions", VERSION);
@@ -184,11 +206,11 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         assert.equal(second.exitCode, 0);
         assert.equal(release.requests.length, requestsAfterFirst);
         assert.deepStrictEqual(
-          (yield* fs.readFileString(env.T3CODE_TEST_CALLS)).trim().split("\n"),
+          (yield* fs.readFileString(env.CANICODE_TEST_CALLS)).trim().split("\n"),
           ["--version|", `serve a b|${launcher}`, `--version|${launcher}`],
         );
 
-        yield* fs.writeFileString(path.join(versionDir, "t3"), "#!/t3-test-missing-loader\n");
+        yield* fs.writeFileString(path.join(versionDir, "canicode"), "#!/t3-test-missing-loader\n");
         for (const _attempt of [1, 2]) {
           const cached = yield* run(process.execPath, [launcher, "serve"], { cwd: root, env });
           assert.equal(cached.exitCode, 1, cached.stderr);
@@ -200,13 +222,27 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
           );
         }
 
-        const ipcServer = path.join(home, "runtime/versions", VERSION, "t3");
+        const versionExecutable = path.join(versionDir, "canicode");
+        for (const asDirectory of [false, true]) {
+          const previousRequests = release.requests.length;
+          yield* fs.remove(versionExecutable);
+          if (asDirectory) yield* fs.makeDirectory(versionExecutable);
+          const repaired = yield* run(process.execPath, [launcher, "--version"], {
+            cwd: root,
+            env,
+          });
+          assert.equal(repaired.exitCode, 0, repaired.stderr);
+          assert.equal(repaired.stdout.trim(), VERSION);
+          assert.equal(release.requests.length, previousRequests + 2);
+        }
+
+        const ipcServer = path.join(home, "runtime/versions", VERSION, "canicode");
         yield* fs.writeFileString(
           ipcServer,
           `#!${process.execPath}\nprocess.on("SIGTERM", () => process.exit(23));\nprocess.on("message", (m) => process.send({ reply: m }));\nprocess.send({ args: process.argv.slice(2) });\n`,
         );
         const legacy = NodeChildProcess.fork(
-          path.join(packageDir, "dist/bin.mjs"),
+          path.join(packageDir, "bin/canicode.mjs"),
           ["__service-preflight", "a b"],
           { env, silent: true },
         );
@@ -225,7 +261,7 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         const raceHome = path.join(root, "race-home");
         const launch = run(process.execPath, [launcher, "--version"], {
           cwd: root,
-          env: { ...env, T3CODE_HOME: raceHome },
+          env: { ...env, CANICODE_HOME: raceHome },
         });
         const [one, two] = yield* Effect.all([launch, launch], { concurrency: "unbounded" });
         assert.equal(one.exitCode, 0, one.stderr);
@@ -234,106 +270,45 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
           VERSION,
         ]);
 
-        // A peer's executable and sidecar stay available after every later rename or removal,
-        // even when it publishes after our missing-marker read.
-        const staleHome = path.join(root, "stale-home");
-        const staleDir = path.join(staleHome, "runtime/versions", VERSION);
-        const peerDir = path.join(root, "peer-runtime");
-        yield* fs.makeDirectory(staleDir, { recursive: true });
-        yield* fs.writeFileString(path.join(staleDir, "t3"), "");
-        yield* fs.makeDirectory(peerDir);
-        yield* fs.writeFileString(path.join(peerDir, "t3"), '#!/bin/sh\necho "peer $*"\nexit 7\n');
-        yield* fs.chmod(path.join(peerDir, "t3"), 0o755);
-        yield* fs.writeFileString(path.join(peerDir, ".install-complete"), `${VERSION}\n`);
-        yield* fs.writeFileString(path.join(peerDir, "sidecar"), "peer sidecar");
-        const peerChecks = path.join(root, "peer-checks.txt");
-        // The peer publishes after the launcher's rename fails and it reads the marker.
-        const peerHook = path.join(root, "peer-publishes.mjs");
-        yield* fs.writeFileString(
-          peerHook,
-          `import fs from "node:fs";
-import { spawnSync } from "node:child_process";
-const dir = ${JSON.stringify(staleDir)};
-const { readFileSync, renameSync, rmSync } = fs;
-let checking = false;
-let published = false;
-const checkPeer = () => {
-  const child = spawnSync(dir + "/t3", ["--version"], { encoding: "utf8" });
-  let sidecar;
-  try {
-    sidecar = readFileSync(dir + "/sidecar", "utf8");
-  } catch (error) {
-    sidecar = error.code;
-  }
-  fs.appendFileSync(${JSON.stringify(peerChecks)},
-    [child.status, child.error?.code ?? child.stdout.trim(), sidecar].join("|") + "\\n");
-};
-fs.renameSync = (from, to) => {
-  try {
-    return renameSync(from, to);
-  } catch (error) {
-    checking ||= to === dir;
-    throw error;
-  } finally {
-    if (published) checkPeer();
-  }
-};
-fs.rmSync = (...args) => {
-  try {
-    return rmSync(...args);
-  } finally {
-    if (published) checkPeer();
-  }
-};
-fs.readFileSync = (file, ...rest) => {
-  try {
-    return readFileSync(file, ...rest);
-  } finally {
-    if (checking && file === dir + "/.install-complete") {
-      checking = false;
-      rmSync(dir, { recursive: true });
-      renameSync(${JSON.stringify(peerDir)}, dir);
-      published = true;
-      checkPeer();
-    }
-  }
-};
-`,
+        const foreignHome = path.join(root, "foreign-home");
+        const foreignRuntime = path.join(foreignHome, "runtime/versions", VERSION);
+        yield* fs.makeDirectory(foreignRuntime, { recursive: true });
+        yield* fs.writeFileString(path.join(foreignHome, ".product-identity"), "canicode\n");
+        yield* fs.writeFileString(path.join(foreignRuntime, "canicode"), "leave untouched");
+        yield* fs.writeFileString(path.join(foreignRuntime, ".install-complete"), `${VERSION}\n`);
+        const foreign = yield* run(process.execPath, [launcher, "--version"], {
+          cwd: root,
+          env: { ...env, CANICODE_HOME: foreignHome },
+        });
+        assert.equal(foreign.exitCode, 1);
+        assert.include(foreign.stderr, "Refusing to replace unowned runtime");
+        assert.equal(
+          yield* fs.readFileString(path.join(foreignRuntime, "canicode")),
+          "leave untouched",
         );
-        const recovered = yield* run(
-          process.execPath,
-          ["--import", peerHook, launcher, "--version"],
-          { cwd: root, env: { ...env, T3CODE_HOME: staleHome } },
-        );
-        const checks = (yield* fs.readFileString(peerChecks)).trim().split("\n");
-        assert.isAtLeast(checks.length, 2);
-        assert.deepStrictEqual([...new Set(checks)], ["7|peer --version|peer sidecar"]);
-        assert.equal(recovered.stdout.trim(), "peer --version", recovered.stderr);
-        assert.equal(recovered.exitCode, 7);
-        assert.deepStrictEqual(yield* fs.readDirectory(path.join(staleHome, "runtime/versions")), [
-          VERSION,
-        ]);
 
         // While another launch holds the lock, a stale folder is left alone and the error says
         // how to clear a lock left by a crash.
         const staleOnlyHome = path.join(root, "stale-only-home");
         const staleOnlyDir = path.join(staleOnlyHome, "runtime/versions", VERSION);
         yield* fs.makeDirectory(staleOnlyDir, { recursive: true });
-        yield* fs.writeFileString(path.join(staleOnlyDir, "t3"), "incomplete");
+        yield* fs.writeFileString(path.join(staleOnlyHome, ".product-identity"), "canicode\n");
+        yield* fs.writeFileString(path.join(staleOnlyDir, ".install-product"), "canicode\n");
+        yield* fs.writeFileString(path.join(staleOnlyDir, "canicode"), "incomplete");
         yield* fs.makeDirectory(`${staleOnlyDir}.lock`);
         const locked = yield* run(process.execPath, [launcher, "--version"], {
           cwd: root,
-          env: { ...env, T3CODE_HOME: staleOnlyHome },
+          env: { ...env, CANICODE_HOME: staleOnlyHome },
         });
         assert.equal(locked.exitCode, 1);
         assert.include(locked.stderr, `delete ${staleOnlyDir}.lock`);
-        assert.equal(yield* fs.readFileString(path.join(staleOnlyDir, "t3")), "incomplete");
+        assert.equal(yield* fs.readFileString(path.join(staleOnlyDir, "canicode")), "incomplete");
 
         // Without a peer, the stale folder is replaced by our own download.
         yield* fs.remove(`${staleOnlyDir}.lock`, { recursive: true });
         const replaced = yield* run(process.execPath, [launcher, "--version"], {
           cwd: root,
-          env: { ...env, T3CODE_HOME: staleOnlyHome },
+          env: { ...env, CANICODE_HOME: staleOnlyHome },
         });
         assert.equal(replaced.stdout.trim(), VERSION, replaced.stderr);
         assert.equal(replaced.exitCode, 0);
@@ -345,7 +320,7 @@ fs.readFileSync = (file, ...rest) => {
         release.corruptChecksum();
         const corrupt = yield* run(process.execPath, [launcher, "--version"], {
           cwd: root,
-          env: { ...env, T3CODE_HOME: path.join(root, "other-home") },
+          env: { ...env, CANICODE_HOME: path.join(root, "other-home") },
         });
         assert.equal(corrupt.exitCode, 1);
         assert.include(corrupt.stderr, "checksum mismatch");
@@ -353,6 +328,21 @@ fs.readFileSync = (file, ...rest) => {
           yield* fs.readDirectory(path.join(root, "other-home/runtime/versions")),
           [],
         );
+
+        const nativeName = `@canicode/native-${yield* HostProcess.Platform}-${yield* HostProcess.Architecture}`;
+        const native = path.join(packageDir, "node_modules", nativeName, "bin", "canicode");
+        yield* fs.makeDirectory(path.dirname(native), { recursive: true });
+        yield* fs.writeFileString(native, '#!/bin/sh\nprintf "native: %s\\n" "$1"\nexit 19\n', {
+          mode: 0o755,
+        });
+        const nativeRequests = release.requests.length;
+        const nativeRun = yield* run(process.execPath, [launcher, "native-argument"], {
+          cwd: root,
+          env,
+        });
+        assert.equal(nativeRun.stdout.trim(), "native: native-argument", nativeRun.stderr);
+        assert.equal(nativeRun.exitCode, 19);
+        assert.equal(release.requests.length, nativeRequests);
       }),
   );
 });

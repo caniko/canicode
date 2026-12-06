@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none" role="img" aria-label="Canicode C squared logo">
+  <path id="tile" d="M 512 32 C 923 32 992 101 992 512 S 923 992 512 992 S 32 923 32 512 S 101 32 512 32 Z" fill="#0B0F14" />
+  <path d="M 584 336 H 348 A 120 120 0 0 0 228 456 V 664 A 120 120 0 0 0 348 784 H 584" stroke="#F8FAFC" stroke-width="108" stroke-linecap="butt" stroke-linejoin="round" />
+  <path d="M 668 289 C 668 244 703 216 750 216 S 827 245 827 286 C 827 325 796 352 746 388 L 674 448 H 836" stroke="#22D3EE" stroke-width="62" stroke-linecap="butt" stroke-linejoin="round" />
+</svg>

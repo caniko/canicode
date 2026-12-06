@@ -41,6 +41,7 @@ it.effect("doctor --dry-run leaves the data directory and uploads alone", () =>
     const attachmentsDir = path.join(stateDir, "attachments");
     const upload = path.join(attachmentsDir, "upload.part");
     yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+    yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
     yield* fs.writeFileString(upload, "partial upload");
     yield* fs.utimes(upload, 0, 0);
     yield* TestClock.setTime(2 * 60 * 60 * 1_000);
@@ -68,7 +69,10 @@ it.effect("doctor --dry-run leaves the data directory and uploads alone", () =>
     );
 
     assert.isTrue(yield* fs.exists(upload));
-    assert.deepEqual(yield* fs.readDirectory(baseDir), ["userdata"]);
+    assert.deepEqual((yield* fs.readDirectory(baseDir)).toSorted(), [
+      ".product-identity",
+      "userdata",
+    ]);
     assert.deepEqual((yield* fs.readDirectory(stateDir)).toSorted(), [
       "attachments",
       "statev2.sqlite",
@@ -83,7 +87,7 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-" });
-      const serverRuntimeStatePath = path.join(stateDir, "server-runtime.json");
+      const serverRuntimeStatePath = path.join(stateDir, "server.json");
       const calls: string[] = [];
       const services =
         yield* Effect.context<Effect.Services<ReturnType<typeof acquireServerOwnership>>>();
