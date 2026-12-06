@@ -17,7 +17,7 @@ const workflows = new Set(
 assert.ok(workflows.size, "No GitHub workflows found");
 
 const upstreamReference =
-  /pingdotgg\/t3code|\b(?:EXPO_TOKEN|MOBILE_SOURCEMAPS_R2|VERCEL_TOKEN|VERCEL_ORG_ID|VERCEL_PROJECT_ID|RELEASE_APP_ID|RELEASE_APP_PRIVATE_KEY|APPLE_TEAM_ID|EAS_\w*)\b/i;
+  /pingdotgg\/t3code|secrets\.APPLE_TEAM_ID\b|\b(?:EXPO_TOKEN|MOBILE_SOURCEMAPS_R2|VERCEL_TOKEN|VERCEL_ORG_ID|VERCEL_PROJECT_ID|RELEASE_APP_ID|RELEASE_APP_PRIVATE_KEY|EAS_\w*)\b/i;
 const retiredWorkflow =
   /(?:^|[^\w-])(?:release(?:-desktop)?|web-preview|ci|mobile-eas-(?:preview|production)(?:-build|-fork)?|mobile-dev-client|mobile-nitro-cd)\.ya?ml\b/m;
 const isCheckout = (step) => /^actions\/checkout@/i.test(step.uses ?? "");
@@ -31,6 +31,7 @@ const allowedWriteScopes = {
   "pr-size.yml:sync-label-definitions": ["issues"],
   "pr-size.yml:label": ["pull-requests"],
   "pr-vouch.yml:label": ["pull-requests"],
+  "release-cli.yml:publish": ["contents"],
   "stale-needs-more-info.yml:stale": ["actions", "issues"],
 };
 const allowedJobSecrets = {
@@ -41,6 +42,26 @@ const allowedJobSecrets = {
     "ANDROID_KEY_PASSWORD",
   ],
   "pr-vouch.yml:label": ["GITHUB_TOKEN"],
+  "release-cli.yml:desktop": [
+    "APPLE_CERTIFICATE",
+    "APPLE_CERTIFICATE_PASSWORD",
+    "APPLE_ID",
+    "APPLE_PASSWORD",
+    "APPLE_SIGNING_IDENTITY",
+    "CANICODE_APPLE_TEAM_ID",
+    "WINDOWS_CERTIFICATE",
+    "WINDOWS_CERTIFICATE_PASSWORD",
+  ],
+  "release-desktop-tauri.yml:build": [
+    "APPLE_CERTIFICATE",
+    "APPLE_CERTIFICATE_PASSWORD",
+    "APPLE_ID",
+    "APPLE_PASSWORD",
+    "APPLE_SIGNING_IDENTITY",
+    "CANICODE_APPLE_TEAM_ID",
+    "WINDOWS_CERTIFICATE",
+    "WINDOWS_CERTIFICATE_PASSWORD",
+  ],
 };
 const trustedPrRefs = new Set([
   "github.event.repository.default_branch",
@@ -224,15 +245,30 @@ for (const name of workflows) {
         );
       }
       const { steps = [], ...jobFields } = job;
-      assert.ok(
-        !jobFields.secrets && !hasSecrets(jobFields),
-        `${where}: pass secrets only to the steps that need them`,
-      );
-      assert.deepEqual(
-        referencedSecrets(steps, where),
-        [...(allowedJobSecrets[where] ?? [])].sort(),
-        `${where}: unexpected step secret reference`,
-      );
+      if (job.uses) {
+        const { secrets: reusableSecrets, ...otherJobFields } = jobFields;
+        assert.notEqual(
+          reusableSecrets,
+          "inherit",
+          `${where}: reusable workflow calls must forward named secrets explicitly instead of secrets: inherit`,
+        );
+        assert.ok(!hasSecrets(otherJobFields), `${where}: unexpected job-level secret reference`);
+        assert.deepEqual(
+          referencedSecrets(reusableSecrets ?? {}, where),
+          [...(allowedJobSecrets[where] ?? [])].sort(),
+          `${where}: unexpected reusable workflow secret reference`,
+        );
+      } else {
+        assert.ok(
+          !jobFields.secrets && !hasSecrets(jobFields),
+          `${where}: pass secrets only to the steps that need them`,
+        );
+        assert.deepEqual(
+          referencedSecrets(steps, where),
+          [...(allowedJobSecrets[where] ?? [])].sort(),
+          `${where}: unexpected step secret reference`,
+        );
+      }
       if (job.uses?.startsWith("./.github/workflows/")) {
         assert.ok(
           workflows.has(job.uses.slice("./.github/workflows/".length)),
