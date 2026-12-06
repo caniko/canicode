@@ -37,6 +37,8 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Native from "../native/CanicodeNativeClient.ts";
+import type * as NativeProtocol from "../native/NativeProtocol.ts";
 import { peerHttpClient } from "../native/PeerHttp.ts";
 import * as WgRouteGuard from "../native/WgRouteGuard.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -110,6 +112,13 @@ export class PeerLinks extends Context.Service<
       input: PeerLinkCreateInput,
     ) => Effect.Effect<{ readonly link: PeerLink; readonly alreadyLinked: boolean }, PeerLinkError>;
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
+    readonly meshStatus: () => Effect.Effect<
+      Option.Option<typeof NativeProtocol.peerMeshStatus.Type>,
+      Native.NativeError
+    >;
+    readonly probeMeshPeer: (
+      input: typeof NativeProtocol.peerMeshPingInput.Type,
+    ) => Effect.Effect<Option.Option<typeof NativeProtocol.peerMeshPing.Type>, Native.NativeError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
     /** The stored link, without asking the peer whether it answers. */
@@ -227,6 +236,25 @@ export const LoopbackHost = Context.Reference<(host: string) => boolean>(
 const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapabilities }) =>
   peer.capabilities.mcpModeLimitHeader === true && peer.capabilities.linkFence === true;
 
+const withNativeMesh = <A>(
+  operation: (
+    client: Native.CanicodeNativeClient["Service"],
+  ) => Effect.Effect<A, Native.NativeError>,
+) =>
+  Effect.serviceOption(Native.CanicodeNativeClient).pipe(
+    Effect.flatMap((client) =>
+      Option.isNone(client)
+        ? Effect.succeed(Option.none<A>())
+        : operation(client.value).pipe(
+            Effect.asSome,
+            Effect.catchIf(
+              (error) => error.reason === "unavailable",
+              () => Effect.succeed(Option.none<A>()),
+            ),
+          ),
+    ),
+  );
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -239,6 +267,15 @@ const make = Effect.gen(function* () {
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
+  );
+  const meshStatus = Effect.fn("PeerLinks.meshStatus")(function* () {
+    return yield* withNativeMesh((client) => client.peerMeshStatus());
+  });
+
+  const probeMeshPeer: PeerLinks["Service"]["probeMeshPeer"] = Effect.fn("PeerLinks.probeMeshPeer")(
+    function* (input) {
+      return yield* withNativeMesh((client) => client.peerMeshPing(input));
+    },
   );
 
   /** A fresh name for one link's token; the row records it. */
@@ -805,6 +842,8 @@ const make = Effect.gen(function* () {
     link,
     linkUnlessLinked,
     list,
+    meshStatus,
+    probeMeshPeer,
     names,
     get,
     unlink,

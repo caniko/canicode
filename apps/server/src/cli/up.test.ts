@@ -3,12 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { normalizeOptionalFlagValue } from "@t3tools/shared/cliArgs";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Terminal from "effect/Terminal";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -155,6 +157,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
     readonly omits?: string;
     readonly json?: object;
     readonly env: string;
+    readonly shellEnv?: NodeJS.ProcessEnv;
     readonly args: ReadonlyArray<string>;
     readonly installs: number;
     readonly restarts: number;
@@ -187,6 +190,43 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
       installs: 1,
       restarts: 0,
       envAfter: "CANICODE_LAN=true\n",
+    },
+    {
+      label: "bare --wg enables discovery without LAN and persists the peer mesh options",
+      installed: false,
+      env: "",
+      args: ["--wg", "--wg-cidr", "10.50.0.0/24", "--wg-cidr", "fd00::/64", "--peer-mesh"],
+      installs: 1,
+      restarts: 0,
+      envAfter:
+        "CANICODE_LAN=false\nCANICODE_WG_ENABLED=true\nCANICODE_WG_CIDRS=10.50.0.0/24,fd00::/64\nCANICODE_PEER_MESH_ENABLED=true\n",
+    },
+    {
+      label: "--peer-mesh persists canonical and legacy settings",
+      installed: false,
+      env: "",
+      shellEnv: {
+        CANICODE_PEER_MESH_KEY: "mesh/peer.key",
+        CANICODE_MESH_KEY: "legacy.key",
+        CANICODE_MESH_PORT: "43123",
+        CANICODE_PEER_MESH_PEERS: "12D3KooWJWjQK2qCVLwt4APCDqXrdLKMRBub7JJCtCwVkH5KGgmD",
+        CANICODE_MESH_PEERS: "legacy-peer",
+      },
+      args: ["--peer-mesh"],
+      installs: 1,
+      restarts: 0,
+      envAfter:
+        "CANICODE_LAN=false\nCANICODE_PEER_MESH_KEY=<meshKey>\nCANICODE_PEER_MESH_PORT=43123\nCANICODE_PEER_MESH_PEERS=12D3KooWJWjQK2qCVLwt4APCDqXrdLKMRBub7JJCtCwVkH5KGgmD\nCANICODE_PEER_MESH_ENABLED=true\n",
+    },
+    {
+      label: "a failed WireGuard restart restores the existing service settings",
+      installed: true,
+      restartFails: true,
+      env: "CANICODE_LAN=false\nCANICODE_WG_INTERFACE=wg0\n",
+      args: ["--wg", "wg1", "--port", "4788", "--lan"],
+      installs: 0,
+      restarts: 2,
+      envAfter: "CANICODE_LAN=false\nCANICODE_WG_INTERFACE=wg0\n",
     },
     {
       label: "a failed update keeps service.env matching the old service",
@@ -298,8 +338,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
       const run = input.reportStatus
         ? Command.runWith(statusCommand, { version: packageJson.version })
         : Command.runWith(upCommand, { version: packageJson.version });
-      const { exit, lines } = yield* run(["--base-dir", baseDir, ...input.args]).pipe(
-        Effect.provideService(HostProcess.Environment, {}),
+      const { exit, lines } = yield* run(
+        normalizeOptionalFlagValue(["--base-dir", baseDir, ...input.args], "--wg"),
+      ).pipe(
+        Effect.provideService(HostProcess.Environment, input.shellEnv ?? {}),
         input.answer === undefined
           ? (effect) => effect
           : Effect.provideService(Terminal.Terminal, answering(input.answer)),
@@ -330,7 +372,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         installs: input.installs,
         restarts: input.restarts,
       });
-      expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe(input.envAfter);
+      const path = yield* Path.Path;
+      expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe(
+        input.envAfter.replace("<meshKey>", path.resolve("mesh/peer.key")),
+      );
     }),
   );
 });

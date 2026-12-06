@@ -101,4 +101,25 @@ export const peerMeshStatus = Schema.Struct({
   peerId: Schema.String,
   listenAddrs: strings,
   allowlist: strings,
+  error: Schema.optional(Schema.String),
 });
+
+export const peerMeshPingInput = Schema.Struct({
+  peerId: Schema.String,
+  address: Schema.String,
+  nonce: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
+export const peerMeshPing = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    peerId: Schema.String,
+    rttMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    peerStatus: Schema.String,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    peerId: Schema.String,
+    error: Schema.String,
+  }),
+]);

@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthStandardClientScopes, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { normalizeOptionalFlagValue } from "@t3tools/shared/cliArgs";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -355,7 +356,14 @@ describe("t3 pair", () => {
       ).pipe(Effect.provide(layerCliRuntime)),
   );
 
-  it.effect("mints a token and prints a QR pairing URL for a live server", () =>
+  it.effect.each([
+    { source: "persisted HTTP WireGuard edge", edgeUrl: "http://10.50.0.1:3773" },
+    {
+      source: "HTTPS edge DNS SAN from the environment",
+      configuredEdge: "https://wg.example.net:9443",
+    },
+    { source: "loopback when no edge is configured" },
+  ])("mints a local token and advertises the $source", ({ edgeUrl, configuredEdge }) =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-test-"));
@@ -367,19 +375,26 @@ describe("t3 pair", () => {
           state: yield* makePersistedServerRuntimeState({
             config: { host: "127.0.0.1", devUrl: undefined },
             port,
+            edge: edgeUrl ? { edgeUrl, wgInterface: "wg0", tlsEnabled: false } : undefined,
           }),
         });
 
         const output = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
 
-        assert.include(output, `Pairing with pair-test (${origin})`);
-        assert.include(output, `Pairing URL: ${origin}/pair#token=`);
+        const advertised = edgeUrl ?? configuredEdge ?? origin;
+        assert.include(output, `Pairing with pair-test (${advertised})`);
+        assert.include(output, `Pairing URL: ${advertised}/pair#token=`);
         assert.isTrue(output.includes("█") || output.includes("▀") || output.includes("▄"));
-        assert.include(output, "only reachable from this machine");
+        if (advertised === origin) assert.include(output, "only reachable from this machine");
+        else assert.notInclude(output, "only reachable from this machine");
 
         const token = /#token=([A-Z2-9]+)/.exec(output)?.[1];
         assert.isString(token);
-        assert.include(output, `App link: ${buildPairingAppLink(`${origin}/pair#token=${token}`)}`);
+        assert.include(
+          output,
+          `App link: ${buildPairingAppLink(`${advertised}/pair#token=${token}`)}`,
+        );
+        assert.include(output, "App link: canicode://pair?url=");
 
         const listed = yield* captureStdout(
           runCli(["auth", "pairing", "list", "--base-dir", baseDir, "--json"]),
@@ -396,6 +411,8 @@ describe("t3 pair", () => {
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Effect.provideService(HostProcess.Environment, {
         ...process.env,
+        CANICODE_EDGE_URL: configuredEdge,
+        CANICODE_WG_INTERFACE: undefined,
         [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
           protocol: SERVICE_LAUNCHER_PROTOCOL,
           childVersion: packageJson.version,
@@ -408,6 +425,72 @@ describe("t3 pair", () => {
         off: () => undefined,
       }),
     ),
+  );
+
+  it.effect.each([
+    { failure: "unreachable", descriptor: undefined },
+    {
+      failure: "a different environment",
+      descriptor: { ...testDescriptor, environmentId: "other-environment" },
+    },
+  ])("refuses to mint with --wg when the discovered edge is $failure", (attempt) =>
+    withDescriptorServer((origin) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fetch = yield* FetchHttpClient.Fetch;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-pair-no-edge-" });
+        yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
+        const port = Number(new URL(origin).port);
+        yield* persistServerRuntimeState({
+          path: path.join(baseDir, "userdata", "server.json"),
+          state: yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port,
+          }),
+        });
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return Effect.die("Expected wg-address");
+          assert.deepEqual(command.args, ["wg-address", "--wg"]);
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.make(new TextEncoder().encode('{"addresses":["10.50.0.1"]}')),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        });
+
+        const error = yield* runCli(
+          normalizeOptionalFlagValue(["pair", "--base-dir", baseDir, "--wg"], "--wg"),
+        ).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(HostProcess.Environment, { CANICODE_NATIVE_BIN: process.execPath }),
+          Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+            if (String(input).startsWith(origin)) return fetch(input, init);
+            assert.equal(String(input), `http://10.50.0.1:${port}/.well-known/t3/environment`);
+            return attempt.descriptor
+              ? Promise.resolve(Response.json(attempt.descriptor))
+              : Promise.reject(new TypeError("WireGuard edge is unreachable"));
+          }),
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+          Effect.flip,
+        );
+        assert.include(String(error), "The running server has no active WireGuard edge.");
+        assert.include(String(error), "canicode serve --wg");
+        assert.include(String(error), "CANICODE_EDGE_URL");
+        assert.isFalse(yield* fs.exists(path.join(baseDir, "userdata", "statev2.sqlite")));
+      }),
+    ).pipe(Effect.provide(layerCliRuntime)),
   );
 
   it.effect("refuses --tailscale before turning on Serve when the policy keeps clients local", () =>

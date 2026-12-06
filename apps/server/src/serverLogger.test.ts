@@ -11,6 +11,8 @@ import * as Path from "effect/Path";
 import * as Tracer from "effect/Tracer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServer from "effect/http/HttpServer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
@@ -18,6 +20,7 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
+import { ActiveEdge } from "./native/NativeRuntimeConfig.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServerLogger from "./serverLogger.ts";
 import {
@@ -186,13 +189,21 @@ describe("ServerLoggerLive", () => {
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 
-    it.effect("prints the pairing URL and opens the browser on the server's own URL", () =>
+    it.effect.each([
+      { port: 3773, target: "http://localhost:3773" },
+      { port: 0, target: "http://localhost:43210" },
+      { port: 0, edgeUrl: "https://wg.example.net:9443", target: "https://wg.example.net:9443" },
+    ])("prints the pairing URL and opens the browser at $target", ({ port, edgeUrl, target }) =>
       Effect.gen(function* () {
         const launched: Array<string> = [];
         yield* openStartupBrowser.pipe(
           Effect.provide(
             Layer.mergeAll(
-              layerConfig({ host: "localhost", port: 3773 }),
+              layerConfig({ host: "localhost", port }),
+              Layer.succeed(ActiveEdge, edgeUrl ? { edgeUrl, tlsEnabled: true } : undefined),
+              Layer.mock(HttpServer.HttpServer)({
+                address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43210),
+              }),
               Layer.mock(EnvironmentAuth.EnvironmentAuth)({
                 issueStartupPairingUrl: (baseUrl) =>
                   Effect.succeed(`${baseUrl}/pair#token=${pairingToken}`),
@@ -205,11 +216,13 @@ describe("ServerLoggerLive", () => {
         );
 
         // Another OS account can read a launcher's command line, so the token stays off it.
-        assert.deepStrictEqual(launched, ["http://localhost:3773"]);
+        assert.deepStrictEqual(launched, [target]);
         const printed = (yield* TestConsole.logLines).map((line) =>
           Array.isArray(line) ? line.join(" ") : String(line),
         );
-        assert.isTrue(printed.some((line) => line.includes(`pairingUrl: ${pairingUrl}`)));
+        assert.isTrue(
+          printed.some((line) => line.includes(`pairingUrl: ${target}/pair#token=${pairingToken}`)),
+        );
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 

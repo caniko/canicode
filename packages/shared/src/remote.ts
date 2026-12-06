@@ -6,7 +6,8 @@ const PAIRING_TOKEN_PARAM = "token";
 const HOSTED_PAIRING_HOST_PARAM = "host";
 const HOSTED_PAIRING_LABEL_PARAM = "label";
 const PAIRING_APP_LINK_PARAM = "pairingUrl";
-const APP_LINK_PROTOCOL = /^t3code(?:-[a-z]+)?:$/;
+const LEGACY_APP_LINK_PROTOCOL = /^t3code(?:-[a-z]+)?:$/;
+const CANICODE_APP_LINK_PROTOCOL = /^canicode(?:-[a-z]+)?:$/;
 const SUPPORTED_REMOTE_BACKEND_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
 
 export const readHashParams = (url: URL): URLSearchParams =>
@@ -189,17 +190,54 @@ export const readHostedPairingRequest = (url: URL): HostedPairingRequest | null 
   };
 };
 
-/** Wraps a pairing URL in the `t3code://pair` link that desktop opens and mobile scans. */
-export const buildPairingAppLink = (pairingUrl: string): string =>
-  `t3code://pair?${new URLSearchParams([[PAIRING_APP_LINK_PARAM, pairingUrl]])}`;
+export const buildPairingAppLink = (pairingUrl: string): string => {
+  const pairing = new URL(pairingUrl);
+  const hosted = readHostedPairingRequest(pairing);
+  const endpoint = hosted
+    ? new URL(toHttpBaseUrl(normalizeRemoteBaseUrl(hosted.host, "hosted-pairing-host")))
+    : pairing;
+  const token = getPairingTokenFromUrl(pairing);
+  endpoint.search = "";
+  endpoint.hash = "";
+  // The endpoint may be the environment origin or a specific pairing page.
+  return `canicode://pair?${new URLSearchParams([
+    ["url", endpoint.href],
+    [PAIRING_TOKEN_PARAM, token ?? ""],
+  ])}`;
+};
 
-/** Reads the pairing URL from a `t3code://pair` link on any app channel scheme. */
+/** Read a pairing URL from either app scheme, including channel builds. */
 export const readPairingAppLink = (value: string): string | null => {
   const url = parseUrl(value);
-  if (!url) return null;
-  if (!APP_LINK_PROTOCOL.test(url.protocol) || url.host !== "pair") return null;
-  if (url.pathname !== "" && url.pathname !== "/") return null;
-  return url.searchParams.get(PAIRING_APP_LINK_PARAM)?.trim() || null;
+  if (
+    !url ||
+    url.host !== "pair" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    (url.pathname !== "" && url.pathname !== "/")
+  )
+    return null;
+  if (LEGACY_APP_LINK_PROTOCOL.test(url.protocol)) {
+    return url.searchParams.get(PAIRING_APP_LINK_PARAM)?.trim() || null;
+  }
+  if (!CANICODE_APP_LINK_PROTOCOL.test(url.protocol)) return null;
+  const [rawEndpoint, ...otherEndpoints] = url.searchParams.getAll("url");
+  const [token, ...otherTokens] = url.searchParams.getAll(PAIRING_TOKEN_PARAM);
+  if (!rawEndpoint || !token?.trim() || otherEndpoints.length || otherTokens.length) return null;
+  const endpoint = URL.parse(rawEndpoint);
+  if (
+    !endpoint ||
+    (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash
+  )
+    return null;
+  if (endpoint.pathname === "/") endpoint.pathname = "/pair";
+  endpoint.hash = new URLSearchParams([[PAIRING_TOKEN_PARAM, token]]).toString();
+  return endpoint.href;
 };
 
 export const resolveRemotePairingTarget = (input: {

@@ -3,7 +3,7 @@ use canicode_native::{
     ipc,
     pairing::PairingRequest,
     process_monitor, tls,
-    wg_edge::{self, EdgeOptions, WgEdgeActor},
+    wg_edge::{self, EdgeLaunchOptions, EdgeOptions, WgEdgeActor},
     wg_route::{self, RouteOptions},
 };
 use clap::{Args, Parser, Subcommand};
@@ -36,6 +36,10 @@ enum Command {
     Ipc {
         #[arg(long)]
         socket: Option<PathBuf>,
+    },
+    WgAddress {
+        #[command(flatten)]
+        wg: WireguardFlag,
     },
     WgVerifyUrl {
         #[arg(long)]
@@ -70,6 +74,10 @@ enum Command {
         port: u16,
         #[arg(long)]
         lan: bool,
+        #[arg(long, conflicts_with_all = ["wg", "lan"])]
+        loopback: bool,
+        #[arg(long = "wg-cidr", value_name = "CIDR")]
+        wg_cidrs: Vec<ipnet::IpNet>,
         #[arg(long, env = "CANICODE_TLS_CERT", requires = "tls_key")]
         tls_cert: Option<PathBuf>,
         #[arg(long, env = "CANICODE_TLS_KEY", requires = "tls_cert")]
@@ -81,12 +89,16 @@ enum Command {
 #[derive(Subcommand)]
 enum TlsCommand {
     Init {
-        #[arg(long)]
-        wg: bool,
+        #[command(flatten)]
+        wg: WireguardFlag,
         #[arg(long, requires = "wg")]
         iface: Option<String>,
-        #[arg(long, default_value = ".")]
+        #[arg(long = "out", visible_alias = "out-dir", default_value = ".")]
         out_dir: PathBuf,
+        #[arg(long, default_value_t = 365, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+        #[arg(long)]
+        force: bool,
         #[arg(long, value_name = "HOST_OR_IP")]
         san: Vec<String>,
     },
@@ -95,6 +107,13 @@ enum TlsCommand {
 async fn run(command: Command) -> Result<ExitCode> {
     match command {
         Command::Ipc { socket } => ipc::run(socket).await?,
+        Command::WgAddress { wg } => {
+            let (interface, addresses) = wg_edge::discover_wireguard(wg.interface().as_deref())?;
+            println!(
+                "{}",
+                serde_json::json!({ "interface": interface, "addresses": addresses })
+            );
+        }
         Command::WgVerifyUrl { url, wg, wg_cidr } => {
             let mut opts = RouteOptions::from_env()?;
             if let Some(iface) = wg.interface() {
@@ -116,17 +135,26 @@ async fn run(command: Command) -> Result<ExitCode> {
                     wg,
                     iface,
                     out_dir,
+                    days,
+                    force,
                     san,
                 },
         } => {
-            if !wg {
-                bail!("specify --wg to generate credentials for an active WireGuard interface");
-            }
-            let iface = iface.or_else(|| std::env::var("CANICODE_WG_INTERFACE").ok());
-            let ips = wg_route::wireguard_addresses(iface.as_deref())?;
+            let wg = if wg.wg.is_some() {
+                if wg.wg.as_ref().is_some_and(Option::is_some) && iface.is_some() {
+                    bail!(
+                        "specify the WireGuard interface with either --wg IFACE or --iface IFACE"
+                    );
+                }
+                Some(wg_edge::discover_wireguard(
+                    iface.or_else(|| wg.interface()).as_deref(),
+                )?)
+            } else {
+                None
+            };
             println!(
                 "{}",
-                serde_json::to_string(&tls::generate(&out_dir, &ips, &san)?)?
+                serde_json::to_string(&tls::generate(&out_dir, wg, &san, days, force)?)?
             );
         }
         Command::Pair {
@@ -150,23 +178,37 @@ async fn run(command: Command) -> Result<ExitCode> {
             wg,
             port,
             lan,
+            loopback,
+            wg_cidrs,
             tls_cert,
             tls_key,
         } => {
             let actor = WgEdgeActor::start();
-            let mut edge = EdgeOptions {
-                upstream,
-                interface: wg.interface(),
-                port,
-                lan,
-                tls_cert,
-                tls_key,
+            let mut edge = EdgeLaunchOptions {
+                options: EdgeOptions {
+                    upstream,
+                    interface: wg.interface(),
+                    port,
+                    lan,
+                    tls_cert,
+                    tls_key,
+                },
+                require_wireguard: wg.wg.is_some(),
+                wg_cidrs,
+                loopback_only: loopback,
             }
             .start(&actor)
             .await?;
-            for addr in &edge.addresses {
-                eprintln!("edge listening on {addr}");
-            }
+            println!(
+                "{}",
+                serde_json::json!({
+                    "event": "listening",
+                    "addresses": edge.addresses,
+                    "wgAddresses": edge.wg_addresses,
+                    "wgInterface": edge.wg_interface,
+                    "tls": edge.tls,
+                })
+            );
             tokio::select! {
                 result = edge.wait() => result?,
                 signal = ipc::shutdown_signal() => { signal?; edge.stop(); edge.wait().await?; },
@@ -182,7 +224,10 @@ async fn run(command: Command) -> Result<ExitCode> {
 fn main() -> ExitCode {
     let command = Cli::parse().command;
     let ipc = matches!(command, Command::Ipc { .. });
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(err) => {
             eprintln!("canicode-native: {err:#}");
@@ -200,5 +245,55 @@ fn main() -> ExitCode {
             eprintln!("canicode-native: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_accepts_bare_named_and_legacy_interface_options() {
+        for (args, interface) in [
+            (vec!["--wg"], None),
+            (vec!["--wg", "wg7"], Some("wg7")),
+            (vec!["--wg", "--iface", "wg7"], Some("wg7")),
+        ] {
+            let app = Cli::try_parse_from(
+                [
+                    "canicode-native",
+                    "tls",
+                    "init",
+                    "--out-dir",
+                    "tls",
+                    "--days",
+                    "7",
+                    "--force",
+                ]
+                .into_iter()
+                .chain(args),
+            )
+            .unwrap();
+            let Command::Tls {
+                command:
+                    TlsCommand::Init {
+                        wg,
+                        iface,
+                        out_dir,
+                        days,
+                        force,
+                        ..
+                    },
+            } = app.command
+            else {
+                panic!("expected TLS init");
+            };
+            assert!(wg.wg.is_some());
+            assert_eq!(iface.or_else(|| wg.wg.flatten()).as_deref(), interface);
+            assert_eq!(out_dir, PathBuf::from("tls"));
+            assert_eq!(days, 7);
+            assert!(force);
+        }
+        assert!(Cli::try_parse_from(["canicode-native", "tls", "init", "--days", "0"]).is_err());
     }
 }

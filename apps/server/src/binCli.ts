@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import { Argument, Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
+import { normalizeOptionalFlagValue } from "@t3tools/shared/cliArgs";
 import * as NetService from "@t3tools/shared/Net";
 import packageJson from "../package.json" with { type: "json" };
 import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
@@ -41,6 +42,7 @@ import { servicePreflightCommand } from "./cli/servicePreflight.ts";
 import { themeCommand } from "./cli/theme.ts";
 import { traceCommand } from "./cli/trace.ts";
 import { triageCommand } from "./cli/triage.ts";
+import { tlsCommand } from "./cli/tls.ts";
 import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
@@ -88,6 +90,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       serveCommand,
       appCommand,
       pairCommand,
+      tlsCommand,
       authCommand,
       environmentCommand,
       browserCommand,
@@ -126,8 +129,9 @@ export const cli = makeCli();
 export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
+  const args = process.argv.slice(2);
   offerCliInstall({
-    args: process.argv.slice(2),
+    args,
     // A child started over IPC (a service launcher) has no one to answer.
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined,
     foreground: inTerminalForeground,
@@ -137,7 +141,9 @@ export function runCli() {
     Effect.catchDefect(() => Effect.succeed(true)),
     Effect.flatMap((proceed) =>
       proceed
-        ? Command.run(cli, { version: packageJson.version })
+        ? Command.runWith(cli, { version: packageJson.version })(
+            normalizeOptionalFlagValue(args, "--wg"),
+          )
         : Effect.sync(() => {
             process.exitCode = 130;
           }),

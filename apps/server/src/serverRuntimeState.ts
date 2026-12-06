@@ -8,6 +8,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
+import type { EdgeEndpoint } from "./native/NativeRuntimeConfig.ts";
 
 export const PersistedServerRuntimeState = Schema.Struct({
   version: Schema.Literal(1),
@@ -17,6 +18,9 @@ export const PersistedServerRuntimeState = Schema.Struct({
   privateNetworkOnly: Schema.optional(Schema.Boolean),
   port: Schema.Int,
   origin: Schema.String,
+  edgeUrl: Schema.optional(Schema.String),
+  wgInterface: Schema.optional(Schema.String),
+  tlsEnabled: Schema.optional(Schema.Boolean),
   // Dev is single-origin: browsers must pair through this URL, not `origin`.
   devUrl: Schema.optional(Schema.String),
   startedAt: Schema.String,
@@ -67,6 +71,7 @@ export const makePersistedServerRuntimeState = (input: {
     "host" | "privateNetworkOnly" | "devUrl"
   >;
   readonly port: number;
+  readonly edge?: EdgeEndpoint | undefined;
   readonly serviceManaged?: boolean;
   readonly managedPolicy?: PersistedServerRuntimeState["managedPolicy"];
 }): Effect.Effect<PersistedServerRuntimeState> =>
@@ -77,6 +82,7 @@ export const makePersistedServerRuntimeState = (input: {
     ...(input.config.privateNetworkOnly ? { privateNetworkOnly: true } : {}),
     port: input.port,
     origin: runtimeOriginForConfig(input.config, input.port),
+    ...input.edge,
     ...(input.config.devUrl ? { devUrl: input.config.devUrl.toString() } : {}),
     startedAt: DateTime.formatIso(now),
     ...(input.serviceManaged ? { serviceManaged: true } : {}),

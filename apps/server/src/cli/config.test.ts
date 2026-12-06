@@ -32,6 +32,7 @@ import {
   SERVICE_LAUNCHER_PROTOCOL,
 } from "../cloud/serviceProtocol.ts";
 import { deriveServerPaths } from "../config.ts";
+import { runtimeOptions } from "../native/NativeRuntimeConfig.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
@@ -440,6 +441,155 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect.each([
+    {
+      label: "bare --wg and default edge port",
+      iface: "",
+      platform: "linux",
+      port: undefined,
+      edgePort: 3773,
+    },
+    {
+      label: "explicit interface with ephemeral edge",
+      iface: "wg7",
+      platform: "linux",
+      port: 0,
+      edgePort: 0,
+    },
+    {
+      label: "external HTTPS edge on Windows",
+      iface: "wg7",
+      platform: "win32",
+      port: 48001,
+      external: "https://wg.example.net:9443",
+    },
+  ] as const)("keeps Node on loopback with $label", (input) =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "canicode-cli-wg-" })),
+      );
+      const config = yield* resolveServerConfig(
+        {
+          ...minimalWebFlags(baseDir),
+          host: Option.some("0.0.0.0"),
+          port: Option.fromUndefinedOr(input.port),
+          wgInterface: Option.some(input.iface),
+          wgCidrs: ["10.50.0.0/24", "fd00::/64"],
+          peerMesh: Option.some(true),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provideService(HostProcess.Platform, input.platform),
+        Effect.provide(
+          Layer.merge(
+            NetService.layer,
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: "external" in input ? { CANICODE_EDGE_URL: input.external } : {},
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(config).toMatchObject({
+        host: "127.0.0.1",
+        port: "external" in input ? input.port : 0,
+      });
+      expect(config.privateNetworkOnly).not.toBe(true);
+      expect(runtimeOptions(config)).toMatchObject({
+        wgInterface: input.iface || undefined,
+        peerMesh: true,
+        allowedCidrs: ["10.50.0.0/24", "fd00::/64"],
+        edge: {
+          requireWireguard: true,
+          lan: false,
+          edgePort: "edgePort" in input ? input.edgePort : undefined,
+          externalEdgeUrl: "external" in input ? input.external : undefined,
+        },
+      });
+    }),
+  );
+
+  it.effect.each([
+    { host: "127.0.0.1", embedded: false },
+    { host: "localhost", embedded: false },
+    { host: "::1", embedded: false },
+    { host: undefined, embedded: true },
+    { host: "127.0.0.1", wg: "", enabled: "false", embedded: true },
+    { host: "127.0.0.1", enabled: "true", embedded: true },
+    { host: undefined, enabled: "0", embedded: false },
+    { host: undefined, enabled: "false", embedded: false },
+  ])("resolves interface-only ingress for $host (flag: $wg, env: $enabled)", (input) =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "canicode-cli-wg-" })),
+      );
+      const config = yield* resolveServerConfig(
+        {
+          ...minimalWebFlags(baseDir),
+          host: Option.fromUndefinedOr(input.host),
+          port: Option.some(3773),
+          wgInterface: Option.fromUndefinedOr(input.wg),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provide(
+          Layer.merge(
+            NetService.layer,
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: {
+                  CANICODE_WG_INTERFACE: "wg0",
+                  ...(input.enabled !== undefined && { CANICODE_WG_ENABLED: input.enabled }),
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(config).toMatchObject({
+        host: input.host === "::1" ? "::1" : "127.0.0.1",
+        port: input.embedded ? 0 : 3773,
+      });
+      const native = runtimeOptions(config);
+      expect(native.wgInterface).toBe("wg0");
+      if (input.embedded) {
+        expect(native.edge).toMatchObject({
+          enabled: true,
+          requireWireguard: true,
+          edgePort: 3773,
+        });
+      } else {
+        expect(native.edge).toBeUndefined();
+      }
+    }),
+  );
+
+  it.effect("rejects embedded WireGuard on Windows before binding", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "canicode-cli-wg-windows-" })),
+      );
+      const failure = yield* resolveServerConfig(
+        {
+          ...minimalWebFlags(baseDir),
+          wgInterface: Option.some(""),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provide(
+          Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        ),
+        Effect.flip,
+      );
+      expect(String(failure)).toContain(
+        "Interface-bound WireGuard ingress is not supported on Windows",
+      );
+    }),
+  );
 
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {

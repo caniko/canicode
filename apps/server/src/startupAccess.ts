@@ -20,6 +20,7 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { ActiveEdge } from "./native/NativeRuntimeConfig.ts";
 
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
@@ -250,14 +251,15 @@ export const renderTerminalQrCode = (value: string, margin = 2): string => {
   return rows.join("\n");
 };
 
-const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string =>
-  [
+const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string => {
+  const { protocol, hostname } = new URL(accessInfo.connectionString);
+  return [
     "T3 Code server is ready.",
     `Connection string: ${accessInfo.connectionString}`,
     `Token: ${accessInfo.token}`,
     `Pairing URL: ${accessInfo.pairingUrl}`,
     `App link: ${buildPairingAppLink(accessInfo.pairingUrl)}`,
-    ...(isLoopbackHost(new URL(accessInfo.connectionString).hostname)
+    ...(protocol !== "http:" || isLoopbackHost(hostname)
       ? []
       : [
           "",
@@ -268,8 +270,11 @@ const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string 
     renderTerminalQrCode(accessInfo.pairingUrl),
     "",
   ].join("\n");
+};
 
 const resolveServeConnectionString = Effect.gen(function* () {
+  const edge = yield* ActiveEdge;
+  if (edge) return edge.edgeUrl;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
   const platform = yield* HostProcess.Platform;

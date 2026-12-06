@@ -27,12 +27,14 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as HttpServer from "effect/http/HttpServer";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
+import { ActiveEdge } from "./native/NativeRuntimeConfig.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -371,8 +373,17 @@ const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>)
  */
 export const openStartupBrowser = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
-  const target =
-    serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);
+  const activeEdge = yield* ActiveEdge;
+  let target = serverConfig.devUrl?.toString() ?? activeEdge?.edgeUrl;
+  if (target === undefined) {
+    let port = serverConfig.port;
+    if (port === 0) {
+      const { address } = yield* HttpServer.HttpServer;
+      if (!("port" in address) || address.port === 0) return;
+      port = address.port;
+    }
+    target = resolveLocalOrigin(serverConfig.host, port);
+  }
   if (serverConfig.mode !== "desktop") {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     yield* announceStartupPairingUrl(yield* serverAuth.issueStartupPairingUrl(target));

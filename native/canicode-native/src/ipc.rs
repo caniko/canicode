@@ -1,7 +1,7 @@
 use crate::{
     hard_delete_thread::HardDeleteThread,
     pairing::PairingRequest,
-    peer_mesh::{MeshStatus, PeerMesh},
+    peer_mesh::{MeshClient, MeshStatus, PeerMesh},
     process_monitor::{Snapshot, SnapshotRequest},
     pty::{self, ClosePty, PtyEvent, PtySignal, ResizePty, SpawnPty, WritePty},
     sqlite_maint::Vacuum,
@@ -77,10 +77,63 @@ enum Request {
     Vacuum(VacuumRequest),
     #[serde(rename = "peerMesh.status")]
     MeshStatus(Empty),
+    #[serde(rename = "peerMesh.ping")]
+    MeshPing(MeshPingRequest),
 }
 
 #[derive(Deserialize)]
 struct Empty {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MeshPingRequest {
+    peer_id: String,
+    #[serde(alias = "multiaddr")]
+    address: String,
+    nonce: Option<u64>,
+}
+
+#[derive(Clone)]
+struct MeshIpc {
+    status: watch::Receiver<MeshStatus>,
+    client: Option<MeshClient>,
+}
+
+impl MeshIpc {
+    async fn ping(&self, request: MeshPingRequest) -> Result<Value> {
+        let result = async {
+            let Some(client) = &self.client else {
+                let status = self.status.borrow();
+                bail!("{}", status.error.as_deref().unwrap_or("peer mesh is disabled"));
+            };
+            let peer = request
+                .peer_id
+                .parse::<libp2p::PeerId>()
+                .map_err(|_| anyhow::anyhow!("invalid peer ID"))?;
+            let address = request
+                .address
+                .parse::<libp2p::Multiaddr>()
+                .map_err(|_| anyhow::anyhow!("invalid peer mesh multiaddress"))?;
+            client
+                .ping(peer, address, request.nonce.unwrap_or_default())
+                .await
+        }
+        .await;
+        match result {
+            Ok(ping) => Ok(json!({
+                "ok": true,
+                "peerId": request.peer_id,
+                "rttMs": ping.rtt_ms,
+                "peerStatus": ping.peer_status,
+            })),
+            Err(error) => Ok(json!({
+                "ok": false,
+                "peerId": request.peer_id,
+                "error": error.to_string(),
+            })),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +221,7 @@ struct Connection {
     ptys: HashMap<String, PtyConnection>,
     watches: HashMap<String, OwnedTask>,
     events: mpsc::Sender<Value>,
-    mesh: watch::Receiver<MeshStatus>,
+    mesh: MeshIpc,
     cancel: CancellationToken,
     peer_proxy: Option<PeerProxy>,
 }
@@ -409,7 +462,8 @@ impl Connection {
                 actors.sqlite.ask(Vacuum(msg.db_path)).await.map_err(actor_error)?;
                 Value::Null
             }
-            Request::MeshStatus(_) => serde_json::to_value(&*self.mesh.borrow())?,
+            Request::MeshStatus(_) => serde_json::to_value(&*self.mesh.status.borrow())?,
+            Request::MeshPing(msg) => self.mesh.ping(msg).await?,
         })
     }
 }
@@ -427,7 +481,7 @@ async fn write(out: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result<(
 
 async fn serve(
     root: ActorRef<RootSupervisor>,
-    mesh: watch::Receiver<MeshStatus>,
+    mesh: MeshIpc,
     input: impl AsyncRead + Unpin,
     out: impl AsyncWrite + Unpin,
     cancel: CancellationToken,
@@ -540,21 +594,29 @@ pub async fn shutdown_signal() -> Result<()> {
 }
 
 pub async fn run(socket: Option<PathBuf>) -> Result<()> {
-    let (status, mesh) = watch::channel(MeshStatus::default());
-    let _mesh_task = match PeerMesh::from_env()? {
-        Some(build) => {
-            let node = build.await?;
-            status.send_replace(node.status());
+    let (status, receiver) = watch::channel(MeshStatus::default());
+    let mut mesh = MeshIpc {
+        status: receiver,
+        client: None,
+    };
+    let _mesh_task = match PeerMesh::from_env().await {
+        Ok(Some(node)) => {
+            let (client, requests) = PeerMesh::channel();
+            mesh.client = Some(client);
             Some(OwnedTask(tokio::spawn(async move {
-                let reset = status.clone();
-                let result = node.run(status).await;
-                reset.send_replace(MeshStatus::default());
-                if let Err(err) = result {
-                    eprintln!("peer mesh stopped: {err}");
-                }
+                let result = node.run(status.clone(), requests).await;
+                let error = match result {
+                    Ok(()) => "peer mesh stopped".to_owned(),
+                    Err(err) => format!("peer mesh stopped: {err}"),
+                };
+                status.send_replace(MeshStatus::unavailable(error));
             })))
         }
-        None => None,
+        Ok(None) => None,
+        Err(err) => {
+            status.send_replace(MeshStatus::unavailable(format!("peer mesh unavailable: {err}")));
+            None
+        }
     };
     let root = RootSupervisor::start(RestartPolicy::default());
     let cancel = CancellationToken::new();
@@ -583,7 +645,7 @@ pub async fn run(socket: Option<PathBuf>) -> Result<()> {
 #[cfg(unix)]
 async fn socket_server(
     root: ActorRef<RootSupervisor>,
-    mesh: watch::Receiver<MeshStatus>,
+    mesh: MeshIpc,
     path: PathBuf,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -638,7 +700,7 @@ async fn socket_server(
 #[cfg(not(unix))]
 async fn socket_server(
     _: ActorRef<RootSupervisor>,
-    _: watch::Receiver<MeshStatus>,
+    _: MeshIpc,
     _: PathBuf,
     _: CancellationToken,
 ) -> Result<()> {
@@ -648,7 +710,79 @@ async fn socket_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context as _;
     use tokio::{sync::oneshot, time::{Duration, timeout}};
+
+    #[tokio::test]
+    async fn peer_mesh_ping_over_ipc_enforces_allowlist() -> Result<()> {
+        use libp2p::{PeerId, identity::Keypair};
+        use tokio::io::AsyncBufReadExt;
+
+        timeout(Duration::from_secs(5), async {
+            let a = Keypair::generate_ed25519();
+            let b = Keypair::generate_ed25519();
+            let (a_id, b_id) = (a.public().to_peer_id(), b.public().to_peer_id());
+            let ip = "127.0.0.1".parse()?;
+            let a = PeerMesh::listen(a, ip, 0, [b_id]).await?;
+            let b = PeerMesh::listen(b, ip, 0, [a_id]).await?;
+            let (a_tx, mut a_status) = watch::channel(MeshStatus::default());
+            let (b_tx, mut b_status) = watch::channel(MeshStatus::default());
+            let (client, a_requests) = PeerMesh::channel();
+            let (_b_client, b_requests) = PeerMesh::channel();
+            let root = RootSupervisor::start(RestartPolicy::default());
+            let (mut client_stream, server_stream) = tokio::io::duplex(8192);
+            let (input, output) = tokio::io::split(server_stream);
+            let mesh = async {
+                a_status.wait_for(|s| !s.listen_addrs.is_empty()).await?;
+                let address = b_status
+                    .wait_for(|s| !s.listen_addrs.is_empty())
+                    .await?
+                    .listen_addrs[0]
+                    .clone();
+                let mesh = MeshIpc {
+                    status: a_status,
+                    client: Some(client),
+                };
+                let call = async {
+                    let unlisted = PeerId::random().to_string();
+                    let expected = b_id.to_string();
+                    for (id, peer) in [("1", &unlisted), ("2", &expected)] {
+                        let frame = json!({
+                            "id": id, "op": "peerMesh.ping",
+                            "params": {"peerId": peer, "address": address, "nonce": 42}
+                        });
+                        client_stream.write_all(format!("{frame}\n").as_bytes()).await?;
+                    }
+                    let mut lines = tokio::io::BufReader::new(client_stream).lines();
+                    let refusal: Value = serde_json::from_str(
+                        &lines.next_line().await?.context("missing refusal")?,
+                    )?;
+                    assert_eq!(refusal, json!({
+                        "id": "1", "ok": true,
+                        "result": {"peerId": unlisted, "ok": false, "error": "peer is not allowlisted"}
+                    }));
+                    let success: Value = serde_json::from_str(
+                        &lines.next_line().await?.context("missing ping reply")?,
+                    )?;
+                    assert_eq!(success["result"]["ok"], true, "{success}");
+                    assert_eq!(success["result"]["peerId"], expected);
+                    assert_eq!(success["result"]["peerStatus"], expected);
+                    assert!(success["result"]["rttMs"].is_u64());
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::try_join!(serve(root.clone(), mesh, input, output, CancellationToken::new()), call)?;
+                Ok(())
+            };
+            let result = tokio::select! {
+                result = mesh => result,
+                result = b.run(b_tx, b_requests) => result.and_then(|()| bail!("peer mesh stopped before the test completed")),
+                result = a.run(a_tx, a_requests) => result.and_then(|()| bail!("peer mesh stopped before the test completed")),
+            };
+            root.stop_gracefully().await?;
+            root.wait_for_shutdown().await;
+            result
+        }).await?
+    }
 
     #[tokio::test]
     async fn vacuum_reclaims_pages_without_changing_journal_mode() -> Result<()> {
@@ -667,7 +801,8 @@ mod tests {
         assert!(before > 1);
 
         let root = RootSupervisor::start(RestartPolicy::default());
-        let (_, mesh) = watch::channel(MeshStatus::default());
+        let (_, status) = watch::channel(MeshStatus::default());
+        let mesh = MeshIpc { status, client: None };
         let (events, _) = mpsc::channel(1);
         let mut connection = Connection {
             root: root.clone(),

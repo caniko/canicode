@@ -1,5 +1,10 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
-import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
+import {
+  isLocalLoopbackHost,
+  isWildcardHost,
+  normalizeHostname,
+} from "@t3tools/shared/hostClassification";
 import {
   OtlpHeadersFromString,
   OtlpProtocol,
@@ -26,8 +31,12 @@ import * as CliError from "effect/cli/CliError";
 import { readBootstrapEnvelope } from "../bootstrap.ts";
 import * as ServerConfig from "../config.ts";
 import {
+  disabled,
+  enabled,
   nativeRuntimeOptions,
+  parseBoolEnv,
   parseCidrs,
+  parseEdgeUrl,
   type WithNativeRuntimeOptions,
 } from "../native/NativeRuntimeConfig.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
@@ -40,8 +49,9 @@ const modeFlag = Flag.Literals("mode", ServerConfig.RuntimeMode.literals).pipe(
   Flag.withDescription("Runtime mode. The server binds to loopback unless explicitly exposed."),
   Flag.optional,
 );
-const portFlag = Flag.Int("port").pipe(
-  Flag.withSchema(PortSchema),
+const listenPortSchema = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65_535 }));
+export const portFlag = Flag.Int("port").pipe(
+  Flag.withSchema(listenPortSchema),
   Flag.withDescription("Port for the HTTP/WebSocket server."),
   Flag.optional,
 );
@@ -97,13 +107,19 @@ const lanFlag = Flag.Boolean("lan").pipe(
   ),
   Flag.optional,
 );
-const wgFlag = Flag.String("wg").pipe(
-  Flag.withDescription("WireGuard interface for peer route verification."),
+export const wgFlag = Flag.String("wg").pipe(
+  Flag.withDescription(
+    "Enable WireGuard ingress. Omit the interface to discover it automatically.",
+  ),
   Flag.optional,
 );
-const wgCidrFlag = Flag.String("wg-cidr").pipe(
-  Flag.withDescription("Restrict WireGuard peer routes to this CIDR (repeatable)."),
+export const wgCidrFlag = Flag.String("wg-cidr").pipe(
+  Flag.withDescription("Allow WireGuard connections and peer routes in this CIDR (repeatable)."),
   Flag.atLeast(0),
+);
+export const peerMeshFlag = Flag.Boolean("peer-mesh").pipe(
+  Flag.withDescription("Enable native peer mesh (equivalent to CANICODE_PEER_MESH_ENABLED)."),
+  Flag.optional,
 );
 const cloudflareAccessFlag = Flag.Boolean("cloudflare-access").pipe(
   Flag.withDescription("Advanced: allow managed Cloudflare tunnels for T3 Connect."),
@@ -157,7 +173,10 @@ const EnvServerConfig = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
-  port: Config.Port("T3CODE_PORT").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  port: Config.schema(listenPortSchema, "T3CODE_PORT").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
   host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
   t3Home: Config.String("CANICODE_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
@@ -195,9 +214,30 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  wgInterface: Config.String("CANICODE_WG_INTERFACE").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  wgCidrs: Config.String("CANICODE_WG_CIDRS").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  tlsCert: Config.String("CANICODE_TLS_CERT").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  wgInterface: Config.String("CANICODE_WG_INTERFACE").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  wgEnabled: Config.String("CANICODE_WG_ENABLED").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  externalEdgeUrl: Config.String("CANICODE_EDGE_URL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  peerMesh: Config.String("CANICODE_PEER_MESH_ENABLED").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  wgCidrs: Config.String("CANICODE_WG_CIDRS").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  tlsCert: Config.String("CANICODE_TLS_CERT").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
   tlsKey: Config.String("CANICODE_TLS_KEY").pipe(Config.option, Config.map(Option.getOrUndefined)),
   disableProcessMonitor: Config.Boolean("CANICODE_DISABLE_PROCESS_MONITOR").pipe(
     Config.withDefault(false),
@@ -243,6 +283,7 @@ export interface CliServerFlags {
   readonly lan: Option.Option<boolean>;
   readonly wgInterface?: Option.Option<string>;
   readonly wgCidrs?: ReadonlyArray<string>;
+  readonly peerMesh?: Option.Option<boolean>;
   readonly cloudflareAccess?: Option.Option<boolean>;
 }
 
@@ -281,6 +322,7 @@ export const sharedServerCommandFlags = {
   lan: lanFlag,
   wgInterface: wgFlag,
   wgCidrs: wgCidrFlag,
+  peerMesh: peerMeshFlag,
   cloudflareAccess: cloudflareAccessFlag,
 } as const;
 
@@ -479,6 +521,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       const authority = normalized.includes(":") ? `[${normalized}]` : normalized;
       const address = URL.parse(`http://${authority}`)?.hostname;
       if (isWildcardHost(address)) return normalizeHostname(address!);
+      if (address === "[::1]") return "::1";
       // `localhost` resolves to either loopback family, and another OS account can hold this
       // port on the other one. Bind and announce one address so pairing URLs reach this server.
       return normalized === "localhost" ? "127.0.0.1" : host.trim();
@@ -486,18 +529,45 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const lan = Option.getOrUndefined(normalizedFlags.lan) ?? env.lan ?? false;
   const requestedHost = Option.getOrUndefined(explicitHost);
-  if ((isWildcardHost(requestedHost) || requestedHost === "") && !lan) {
+  const wg = Option.getOrUndefined(flags.wgInterface ?? Option.none());
+  const wgInterface = wg?.trim() || env.wgInterface?.trim() || undefined;
+  const wgCidrs = flags.wgCidrs ?? [];
+  const tlsCert = env.tlsCert?.trim() || undefined;
+  const tlsKey = env.tlsKey?.trim() || undefined;
+  const externalEdgeUrl = env.externalEdgeUrl?.trim() || undefined;
+  const externalEdgeOrigin = externalEdgeUrl && parseEdgeUrl(externalEdgeUrl)?.origin;
+  if (externalEdgeUrl && !externalEdgeOrigin) {
+    return yield* new CliError.UserError({ cause: "CANICODE_EDGE_URL must be an HTTP(S) origin." });
+  }
+  const edgeConfigured =
+    (tlsCert !== undefined && tlsKey !== undefined) || Boolean(externalEdgeOrigin);
+  // Loopback service units can provide an interface solely for peer route verification.
+  const explicitLoopback = requestedHost !== undefined && isLocalLoopbackHost(requestedHost);
+  const requireWireguard =
+    wg !== undefined ||
+    (!disabled(env.wgEnabled) &&
+      (enabled(env.wgEnabled) ||
+        (wgInterface !== undefined && (!explicitLoopback || edgeConfigured))));
+  const edgeEnabled = requireWireguard || edgeConfigured;
+  const embeddedEdge = edgeEnabled && !externalEdgeOrigin;
+  if (embeddedEdge && requireWireguard && (yield* HostProcess.Platform) === "win32") {
+    return yield* new CliError.UserError({
+      cause:
+        "Interface-bound WireGuard ingress is not supported on Windows; use an external CANICODE_EDGE_URL.",
+    });
+  }
+  if (!edgeEnabled && (isWildcardHost(requestedHost) || requestedHost === "") && !lan) {
     return yield* new CliError.UserError({
       cause: "Binding all interfaces requires --lan (or T3CODE_LAN=true).",
     });
   }
   const privateNetworkOnly =
-    lan && (requestedHost === undefined || requestedHost === "" || isWildcardHost(requestedHost));
-  const host = requestedHost || (privateNetworkOnly ? "0.0.0.0" : "127.0.0.1");
-  const wgInterface = Option.getOrUndefined(flags.wgInterface ?? Option.none()) ?? env.wgInterface;
-  const wgCidrs = flags.wgCidrs ?? [];
-  const tlsCert = env.tlsCert?.trim() || undefined;
-  const tlsKey = env.tlsKey?.trim() || undefined;
+    !edgeEnabled &&
+    lan &&
+    (requestedHost === undefined || requestedHost === "" || isWildcardHost(requestedHost));
+  const host = edgeEnabled
+    ? "127.0.0.1"
+    : requestedHost || (privateNetworkOnly ? "0.0.0.0" : "127.0.0.1");
   if ((tlsCert === undefined) !== (tlsKey === undefined)) {
     return yield* new CliError.UserError({
       cause: "Set both CANICODE_TLS_CERT and CANICODE_TLS_KEY to configure WireGuard edge TLS.",
@@ -512,13 +582,18 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     {
       onSome: (value) => Effect.succeed(value),
       onNone: () => {
-        if (mode === "desktop") {
+        if (edgeEnabled || mode === "desktop") {
           return Effect.succeed(ServerConfig.DEFAULT_PORT);
         }
         return selectAutomaticPort(ServerConfig.DEFAULT_PORT, host);
       },
     },
   );
+  if (port === 0 && !embeddedEdge) {
+    return yield* new CliError.UserError({
+      cause: "--port 0 requires an embedded WireGuard edge.",
+    });
+  }
   const logLevel = Option.getOrElse(cliLogLevel, () => env.logLevel);
 
   const otel = env.otlpEnabled ? yield* OtelEnvironment.load : OtelEnvironment.none;
@@ -585,7 +660,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ...(logs?.variable !== undefined ? { otlpLogsVariable: logs.variable } : {}),
     otelEnvironment: otel,
     mode,
-    port,
+    port: embeddedEdge ? 0 : port,
     cwd,
     baseDir,
     ...derivedPaths,
@@ -613,12 +688,24 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     tailscaleServeEnabled,
     tailscaleServePort,
     [nativeRuntimeOptions]: {
-      wgInterface: wgInterface?.trim() || undefined,
+      wgInterface,
       allowedCidrs:
         wgCidrs.length > 0
           ? wgCidrs.flatMap((cidr) => parseCidrs(cidr) ?? [])
           : parseCidrs(env.wgCidrs),
-      tls: tlsCert && tlsKey ? { cert: path.resolve(tlsCert), key: path.resolve(tlsKey) } : undefined,
+      tls:
+        tlsCert && tlsKey ? { cert: path.resolve(tlsCert), key: path.resolve(tlsKey) } : undefined,
+      peerMesh:
+        Option.getOrUndefined(flags.peerMesh ?? Option.none()) ?? parseBoolEnv(env.peerMesh),
+      edge: edgeEnabled
+        ? {
+            enabled: true,
+            requireWireguard,
+            lan,
+            externalEdgeUrl: externalEdgeOrigin || undefined,
+            edgePort: embeddedEdge ? port : undefined,
+          }
+        : undefined,
       disableProcessMonitor: env.disableProcessMonitor,
       cloudflareAccess:
         Option.getOrUndefined(flags.cloudflareAccess ?? Option.none()) ?? env.cloudflareAccess,

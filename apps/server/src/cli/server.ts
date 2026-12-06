@@ -126,7 +126,7 @@ export const serveCommand = Command.make("serve", {
 }).pipe(
   Command.withShortDescription("Run Canicode in this terminal, with no browser."),
   Command.withDescription(
-    "Run Canicode in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `canicode pair`. To set up access from your other devices, run `canicode up`.",
+    "Run Canicode in this terminal without opening a browser, and print pairing details. Use --wg [IFACE] for WireGuard access. The background service runs this command without printing credentials; get one with `canicode pair`.",
   ),
   Command.withHandler((flags) =>
     runServerCommand(

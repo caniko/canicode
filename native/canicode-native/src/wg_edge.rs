@@ -52,6 +52,12 @@ impl Drop for WgEdgeActor {
 
 impl EdgeOptions {
     pub async fn start(self, actor: &ActorRef<WgEdgeActor>) -> Result<RunningEdge> {
+        EdgeLaunchOptions::from(self).start(actor).await
+    }
+}
+
+impl EdgeLaunchOptions {
+    pub async fn start(self, actor: &ActorRef<WgEdgeActor>) -> Result<RunningEdge> {
         actor
             .ask(self)
             .await
@@ -429,6 +435,20 @@ pub fn pairing_info(request: PairingRequest) -> Result<PairingInfo> {
     pairing::generate(request, ip, interface)
 }
 
+pub fn discover_wireguard(interface: Option<&str>) -> Result<(String, Vec<IpAddr>)> {
+    let mut addresses = wg_route::wireguard_bind_addresses(interface)?.into_iter();
+    let (first, name) = addresses.next().context("no active WireGuard address")?;
+    let mut ips = vec![wg_route::canonical(first)];
+    ips.extend(addresses.filter_map(|(ip, iface)| (iface == name).then(|| wg_route::canonical(ip))));
+    ips.retain(|ip| !ip.is_loopback());
+    ips.sort_unstable();
+    ips.dedup();
+    if ips.is_empty() {
+        bail!("no active non-loopback WireGuard address on {name}");
+    }
+    Ok((name, ips))
+}
+
 #[derive(Clone, Debug)]
 pub struct EdgeOptions {
     pub upstream: SocketAddr,
@@ -439,9 +459,31 @@ pub struct EdgeOptions {
     pub tls_key: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug)]
+pub struct EdgeLaunchOptions {
+    pub options: EdgeOptions,
+    pub require_wireguard: bool,
+    pub wg_cidrs: Vec<ipnet::IpNet>,
+    pub loopback_only: bool,
+}
+
+impl From<EdgeOptions> for EdgeLaunchOptions {
+    fn from(options: EdgeOptions) -> Self {
+        Self {
+            options,
+            require_wireguard: false,
+            wg_cidrs: Vec::new(),
+            loopback_only: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct RunningEdge {
     pub addresses: Vec<SocketAddr>,
+    pub wg_addresses: Vec<SocketAddr>,
+    pub wg_interface: Option<String>,
+    pub tls: bool,
     cancel: CancellationToken,
     task: JoinHandle<Result<()>>,
 }
@@ -461,42 +503,131 @@ impl Drop for RunningEdge {
     }
 }
 
-impl Message<EdgeOptions> for WgEdgeActor {
+impl Message<EdgeLaunchOptions> for WgEdgeActor {
     type Reply = Result<RunningEdge>;
 
     async fn handle(
         &mut self,
-        msg: EdgeOptions,
+        msg: EdgeLaunchOptions,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let edge = Edge::bind(msg).await?;
+        let mut edge = Edge::bind_with(msg).await?;
         let addresses = edge.local_addrs()?;
+        let tls = edge.tls.is_some();
         let cancel = self.cancel.child_token();
+        let wg_addresses = std::mem::take(&mut edge.wg_addresses);
+        let wg_interface = edge.wg_interface.take();
         let task = tokio::spawn(edge.run(cancel.clone()));
         Ok(RunningEdge {
             addresses,
+            wg_addresses,
+            wg_interface,
+            tls,
             cancel,
             task,
         })
     }
 }
 
+#[derive(Clone, Copy)]
+enum Ingress {
+    Loopback,
+    Wireguard,
+    Lan,
+}
+
+fn is_lan_ip(ip: IpAddr) -> bool {
+    let ip = wg_route::canonical(ip);
+    if ip.is_unspecified() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || matches!(
+                    ip.octets(),
+                    [0, ..] | [100, 64..=127, ..] | [198, 18..=19, ..]
+                )
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
 pub struct Edge {
-    listeners: Vec<TcpListener>,
+    listeners: Vec<(TcpListener, Ingress)>,
     upstream: SocketAddr,
     tls: Option<TlsAcceptor>,
+    wg_addresses: Vec<SocketAddr>,
+    wg_interface: Option<String>,
+    wg_cidrs: Arc<[ipnet::IpNet]>,
 }
 
 impl Edge {
+    #[cfg(unix)]
+    fn lan_addresses(wg_addresses: &[(IpAddr, String)]) -> Result<Vec<SocketAddr>> {
+        use nix::{ifaddrs::getifaddrs, net::if_::InterfaceFlags};
+        let mut addresses: Vec<_> = getifaddrs()?
+            .filter(|addr| addr.flags.contains(InterfaceFlags::IFF_UP))
+            .filter_map(|addr| {
+                let address = addr.address?;
+                address
+                    .as_sockaddr_in()
+                    .map(|ip| SocketAddr::from(*ip))
+                    .or_else(|| address.as_sockaddr_in6().map(|ip| SocketAddr::from(*ip)))
+            })
+            .filter(|address| {
+                let ip = wg_route::canonical(address.ip());
+                !ip.is_loopback()
+                    && is_lan_ip(ip)
+                    && !wg_addresses
+                        .iter()
+                        .any(|(wg_ip, _)| wg_route::canonical(*wg_ip) == ip)
+            })
+            .collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        Ok(addresses)
+    }
+
+    #[cfg(not(unix))]
+    fn lan_addresses(_: &[(IpAddr, String)]) -> Result<Vec<SocketAddr>> {
+        bail!("LAN edge listeners are unsupported on this platform")
+    }
+
     pub async fn bind(options: EdgeOptions) -> Result<Self> {
+        Self::bind_with(options.into()).await
+    }
+
+    pub async fn bind_with(launch: EdgeLaunchOptions) -> Result<Self> {
+        let EdgeLaunchOptions {
+            options,
+            require_wireguard,
+            wg_cidrs: explicit_wg_cidrs,
+            loopback_only,
+        } = launch;
         if options.upstream.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) || options.upstream.port() == 0
         {
             bail!("edge upstream must be 127.0.0.1:<nonzero-port>");
         }
+        let wg_cidrs = if explicit_wg_cidrs.is_empty() {
+            RouteOptions::from_env().context("invalid CANICODE_WG_CIDRS")?.cidrs
+        } else {
+            explicit_wg_cidrs
+        };
         if options.port != 0 && options.port == options.upstream.port() {
             bail!("edge and upstream ports must differ");
         }
-        let (tls, ips) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (tls, mut wg_binds, lan_ips) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let interface = (!loopback_only)
+                .then(|| options.interface.or_else(|| std::env::var("CANICODE_WG_INTERFACE").ok()))
+                .flatten();
+            let strict_wg = require_wireguard || interface.is_some();
+            let supports_wg = cfg!(any(target_os = "linux", target_os = "macos"));
+            if strict_wg && !supports_wg {
+                bail!("interface-bound WireGuard ingress is unsupported on this platform");
+            }
             let cert = options
                 .tls_cert
                 .or_else(|| std::env::var_os("CANICODE_TLS_CERT").map(Into::into));
@@ -510,49 +641,71 @@ impl Edge {
                 (None, None) => None,
                 _ => bail!("configure both CANICODE_TLS_CERT and CANICODE_TLS_KEY"),
             };
-            let interface = options
-                .interface
-                .or_else(|| std::env::var("CANICODE_WG_INTERFACE").ok());
-            let ips = if options.lan {
-                vec![(IpAddr::V4(Ipv4Addr::UNSPECIFIED), None)]
+            let wg_binds = if loopback_only || !supports_wg {
+                Vec::new()
+            } else if strict_wg {
+                let (name, ips) = discover_wireguard(interface.as_deref())?;
+                ips.into_iter().map(|ip| (ip, name.clone())).collect()
             } else {
-                let addresses = match wg_route::wireguard_bind_addresses(interface.as_deref()) {
-                    Ok(addresses) => addresses,
-                    Err(err) if interface.is_some() => return Err(err),
-                    Err(_) => Vec::new(),
-                };
-                let mut ips = Vec::with_capacity(addresses.len() + 1);
-                ips.push((Ipv4Addr::LOCALHOST.into(), None));
-                ips.extend(addresses.into_iter().filter_map(|(ip, iface)| {
-                    let ip = wg_route::canonical(ip);
-                    (!ip.is_loopback()).then_some((ip, Some(iface)))
-                }));
-                ips.sort_unstable();
-                ips.dedup();
-                ips
+                wg_route::wireguard_bind_addresses(None).unwrap_or_default()
             };
-            Ok((tls, ips))
+            let lan_ips = if options.lan {
+                let addresses = wg_route::wireguard_bind_addresses(None).unwrap_or_default();
+                Self::lan_addresses(&addresses)?
+            } else {
+                Vec::new()
+            };
+            Ok((tls, wg_binds, lan_ips))
         })
         .await??;
-        let mut listeners = Vec::with_capacity(ips.len());
+        for (ip, _) in &mut wg_binds {
+            *ip = wg_route::canonical(*ip);
+        }
+        wg_binds.retain(|(ip, _)| !ip.is_loopback());
+        wg_binds.sort_unstable();
+        wg_binds.dedup();
+        let wg_interface = wg_binds.first().map(|(_, iface)| iface.clone());
+        let mut listeners = Vec::with_capacity(1 + wg_binds.len() + lan_ips.len());
+        let mut wg_addresses = Vec::with_capacity(wg_binds.len());
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let binds = std::iter::once((loopback, None, Ingress::Loopback))
+            .chain(wg_binds.iter().map(|(ip, iface)| {
+                (
+                    SocketAddr::new(*ip, 0),
+                    Some(iface.as_str()),
+                    Ingress::Wireguard,
+                )
+            }))
+            .chain(
+                lan_ips
+                    .into_iter()
+                    .map(|address| (address, None, Ingress::Lan)),
+            );
         let mut port = options.port;
-        for (ip, interface) in ips {
-            let address = SocketAddr::new(ip, port);
+        for (mut address, interface, ingress) in binds {
+            address.set_port(port);
             let listener = if let Some(iface) = interface {
-                bind_to_interface(address, &iface)
+                bind_to_interface(address, iface)
                     .with_context(|| format!("binding edge to {address} on WireGuard interface {iface}; check interface permissions or use loopback"))?
             } else {
                 TcpListener::bind(address)
                     .await
                     .with_context(|| format!("binding edge to {address}"))?
             };
-            port = listener.local_addr()?.port();
-            listeners.push(listener);
+            let address = listener.local_addr()?;
+            port = address.port();
+            if interface.is_some() {
+                wg_addresses.push(address);
+            }
+            listeners.push((listener, ingress));
         }
         Ok(Self {
             listeners,
             upstream: options.upstream,
             tls,
+            wg_addresses,
+            wg_interface,
+            wg_cidrs: wg_cidrs.into(),
         })
     }
 
@@ -560,7 +713,7 @@ impl Edge {
         Ok(self
             .listeners
             .iter()
-            .map(TcpListener::local_addr)
+            .map(|(listener, _)| listener.local_addr())
             .collect::<std::io::Result<_>>()?)
     }
 
@@ -568,11 +721,12 @@ impl Edge {
         let _cancel_on_exit = cancel.clone().drop_guard();
         let permits = std::sync::Arc::new(Semaphore::new(256));
         let mut servers = JoinSet::new();
-        for listener in self.listeners {
+        for (listener, ingress) in self.listeners {
             let tls = self.tls.clone();
             let cancel = cancel.clone();
             let permits = permits.clone();
             let upstream = self.upstream;
+            let wg_cidrs = self.wg_cidrs.clone();
             servers.spawn(async move {
                 let mut connections = JoinSet::new();
                 loop {
@@ -581,6 +735,15 @@ impl Edge {
                         Some(_) = connections.join_next(), if !connections.is_empty() => {},
                         accept = listener.accept() => {
                             let (conn, peer) = accept?;
+                            let allowed = match ingress {
+                                Ingress::Loopback => true,
+                                Ingress::Wireguard => {
+                                    let ip = wg_route::canonical(peer.ip());
+                                    wg_cidrs.is_empty() || wg_cidrs.iter().any(|net| net.contains(&ip))
+                                }
+                                Ingress::Lan => is_lan_ip(peer.ip()),
+                            };
+                            if !allowed { continue; }
                             let Ok(permit) = permits.clone().try_acquire_owned() else { continue; };
                             let tls = tls.clone();
                             let cancel = cancel.clone();
@@ -809,6 +972,37 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+    #[test]
+    fn lan_accepts_private_tailnet_and_link_local_addresses_only() -> Result<()> {
+        for address in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.0.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "fc00::1",
+            "fd7a:115c:a1e0::1",
+            "169.254.1.1",
+            "fe80::1",
+            "::ffff:100.64.0.1",
+        ] {
+            assert!(is_lan_ip(address.parse()?), "{address}");
+        }
+        for address in [
+            "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.0",
+            "2606:4700::1111",
+            "ff02::1",
+            "0.0.0.0",
+            "::",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_lan_ip(address.parse()?), "{address}");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn refuses_to_listen_when_ingress_binding_fails() {
         assert!(bind_to_interface("127.0.0.1:0".parse().unwrap(), "no-such-wg").is_err());
@@ -871,7 +1065,21 @@ mod tests {
             let backend = TcpListener::bind("127.0.0.1:0").await?;
             let upstream = backend.local_addr()?;
             let relay = WgEdgeActor::start();
-            let mut edge = EdgeOptions { upstream, interface: None, port: 0, lan: false, tls_cert: None, tls_key: None }.start(&relay).await?;
+            let mut edge = EdgeLaunchOptions {
+                options: EdgeOptions {
+                    upstream,
+                    interface: None,
+                    port: 0,
+                    lan: false,
+                    tls_cert: None,
+                    tls_key: None,
+                },
+                require_wireguard: false,
+                loopback_only: true,
+                wg_cidrs: Vec::new(),
+            }
+            .start(&relay)
+            .await?;
             let address = edge.addresses.iter().copied().find(|addr| addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)).context("missing loopback edge")?;
             let backend = tokio::spawn(async move {
                 let mut http = BufReader::new(backend.accept().await?.0);
