@@ -37,6 +37,8 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
+import { CanicodeNativeClient } from "./native/CanicodeNativeClient.ts";
+import { runtimeOptions } from "./native/NativeRuntimeConfig.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
@@ -362,6 +364,21 @@ const layerResourceDiagnostics = Layer.mergeAll(
 const layerRelayClient = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
+    if (!runtimeOptions(config).cloudflareAccess) {
+      const refused = Effect.fail(
+        new RelayClient.RelayClientInstallError({
+          reason: "override_missing",
+          message:
+            "Cloudflare access is off. Start the server with --cloudflare-access or CANICODE_ENABLE_CLOUDFLARE_ACCESS=1 to enable it.",
+        }),
+      );
+      return Layer.succeed(RelayClient.RelayClient, {
+        resolve: Effect.succeed({ status: "missing", version: RelayClient.CLOUDFLARED_VERSION }),
+        install: refused,
+        installWithProgress: () => refused,
+        pruneManagedVersions: Effect.void,
+      });
+    }
     const policy = yield* ManagedPolicy.ManagedPolicy;
     const layerCloudflared = RelayClient.layerCloudflared({ baseDir: config.baseDir });
     if (ManagedLimits.allowsConnect(policy)) return layerCloudflared;
@@ -399,7 +416,7 @@ const layerHttpServer = Layer.unwrap(
     const policy = yield* ManagedPolicy.ManagedPolicy;
     const bindHost = yield* ManagedLimits.checkServerReachability(policy, {
       authPolicy: EnvironmentAuthPolicy.resolveServerAuthPolicy(config),
-      host: config.host,
+      host: config.host || "127.0.0.1",
       tailscaleServeEnabled: config.tailscaleServeEnabled,
       privateNetworkOnly: config.privateNetworkOnly,
     });
@@ -1025,6 +1042,7 @@ const layerMakeRoutes = Layer.mergeAll(
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
+    const nativeOptions = runtimeOptions(config);
     // Before anything opens the database: one server per T3 home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
@@ -1230,6 +1248,10 @@ const layerMakeServer = Layer.unwrap(
       : Layer.empty;
     const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
       Effect.gen(function* () {
+        if (!nativeOptions.cloudflareAccess) {
+          yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
+          return;
+        }
         const cloudLink = yield* CloudLink.CloudLink;
         // CloudLink unlinks on startup when the policy turns Connect off; nothing to restore.
         if (!ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy)) {
@@ -1475,6 +1497,7 @@ const layerMakeServer = Layer.unwrap(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
       ),
       Layer.provideMerge(layerHttpServer),
+      Layer.provideMerge(CanicodeNativeClient.layer(nativeOptions)),
       Layer.provide(DatabaseMigrationProgress.layer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),

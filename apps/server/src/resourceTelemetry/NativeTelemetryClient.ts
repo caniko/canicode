@@ -37,6 +37,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ResourceMonitorBinary from "./ResourceMonitorBinary.ts";
 import * as ServerConfig from "../config.ts";
+import { runtimeOptions } from "../native/NativeRuntimeConfig.ts";
 import { subscribeBeforeSnapshotWithoutMutex } from "../utils/subscribeBeforeSnapshot.ts";
 
 const SAMPLE_INTERVAL_MS = 1_000;
@@ -394,8 +395,17 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const random = yield* SecureRandom.SecureRandom;
   const config = yield* ServerConfig.ServerConfig;
+  const { disableProcessMonitor } = runtimeOptions(config);
   const initializedAt = yield* DateTime.now;
-  const state = yield* Ref.make(initialState);
+  const state = yield* Ref.make<ClientState>(
+    disableProcessMonitor
+      ? {
+          ...initialState,
+          status: "unavailable",
+          lastError: Option.some("Resource monitor disabled by CANICODE_DISABLE_PROCESS_MONITOR."),
+        }
+      : initialState,
+  );
   const collectionControl = yield* Ref.make<CollectionControl>({
     hostPower: {
       source: "unknown",
@@ -618,8 +628,8 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
 
   const runAttempt: Effect.Effect<void, NativeTelemetryClientError> = Effect.scoped(
     Effect.gen(function* () {
-      const executablePath = yield* binary.resolve;
-      const command = ChildProcess.make(executablePath, [], {
+      const { path: executablePath, args } = yield* binary.resolve;
+      const command = ChildProcess.make(executablePath, args, {
         cwd: config.cwd,
         stdin: {
           stream: "pipe",
@@ -757,7 +767,7 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     ),
   );
 
-  yield* Effect.gen(function* () {
+  const supervise = Effect.gen(function* () {
     let failures: ReadonlyArray<number> = [];
     let restartAttempt = 0;
 
@@ -825,6 +835,7 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     ),
     Effect.forkScoped,
   );
+  if (!disableProcessMonitor) yield* supervise;
 
   // Desktop power samples reach this even when the control state has not changed.
   const applyCollectionControl = Effect.fnUntraced(function* (
@@ -1141,6 +1152,7 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     memoryPressureLevel,
     retry: Ref.get(state).pipe(
       Effect.flatMap((current) =>
+        disableProcessMonitor ||
         !canRequestNativeTelemetryRetry(current.status, Option.isSome(current.handle))
           ? Effect.succeed(false)
           : Queue.offer(retryQueue, undefined).pipe(Effect.as(true)),

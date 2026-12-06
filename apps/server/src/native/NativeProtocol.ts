@@ -1,0 +1,109 @@
+import * as Schema from "effect/Schema";
+
+const strings = Schema.Array(Schema.String);
+const optionalString = Schema.optional(Schema.NullOr(Schema.String));
+
+export const envelope = Schema.Union([
+  Schema.Struct({ id: Schema.String, ok: Schema.Literal(true), result: Schema.Unknown }),
+  Schema.Struct({
+    id: Schema.String,
+    ok: Schema.Literal(false),
+    error: Schema.Struct({ code: Schema.String, message: Schema.String }),
+  }),
+  Schema.Struct({ event: Schema.String, payload: Schema.Unknown }),
+]);
+
+export type NativeEvent = Extract<typeof envelope.Type, { event: string }>;
+
+export const health = Schema.Struct({
+  version: Schema.String,
+  actors: strings,
+  wgInterfaces: strings,
+});
+export const verifyPeerUrl = Schema.Struct({
+  allowed: Schema.Boolean,
+  transport: Schema.Literals(["https", "loopback", "wireguard", "rejected"]),
+  interface: optionalString,
+  resolvedIp: optionalString,
+  diagnostic: Schema.String,
+});
+export const wgPeerProxy = Schema.Struct({
+  proxyUrl: Schema.String,
+  proxyToken: Schema.String,
+});
+export const wgStatus = Schema.Struct({
+  interfaces: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      addresses: strings,
+      peers: Schema.Array(Schema.Struct({ publicKey: Schema.String, allowedIps: strings })),
+    }),
+  ),
+  recommendedBindIp: optionalString,
+});
+export const wgPairingInfo = Schema.Struct({
+  url: Schema.String,
+  deepLink: Schema.String,
+  qrAscii: Schema.String,
+  bindIp: Schema.String,
+  interface: optionalString,
+});
+export const ptySpawn = Schema.Struct({
+  sessionId: Schema.String,
+  pid: Schema.optional(Schema.NullOr(Schema.Int)),
+});
+export const ptyWrite = Schema.Struct({ written: Schema.Int });
+export const ptyResize = Schema.Struct({ resized: Schema.Boolean });
+export const ptySignal = Schema.Struct({ signaled: Schema.Boolean });
+export const ptyClose = Schema.Struct({ closed: Schema.Boolean });
+export const processSnapshot = Schema.Struct({
+  disabled: Schema.Boolean,
+  processes: Schema.Array(
+    Schema.Struct({
+      pid: Schema.Int,
+      ppid: Schema.Int,
+      name: Schema.String,
+      command: Schema.String,
+      cpuPercent: Schema.Number,
+      residentBytes: Schema.Number,
+      virtualBytes: Schema.Number,
+    }),
+  ),
+});
+export const workspaceList = Schema.Struct({
+  entries: Schema.Array(Schema.Struct({ path: Schema.String, isDir: Schema.Boolean })),
+});
+export const workspaceSearch = Schema.Struct({
+  matches: Schema.Array(
+    Schema.Struct({ path: Schema.String, line: Schema.Int, text: Schema.String }),
+  ),
+});
+export const workspaceWatch = Schema.Struct({ watchId: Schema.String, watching: Schema.Boolean });
+export const workspaceUnwatch = Schema.Struct({
+  watchId: Schema.String,
+  unwatched: Schema.Boolean,
+});
+export const workspaceGitStatus = Schema.Struct({
+  branch: optionalString,
+  headOid: optionalString,
+  isBare: Schema.Boolean,
+  dirtyCount: Schema.Int,
+  worktrees: strings,
+});
+export const sqlitePurgeDeleted = Schema.Struct({
+  purgedThreadIds: strings,
+  deletedEvents: Schema.Int,
+  deletedMessages: Schema.Int,
+  deletedTurnItems: Schema.Int,
+  deletedSubagents: Schema.Int,
+  deletedThreads: Schema.Int,
+  walCheckpointed: Schema.Boolean,
+  checkpointDeferred: Schema.optional(Schema.Boolean),
+  requiresOfflineVacuum: Schema.optional(Schema.Boolean),
+  vacuumed: Schema.Boolean,
+});
+export const peerMeshStatus = Schema.Struct({
+  peerId: Schema.String,
+  listenAddrs: strings,
+  allowlist: strings,
+});

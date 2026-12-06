@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { resolveBinary } from "../native/CanicodeNativeBinary.ts";
 
 export class ResourceMonitorBinaryUnsupported extends Schema.TaggedError<ResourceMonitorBinaryUnsupported>()(
   "ResourceMonitorBinaryUnsupported",
@@ -54,7 +55,10 @@ export type ResourceMonitorBinaryError =
 export class ResourceMonitorBinary extends Context.Service<
   ResourceMonitorBinary,
   {
-    readonly resolve: Effect.Effect<string, ResourceMonitorBinaryError>;
+    readonly resolve: Effect.Effect<
+      { readonly path: string; readonly args: ReadonlyArray<string> },
+      ResourceMonitorBinaryError
+    >;
   }
 >()("t3/resourceTelemetry/ResourceMonitorBinary") {}
 
@@ -145,24 +149,17 @@ const make = Effect.fn("resourceTelemetry.resourceMonitorBinary.make")(function*
           path.resolve(import.meta.dirname, "../resource-monitor", executableName),
           ...sourceCandidates,
         ];
-  if (overrideCandidates.length === 0 && bundledCandidates.length === 0) {
-    return ResourceMonitorBinary.of({
-      resolve: Effect.fail(
-        new ResourceMonitorBinaryUnsupported({
-          platform,
-          architecture,
-        }),
-      ),
-    });
-  }
-
   const candidates = [...overrideCandidates, ...bundledCandidates];
 
   const resolve: ResourceMonitorBinary["Service"]["resolve"] = Effect.gen(function* () {
+    const native = yield* resolveBinary(environment);
+    if (native) return { path: native, args: ["resource-monitor"] };
+    if (candidates.length === 0) {
+      return yield* new ResourceMonitorBinaryUnsupported({ platform, architecture });
+    }
     for (const candidate of candidates) {
       const exists = yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
       if (!exists) continue;
-
       const stat = yield* fileSystem.stat(candidate).pipe(Effect.option);
       if (Option.isSome(stat)) {
         // Windows skips exec-bit checks, so directories would otherwise pass until spawn.
@@ -177,7 +174,7 @@ const make = Effect.fn("resourceTelemetry.resourceMonitorBinary.make")(function*
         }
       }
 
-      return candidate;
+      return { path: candidate, args: [] };
     }
 
     return yield* new ResourceMonitorBinaryNotFound({
