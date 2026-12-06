@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A standalone CI check with no workspace dependencies.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -195,8 +196,8 @@ class Source {
     this.input = tokens(source);
   }
   find(sequence: string[], from = 0): number {
-    return this.input.findIndex((_, i) =>
-      i >= from && sequence.every((token, offset) => this.input[i + offset] === token),
+    return this.input.findIndex(
+      (_, i) => i >= from && sequence.every((token, offset) => this.input[i + offset] === token),
     );
   }
   declaration(name: string): Token[] {
@@ -245,7 +246,7 @@ class Source {
       if ((member === "optional" || member === "optionalKey") && items.length === 4) {
         return { presence: member, schema: this.shape(inner) };
       }
-      let shape: Shape | undefined;
+      let shape: { [key: string]: Shape } | undefined;
       if (member === "Struct" && isGroup(inner[0], "{")) {
         shape = { fields: this.fields(inner[0].items) };
       } else if ((member === "Union" || member === "Literals") && isGroup(inner[0], "[")) {

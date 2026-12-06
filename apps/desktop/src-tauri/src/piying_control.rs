@@ -266,7 +266,7 @@ pub(crate) struct StartOAuth {
     pub(crate) id: String,
     pub(crate) state: String,
     pub(crate) port: u16,
-    pub(crate) path: &'static str,
+    pub(crate) path: String,
 }
 impl Message<StartOAuth> for Controller {
     type Reply = Result<oauth::Flow>;
@@ -276,7 +276,7 @@ impl Message<StartOAuth> for Controller {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.flows
-            .start(request.id, request.state, request.port, request.path)
+            .start(request.id, request.state, request.port, &request.path)
             .await
     }
 }

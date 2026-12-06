@@ -3,7 +3,7 @@ use crate::{
     peer_mesh::{MeshStatus, PeerMesh},
     process_monitor::{Snapshot, SnapshotRequest},
     pty::{self, ClosePty, PtyEvent, PtySignal, ResizePty, SpawnPty, WritePty},
-    sqlite_maint::{Checkpoint, PurgeDeleted},
+    sqlite_maint::{Checkpoint, PurgeDeleted, Vacuum},
     supervisor::{GetActors, RestartPolicy, RootSupervisor},
     wg_edge::{PeerProxy, StatusRequest, VerifyPeerUrl},
     workspace,
@@ -72,6 +72,8 @@ enum Request {
     Git(workspace::GitStatus),
     #[serde(rename = "sqlite.purgeDeleted")]
     Purge(PurgeRequest),
+    #[serde(rename = "sqlite.vacuum")]
+    Vacuum(VacuumRequest),
     #[serde(rename = "peerMesh.status")]
     MeshStatus(Empty),
 }
@@ -145,6 +147,12 @@ struct PurgeRequest {
     max_wal_checkpoint_bytes: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VacuumRequest {
+    db_path: PathBuf,
+}
+
 struct OwnedTask(JoinHandle<()>);
 impl Drop for OwnedTask {
     fn drop(&mut self) {
@@ -211,7 +219,7 @@ impl Connection {
                     .into_iter()
                     .map(|iface| iface.name)
                     .collect();
-                json!({"version":env!("CARGO_PKG_VERSION"),"actors":names,"wgInterfaces":interfaces})
+                json!({"version":env!("CARGO_PKG_VERSION"),"actors":names,"wgInterfaces":interfaces,"sqliteVacuum":true})
             }
             Request::Verify(msg) => {
                 serde_json::to_value(actors.wg_edge.ask(msg).await.map_err(actor_error)?)?
@@ -411,6 +419,10 @@ impl Connection {
                     .await
                     .map_err(actor_error)?,
             )?,
+            Request::Vacuum(msg) => {
+                actors.sqlite.ask(Vacuum(msg.db_path)).await.map_err(actor_error)?;
+                Value::Null
+            }
             Request::MeshStatus(_) => serde_json::to_value(&*self.mesh.borrow())?,
         })
     }
@@ -651,6 +663,48 @@ async fn socket_server(
 mod tests {
     use super::*;
     use tokio::{sync::oneshot, time::{Duration, timeout}};
+
+    #[tokio::test]
+    async fn vacuum_reclaims_pages_without_changing_journal_mode() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let db_path = directory.path().join("vacuum.sqlite");
+        let db = rusqlite::Connection::open(&db_path)?;
+        db.execute_batch(
+            "PRAGMA auto_vacuum = INCREMENTAL;
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE payload (data BLOB);
+             INSERT INTO payload VALUES (zeroblob(32768));
+             DELETE FROM payload;",
+        )?;
+        let free = || db.pragma_query_value(None, "freelist_count", |row| row.get::<_, i64>(0));
+        let before = free()?;
+        assert!(before > 1);
+
+        let root = RootSupervisor::start(RestartPolicy::default());
+        let (_, mesh) = watch::channel(MeshStatus::default());
+        let (events, _) = mpsc::channel(1);
+        let mut connection = Connection {
+            root: root.clone(),
+            ptys: HashMap::new(),
+            watches: HashMap::new(),
+            events,
+            mesh,
+            cancel: CancellationToken::new(),
+            peer_proxy: None,
+        };
+        let request = json!({"id":"1","op":"sqlite.vacuum","params":{"dbPath":db_path}});
+        let envelope = serde_json::from_value::<Envelope>(request)?;
+        let result = connection.dispatch(envelope.request).await;
+        root.stop_gracefully().await?;
+        root.wait_for_shutdown().await;
+        assert_eq!(result?, Value::Null);
+        assert_eq!(free()?, 0);
+        assert_eq!(
+            db.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?,
+            "wal"
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reader_eof_drops_an_in_flight_dispatch() -> Result<()> {

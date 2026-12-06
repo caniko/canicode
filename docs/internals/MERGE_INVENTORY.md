@@ -37,3 +37,26 @@ Do NOT port:
 - Target Effect catalog version: `4.2.0` (`pnpm-workspace.yaml`).
 - `packages/contracts` changes MUST be strictly additive against `c0eed7328db2609e5a535be704e90638aef1c111` (`v0.1.14`).
 - Preserved wire endpoints for official T3 iOS app & Canicode Android APK: `server.getConfig`, `/pair#token=...`, `/oauth/token`, DPoP verification, and Ghostty PTY WebSocket framing.
+
+## 4. Integration on `main`
+
+| Workstream | Commit on `main` | Changes retained |
+| --- | --- | --- |
+| A | `c1dd1af2c093753d01b7caefdb7dc22be04be254` | Harbor, Simit, Canicode release coordinates and isolated runtime home. |
+| B | `ac8366b4ec5acef60391926a45aac068a7935e6e` | Native sidecar, WireGuard route verification, peer links and Tauri. |
+| C | `265074fe00d93c29d4da738804243088c1afe2f8` | Oh My Pi, Web Push, client settings and CLI release archives. |
+| D | `2ffd34694407ff6bb450de70c537a66551d9f831` | Privacy defaults, SQLite retention and guardrails. Incoming head: `11260aa1b117895e53727f7aa3eecbcf81b0d689`. |
+
+| Conflict | Resolution |
+| --- | --- |
+| `cli/install.ts` | Retained the standalone Canicode and `@canicode/cli` instructions. |
+| `cloud/servicePreflight.ts` and `cloud/servicePreflight.test.ts` | Retained exact-version Canicode recovery instructions and home selection. |
+| `persistence/Migrations.ts` | Web Push remains 131; deleted-thread cleanup ledgers are 132. The build head follows the manifest. |
+| `server.ts` | Retained the Web Push notifier and native client layers alongside disabled hosted CloudLink and relay tracing and no-op analytics. |
+| `apps/server/vite.config.ts` | Kept the Canicode build channel; removed hosted relay, auth and tracing defines. |
+| `apps/web/src/branding.ts` | Canicode branding is unchanged; download links require explicit configuration. |
+| `packages/ssh/src/tunnel.ts` | Kept Canicode archive and mirror recovery instructions. |
+
+Native SQLite vacuum uses a bounded IPC operation. Hard-delete stays with the
+SQLite service: the sidecar's legacy purge does not preserve the server's
+retention, replay, and resource-cleanup invariants.

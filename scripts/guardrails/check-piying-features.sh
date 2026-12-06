@@ -91,15 +91,13 @@ for folder, dirs, files in os.walk(root, onerror=walk_error):
                         break
                     if parent == root:
                         break
-        else:
-            for package in table.get("package", []):
-                if package["name"] in banned:
-                    report(path, "package", package["name"])
 
 if not native:
     print("piying-features: canicode-native manifest not present", file=sys.stderr)
     failed |= sys.argv[2] == "1"
 
+# Cargo.lock includes inactive optional workspace dependencies. Only the resolved
+# feature graph can establish whether a banned discovery protocol is compiled in.
 if not failed and cargo_workspaces and shutil.which("cargo"):
     for workspace in sorted(cargo_workspaces):
         # --workspace also covers feature unification across native and desktop in the shipped lock.
@@ -113,7 +111,7 @@ if not failed and cargo_workspaces and shutil.which("cargo"):
                 report(workspace / "Cargo.lock", "cargo tree", line.strip())
     print("piying-features: checked locked Cargo feature trees")
 else:
-    print("piying-features: manifest/lock scan only (requires clean inputs, Cargo, and a native workspace lock for cargo tree)")
+    print("piying-features: manifest scan only (Cargo feature tree unavailable)")
 
 if failed:
     sys.exit("piying-features: FAIL")

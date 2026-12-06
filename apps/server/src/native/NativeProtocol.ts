@@ -19,6 +19,7 @@ export const health = Schema.Struct({
   version: Schema.String,
   actors: strings,
   wgInterfaces: strings,
+  sqliteVacuum: Schema.optional(Schema.Boolean),
 });
 export const verifyPeerUrl = Schema.Struct({
   allowed: Schema.Boolean,

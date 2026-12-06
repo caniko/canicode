@@ -307,6 +307,7 @@ it.effect("delegates a hard-delete and maintenance to the registered native brid
       maintain: () =>
         Effect.sync(() => {
           calls.push("maintenance");
+          return true;
         }),
     });
     yield* Effect.gen(function* () {

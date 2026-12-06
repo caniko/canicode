@@ -12,7 +12,7 @@
 }: let
   inherit (pkgs) lib;
   inherit (harbor.lib) rust;
-  inherit (pkgs.stdenv.hostPlatform) isDarwin isLinux;
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
   root = ../.;
   exists = file: builtins.pathExists (root + "/${file}");
   readJson = file: builtins.fromJSON (builtins.readFile (root + "/${file}"));
@@ -53,7 +53,7 @@
     then
       lib.genAttrs
       (["canicode-native"] ++ lib.optionals isWindowsBuilder ["canicode-native-windows" "canicode-native-windows-aarch64"])
-      (name: unavailable name "canicode.node" "the root Cargo workspace and native/canicode-native/Cargo.toml are required")
+      (name: unavailable name "canicode-native" "the root Cargo workspace and native/canicode-native/Cargo.toml are required")
     else let
       windowsToolchain = rust.mkToolchain {
         inherit pkgs;
@@ -73,15 +73,12 @@
         commonArgs =
           cargoArgs
           // {
-            cargoExtraArgs = "--locked --package canicode-native --lib";
+            cargoExtraArgs = "--locked --package canicode-native --bin canicode-native";
+            meta.mainProgram = "canicode-native";
             buildInputs = [pkgs.openssl];
             installPhaseCommand = ''
               targetDir="''${CARGO_TARGET_DIR:-target}/''${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
-              install -Dm755 "$targetDir/libcanicode_native.${
-                if isDarwin
-                then "dylib"
-                else "so"
-              }" "$out/lib/canicode.node"
+              install -Dm755 "$targetDir/canicode-native" "$out/bin/canicode-native"
             '';
           };
         targetArgs = lib.genAttrs ["windows" "windows-aarch64"] (target: {
@@ -92,9 +89,8 @@
               else cross.windowsAarch64.pkgsCross.openssl
             )
           ];
-          # N-API add-ons resolve Node symbols from the host at import time.
           installPhaseCommand = ''
-            install -Dm755 "''${CARGO_TARGET_DIR:-target}/$CARGO_BUILD_TARGET/release/canicode_native.dll" "$out/lib/canicode.node"
+            install -Dm755 "''${CARGO_TARGET_DIR:-target}/$CARGO_BUILD_TARGET/release/canicode-native.exe" "$out/bin/canicode-native.exe"
           '';
         });
       };
@@ -132,7 +128,7 @@
           nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper];
           buildPhase = ''
             runHook preBuild
-            pnpm exec vp run --filter './apps/server' build
+            pnpm exec vp run --filter './apps/server' build:bundle
             pnpm --filter './apps/server' deploy --legacy --offline --prod "$TMPDIR/runtime"
             runHook postBuild
           '';
@@ -140,10 +136,10 @@
             runHook preInstall
             mkdir -p "$out/libexec/canicode"
             cp -r "$TMPDIR/runtime/." "$out/libexec/canicode/"
-            ${lib.optionalString hasNative ''install -Dm755 ${canicode-native}/lib/canicode.node "$out/libexec/canicode/dist/canicode.node"''}
             makeWrapper ${lib.getExe nodejs} "$out/bin/canicode" \
               --add-flags "$out/libexec/canicode/${serverManifest.bin.canicode}" \
-              --prefix PATH : ${lib.makeBinPath [pkgs.git nodejs]}
+              --prefix PATH : ${lib.makeBinPath [pkgs.git nodejs]} \
+              ${lib.optionalString hasNative "--set-default CANICODE_NATIVE_BIN ${lib.getExe canicode-native}"} --set-default DO_NOT_TRACK 1
             ln -s canicode "$out/bin/c2"
             runHook postInstall
           '';
@@ -173,9 +169,15 @@
       craneLib.buildPackage (args
         // {
           cargoArtifacts = craneLib.buildDepsOnly args;
+          cargoExtraArgs = args.cargoExtraArgs + " --features custom-protocol";
+          APP_VERSION = version;
           inherit pnpmDeps;
-          nativeBuildInputs = args.nativeBuildInputs ++ nodeArgs.nativeBuildInputs ++ lib.optional isLinux pkgs.wrapGAppsHook3;
+          nativeBuildInputs = args.nativeBuildInputs ++ nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper] ++ lib.optional isLinux pkgs.wrapGAppsHook3;
           preBuild = webBuild;
+          postInstall = ''
+            wrapProgram "$out/bin/canicode-desktop" \
+              --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server}
+          '';
           meta.mainProgram = "canicode-desktop";
         });
   hasAndroidDeps = androidEnv != {} && exists "nix/android-gradle-deps.json";
@@ -214,12 +216,18 @@
       inherit pkgs version format package;
       pname = "canicode-native";
       name = "canicode-native-${version}-${tag}.${format}";
-      entries."canicode.node" = {
-        source = "lib/canicode.node";
-        mode = "0644";
+      entries.${
+        if format == "zip"
+        then "canicode-native.exe"
+        else "canicode-native"
+      } = {
+        source =
+          if format == "zip"
+          then "bin/canicode-native.exe"
+          else "bin/canicode-native";
+        mode = "0755";
       };
     };
-  # This bundle contains Node add-ons, not runnable CLI archives.
   release-bundle = rust.mkReleaseBundle {
     inherit pkgs version;
     pname = "canicode";

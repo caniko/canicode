@@ -7361,22 +7361,16 @@
   "c65de112b48a66ed": "Añadir enlace de emparejamiento",
   "bc8ab792af1d656f": "Ejecuta en tu equipo:",
   "0ba14e4e920cfa00": "O descarga la app de escritorio",
+  "3291dbcb73b45538": "Instala Canicode en ese equipo con Nix o con el paquete de tu distribución.",
   "0e79b7a6508a6286": "Después",
-  "363b9991fa23d36b": [
-    "Omite la instalación si ya tienes ",
+  "7cb8e17c7c330c17": [
+    "Omite la instalación si ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "canicode"
     },
-    ". Si no se encuentra",
-    " ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "t3"
-    },
-    " después de instalarlo, añade a tu PATH la carpeta que indique el instalador."
+    " ya está en tu PATH."
   ],
   "ba27e7c4e7a7e907": "No se puede abrir el archivo de atajos de teclado",
   "36c667ef3056f8c7": "Error desconocido al abrir el archivo.",
@@ -13258,26 +13252,7 @@
   ],
   "216ab7514aea1d61": "Empezar sin agente",
   "501ce2d99da8bfd1": "Configura un agente para empezar.",
-  "b089e0792d542bed": [
-    "T3 Code recopila datos de uso del producto seudonimizados para mejorar la app. Para desactivarlo, consulta la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "política de privacidad"
-    },
-    "."
-  ],
-  "b33f35083757b42c": [
-    "Consulta la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "política de privacidad"
-    },
-    "."
-  ],
+  "b8b4bf5a28d69d6f": "Las métricas de uso están desactivadas. Si exportas los datos de diagnóstico del servidor, se envían a tu propio receptor.",
   "f77d000c0710f066": "Activar",
   "4ed27bf946e504db": "Configurar",
   "d45aa3e45e1f98e3": [
@@ -19446,8 +19421,8 @@
   ],
   "f21837892a7c1322": "Consulta tus agentes, importa proyectos y configura tu teléfono.",
   "4caaafb5bd6e5556": "Legal",
-  "3f03f3e80b3c8c28": "Cómo tratamos tus datos, incluidos los datos de uso del producto seudonimizados que recopila T3 Code.",
-  "839480a750be0623": ["Cómo tratamos tus datos. ", ["telemetryOff"]],
+  "499860ca38e0c4e4": "Privacidad",
+  "6d0ec0e41d0f901f": "Las métricas de uso están desactivadas. Si exportas los datos de diagnóstico del servidor, se envían a tu propio receptor.",
   "54519fa37a8ba2b2": "Avisos de las dependencias, recursos y herramientas opcionales que usa T3 Code.",
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estable",
@@ -19475,7 +19450,6 @@
   "126a28a1ad4b2d57": "Conecta un entorno para elegir su modelo de generación de texto.",
   "5fe5a45199fa9c07": "No hay proveedores de generación de texto disponibles.",
   "99ceba64591c9257": "Ver diagnóstico",
-  "66647e8c8123a51f": "Ver política",
   "6d59e1e516e53d17": "Ver licencias",
   "717fd012104018c8": "Archivado",
   "d797fbfe831c7e34": "Abrir todos los entornos",
@@ -21548,7 +21522,6 @@
   "5d79960ab601b701": "Elegir atajo",
   "2fbd421139ce3c29": "Atrás",
   "c4828c33d09ed09c": "Adelante",
-  "18600b36873c0a35": "Inicio de T3 Code",
   "5f87219858a6598a": "Agentes",
   "aba2fe3ecdb4e1ed": [
     [

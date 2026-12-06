@@ -39,6 +39,7 @@ it.each([
   expect(config.scheme).toBe("canicode");
   expect(config.android?.package).toBe(identifier);
   expect(config.android?.googleServicesFile).toBeUndefined();
+  expect(config.ios?.associatedDomains).toBeUndefined();
   expect(config.updates).toEqual({ enabled: false, checkAutomatically: "NEVER" });
   expect(config.extra).toMatchObject({ relay: { url: null } });
   expect(config.extra).not.toHaveProperty("clerk");

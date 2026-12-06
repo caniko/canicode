@@ -41,6 +41,7 @@ artifacts/mobile-e2e/
 artifacts/mobile-behavior/
 scripts/.e2e/
 .github/pr-assets/
+/target/
 native/**/target/
 node_modules/
 .alchemy/

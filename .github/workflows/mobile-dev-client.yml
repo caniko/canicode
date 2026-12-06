@@ -5,8 +5,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('Dev client {0}
 # fingerprint and shares it through the native-client cache, the one
 # `vp run mobile:install` reads on every machine. Android builds with Gradle,
 # ccache, and pnpm state on a sticky disk; iOS builds on a macOS runner, so no
-# machine needs Xcode or an EAS build for it. Both clients build here: apps/mobile
-# (expo) and apps/mobile-nitro (nitro), each under its own fingerprint.
+# machine needs Xcode or an EAS build for it. Builds the Expo client in apps/mobile.
 #
 # - push to main: main's client is cached before anyone asks for it.
 # - workflow_dispatch: `mobile:install` starts this for the checkout's HEAD on a
@@ -18,7 +17,6 @@ on:
     branches: [main]
     paths:
       - apps/mobile/**
-      - apps/mobile-nitro/**
       - native/libghostty-vt/**
       - packages/client-runtime/**
       - packages/contracts/**
@@ -34,7 +32,6 @@ on:
     paths:
       - .github/workflows/mobile-dev-client.yml
       - scripts/mobile-native-client.ts
-      - apps/mobile-nitro/scripts/native-fingerprint.ts
   workflow_dispatch:
     inputs:
       ref:
@@ -62,7 +59,7 @@ on:
         required: false
         default: expo
         type: choice
-        options: [expo, nitro]
+        options: [expo]
 
 permissions:
   contents: read
@@ -78,7 +75,7 @@ jobs:
       matrix:
         # Pool emulators are x86_64; a dispatch builds the ABI it asks for.
         abi: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.abi)) || fromJSON('["x86_64"]') }}
-        app: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.app)) || fromJSON('["expo","nitro"]') }}
+        app: [expo]
     concurrency:
       # One run per client: a second request for the same fingerprint waits and finds it
       # in the cache. A shared group would drop every waiting run but the newest.
@@ -248,7 +245,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.app)) || fromJSON('["expo","nitro"]') }}
+        app: [expo]
     concurrency:
       group: mobile-dev-client-ios-${{ matrix.app == 'nitro' && 'nitro-' || '' }}${{ github.event_name == 'pull_request' && github.event.pull_request.number || inputs.fingerprint || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

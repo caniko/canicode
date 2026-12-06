@@ -20,12 +20,13 @@ import { canonicalizeIpLiteral, isCanonicalLoopbackHost, parsePeerUrl } from "./
 import type { VerifiedPeerRoute } from "./WgRouteGuard.ts";
 
 const requireUndici = createRequire(import.meta.url);
-let loopbackDispatcher: Undici.Dispatcher | undefined;
+type NodeDispatcher = NonNullable<RequestInit["dispatcher"]>;
+let loopbackDispatcher: NodeDispatcher | undefined;
 
-function directDispatcher(): Undici.Dispatcher {
+function directDispatcher(): NodeDispatcher {
   const { Agent, Dispatcher1Wrapper } = requireUndici("undici") as typeof Undici;
   // Node 22/24's built-in fetch still uses Undici's v1 dispatcher handler.
-  return new Dispatcher1Wrapper(new Agent());
+  return new Dispatcher1Wrapper(new Agent()) as unknown as NodeDispatcher;
 }
 
 const isNotRedirect = (status: number) => status < 300 || status >= 400;
@@ -52,7 +53,10 @@ async function openAuthenticatedProxyAgent(
     return socket;
   };
   const nonce = randomBytes(16).toString("hex");
-  const expected = Buffer.from(createHmac("sha256", proxyToken).update(nonce).digest("hex"), "utf8");
+  const expected = Buffer.from(
+    createHmac("sha256", proxyToken).update(nonce).digest("hex"),
+    "utf8",
+  );
   try {
     await new Promise<void>((resolve, reject) => {
       const challenge = httpRequest(
@@ -241,7 +245,7 @@ export async function peerFetch(
     (body instanceof ReadableStream || Symbol.asyncIterator in body)
       ? ({ ...init, body, duplex: "half" } as RequestInit)
       : (init as RequestInit | undefined);
-  let dispatcher: Undici.Dispatcher | undefined;
+  let dispatcher: NodeDispatcher | undefined;
   if (url.protocol === "http:") {
     const ip = canonicalizeIpLiteral(url.hostname);
     if (!ip) throw new Error("Plain HTTP peer requests require a pinned IP address.");
@@ -254,12 +258,14 @@ export async function peerFetch(
       return fetchThroughPeerProxy(route.wgInterface, url, input, options, native);
     }
   }
+  // Never reuse a caller's dispatcher. The loopback dispatcher adapts its Undici API to Node fetch.
+  const { dispatcher: _ignored, ...requestOptions } = options ?? {};
+  const request: RequestInit = { ...requestOptions, redirect: "manual" };
+  if (dispatcher !== undefined) {
+    request.dispatcher = dispatcher;
+  }
   // @effect-diagnostics globalFetch:off -- This adapter supplies the fetch implementation to Effect.
-  const response = await fetch(input, {
-    ...options,
-    redirect: "manual",
-    ...(dispatcher === undefined ? {} : { dispatcher }),
-  });
+  const response = await fetch(input, request);
   if (!isNotRedirect(response.status)) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(`Peer redirected the request (HTTP ${response.status}).`);

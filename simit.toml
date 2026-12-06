@@ -36,7 +36,7 @@ packages = [
   "release-bundle",
 ]
 dev_shells = ["default", "ci"]
-checks = ["formatting", "pre-commit"]
+checks = ["formatting", "pre-commit", "banned-endpoints", "mobile-contract", "piying-features", "zero-bloat", "zero-egress"]
 top_level = ["nixosModules", "homeManagerModules"]
 
 [release.github]
@@ -46,7 +46,7 @@ target_branch = "main"
 [release.artifacts]
 runner = "ubuntu-24.04"
 version_attr = "canicode-cli"
-# The Nix bundle publishes only canicode-native-* add-on archives.
+# The Nix bundle publishes only canicode-native-* sidecar archives.
 nix_bundle_attrs = ["release-bundle"]
 checksum_globs = ["*.tar.gz", "*.zip"]
 

@@ -21,7 +21,7 @@ export function InstallT3Commands({
       <CommandBlock command={command} />
       <p className="text-xs text-muted-foreground">
         <T>
-          Skip installation if <code className="font-mono">t3</code> is already on your PATH.
+          Skip installation if <code className="font-mono">canicode</code> is already on your PATH.
         </T>
       </p>
     </div>

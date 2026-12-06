@@ -1,6 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Observe OS signals sent to the actual fixture process.
 import { ChildProcess } from "node:child_process";
+// @effect-diagnostics nodeBuiltinImport:off -- Build the executable fixture consumed by the native adapter.
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+// @effect-diagnostics nodeBuiltinImport:off -- Resolve the fixture path on the host filesystem.
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -51,6 +54,9 @@ input.on("line", (line) => {
       proxyUrl: "http://127.0.0.1:12345",
       proxyToken: process.pid.toString(16) + (++proxyRequests).toString(16),
     };
+  } else if (op === "sqlite.vacuum") {
+    if (params.dbPath !== "/fixture/statev2.sqlite") throw new Error("expected the server database");
+    result = null;
   } else {
     throw new Error("unexpected op: " + op);
   }
@@ -97,6 +103,14 @@ if (process.platform !== "win32") {
       process.kill(Number(health.version), "SIGKILL");
       expect(Exit.isFailure(await disconnected)).toBe(true);
       expect((await Effect.runPromise(client.wgPeerProxy())).proxyToken).not.toBe(first.proxyToken);
+    });
+  });
+
+  it("requests page reclamation on the explicit server database", async () => {
+    await withHelper(false, async (client) => {
+      expect(
+        await Effect.runPromise(client.sqliteVacuum({ dbPath: "/fixture/statev2.sqlite" })),
+      ).toBeNull();
     });
   });
 

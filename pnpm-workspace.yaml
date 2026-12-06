@@ -1,6 +1,6 @@
 packages:
   - apps/*
-  - apps/mobile-nitro/Modules/*
+  - "!apps/mobile-nitro"
   - evals
   - infra/*
   - oxlint-plugin-t3code
@@ -14,12 +14,9 @@ allowBuilds:
   browser-tabs-lock: false
   bufferutil: false
   core-js: false
-  electron-winstaller: false
   esbuild: true
   # Ships prebuilds; its host-architecture probe triggers source builds during cross-packaging.
   koffi: false
-  # Ships N-API prebuilds; its install script only rebuilds from source.
-  objc-js: false
   "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz": true
   sharp: true
   utf-8-validate: false
@@ -33,8 +30,6 @@ catalog:
   "@alchemy.run/test": 2.0.0-beta.85
   "@clerk/backend": 3.36.0
   "@clerk/clerk-js": 6.50.1
-  "@clerk/electron": 0.1.25
-  "@clerk/electron-passkeys": 0.0.3
   "@clerk/expo": 4.18.1
   "@clerk/react": 6.20.1
   "@clerk/shared": 4.53.0
@@ -50,7 +45,6 @@ catalog:
   "@effect/sql-pg": 4.2.0
   "@effect/sql-sqlite-do": 4.2.0
   "@effect/vitest": 4.2.0
-  "@electron-webauthn/macos": 1.3.1
   "@formatjs/intl-displaynames": 6.8.13
   "@formatjs/intl-getcanonicallocales": 2.5.6
   "@formatjs/intl-locale": 4.2.13
@@ -71,11 +65,9 @@ catalog:
   "@types/ws": 8.18.2
   alchemy: 2.0.0-beta.85
   effect: 4.2.0
-  electron-webauthn: 1.3.1
   jose: 6.2.2
   jsonc-parser: 3.3.1
   lightningcss: 1.33.0
-  objc-js: 1.5.0
   pele: ^1.8.0
   plist: 3.1.1
   react: 19.3.0
@@ -136,8 +128,6 @@ overrides:
   react-native-pdf-jsi: 6.1.0
   react-native-webview: 14.0.1
   react-native-svg: 15.16.1
-  app-builder-lib: 26.16.1
-  electron-updater: 6.8.9
   "@opencode-ai/sdk": 1.15.13
   expo-modules-core: 58.1.0
   # Keep jsdom's optional peer consistent so Vite+ has one test-runner instance.
@@ -166,8 +156,6 @@ overrides:
   "@clerk/clerk-js>@base-org/account": "-"
   "@clerk/clerk-js>@coinbase/wallet-sdk": "-"
   "@clerk/clerk-js>@wallet-standard/core": "-"
-  "@clerk/electron": "catalog:"
-  "@clerk/electron-passkeys": "catalog:"
   "@clerk/expo": "catalog:"
   "@clerk/react": "catalog:"
   "@clerk/shared": "catalog:"
@@ -202,10 +190,6 @@ overrides:
   # react-native-worklets peers on any version, so a fresh resolve takes the newest
   # one; React Native's CLI plugin wants exactly its own. Move with react-native.
   "@react-native/metro-config": 0.88.1
-  # The desktop app installs these without a lockfile when it packages them, so
-  # pin the native passkey code that runs in its main process.
-  "electron-webauthn>@electron-webauthn/macos": "catalog:"
-  "@electron-webauthn/macos>objc-js": "catalog:"
   lightningcss: "catalog:"
   tailwindcss: "catalog:"
   # Ranges from @effect/platform-node, jsdom, unifont, Expo and libsql otherwise
@@ -262,7 +246,6 @@ patchedDependencies:
   "@pierre/diffs@1.7.0-beta.4": patches/@pierre__diffs@1.7.0-beta.4.patch
   "@react-native-menu/menu@2.0.0": patches/@react-native-menu__menu@2.0.0.patch
   "@react-navigation/native-stack@7.21.0": patches/@react-navigation%2Fnative-stack@7.21.0.patch
-  dbus-next@0.10.2: patches/dbus-next@0.10.2.patch
   react-native-gesture-handler@3.5.0: patches/react-native-gesture-handler@3.5.0.patch
   # Screens v5 stack, split and tab screens leave at once, like legacy screens. Exiting animations
   # inside one otherwise hold its removal for a later mount, after its stack has moved on.
@@ -278,13 +261,9 @@ patchedDependencies:
   expo-modules-core@58.1.0: patches/expo-modules-core@58.1.0.patch
   # Observe the owned host exit independently of descendants retaining its stdio.
   "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch
-  app-builder-lib@26.16.1: patches/app-builder-lib@26.16.1.patch
   # The spawner takes an injected spawn function (and uses it for taskkill) so Windows launches
   # can run on worker threads: apps/server/src/process/SpawnWorker.ts.
   "@effect/platform-node-shared@4.2.0": patches/@effect__platform-node-shared@4.2.0.patch
-  # Electron net requests never emit "socket", so upstream's idle timeout never fires and a
-  # stalled update download hangs forever.
-  electron-updater@6.8.9: patches/electron-updater@6.8.9.patch
   # Preserve resume for runs saved before 1.5.4. Report startup phases and keep background
   # shells alive for the host. Refresh model lists on a miss and clone marketplace caches sparsely.
   "@cursor/sdk@1.5.5": patches/@cursor__sdk@1.5.5.patch
@@ -313,12 +292,6 @@ patchedDependencies:
   # The v2 SSE reader rescanned its whole buffer on every chunk, so one large OpenCode event
   # (tens of MB) blocked the server's event loop for seconds; it now scans only new text.
   "@opencode-ai/sdk@1.15.13": patches/@opencode-ai__sdk@1.15.13.patch
-  # Dev mode outputs ESM for HMR, which leaves `import.meta.env` unstripped and crashes Hermes.
-  nitro-ui-bundler@0.3.0: patches/nitro-ui-bundler@0.3.0.patch
-  # clerk-ios needs iOS 17, and the generated app package must not declare a lower floor than its modules.
-  nitro-ui-cli@0.3.0: patches/nitro-ui-cli@0.3.0.patch
-  nitro-ui-renderer@0.3.0: patches/nitro-ui-renderer@0.3.0.patch
-  nitro-ui-navigation@0.3.0: patches/nitro-ui-navigation@0.3.0.patch
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
 # caught when the lockfile changes instead of scrolling past as a warning.
@@ -345,8 +318,6 @@ permissions:
   drizzle-kit:
     skills: false
   expo-sqlite:
-    skills: false
-  nitro-ui-cli:
     skills: false
 
 # @cursor/sdk finds its platform package (sandbox helper, rg, tree-sitter) by
@@ -396,7 +367,6 @@ minimumReleaseAgeExclude:
   - vite-plus@1.8.0
   - "@clerk/backend@3.36.0"
   - "@clerk/clerk-js@6.50.1"
-  - "@clerk/electron@0.1.25"
   - "@clerk/expo-native-components@1.0.0"
   - "@clerk/expo@4.18.1"
   - "@clerk/react@6.20.1"
@@ -416,20 +386,3 @@ minimumReleaseAgeExclude:
   - gt-react-native@12.0.0-samsara.15
   - gt-react@12.0.0-samsara.15
   - gt@3.0.0-samsara.16
-  - nitro-hermes@0.3.0
-  - nitro-hermes-darwin-arm64@0.0.0-g26fbb82fad39d9d06901adb1d6d630dacc84c877.b3bb940fc2ef06cd7
-  - nitro-hermes-linux-x64@0.0.0-g26fbb82fad39d9d06901adb1d6d630dacc84c877.b3bb940fc2ef06cd7
-  - nitro-hermes-windows64@0.0.0-g26fbb82fad39d9d06901adb1d6d630dacc84c877.b3bb940fc2ef06cd7
-  - nitro-mmkv@0.3.0
-  - nitro-networking@0.3.0
-  - nitro-ui-bundler@0.3.0
-  - nitro-ui-cli@0.3.0
-  - nitro-ui-core@0.3.0
-  - nitro-ui-dev@0.3.0
-  - nitro-ui-glass@0.3.0
-  - nitro-ui-harness@0.3.0
-  - nitro-ui-layout@0.3.0
-  - nitro-ui-layout-starlight@0.3.0
-  - nitro-ui-navigation@0.3.0
-  - nitro-ui-renderer@0.3.0
-  - nitro-ui-runtime@0.3.0

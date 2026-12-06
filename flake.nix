@@ -79,25 +79,11 @@
           package = treefmt.config.build.wrapper;
         };
       };
-      checkModule =
-        if builtins.pathExists ./nix/checks.nix
-        then import ./nix/checks.nix
-        else {};
-      checkArgs = {
-        inherit pkgs system self lib harbor;
-        inherit (self.packages.${system}) canicode-native canicode-server canicode-cli;
+      extraChecks = import ./nix/checks.nix {
+        inherit pkgs;
+        src = self.outPath;
+        packages = {inherit (self.packages.${system}) canicode-native canicode-server;};
       };
-      extraChecks =
-        if builtins.isFunction checkModule
-        then let
-          args = builtins.functionArgs checkModule;
-        in
-          checkModule (
-            if args == {}
-            then checkArgs
-            else builtins.intersectAttrs args checkArgs
-          )
-        else checkModule;
     in {
       packages = import ./nix/packages.nix {
         inherit pkgs system self harbor craneLib cross nativeLibraries androidEnv nodejs pnpm;

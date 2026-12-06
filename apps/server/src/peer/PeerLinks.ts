@@ -180,7 +180,9 @@ const failStorage = (cause: unknown) =>
  */
 const peerOrigin = (url: string) =>
   WgRouteGuard.verifyOrigin(url).pipe(
-    Effect.mapError((error) => new PeerLinkError({ reason: "unreachable", message: error.message })),
+    Effect.mapError(
+      (error) => new PeerLinkError({ reason: "unreachable", message: error.message }),
+    ),
   );
 
 /** The system error under a failed connection, such as ECONNREFUSED or ENOTFOUND. */
@@ -308,7 +310,11 @@ const make = Effect.gen(function* () {
 
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
   const signIn = Effect.fn("PeerLinks.signIn")(
-    function* (route: WgRouteGuard.VerifiedPeerRoute, input: PeerLinkCreateInput, clientName: string) {
+    function* (
+      route: WgRouteGuard.VerifiedPeerRoute,
+      input: PeerLinkCreateInput,
+      clientName: string,
+    ) {
       const origin = route.url;
       const client = yield* clientFor(route);
       // Only the peer's own refusals are rejections. A dropped connection or
@@ -746,7 +752,7 @@ const make = Effect.gen(function* () {
               ),
             ).pipe(Effect.result);
       if (answered === undefined || Result.isFailure(answered)) {
-        if (answered?.failure instanceof PeerLinkError) return yield* answered.failure;
+        if (Schema.is(PeerLinkError)(answered?.failure)) return yield* answered.failure;
         return yield* new PeerLinkError({
           reason: "unreachable",
           message: `${link.label} did not answer at ${link.urls.join(", ")}.`,

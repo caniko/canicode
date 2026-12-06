@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   native:
-    name: Native addon (${{ matrix.arch }})
+    name: Native sidecar (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Build native addon
+      - name: Build native sidecar
         shell: pwsh
         env:
           BUILD_TARGET: ${{ matrix.target }}
@@ -45,5 +45,5 @@ jobs:
           }
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" build --locked --release --target $env:BUILD_TARGET --package canicode-native --lib
+          cargo "+$env:RUST_TOOLCHAIN" build --locked --release --target $env:BUILD_TARGET --package canicode-native --bin canicode-native
           exit $LASTEXITCODE

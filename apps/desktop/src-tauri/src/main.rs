@@ -236,6 +236,8 @@ fn main() -> Result<()> {
             bridge::wireguard_pairing,
             bridge::receive_provider_callback,
             bridge::cancel_provider_callback,
+            bridge::receive_localhost_auth_callback,
+            bridge::cancel_localhost_auth_callback,
             bridge::start_oauth,
             bridge::cancel_oauth,
         ])

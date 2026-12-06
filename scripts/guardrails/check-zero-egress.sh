@@ -145,19 +145,19 @@ import { promisify } from 'node:util';
 const [state, mode, executable, ...args] = process.argv.slice(2);
 const managed = mode === 'managed';
 const home = join(state, 'home');
+const productHome = join(home, '.canicode-v2');
 const workspace = join(state, 'workspace');
 const log = join(state, 'egress.log');
 const serverLog = join(state, 'server.log');
 const env = {
   PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
   XDG_DATA_HOME: join(home, '.local/share'), XDG_CACHE_HOME: join(home, '.cache'),
-  TMPDIR: state, CANICODE_HOME: home, T3CODE_HOME: home,
+  TMPDIR: state, CANICODE_HOME: productHome,
   NODE_OPTIONS: `--require ${JSON.stringify(join(state, 'guard.cjs'))}`, EGRESS_LOG: log,
-  ...(managed ? { T3CODE_LAN: 'true' } : {}),
 };
 await Promise.all([mkdir(home), mkdir(workspace)]);
-const bind = managed ? [] : ['--host', '127.0.0.1'];
-const child = spawn(executable, [...args, 'serve', ...bind, '--base-dir', home], {
+const bind = managed ? ['--lan'] : ['--host', '127.0.0.1'];
+const child = spawn(executable, [...args, 'serve', '--no-startup-pairing', ...bind, '--base-dir', productHome], {
   cwd: workspace, env, stdio: ['ignore', 'pipe', 'pipe'],
 });
 const output = createWriteStream(serverLog);
@@ -191,13 +191,14 @@ async function ready() {
   do {
     cancel.signal.throwIfAborted();
     try {
-      const { origin } = JSON.parse(await readFile(join(home, 'userdata', 'server-runtime.json'), 'utf8'));
+      const { host, origin, privateNetworkOnly } = JSON.parse(
+        await readFile(join(productHome, 'userdata', 'server.json'), 'utf8'),
+      );
       const runtimeUrl = new URL(origin);
-      if (runtimeUrl.protocol !== 'http:' || !runtimeUrl.port ||
-        !(managed ? ['0.0.0.0', '127.0.0.1'] : ['127.0.0.1']).includes(runtimeUrl.hostname)) {
-        throw new Error(`unexpected runtime origin for ${mode} server: ${origin}`);
+      if (runtimeUrl.protocol !== 'http:' || !runtimeUrl.port || runtimeUrl.hostname !== '127.0.0.1' ||
+        host !== (managed ? '0.0.0.0' : '127.0.0.1') || Boolean(privateNetworkOnly) !== managed) {
+        throw new Error(`unexpected runtime address for ${mode} server: ${host} (${origin})`);
       }
-      runtimeUrl.hostname = '127.0.0.1';
       const loopbackOrigin = runtimeUrl.origin;
       const descriptor = await json(`${loopbackOrigin}/.well-known/t3/environment`);
       if (!descriptor.environmentId || !descriptor.orchestrationProtocolVersion) throw new Error('invalid environment descriptor');
@@ -242,7 +243,7 @@ async function smoke() {
   const { origin, version } = await ready();
   console.log('zero-egress: readiness OK');
   const { stdout } = await promisify(execFile)(executable,
-    [...args, 'auth', 'session', 'issue', '--token-only', '--base-dir', home],
+    [...args, 'auth', 'session', 'issue', '--token-only', '--base-dir', productHome],
     { cwd: workspace, env, timeout: 10000, signal: cancel.signal });
   const headers = { authorization: `Bearer ${stdout.trim()}`, 'content-type': 'application/json' };
   const post = (path, body) => json(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });

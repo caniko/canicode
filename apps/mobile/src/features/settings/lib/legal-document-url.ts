@@ -1,25 +1,22 @@
-const DEFAULT_MARKETING_SITE_URL = "https://t3.codes";
-
-function resolveMarketingSiteUrl(override: string | undefined): URL {
+function resolveMarketingSiteUrl(override: string | undefined): URL | undefined {
+  if (!override) return undefined;
   try {
-    const url = new URL(override?.trim() || DEFAULT_MARKETING_SITE_URL);
-    if (url.protocol !== "https:" && url.protocol !== "http:") {
-      return new URL(DEFAULT_MARKETING_SITE_URL);
-    }
+    const url = new URL(override.trim());
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
 
     url.search = "";
     url.hash = "";
     url.pathname = `${url.pathname.replace(/\/+$/, "")}/`;
     return url;
   } catch {
-    return new URL(DEFAULT_MARKETING_SITE_URL);
+    return undefined;
   }
 }
 
 const MARKETING_SITE_URL = resolveMarketingSiteUrl(process.env.EXPO_PUBLIC_MARKETING_SITE_URL);
 
-function marketingSiteDocumentUrl(path: string): string {
-  return new URL(path, MARKETING_SITE_URL).toString();
+function marketingSiteDocumentUrl(path: string): string | undefined {
+  return MARKETING_SITE_URL && new URL(path, MARKETING_SITE_URL).toString();
 }
 
 const PRIVACY_POLICY_URL = marketingSiteDocumentUrl("privacy-policy");
@@ -47,9 +44,10 @@ function webDocumentIdentity(value: string): string | null {
 }
 
 const ALLOWED_LEGAL_DOCUMENT_IDENTITIES = new Set(
-  ALLOWED_LEGAL_DOCUMENT_URLS.map(webDocumentIdentity).filter(
-    (value): value is string => value !== null,
-  ),
+  ALLOWED_LEGAL_DOCUMENT_URLS.flatMap((url) => {
+    const identity = url && webDocumentIdentity(url);
+    return identity ? [identity] : [];
+  }),
 );
 
 export function isLegalDocumentUrl(value: string): boolean {

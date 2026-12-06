@@ -624,7 +624,7 @@ pub(crate) async fn receive_provider_callback(
             id: id.clone(),
             state: request.state,
             port: request.port,
-            path: "/auth/callback",
+            path: "/auth/callback".into(),
         })
         .await
         .map_err(err)?;
@@ -651,6 +651,54 @@ pub(crate) async fn cancel_provider_callback(
 }
 
 #[tauri::command]
+pub(crate) async fn receive_localhost_auth_callback(
+    state: tauri::State<'_, State>,
+    authorization_url: String,
+) -> Ipc<Value> {
+    let unavailable = |reason| Ok(json!({"status": "unavailable", "reason": reason}));
+    let Some(request) = oauth::LoopbackRequest::parse(&authorization_url) else {
+        return unavailable("invalid_request");
+    };
+    let Some(port) = request.redirect.port() else {
+        return unavailable("invalid_request");
+    };
+    let flow = state
+        .control
+        .ask(control::StartOAuth {
+            id: request.id(),
+            state: request.state,
+            port,
+            path: request.redirect.path().into(),
+        })
+        .await;
+    let Ok(flow) = flow else {
+        return unavailable("port_busy");
+    };
+    match flow.receive().await {
+        Ok(callback) => {
+            let mut redirect = request.redirect;
+            redirect.set_query(callback.query());
+            Ok(json!({"status": "received", "callbackUrl": redirect.as_str()}))
+        }
+        Err(error) => unavailable(match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+            Some(std::io::ErrorKind::Interrupted) => "cancelled",
+            _ => "expired",
+        }),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_localhost_auth_callback(
+    state: tauri::State<'_, State>,
+    authorization_url: String,
+) -> Ipc<()> {
+    if let Some(request) = oauth::LoopbackRequest::parse(&authorization_url) {
+        state.control.ask(control::CancelOAuth(request.id())).await.map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) async fn start_oauth(
     app: AppHandle,
     state: tauri::State<'_, State>,
@@ -664,7 +712,7 @@ pub(crate) async fn start_oauth(
             id: id.clone(),
             state: expected_state,
             port: port.unwrap_or(0),
-            path: "/callback",
+            path: "/callback".into(),
         })
         .await
         .map_err(err)?;
@@ -682,7 +730,7 @@ pub(crate) async fn start_oauth(
 
 #[tauri::command]
 pub(crate) async fn cancel_oauth(state: tauri::State<'_, State>, id: String) -> Ipc<()> {
-    if id.starts_with("provider:") {
+    if id.contains(':') {
         return Err("Not an omp sign-in flow".into());
     }
     state

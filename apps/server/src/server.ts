@@ -258,6 +258,7 @@ import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestS
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
+import { SqliteMaintBridge, SqliteMaintError } from "./persistence/Services/SqliteMaintService.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
@@ -374,17 +375,20 @@ const layerRelayClient = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     if (!runtimeOptions(config).cloudflareAccess) {
-      const refused = Effect.fail(
-        new RelayClient.RelayClientInstallError({
+      const refused = Effect.fn("RelayClient.installDisabled")(function* () {
+        return yield* new RelayClient.RelayClientInstallError({
           reason: "override_missing",
           message:
             "Cloudflare access is off. Start the server with --cloudflare-access or CANICODE_ENABLE_CLOUDFLARE_ACCESS=1 to enable it.",
-        }),
-      );
+        });
+      });
       return Layer.succeed(RelayClient.RelayClient, {
-        resolve: Effect.succeed({ status: "missing", version: RelayClient.CLOUDFLARED_VERSION }),
-        install: refused,
-        installWithProgress: () => refused,
+        resolve: Effect.succeed({
+          status: "missing",
+          version: RelayClient.CLOUDFLARED_VERSION,
+        } as const),
+        install: refused(),
+        installWithProgress: refused,
         pruneManagedVersions: Effect.void,
       });
     }
@@ -777,6 +781,28 @@ const layerServerRestart = Layer.effect(
   }),
 );
 
+const layerNativeSqliteMaintenance = Layer.effect(
+  SqliteMaintBridge,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const native = yield* CanicodeNativeClient;
+    return {
+      maintain: Effect.fn("SqliteMaintBridge.maintain")(
+        function* () {
+          const supportsVacuum = yield* native.health().pipe(
+            Effect.map((health) => health.sqliteVacuum === true),
+            Effect.catchTag("NativeError", () => Effect.succeed(false)),
+          );
+          if (!supportsVacuum) return false;
+          yield* native.sqliteVacuum({ dbPath: config.dbPath });
+          return true;
+        },
+        Effect.mapError((cause) => new SqliteMaintError({ operation: "maintain", cause })),
+      ),
+    };
+  }),
+);
+
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   hasCloudPublicConfig
     ? AgentAwarenessRelay.layer.pipe(Layer.provide(EnvironmentKeys.layer))
@@ -787,7 +813,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
-    Layer.provide(ProjectionMaintenance.layer),
+    Layer.provide(ProjectionMaintenance.layer.pipe(Layer.provide(layerNativeSqliteMaintenance))),
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,

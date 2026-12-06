@@ -539,6 +539,7 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
 it.effect("shares each live event item across subscribers and dedupes bodies per subscriber", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:shared-live");
+    const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const messageId = MessageId.make("message:shared-live");
     const at = DateTime.makeUnsafe("2026-10-31T00:00:00.000Z");
     const owner = { threadId, runId: null, nodeId: null, createdAt: at, updatedAt: at };
@@ -552,7 +553,7 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
     };
     const live: ReadonlyArray<OrchestrationV2StoredEvent> = freeze([
       {
-        sequence: 1,
+        sequence: 2,
         commandId: null,
         event: {
           id: EventId.make("event:shared-live:message"),
@@ -572,7 +573,7 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
         },
       },
       {
-        sequence: 2,
+        sequence: 3,
         commandId: null,
         event: {
           id: EventId.make("event:shared-live:reply"),
@@ -605,7 +606,11 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
     );
     // The EventSink hands every subscriber the same projected objects.
     const subscribe = (acceptDedupedBodies: boolean) =>
-      subscribeOrchestrationV2Thread({ threadId, afterSequence: 0, acceptDedupedBodies }).pipe(
+      subscribeOrchestrationV2Thread({ threadId, afterSequence: 1, acceptDedupedBodies }).pipe(
+        Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, {
+          ...applicationEvents,
+          latestAgentSequence: () => Effect.succeed(1),
+        }),
         Effect.flatMap(Stream.runCollect),
         Effect.map((items) => Array.from(items)),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
@@ -2369,10 +2374,11 @@ it.effect.each([
           '{}', 2
         ) RETURNING sequence
       `;
+      const prunedThrough = last!.sequence + 10;
       yield* sql`
         INSERT INTO orchestration_v2_projection_metadata (
           projection_name, schema_version, last_sequence, updated_at
-        ) VALUES (${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${last!.sequence + 10}, ${now})
+        ) VALUES (${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${prunedThrough}, ${now})
       `;
       const identity = isRepository
         ? ({
@@ -2402,7 +2408,7 @@ it.effect.each([
         }
         const events = yield* OrchestrationEventStore.OrchestrationEventStore;
         const stream = yield* subscribeOrchestrationV2Shell({
-          afterSequence: last!.sequence,
+          afterSequence: prunedThrough,
           requestCompletionMarker: true,
           ...(knowsIdentities
             ? {

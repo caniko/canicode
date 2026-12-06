@@ -154,9 +154,9 @@ impl Lifecycle {
         let launcher = env::var_os("CANICODE_SERVER_BIN")
             .map(PathBuf::from)
             .or(bundled_launcher)
-            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "t3.exe" } else { "t3" }));
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "canicode.exe" } else { "canicode" }));
         let expected = env::var("CANICODE_SERVER_VERSION")
-            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
+            .unwrap_or_else(|_| built_version().into());
         Self {
             home,
             expected,
@@ -441,7 +441,7 @@ impl Lifecycle {
 
     fn running(&self) -> Result<Option<RuntimeRecord>> {
         let Some(record) =
-            read_json::<RuntimeRecord>(&self.home.join("userdata/server-runtime.json"))?
+            read_json::<RuntimeRecord>(&self.home.join("userdata/server.json"))?
         else {
             return Ok(None);
         };
@@ -484,11 +484,26 @@ impl Lifecycle {
     }
 }
 
+fn built_version() -> &'static str {
+    option_env!("APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+fn home_directory_name(version: &str) -> &'static str {
+    let channel = version
+        .split_once('-')
+        .and_then(|(_, suffix)| suffix.split('.').next());
+    match channel {
+        Some("preview" | "pr") => ".canicode-v2-preview",
+        Some("nightly") => ".canicode-v2-nightly",
+        _ => ".canicode-v2",
+    }
+}
+
 pub(crate) fn home() -> Result<PathBuf> {
     let home = env::var_os("CANICODE_HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".canicode-v2")))
+        .or_else(|| std::env::home_dir().map(|home| home.join(home_directory_name(built_version()))))
         .context("No home directory; set CANICODE_HOME")?;
     if !home.is_dir() {
         let mut builder = fs::DirBuilder::new();
@@ -774,6 +789,14 @@ mod tests {
     use hyper_util::rt::TokioIo;
     use serde_json::json;
 
+    #[test]
+    fn selects_the_same_home_channel_as_the_server() {
+        assert_eq!(home_directory_name("0.1.14"), ".canicode-v2");
+        assert_eq!(home_directory_name("0.1.14-nightly.20261206"), ".canicode-v2-nightly");
+        assert_eq!(home_directory_name("0.1.14-preview.3"), ".canicode-v2-preview");
+        assert_eq!(home_directory_name("0.1.14-pr.3"), ".canicode-v2-preview");
+    }
+
     fn lifecycle(home: PathBuf, launcher: PathBuf) -> Lifecycle {
         Lifecycle {
             home,
@@ -787,7 +810,7 @@ mod tests {
         fs::create_dir(manager.home.join("userdata"))?;
         fs::write(manager.home.join("userdata/environment-id"), "fixture\n")?;
         write_json(
-            &manager.home.join("userdata/server-runtime.json"),
+            &manager.home.join("userdata/server.json"),
             &json!({
                 "pid":pid, "host":LOOPBACK, "port":port, "origin":format!("http://{LOOPBACK}:{port}"),
                 "serverVersion":"1.2.3", "startedAt":start,
@@ -955,7 +978,7 @@ mod tests {
         let pid = child.id().context("test child PID")?;
         fs::create_dir(home.path().join("userdata"))?;
         write_json(
-            &home.path().join("userdata/server-runtime.json"),
+            &home.path().join("userdata/server.json"),
             &json!({
                 "pid":pid, "host":LOOPBACK, "port":5773, "origin":"http://127.0.0.1:5773",
                 "serverVersion":"1.2.2", "startedAt":Utc::now().to_rfc3339()

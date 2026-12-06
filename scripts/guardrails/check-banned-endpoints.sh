@@ -15,7 +15,7 @@ while (($#)); do
 done
 cd -- "$root"
 root=$PWD
-if ((${#paths[@]} == 0)); then paths=(apps/server apps/web packages); fi
+if ((${#paths[@]} == 0)); then paths=(apps/server apps/web apps/desktop apps/mobile packages native); fi
 
 pattern='(?:[a-z0-9-]+\.)*clerk\.(?:dev|com|accounts\.dev)(?:[^a-z0-9.-]|$)|https?://(?:[a-z0-9-]+\.)*clerk\.[a-z][a-z0-9.-]*|(?:[a-z0-9-]+\.)*clerk\.[a-z0-9-]+\.[a-z]{2,}(?:[^a-z0-9.(-]|$)|\bposthog\b|axiom\.co|/api/oauth/usage|t3\.codes|kcode\.agentbox\.io\.vn'
 
@@ -65,13 +65,15 @@ for target in "${paths[@]}"; do
   if ((artifact == 0)); then
     case /${target#"$root"/}/ in
       */node_modules/*|*/dist/*|*/release/*|*/artifacts/*) ;;
-      /apps/server/*|/apps/web/*|/packages/*) skip_deps=1 ;;
+      /apps/server/*|/apps/web/*|/apps/desktop/*|/apps/mobile/*|/packages/*|/native/*) skip_deps=1 ;;
     esac
   fi
   if allowed "$target"; then continue; fi
   if [[ -d $target ]]; then
     globs=(--glob '!**/{.git,.gradle,.expo,docs,__tests__,fixtures}/**' --glob '!**/scripts/guardrails/**')
-    if ((skip_deps)); then globs+=(--glob '!**/node_modules/**'); fi
+    if ((skip_deps)); then
+      globs+=(--glob '!**/{node_modules,target,dist,release,artifacts,deps}/**' --glob '!**/*.{tgz,tar.gz,zip,apk,aab,ipa}')
+    fi
     rc=0
     rg --no-config --files --hidden --no-ignore --follow -0 "${globs[@]}" -- "$target" > "$scratch/files" || rc=$?
     ((rc <= 1)) || exit "$rc"

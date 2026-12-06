@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use http_body_util::Full;
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -10,6 +10,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     collections::HashMap,
     convert::Infallible,
+    io::{self, ErrorKind},
     net::{Ipv4Addr, SocketAddrV4},
     sync::{Arc, Mutex},
     time::Duration,
@@ -107,9 +108,9 @@ impl Flow {
     pub(crate) async fn receive(self) -> Result<Url> {
         tokio::select! {
             biased;
-            () = self.cancel.cancelled() => bail!("Sign-in cancelled"),
+            () = self.cancel.cancelled() => Err(io::Error::new(ErrorKind::Interrupted, "Sign-in cancelled").into()),
             result = self.listen() => result,
-            () = sleep_until(self.deadline) => bail!("Sign-in expired"),
+            () = sleep_until(self.deadline) => Err(io::Error::new(ErrorKind::TimedOut, "Sign-in expired").into()),
         }
     }
 
@@ -174,7 +175,7 @@ impl Flow {
 }
 
 fn state_bytes(state: &str) -> Option<([u8; MAX_STATE], [u8; 2])> {
-    if !(16..=MAX_STATE).contains(&state.len()) || !state.bytes().all(|b| b.is_ascii_graphic()) {
+    if !(8..=MAX_STATE).contains(&state.len()) || !state.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
     let mut padded = [0; MAX_STATE];
@@ -201,12 +202,26 @@ fn single<'a>(url: &'a Url, name: &str) -> Option<std::borrow::Cow<'a, str>> {
         .filter(|value| !value.is_empty() && values.next().is_none())
 }
 
+fn is_loopback_host(request: &Request<Incoming>, port: u16) -> bool {
+    let Some((host, request_port)) = request
+        .headers()
+        .get(hyper::header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.rsplit_once(':'))
+    else {
+        return false;
+    };
+    (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+        && request_port.parse() == Ok(port)
+}
+
 fn callback_url(redirect: &Url, expected: &str, request: &Request<Incoming>) -> Option<Url> {
     let uri = request.uri();
     if request.method() != Method::GET
         || uri.scheme().is_some()
         || uri.authority().is_some()
         || uri.path() != redirect.path()
+        || !redirect.port().is_some_and(|port| is_loopback_host(request, port))
         || uri.query()?.len() > MAX_URL
     {
         return None;
@@ -223,6 +238,48 @@ fn callback_url(redirect: &Url, expected: &str, request: &Request<Incoming>) -> 
         Some(url)
     } else {
         None
+    }
+}
+
+pub(crate) struct LoopbackRequest {
+    pub(crate) redirect: Url,
+    pub(crate) state: String,
+}
+
+impl LoopbackRequest {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        if raw.len() > MAX_URL {
+            return None;
+        }
+        let authorize = Url::parse(raw).ok()?;
+        if !matches!(authorize.scheme(), "http" | "https")
+            || authorize.host_str().is_none()
+            || !authorize.username().is_empty()
+            || authorize.password().is_some()
+        {
+            return None;
+        }
+        let redirect = Url::parse(
+            &single(&authorize, "redirect_uri").or_else(|| single(&authorize, "callback_url"))?,
+        )
+        .ok()?;
+        if redirect.scheme() != "http"
+            || !matches!(redirect.host_str(), Some("localhost" | "127.0.0.1"))
+            || !redirect.port().is_some_and(|port| port >= 1024)
+            || !redirect.username().is_empty()
+            || redirect.password().is_some()
+            || redirect.fragment().is_some()
+            || redirect.query().is_some()
+        {
+            return None;
+        }
+        let state = single(&authorize, "state")?.into_owned();
+        state_bytes(&state)?;
+        Some(Self { redirect, state })
+    }
+
+    pub(crate) fn id(&self) -> String {
+        format!("localhost:{}:{}", self.redirect, self.state)
     }
 }
 
@@ -289,6 +346,26 @@ mod tests {
     use super::*;
 
     const STATE: &str = "expected-callback-state";
+
+    #[test]
+    fn generic_auth_requires_a_state_and_a_local_redirect() -> Result<()> {
+        let raw = |redirect: &str, state: Option<&str>| -> Result<String> {
+            let mut url = Url::parse("https://provider.example/oauth")?;
+            url.query_pairs_mut().append_pair("redirect_uri", redirect);
+            if let Some(state) = state {
+                url.query_pairs_mut().append_pair("state", state);
+            }
+            Ok(url.into())
+        };
+        let loopback = "http://localhost:8765/omp/callback";
+        assert!(LoopbackRequest::parse(&raw(loopback, None)?).is_none());
+        assert!(LoopbackRequest::parse(&raw(loopback, Some("short"))?).is_none());
+        assert!(LoopbackRequest::parse(&raw("http://192.0.2.1:8765/callback", Some(STATE))?).is_none());
+        let parsed = LoopbackRequest::parse(&raw(loopback, Some(STATE))?).context("loopback redirect")?;
+        assert_eq!(parsed.redirect.as_str(), loopback);
+        assert_eq!(parsed.state, STATE);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn rejects_invalid_states_and_stops_after_the_valid_callback() -> Result<()> {

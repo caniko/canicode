@@ -27,7 +27,7 @@ in
     banned-endpoints = check "banned-endpoints" (with pkgs; [ripgrep unzip gnutar gzip bzip2 xz zstd]) ''
       bash "${scripts}/check-banned-endpoints.sh" --root "${src}"
       ${lib.optionalString (artifactPaths != []) ''
-        bash "${scripts}/check-banned-endpoints.sh" --root "${src}" -- ${lib.escapeShellArgs artifactPaths}
+        bash "${scripts}/check-banned-endpoints.sh" --root "${src}" --artifact -- ${lib.escapeShellArgs artifactPaths}
       ''}
     '';
     mobile-contract = check "mobile-contract" [node] ''

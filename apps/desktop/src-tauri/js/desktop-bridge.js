@@ -7,10 +7,14 @@
   const invoke = (command, args) => native.invoke(command, args);
   const command = (name) => () => invoke(name);
   const constant = (value) => () => value;
-  const unavailable = (value = undefined) => async () => value;
+  const unavailable =
+    (value = undefined) =>
+    async () =>
+      value;
   const noSubscription = () => () => {};
   const persistedLocal = window.sessionStorage?.getItem("canicode:local-enabled");
-  if (persistedLocal !== null && persistedLocal !== undefined) state.localEnabled = persistedLocal === "true";
+  if (persistedLocal !== null && persistedLocal !== undefined)
+    state.localEnabled = persistedLocal === "true";
   const signedIn = () => state.localEnabled && state.localBootstraps.length > 0;
 
   function subscribe(event, listener, registrations) {
@@ -32,14 +36,16 @@
       if (!active) return;
       active = false;
       registrations?.delete(registration);
-      void registration.then(async (eventId) => {
-        window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(event, eventId);
-        try {
-          await invoke("plugin:event|unlisten", { event, eventId });
-        } finally {
-          native.unregisterCallback?.(handler);
-        }
-      }).catch(() => undefined);
+      void registration
+        .then(async (eventId) => {
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(event, eventId);
+          try {
+            await invoke("plugin:event|unlisten", { event, eventId });
+          } finally {
+            native.unregisterCallback?.(handler);
+          }
+        })
+        .catch(() => undefined);
     };
   }
 
@@ -51,13 +57,15 @@
       subscribe: (listener) => subscribe(event, listener, registrations),
       setReady(ready) {
         const current = ++generation;
-        readiness = readiness.catch(() => undefined).then(async () => {
-          if (ready) {
-            await Promise.all(registrations);
-            if (registrations.size === 0 || current !== generation) return;
-          }
-          await invoke(name, { ready });
-        });
+        readiness = readiness
+          .catch(() => undefined)
+          .then(async () => {
+            if (ready) {
+              await Promise.all(registrations);
+              if (registrations.size === 0 || current !== generation) return;
+            }
+            await invoke(name, { ready });
+          });
         return readiness;
       },
     };
@@ -70,16 +78,42 @@
   const changeWindow = (action, value) => invoke("window_action", { action, value });
   const unsupported = "This feature is unavailable in the Canicode desktop shell.";
   const captureFailure = (stage) => ({
-    _tag: "PreviewCaptureFailure", reason: "capture-unavailable", stage,
+    _tag: "PreviewCaptureFailure",
+    reason: "capture-unavailable",
+    stage,
   });
   const updateState = {
-    enabled: false, status: "disabled", channel: "latest", currentVersion: state.version,
-    hostArch: state.arch, appArch: state.arch, runningUnderArm64Translation: false,
-    availableVersion: null, downloadedVersion: null, releaseNotes: [], omittedReleaseCount: 0,
-    downloadPercent: null, checkedAt: null, message: null, errorContext: null, canRetry: false,
+    enabled: false,
+    status: "disabled",
+    channel: "latest",
+    currentVersion: state.version,
+    hostArch: state.arch,
+    appArch: state.arch,
+    runningUnderArm64Translation: false,
+    availableVersion: null,
+    downloadedVersion: null,
+    releaseNotes: [],
+    omittedReleaseCount: 0,
+    downloadPercent: null,
+    checkedAt: null,
+    message: null,
+    errorContext: null,
+    canRetry: false,
   };
-  const wslState = { enabled: false, distro: null, available: false, wslOnly: false, distros: [], preflightError: null };
-  const cliState = unavailable({ supported: false, installedPath: null, onPath: false, launcherPath: null });
+  const wslState = {
+    enabled: false,
+    distro: null,
+    available: false,
+    wslOnly: false,
+    distros: [],
+    preflightError: null,
+  };
+  const cliState = unavailable({
+    supported: false,
+    installedPath: null,
+    onPath: false,
+    launcherPath: null,
+  });
   const updateAction = unavailable({ accepted: false, completed: false, state: updateState });
   const speechUnavailable = unavailable({ ok: false, code: "unavailable" });
   const empty = Object.freeze([]);
@@ -95,13 +129,23 @@
   async function readMedia(url) {
     try {
       const target = new URL(url);
-      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) return null;
+      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password)
+        return null;
       const nativeMedia = await invoke("read_protected_media", { url });
-      if (nativeMedia) return { ...nativeMedia, data: Uint8Array.from(atob(nativeMedia.data), (byte) => byte.charCodeAt(0)) };
-      const response = await fetch(target, { credentials: "omit", signal: AbortSignal.timeout(30000) });
+      if (nativeMedia)
+        return {
+          ...nativeMedia,
+          data: Uint8Array.from(atob(nativeMedia.data), (byte) => byte.charCodeAt(0)),
+        };
+      const response = await fetch(target, {
+        credentials: "omit",
+        signal: AbortSignal.timeout(30000),
+      });
       const mimeType = response.headers.get("content-type") ?? "";
-      if (Number(response.headers.get("content-length")) > maxMediaBytes) return { status: 413, mimeType, data: new Uint8Array() };
-      if (!response.ok || !response.body) return { status: response.status, mimeType, data: new Uint8Array() };
+      if (Number(response.headers.get("content-length")) > maxMediaBytes)
+        return { status: 413, mimeType, data: new Uint8Array() };
+      if (!response.ok || !response.body)
+        return { status: response.status, mimeType, data: new Uint8Array() };
       const reader = response.body.getReader();
       const chunks = [];
       let size = 0;
@@ -117,19 +161,30 @@
       }
       const data = new Uint8Array(size);
       let offset = 0;
-      for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
+      for (const chunk of chunks) {
+        data.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
       return { status: response.status, mimeType, data };
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 
   function dialog() {
     const modal = document.createElement("dialog");
     Object.assign(modal.style, {
-      colorScheme: "light dark", border: "1px solid GrayText", borderRadius: "8px",
-      background: "Canvas", color: "CanvasText", font: "14px system-ui",
+      colorScheme: "light dark",
+      border: "1px solid GrayText",
+      borderRadius: "8px",
+      background: "Canvas",
+      color: "CanvasText",
+      font: "14px system-ui",
     });
     modal.addEventListener("close", () => modal.remove(), { once: true });
-    modal.addEventListener("click", (event) => { if (event.target === modal) modal.close(); });
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal) modal.close();
+    });
     document.body.append(modal);
     return modal;
   }
@@ -159,9 +214,17 @@
           button.disabled = Boolean(item.disabled);
           button.textContent = label;
           button.title = item.detail ?? "";
-          Object.assign(button.style, { display: "block", width: "100%", textAlign: "left", padding: "5px 10px" });
+          Object.assign(button.style, {
+            display: "block",
+            width: "100%",
+            textAlign: "left",
+            padding: "5px 10px",
+          });
           if (item.destructive) button.style.color = "#d55555";
-          button.onclick = () => { selected = item.id; modal.close(); };
+          button.onclick = () => {
+            selected = item.id;
+            modal.close();
+          };
           parent.append(button);
         }
       }
@@ -177,10 +240,14 @@
       });
     }
     return new Promise((resolve) => {
-      modal.addEventListener("close", () => {
-        if (contextMenu === modal) contextMenu = undefined;
-        resolve(selected);
-      }, { once: true });
+      modal.addEventListener(
+        "close",
+        () => {
+          if (contextMenu === modal) contextMenu = undefined;
+          resolve(selected);
+        },
+        { once: true },
+      );
     });
   }
 
@@ -194,7 +261,9 @@
     image.src = source;
     image.alt = "WireGuard pairing QR code";
     image.width = image.height = 256;
-    help.textContent = copied ? "Pairing link copied. Code expires in five minutes." : "Scan to pair. Code expires in five minutes.";
+    help.textContent = copied
+      ? "Pairing link copied. Code expires in five minutes."
+      : "Scan to pair. Code expires in five minutes.";
     close.textContent = "Close";
     close.onclick = () => modal.close();
     modal.append(title, image, help, close);
@@ -277,15 +346,17 @@
     getSystemLocale: constant(state.locale),
     getPreferredSystemLanguages: constant(Object.freeze(state.preferredLanguages)),
     getPrimaryPasteEnabled: constant(state.primaryPaste),
-    getLocalEnvironmentBootstraps: () => state.localEnabled ? state.localBootstraps.slice() : [],
+    getLocalEnvironmentBootstraps: () => (state.localEnabled ? state.localBootstraps.slice() : []),
     getLocalEnvironmentEnabled: () => state.localEnabled,
     setLocalEnvironmentEnabled(enabled) {
-      localUpdate = localUpdate.catch(() => undefined).then(async () => {
-        state.localBootstraps = await invoke("local_bootstraps", { enabled });
-        state.localEnabled = enabled;
-        window.sessionStorage?.setItem("canicode:local-enabled", String(enabled));
-        window.location?.reload();
-      });
+      localUpdate = localUpdate
+        .catch(() => undefined)
+        .then(async () => {
+          state.localBootstraps = await invoke("local_bootstraps", { enabled });
+          state.localEnabled = enabled;
+          window.sessionStorage?.setItem("canicode:local-enabled", String(enabled));
+          window.location?.reload();
+        });
       return localUpdate;
     },
     getHostEnvironmentId: command("get_host_environment_id"),
@@ -301,7 +372,13 @@
     discoverSshHosts: noItems,
     resolveSshHost: noResult,
     requestSnapShotPermissions: noop,
-    getSnapShotState: unavailable({ mode: "unavailable", shortcut: { kind: "both-shift-keys" }, shortcutRegistered: false, shortcutMessage: null, message: unsupported }),
+    getSnapShotState: unavailable({
+      mode: "unavailable",
+      shortcut: { kind: "both-shift-keys" },
+      shortcutRegistered: false,
+      shortcutMessage: null,
+      message: unsupported,
+    }),
     setupSnapShot: noop,
     previewSnapShotConfig: noResult,
     applySnapShotConfig: unavailable({ backupPath: null, warning: unsupported }),
@@ -330,13 +407,20 @@
     setWslDistro: unavailable(wslState),
     setWslOnly: unavailable(wslState),
     pickFolder: (options) => invoke("pick_folder", { options }),
-    toLocalBackendPath: async (backendId, path) => state.platform === "win32" && backendId === "primary" ? path : null,
+    toLocalBackendPath: async (backendId, path) =>
+      state.platform === "win32" && backendId === "primary" ? path : null,
     pickProjectFavicon: (initialPath) => invoke("pick_favicon", { initialPath }),
     pickThemeFiles: command("pick_themes"),
     setTheme: (theme) => invoke("set_theme", { theme }),
     showContextMenu,
-    receiveProviderAuthCallback: (authorizationUrl) => invoke("receive_provider_callback", { authorizationUrl }),
-    cancelProviderAuthCallback: (authorizationUrl) => invoke("cancel_provider_callback", { authorizationUrl }),
+    receiveProviderAuthCallback: (authorizationUrl) =>
+      invoke("receive_provider_callback", { authorizationUrl }),
+    cancelProviderAuthCallback: (authorizationUrl) =>
+      invoke("cancel_provider_callback", { authorizationUrl }),
+    receiveLocalhostAuthCallback: (authorizationUrl) =>
+      invoke("receive_localhost_auth_callback", { authorizationUrl }),
+    cancelLocalhostAuthCallback: (authorizationUrl) =>
+      invoke("cancel_localhost_auth_callback", { authorizationUrl }),
     startFileDrag: no,
     openExternal: (url) => invoke("open_external", { url }),
     readMedia,
@@ -351,10 +435,11 @@
     onSnapShotEvent: noSubscription,
     onQuitShortcut: noSubscription,
     getWindowFullscreenState: () => fullscreen,
-    onWindowFullscreenStateChange: (listener) => subscribe("canicode:fullscreen", (value) => {
-      fullscreen = value;
-      listener(value);
-    }),
+    onWindowFullscreenStateChange: (listener) =>
+      subscribe("canicode:fullscreen", (value) => {
+        fullscreen = value;
+        listener(value);
+      }),
     getWindowZoomFactor: () => zoom,
     getUpdateState: unavailable(updateState),
     setUpdateChannel: unavailable(updateState),
@@ -370,29 +455,49 @@
       onRequest: activationEvents.subscribe,
     },
     preview,
-    appleSpeech: { supportedLocales: noItems, prepare: speechUnavailable, transcribe: speechUnavailable },
+    appleSpeech: {
+      supportedLocales: noItems,
+      prepare: speechUnavailable,
+      transcribe: speechUnavailable,
+    },
   };
 
   Object.defineProperties(window, {
     desktopBridge: { value: Object.freeze(desktopBridge) },
-    canicodeDesktop: { value: Object.freeze({
-      minimize: () => changeWindow("minimize"),
-      toggleMaximize: () => changeWindow("toggle-maximize"),
-      closeWindow: () => changeWindow("hide"),
-      async setFullscreen(value) { await changeWindow("fullscreen", value); fullscreen = value; },
-      async setZoomFactor(value) { await changeWindow("zoom", value); zoom = value; },
-      writeClipboardText: (text) => invoke("set_clipboard_text", { text }),
-      notify: (title, body) => invoke("show_notification", { title, body }),
-      getWireGuardStatus: command("read_wireguard"),
-      getWireGuardPairing: command("wireguard_pairing"),
-      startOAuth: (expectedState, port) => invoke("start_oauth", { expectedState, port }),
-      cancelOAuth: (id) => invoke("cancel_oauth", { id }),
-      onOAuthCallback: (listener) => subscribe("canicode:oauth-callback", listener),
-    }) },
+    canicodeDesktop: {
+      value: Object.freeze({
+        minimize: () => changeWindow("minimize"),
+        toggleMaximize: () => changeWindow("toggle-maximize"),
+        closeWindow: () => changeWindow("hide"),
+        async setFullscreen(value) {
+          await changeWindow("fullscreen", value);
+          fullscreen = value;
+        },
+        async setZoomFactor(value) {
+          await changeWindow("zoom", value);
+          zoom = value;
+        },
+        writeClipboardText: (text) => invoke("set_clipboard_text", { text }),
+        notify: (title, body) => invoke("show_notification", { title, body }),
+        getWireGuardStatus: command("read_wireguard"),
+        getWireGuardPairing: command("wireguard_pairing"),
+        startOAuth: (expectedState, port) => invoke("start_oauth", { expectedState, port }),
+        cancelOAuth: (id) => invoke("cancel_oauth", { id }),
+        onOAuthCallback: (listener) => subscribe("canicode:oauth-callback", listener),
+      }),
+    },
   });
-  subscribe("canicode:fullscreen", (value) => { fullscreen = value; });
+  subscribe("canicode:fullscreen", (value) => {
+    fullscreen = value;
+  });
   subscribe("canicode:pairing", showPairing);
   if (!state.primaryPaste) {
-    window.addEventListener("mouseup", (event) => { if (event.button === 1) event.preventDefault(); }, true);
+    window.addEventListener(
+      "mouseup",
+      (event) => {
+        if (event.button === 1) event.preventDefault();
+      },
+      true,
+    );
   }
 })();

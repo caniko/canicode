@@ -5,6 +5,7 @@
   ...
 }: let
   cfg = config.services.canicode;
+  tlsEnabled = cfg.tls.certFile != null && cfg.tls.keyFile != null;
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
   credentialPath = lib.types.nullOr (lib.types.strMatching "/[^:%\n\r]+");
 in {
@@ -37,19 +38,25 @@ in {
         ];
         description = "Optional explicit WireGuard peer CIDRs allowed for plain HTTP peer links.";
       };
+
+      edgePort = lib.mkOption {
+        type = lib.types.nullOr lib.types.port;
+        default = null;
+        description = "Port of the native WireGuard listener. Null keeps the server on loopback only.";
+      };
     };
 
     port = lib.mkOption {
       type = lib.types.port;
       default = 3773;
-      description = "Port bound on 127.0.0.1 and the configured WireGuard interface.";
+      description = "Port bound on loopback by the Canicode server.";
     };
 
     tls = {
       certFile = lib.mkOption {
         type = credentialPath;
         default = null;
-        description = "Absolute runtime path to a PEM certificate. Requires a native WireGuard/TLS listener, which this service does not yet support.";
+        description = "Absolute runtime path to a PEM certificate for the native WireGuard listener.";
       };
       keyFile = lib.mkOption {
         type = credentialPath;
@@ -68,8 +75,16 @@ in {
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.tls.certFile == null && cfg.tls.keyFile == null;
-        message = "services.canicode.tls requires the native WireGuard/TLS listener; the current Canicode service does not terminate TLS.";
+        assertion = (cfg.tls.certFile == null) == (cfg.tls.keyFile == null);
+        message = "Set both services.canicode.tls.certFile and services.canicode.tls.keyFile.";
+      }
+      {
+        assertion = cfg.wireguard.edgePort == null || (cfg.port > 0 && cfg.wireguard.edgePort > 0 && cfg.wireguard.edgePort != cfg.port);
+        message = "The Canicode listener and WireGuard edge require distinct, nonzero ports.";
+      }
+      {
+        assertion = !tlsEnabled || cfg.wireguard.edgePort != null;
+        message = "services.canicode.tls requires services.canicode.wireguard.edgePort.";
       }
     ];
 
@@ -90,7 +105,6 @@ in {
         {
           CANICODE_HOME = "/var/lib/canicode";
           CANICODE_WG_INTERFACE = cfg.wireguard.interface;
-          CANICODE_PORT = toString cfg.port;
           DO_NOT_TRACK = "1";
         }
         // lib.optionalAttrs (cfg.wireguard.trustedCidrs != []) {
@@ -101,7 +115,7 @@ in {
         };
 
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} serve --no-startup-pairing";
+        ExecStart = "${lib.getExe cfg.package} serve --host 127.0.0.1 --no-startup-pairing --port ${toString cfg.port}";
         DynamicUser = true;
         StateDirectory = "canicode";
         StateDirectoryMode = "0700";
@@ -130,6 +144,37 @@ in {
         LockPersonality = true;
         RestrictRealtime = true;
       };
+    };
+
+    systemd.services.canicode-edge = lib.mkIf (cfg.wireguard.edgePort != null) {
+      description = "Canicode WireGuard edge";
+      after = ["canicode.service" "wireguard-${cfg.wireguard.interface}.service"];
+      requires = ["canicode.service"];
+      partOf = ["canicode.service"];
+      wantedBy = ["multi-user.target"];
+      environment.CANICODE_WG_INTERFACE = cfg.wireguard.interface;
+      serviceConfig =
+        {
+          ExecStart = "${lib.getExe packages.canicode-native} edge --upstream 127.0.0.1:${toString cfg.port} --port ${toString cfg.wireguard.edgePort}";
+          DynamicUser = true;
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = ["CAP_NET_RAW"];
+          AmbientCapabilities = ["CAP_NET_RAW"];
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK"];
+          Restart = "on-failure";
+        }
+        // lib.optionalAttrs tlsEnabled {
+          LoadCredential = [
+            "canicode-tls-cert:${cfg.tls.certFile}"
+            "canicode-tls-key:${cfg.tls.keyFile}"
+          ];
+          Environment = [
+            "CANICODE_TLS_CERT=%d/canicode-tls-cert"
+            "CANICODE_TLS_KEY=%d/canicode-tls-key"
+          ];
+        };
     };
   };
 }

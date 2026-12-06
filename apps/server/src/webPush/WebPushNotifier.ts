@@ -42,7 +42,7 @@ import {
 
 const VAPID_KEYS_SECRET = "web-push-vapid-keys";
 // Push services reject VAPID subjects that are not mailto: or https: URLs.
-const VAPID_SUBJECT = "https://t3.codes";
+const VAPID_SUBJECT = "https://github.com/caniko/canicode";
 
 const VapidKeys = Schema.fromJsonString(
   Schema.Struct({ publicKey: Schema.String, privateKey: Schema.String }),

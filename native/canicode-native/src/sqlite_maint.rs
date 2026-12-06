@@ -72,6 +72,33 @@ impl Message<PurgeDeleted> for SqliteMaintActor {
     }
 }
 
+pub struct Vacuum(pub PathBuf);
+
+impl Message<Vacuum> for SqliteMaintActor {
+    type Reply = Result<()>;
+    async fn handle(
+        &mut self,
+        msg: Vacuum,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        tokio::task::spawn_blocking(move || vacuum(msg.0)).await?
+    }
+}
+
+fn vacuum(database: PathBuf) -> Result<()> {
+    let conn = Connection::open_with_flags(database.canonicalize()?, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+    let mode: i64 = conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
+    if mode == 2 {
+        let mut statement = conn.prepare("PRAGMA incremental_vacuum(256)")?;
+        let mut rows = statement.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    Ok(())
+}
+
 const REQUIRED: &[&str] = &[
     "orchestration_v2_projection_messages",
     "orchestration_v2_projection_turn_items",

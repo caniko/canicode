@@ -30,10 +30,13 @@ interface SqliteMaintenance {
   readonly maintain: () => Effect.Effect<void, SqliteMaintError>;
 }
 
-/** Native deletion uses the same retention checks, replay boundary, and resource cleanup ledger. */
-export class SqliteMaintBridge extends Context.Service<SqliteMaintBridge, SqliteMaintenance>()(
-  "t3/persistence/Services/SqliteMaintService/SqliteMaintBridge",
-) {}
+export class SqliteMaintBridge extends Context.Service<
+  SqliteMaintBridge,
+  Partial<{
+    readonly hardDelete: SqliteMaintenance["hardDelete"];
+    readonly maintain: () => Effect.Effect<boolean, SqliteMaintError>;
+  }>
+>()("t3/persistence/Services/SqliteMaintService/SqliteMaintBridge") {}
 
 export class SqliteMaintService extends Context.Service<SqliteMaintService, SqliteMaintenance>()(
   "t3/persistence/Services/SqliteMaintService",
@@ -79,7 +82,6 @@ export const layer = Layer.effect(
   SqliteMaintService,
   Effect.gen(function* () {
     const bridge = yield* Effect.serviceOption(SqliteMaintBridge);
-    if (Option.isSome(bridge)) return SqliteMaintService.of(bridge.value);
     const sql = yield* SqlClient.SqlClient;
 
     const hardDelete = Effect.fn("SqliteMaintService.hardDelete")(
@@ -288,10 +290,16 @@ export const layer = Layer.effect(
     );
     const maintain = Effect.fn("SqliteMaintService.maintain")(
       function* () {
+        if (Option.isSome(bridge) && bridge.value.maintain && (yield* bridge.value.maintain())) {
+          return;
+        }
         yield* reclaimSqlitePages(sql, 256);
       },
       Effect.mapError((cause) => new SqliteMaintError({ operation: "maintain", cause })),
     );
-    return SqliteMaintService.of({ hardDelete, maintain });
+    return SqliteMaintService.of({
+      hardDelete: Option.getOrUndefined(bridge)?.hardDelete ?? hardDelete,
+      maintain,
+    });
   }),
 );

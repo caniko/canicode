@@ -74,7 +74,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
     Command.withDescription(
       "Open Canicode in your browser. To use it from your other devices, run `canicode up`.",
     ),
-    Command.withHandler(runDefaultServerCommand),
+    Command.withHandler((flags) => runDefaultServerCommand(flags)),
     Command.withSubcommands([
       Command.make("help").pipe(
         Command.withDescription("Show command help."),

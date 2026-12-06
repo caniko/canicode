@@ -124,6 +124,7 @@ function makeTransport(
         }
         const { promise, resolve } = Promise.withResolvers<void>();
         stopping.add(promise);
+        // @effect-diagnostics globalTimers:off -- The kill deadline must survive Effect scope interruption.
         const killTimer = setTimeout(() => {
           if (child.exitCode !== null || child.signalCode !== null) return;
           if (platform === "win32") {
@@ -213,6 +214,7 @@ function makeTransport(
             return resume(Effect.fail(new NativeError({ op, reason: "busy" })));
           }
           const id = String(++nextId);
+          // @effect-diagnostics globalJsonInEffect:off -- The transport converts serialization errors below.
           const line = JSON.stringify({ id, op, params });
           if (Buffer.byteLength(line) > MAX_FRAME) {
             return resume(Effect.fail(new NativeError({ op, reason: "protocol" })));
@@ -464,6 +466,11 @@ function makeClient(
       readonly walCheckpointMode?: "PASSIVE" | "TRUNCATE";
       readonly maxWalCheckpointBytes?: number;
     }>()("sqlitePurgeDeleted", "sqlite.purgeDeleted", Protocol.sqlitePurgeDeleted),
+    sqliteVacuum: operation<{ readonly dbPath: string }>()(
+      "sqliteVacuum",
+      "sqlite.vacuum",
+      Schema.Null,
+    ),
     peerMeshStatus: () => mesh({}),
   };
 }
@@ -472,10 +479,11 @@ const make = Effect.fn("CanicodeNativeClient.make")(function* (
   options?: NativeRuntimeOptions,
   platform = process.platform,
 ) {
-  const config = options ?? optionsFromEnvironment(process.env);
   const binary = yield* resolveBinary();
-  const socketPath = process.env.CANICODE_NATIVE_SOCKET?.trim() || undefined;
+  // @effect-diagnostics processEnvInEffect:off -- Preserve the invoking environment for the native child.
   const env = { ...process.env };
+  const config = options ?? optionsFromEnvironment(env);
+  const socketPath = env.CANICODE_NATIVE_SOCKET?.trim() || undefined;
   if (config.wgInterface !== undefined) env.CANICODE_WG_INTERFACE = config.wgInterface;
   if (config.allowedCidrs !== undefined) env.CANICODE_WG_CIDRS = config.allowedCidrs.join(",");
   if (config.tls) {
@@ -499,7 +507,7 @@ const make = Effect.fn("CanicodeNativeClient.make")(function* (
 });
 
 export class CanicodeNativeClient extends Context.Service<CanicodeNativeClient>()(
-  "canicode/native/CanicodeNativeClient",
+  "t3/native/CanicodeNativeClient",
   { make },
 ) {
   static readonly layer = (options?: NativeRuntimeOptions) =>

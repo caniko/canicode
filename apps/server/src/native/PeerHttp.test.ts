@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Sign the fixture's real socket challenge.
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 // @effect-diagnostics nodeBuiltinImport:off -- Exercise streaming over a real loopback socket.
@@ -251,12 +252,7 @@ it("authenticates the proxy listener before sending any peer credentials", async
     response.writeHead(200, { "x-canicode-proxy-proof": "0".repeat(64) }).end();
   }, false);
   await expect(
-    peerFetch(
-      route,
-      url,
-      { headers: { authorization: "Bearer secret-peer-token" } },
-      rogue,
-    ),
+    peerFetch(route, url, { headers: { authorization: "Bearer secret-peer-token" } }, rogue),
   ).rejects.toThrow("failed listener authentication");
   expect(observedHeaders).toHaveLength(1);
   expect(observedHeaders[0]!.authorization).toBeUndefined();
