@@ -5,6 +5,7 @@ use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
@@ -143,20 +144,158 @@ impl Drop for LoopbackHttp {
     }
 }
 
+const WINDOWS_CLI: &str = "canicode.exe";
+const WINDOWS_SHIM: &str = "canicode.cmd";
+const CLI: &str = if cfg!(windows) {
+    WINDOWS_CLI
+} else {
+    "canicode"
+};
+const SERVER: &str = if cfg!(windows) {
+    "canicode-server.exe"
+} else {
+    "canicode-server"
+};
+
+fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_windows_cmd_shim(shim_path: &Path) -> Option<PathBuf> {
+    if !shim_path.is_file() {
+        return None;
+    }
+    let contents = fs::read_to_string(shim_path).ok()?;
+    let mut lines = contents.trim_end_matches([' ', '\t', '\r', '\n']).lines();
+    if lines.next()?.trim_matches([' ', '\t']) != "@echo off" {
+        return None;
+    }
+    // Read the installer's target as a literal path; never run it through cmd.exe.
+    let (target, args) = lines
+        .next()?
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix('"')?
+        .split_once('"')?;
+    if !args.starts_with([' ', '\t'])
+        || args.trim_start_matches([' ', '\t']) != "%*"
+        || lines.next().is_some()
+    {
+        return None;
+    }
+    let target = Path::new(target);
+    if target.is_absolute()
+        && target.file_name()?.eq_ignore_ascii_case(WINDOWS_CLI)
+        && is_executable(target)
+    {
+        Some(target.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn find_installed_cli(search_path: Option<&OsStr>, cli: &str) -> Option<PathBuf> {
+    search_path
+        .into_iter()
+        .flat_map(env::split_paths)
+        .find_map(|dir| {
+            let candidate = dir.join(cli);
+            if is_executable(&candidate) {
+                Some(candidate)
+            } else if cli == WINDOWS_CLI {
+                resolve_windows_cmd_shim(&dir.join(WINDOWS_SHIM))
+            } else {
+                None
+            }
+        })
+}
+
+fn find_launcher(
+    override_bin: Option<&OsStr>,
+    resources: Option<&Path>,
+    desktop_exe: Option<&Path>,
+    search_path: Option<&OsStr>,
+) -> Result<PathBuf> {
+    let resolve_override = |path: PathBuf| {
+        if cfg!(windows)
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+        {
+            resolve_windows_cmd_shim(&path)
+        } else {
+            is_executable(&path).then_some(path)
+        }
+    };
+    if let Some(value) = override_bin {
+        let path = Path::new(value);
+        let bare = path.file_name() == Some(value);
+        let path = if cfg!(windows) && path.extension().is_none() {
+            std::borrow::Cow::Owned(path.with_extension("exe"))
+        } else {
+            std::borrow::Cow::Borrowed(path)
+        };
+        let launcher = if bare {
+            search_path
+                .into_iter()
+                .flat_map(env::split_paths)
+                .find_map(|dir| resolve_override(dir.join(&path)))
+        } else {
+            resolve_override(path.into_owned())
+        };
+        return std::path::absolute(launcher.with_context(|| {
+            format!("CANICODE_SERVER_BIN ({value:?}) does not name an executable. Set it to the path of a matching Canicode CLI/server binary.")
+        })?)
+        .context("Resolve CANICODE_SERVER_BIN");
+    }
+
+    let launcher = [resources, desktop_exe.and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+        .flat_map(|dir| [SERVER, CLI].map(|name| dir.join(name)))
+        .find(|path| is_executable(path))
+        .or_else(|| find_installed_cli(search_path, CLI))
+        .with_context(|| {
+            let path_launchers = if cfg!(windows) {
+                "canicode.exe or canicode.cmd"
+            } else {
+                CLI
+            };
+            format!(
+                "The standalone Canicode desktop app requires the Canicode CLI/server binary. \
+                 Checked CANICODE_SERVER_BIN (unset), {SERVER} and {CLI} in the bundle resources \
+                 and next to the desktop executable, and {path_launchers} on PATH. \
+                 Install {path_launchers} on PATH or set CANICODE_SERVER_BIN to a matching executable."
+            )
+        })?;
+    std::path::absolute(launcher).context("Resolve the Canicode CLI/server path")
+}
+
 pub(crate) struct Lifecycle {
     pub(crate) home: PathBuf,
     expected: String,
-    launcher: PathBuf,
+    launcher: Result<PathBuf>,
 }
 
 impl Lifecycle {
-    pub(crate) fn new(home: PathBuf, bundled_launcher: Option<PathBuf>) -> Self {
-        let launcher = env::var_os("CANICODE_SERVER_BIN")
-            .map(PathBuf::from)
-            .or(bundled_launcher)
-            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "canicode.exe" } else { "canicode" }));
-        let expected = env::var("CANICODE_SERVER_VERSION")
-            .unwrap_or_else(|_| built_version().into());
+    pub(crate) fn new(home: PathBuf, resources: Option<PathBuf>) -> Self {
+        let launcher = find_launcher(
+            env::var_os("CANICODE_SERVER_BIN").as_deref(),
+            resources.as_deref(),
+            env::current_exe().ok().as_deref(),
+            env::var_os("PATH").as_deref(),
+        );
+        let expected =
+            env::var("CANICODE_SERVER_VERSION").unwrap_or_else(|_| built_version().into());
         Self {
             home,
             expected,
@@ -209,7 +348,7 @@ impl Lifecycle {
         {
             stop = Some((saved.pid, birth));
         }
-        let mut version = self.command();
+        let mut version = self.command()?;
         version.arg("--version");
         let version = command_output(version, "read Canicode server version").await?;
         let reported = version.split_ascii_whitespace().last();
@@ -254,7 +393,7 @@ impl Lifecycle {
 
     pub(crate) async fn pairing_credential(&self, state: &ServerState) -> Result<String> {
         self.require_current(state)?;
-        let mut command = self.command();
+        let mut command = self.command()?;
         command
             .args([
                 "auth",
@@ -280,7 +419,7 @@ impl Lifecycle {
             .append(true)
             .create(true)
             .open(self.home.join("server.log"))?;
-        let mut command = self.command();
+        let mut command = self.command()?;
         command
             .args([
                 "start",
@@ -356,8 +495,12 @@ impl Lifecycle {
         result
     }
 
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.launcher);
+    fn command(&self) -> Result<Command> {
+        let launcher = self
+            .launcher
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let mut command = Command::new(launcher);
         // The packaged backend is isolated from Electron and development launcher settings.
         for (name, _) in env::vars_os() {
             if matches!(name.to_str(), Some(name) if name.starts_with("T3CODE_") || name == "VITE_DEV_SERVER_URL")
@@ -365,11 +508,11 @@ impl Lifecycle {
                 command.env_remove(name);
             }
         }
-        command
+        Ok(command)
     }
 
     async fn issue_session(&self) -> Result<String> {
-        let mut command = self.command();
+        let mut command = self.command()?;
         command
             .args([
                 "auth",
@@ -903,6 +1046,101 @@ async fn command_stdout(mut command: Command, purpose: &str) -> Result<Vec<u8>> 
     Ok(output.stdout)
 }
 
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    fn write_executable(path: &Path) -> Result<()> {
+        fs::write(path, "")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
+    fn installer_shim(target: &Path) -> String {
+        format!("@echo off\r\n\"{}\" %*", target.display())
+    }
+
+    #[test]
+    fn resolves_the_installer_shim_to_an_executable() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("version with spaces").join("Canicode.EXE");
+        fs::create_dir(target.parent().unwrap())?;
+        write_executable(&target)?;
+        let shim = root.path().join(WINDOWS_SHIM);
+        fs::write(&shim, installer_shim(&target))?;
+        assert_eq!(
+            resolve_windows_cmd_shim(&shim).as_deref(),
+            Some(target.as_path())
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            find_launcher(Some(shim.as_os_str()), None, None, None)?,
+            target
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_shims_that_do_not_directly_name_an_existing_canicode_exe() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shim = root.path().join(WINDOWS_SHIM);
+        let target = root.path().join(WINDOWS_CLI);
+        let other = root.path().join("other.exe");
+        write_executable(&target)?;
+        write_executable(&other)?;
+        let valid = installer_shim(&target);
+        for contents in [
+            format!("@echo on\r\n\"{}\" %*", target.display()),
+            format!("{valid} & echo unexpected"),
+            format!("{valid}\r\necho unexpected"),
+            installer_shim(Path::new(WINDOWS_CLI)),
+            installer_shim(&other),
+            installer_shim(&root.path().join("missing").join(WINDOWS_CLI)),
+        ] {
+            fs::write(&shim, &contents)?;
+            assert_eq!(resolve_windows_cmd_shim(&shim), None, "{contents:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_an_exe_within_each_path_directory_but_keeps_path_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir(&first)?;
+        fs::create_dir(&second)?;
+        let first_exe = first.join(WINDOWS_CLI);
+        let second_exe = second.join(WINDOWS_CLI);
+        let installed_dir = root.path().join("version");
+        fs::create_dir(&installed_dir)?;
+        let installed = installed_dir.join(WINDOWS_CLI);
+        for exe in [&first_exe, &second_exe, &installed] {
+            write_executable(exe)?;
+        }
+        let shim = first.join(WINDOWS_SHIM);
+        fs::write(&shim, installer_shim(&installed))?;
+        let path = env::join_paths([first, second])?;
+        let find = || {
+            if cfg!(windows) {
+                find_launcher(None, None, None, Some(&path)).ok()
+            } else {
+                find_installed_cli(Some(&path), WINDOWS_CLI)
+            }
+        };
+        assert_eq!(find().as_deref(), Some(first_exe.as_path()));
+        fs::remove_file(first_exe)?;
+        assert_eq!(find(), Some(installed));
+        fs::write(shim, "@echo off\r\necho wrong launcher")?;
+        assert_eq!(find(), Some(second_exe));
+        Ok(())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -911,6 +1149,83 @@ mod tests {
     use hyper::{Response, body::Bytes, server::conn::http1, service::service_fn};
     use hyper_util::rt::TokioIo;
     use serde_json::json;
+
+    fn executable(path: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+
+    #[test]
+    fn discovers_the_override_then_resources_then_sibling_then_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resources = root.path().join("resources");
+        let desktop = root.path().join("desktop");
+        let bin = root.path().join("bin");
+        for dir in [&resources, &desktop, &bin] {
+            fs::create_dir(dir)?;
+        }
+        let desktop_exe = desktop.join("canicode-desktop");
+        let override_bin = root.path().join("override");
+        let bundled = resources.join(CLI);
+        let sibling = desktop.join(SERVER);
+        let on_path = bin.join(CLI);
+        let custom = bin.join("custom");
+        for path in [&override_bin, &bundled, &sibling, &on_path, &custom] {
+            executable(path)?;
+        }
+        fs::write(resources.join(SERVER), "not executable")?;
+        let search = |override_bin| {
+            find_launcher(
+                override_bin,
+                Some(&resources),
+                Some(&desktop_exe),
+                Some(bin.as_os_str()),
+            )
+        };
+        assert_eq!(search(Some(override_bin.as_os_str()))?, override_bin);
+        assert_eq!(search(Some(OsStr::new("custom")))?, custom);
+        assert_eq!(search(None)?, bundled);
+        fs::remove_file(bundled)?;
+        assert_eq!(search(None)?, sibling);
+        fs::remove_file(sibling)?;
+        assert_eq!(search(None)?, on_path);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_override_does_not_fall_back_to_an_installed_cli() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        executable(&root.path().join(CLI))?;
+        let missing = root.path().join("missing");
+        let not_executable = root.path().join("not-executable");
+        fs::write(&not_executable, "")?;
+        for path in [missing, not_executable] {
+            let error = find_launcher(Some(path.as_os_str()), Some(root.path()), None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("CANICODE_SERVER_BIN") && error.contains("executable"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_launcher_explains_the_dependency_and_how_to_install_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let error = find_launcher(None, Some(root.path()), None, Some(root.path().as_os_str()))
+            .unwrap_err()
+            .to_string();
+        for detail in [
+            "standalone Canicode desktop app requires",
+            "bundle resources",
+            "next to the desktop executable",
+            "Install canicode on PATH or set CANICODE_SERVER_BIN",
+        ] {
+            assert!(error.contains(detail), "{error}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn selects_the_same_home_channel_as_the_server() {
@@ -981,7 +1296,7 @@ mod tests {
     fn lifecycle(home: PathBuf, launcher: PathBuf) -> Lifecycle {
         Lifecycle {
             home,
-            launcher,
+            launcher: Ok(launcher),
             expected: "1.2.3".into(),
         }
     }

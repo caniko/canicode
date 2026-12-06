@@ -41,14 +41,38 @@ exceptions below are separate from this mobile baseline.
   a browser. The browser registers with its push service; your server sends
   encrypted notifications to that subscription’s HTTPS endpoint. The push
   service is separate from the WireGuard connection.
-- **Cloudflare Access.** Off unless the server administrator enables the
-  advanced Access flag (`T3CODE_CLOUDFLARE_ACCESS_ENABLED`). The browser may
-  contact the configured Access login endpoint and identity provider. The
-  server retrieves signing keys from the configured Access team domain.
 - **Android FCM.** The stock APK does not configure Firebase Cloud Messaging.
   A deployment that adds native FCM delivery must opt in and supply its own
   Firebase configuration and sending credentials. Delivery then uses Google’s
   FCM endpoints. The stock app does not fall back to a hosted notification relay.
+
+### Cloudflare Access
+
+These are three independent opt-ins. Enabling one does not enable the others:
+
+- **Managed tunnels for T3 Connect (server).** Start the server with
+  `--cloudflare-access` or set `CANICODE_ENABLE_CLOUDFLARE_ACCESS=1` to allow
+  managed Cloudflare tunnels. This does not link the server to T3 Connect or
+  enable Access sign-in by itself.
+- **Access sign-in (server).** Set `T3CODE_CLOUDFLARE_ACCESS_ENABLED` to `true`,
+  `T3CODE_CLOUDFLARE_ACCESS_TEAM_DOMAIN` to your Access team hostname,
+  `T3CODE_CLOUDFLARE_ACCESS_AUD` to the Access application's audience, and
+  `T3CODE_CLOUDFLARE_ACCESS_EMAILS` to a comma-separated email allowlist.
+  Set `T3CODE_CLOUDFLARE_ACCESS_*` on an independently launched server, since the
+  desktop app strips `T3CODE_*` variables when it starts a managed server.
+  Behind Access, the browser may contact the Access login endpoint and your
+  identity provider. The server fetches signing keys from
+  `https://<team-domain>/cdn-cgi/access/certs` and verifies the incoming
+  `CF-Access-Jwt-Assertion` before issuing a browser session without pairing.
+- **Protected media (desktop).** Set `CANICODE_CLOUDFLARE_ACCESS_ORIGIN` to the
+  exact HTTPS origin, with no path other than `/`, query, fragment, or user
+  credentials. Set `CANICODE_CLOUDFLARE_ACCESS_CLIENT_ID` and
+  `CANICODE_CLOUDFLARE_ACCESS_CLIENT_SECRET` together to send the
+  `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers, or set
+  `CANICODE_CLOUDFLARE_ACCESS_JWT` to send a `CF_Authorization` cookie. If both
+  credential types are configured, the JWT takes precedence. The desktop app
+  uses these credentials only for native protected-media requests to that
+  origin and does not follow redirects.
 
 ## Remaining server and desktop requests
 
