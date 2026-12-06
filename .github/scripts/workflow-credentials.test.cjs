@@ -1,301 +1,316 @@
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { readdirSync, readFileSync } = require("node:fs");
+const { createRequire } = require("node:module");
 const { join } = require("node:path");
 const { test } = require("node:test");
+const { parse } = createRequire(join(__dirname, "../../packages/shared/package.json"))("yaml");
 
-const { setMobileVersion } = require("./set-mobile-version.cjs");
+const { releasePackageFiles } = require("../../scripts/lib/tagged-source-version.ts");
 const { RELEASE_PACKAGE_FILES, setReleaseVersion } = require("./set-release-version.cjs");
 
-const read = (path) => readFileSync(join(__dirname, "..", path), "utf8");
+const workflowDir = join(__dirname, "../workflows");
+const workflows = new Set(
+  readdirSync(workflowDir)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .sort(),
+);
+assert.ok(workflows.size, "No GitHub workflows found");
 
-function jobs(path) {
-  const body = read(path).split(/^jobs:\n/m)[1];
-  const found = {};
-  for (const block of body.split(/^(?=  [\w-]+:\n)/m)) {
-    const name = /^  ([\w-]+):\n/.exec(block)?.[1];
-    if (name) found[name] = block;
-  }
-  return found;
-}
+const upstreamReference =
+  /pingdotgg\/t3code|\b(?:EXPO_TOKEN|MOBILE_SOURCEMAPS_R2|VERCEL_TOKEN|VERCEL_ORG_ID|VERCEL_PROJECT_ID|RELEASE_APP_ID|RELEASE_APP_PRIVATE_KEY|APPLE_TEAM_ID|EAS_\w*)\b/i;
+const retiredWorkflow =
+  /(?:^|[^\w-])(?:release(?:-desktop)?|web-preview|ci|mobile-eas-(?:preview|production)(?:-build|-fork)?|mobile-dev-client|mobile-nitro-cd)\.ya?ml\b/m;
+const isCheckout = (step) => /^actions\/checkout@/i.test(step.uses ?? "");
+const allowedWriteScopes = {
+  "issue-labels.yml:sync": ["issues"],
+  "issue-vouch.yml:label": ["issues"],
+  "mobile-android-apk.yml:publish": ["contents"],
+  "mobile-fingerprint-label.yml:label": ["pull-requests"],
+  "pr-limits.yml:open-limit": ["pull-requests"],
+  "pr-limits.yml:sweep": ["pull-requests"],
+  "pr-size.yml:sync-label-definitions": ["issues"],
+  "pr-size.yml:label": ["pull-requests"],
+  "pr-vouch.yml:label": ["pull-requests"],
+  "stale-needs-more-info.yml:stale": ["actions", "issues"],
+};
+const allowedJobSecrets = {
+  "mobile-android-apk.yml:build": [
+    "ANDROID_KEYSTORE_BASE64",
+    "ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEY_ALIAS",
+    "ANDROID_KEY_PASSWORD",
+  ],
+  "pr-vouch.yml:label": ["GITHUB_TOKEN"],
+};
+const trustedPrRefs = new Set([
+  "github.event.repository.default_branch",
+  "github.event.pull_request.base.ref",
+  "github.event.pull_request.base.sha",
+  "github.ref",
+  "github.sha",
+]);
 
-const steps = (block) => block.split(/^ {4,6}- /m).slice(1);
-const runsProjectCode = (block) =>
-  /setup-vp@|setup-ci-deps|eas-local-build|expo-github-action|\b(?:vp|pnpm|npm|npx|eas) /.test(
-    block,
-  );
-
-test("the web preview gives the Vercel token to the deploy step only, after an install without lifecycle scripts", () => {
-  const deploy = jobs("workflows/web-preview.yml").deploy;
-  assert.doesNotMatch(deploy.split(/^ {4}steps:\n/m)[0], /secrets\./);
-  const withSecrets = steps(deploy).filter((step) => step.includes("secrets."));
-  assert.equal(withSecrets.length, 1);
-  assert.match(withSecrets[0], /name: Deploy preview/);
-  assert.match(deploy, /run-install: \|\n {12}args:\n {14}- --ignore-scripts\n/);
-});
-
-const mobileWorkflows = [
-  "workflows/mobile-eas-preview.yml",
-  "workflows/mobile-eas-preview-build.yml",
-  "workflows/mobile-eas-production.yml",
-  "workflows/mobile-eas-production-build.yml",
-  "workflows/mobile-nitro-cd.yml",
-];
-
-for (const path of mobileWorkflows) {
-  test(`${path}: no job that installs or builds can push to the repository`, () => {
-    for (const [name, block] of Object.entries(jobs(path))) {
-      if (/^ {4}uses: /m.test(block)) continue;
-      const writes = /contents: write|write-all|record-build-tag|create-github-app-token/.test(
-        block,
-      );
-      assert.match(block, /^ {4}permissions:\n/m, `${name} declares its permissions`);
-      assert.ok(!(writes && runsProjectCode(block)), `${name} holds a write token and runs code`);
+function extractExpressions(text) {
+  const expressions = [];
+  for (let i = 0; i < text.length; ) {
+    const start = text.indexOf("${{", i);
+    if (start === -1) break;
+    let cursor = start + 3;
+    let inString = false;
+    let body = "";
+    let closed = false;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (inString) {
+        if (ch === "'") {
+          if (text[cursor + 1] === "'") {
+            cursor += 2;
+            continue;
+          }
+          inString = false;
+        }
+        cursor += 1;
+        continue;
+      }
+      if (ch === "'") {
+        inString = true;
+        body += " ";
+        cursor += 1;
+        continue;
+      }
+      if (ch === "}" && text[cursor + 1] === "}") {
+        expressions.push(body);
+        i = cursor + 2;
+        closed = true;
+        break;
+      }
+      body += ch;
+      cursor += 1;
     }
-  });
-}
-
-test("jobs that push run this workflow's own actions", () => {
-  for (const file of mobileWorkflows) {
-    for (const [name, block] of Object.entries(jobs(file))) {
-      if (!/contents: write|create-github-app-token/.test(block)) continue;
-      const jobSteps = steps(block);
-      const checkout = jobSteps.findIndex((step) => /^ +ref: .*\b(?:inputs|needs)\./m.test(step));
-      if (checkout === -1) continue;
-      const local = jobSteps.slice(checkout).filter((step) => /^ +uses: \.\//m.test(step));
-      assert.equal(local.length, 0, `${file} ${name} runs a local action from another checkout`);
+    if (!closed) {
+      expressions.push(body);
+      break;
     }
   }
-});
-
-test("release deploys give the Vercel token to the deploy step only", () => {
-  const all = jobs("workflows/release.yml");
-  for (const name of ["build_web", "build_marketing"]) {
-    assert.doesNotMatch(all[name].split(/^ {4}steps:\n/m)[0], /secrets\.VERCEL/);
-    const withToken = steps(all[name]).filter((step) => step.includes("secrets.VERCEL_TOKEN"));
-    assert.equal(withToken.length, 1);
-    assert.match(withToken[0], /name: Build staged deployment/);
-  }
-});
-
-test("the version override token covers this repository only", () => {
-  const { version, production } = jobs("workflows/mobile-eas-production.yml");
-  const mint = steps(version).find((step) => step.includes("create-github-app-token"));
-  assert.doesNotMatch(mint, /^\s+(?:owner|repositories):/m);
-  assert.match(mint, /^\s+permission-contents: write$/m);
-  assert.doesNotMatch(production, /RELEASE_APP|create-github-app-token/);
-});
-
-test("the release version bump is pushed by a job that installs nothing, with a token for this repository only", () => {
-  const { finalize } = jobs("workflows/release.yml");
-  const mint = steps(finalize).find((step) => step.includes("create-github-app-token"));
-  assert.doesNotMatch(mint, /^\s+(?:owner|repositories):/m);
-  assert.match(mint, /^\s+permission-contents: write$/m);
-  assert.ok(!runsProjectCode(finalize), "finalize holds a write token and runs code");
-  assert.match(finalize, /run: node \.github\/scripts\/set-release-version\.cjs /);
-});
-
-const forkPreview = jobs("workflows/mobile-eas-preview-fork.yml");
-const forkPreviewScript = (id) =>
-  new (Object.getPrototypeOf(async () => {}).constructor)(
-    "github",
-    "context",
-    "core",
-    steps(forkPreview.request)
-      .find((step) => step.startsWith(`id: ${id}\n`))
-      .split(/^ {10}script: \|\n/m)[1]
-      .split(/^ {0,11}\S/m)[0]
-      .replace(/^ {12}/gm, ""),
-  );
-const consume = forkPreviewScript("consume");
-const pin = forkPreviewScript("pin");
-const forkPreviewEnvironment = /^ {10}ENVIRONMENT: (\S+)$/m.exec(forkPreview.request)[1];
-
-test("a fork preview is requested by a job that reads no secrets and checks out nothing", () => {
-  const { request } = forkPreview;
-  assert.doesNotMatch(request, /secrets\.|actions\/checkout|^ {4}environment:/m);
-  assert.ok(!runsProjectCode(request), "request runs project code");
-  assert.match(request, /^ {6}sha: \$\{\{ steps\.pin\.outputs\.sha \}\}$/m);
-  const pinStep = steps(request).find((step) => step.startsWith("id: pin\n"));
-  assert.match(pinStep, /^ {8}if: steps\.consume\.outputs\.consumed == 'true'$/m);
-});
-
-test("every fork preview job that reads a secret or runs the PR's code waits in the environment and builds the requested commit", () => {
-  const { request: _request, comment, ...gated } = forkPreview;
-  assert.deepEqual(Object.keys(gated), ["preview", "android-build", "ios-build"]);
-  for (const [name, block] of Object.entries(gated)) {
-    assert.match(block, /^ {4}needs: (?:request|\[request, preview\])$/m, name);
-    assert.ok(
-      block.includes(`\n    environment:\n      name: ${forkPreviewEnvironment}\n`),
-      `${name} waits in ${forkPreviewEnvironment}`,
-    );
-    assert.doesNotMatch(block, /github\.event\.pull_request\.head/, name);
-    const refs = Array.from(block.matchAll(/^ {10}ref: (.+)$/gm), (match) => match[1]);
-    assert.deepEqual(refs, ["${{ needs.request.outputs.sha }}"], name);
-    const jobSteps = steps(block);
-    assert.match(jobSteps[0], /^name: Confirm the PR is still open\n/, name);
-    assert.ok(jobSteps.findIndex((step) => /secrets\.|actions\/checkout/.test(step)) > 0, name);
-  }
-  assert.match(gated.preview, /^ {4}if: needs\.request\.outputs\.sha != ''$/m);
-  assert.doesNotMatch(comment, /secrets\.|^ +ref: |github\.event\.pull_request\.head/m);
-});
-
-async function runPin(environment, sha = "a".repeat(40)) {
-  const outputs = {};
-  const written = { comments: [], summary: "", failed: "" };
-  await pin(
-    {
-      async request(route, params) {
-        assert.equal(route, "GET /repos/{owner}/{repo}/environments/{environment_name}");
-        assert.equal(params.environment_name, forkPreviewEnvironment);
-        if (!environment) throw Object.assign(new Error("missing"), { status: 404 });
-        return { data: environment };
-      },
-      rest: { issues: { createComment: async ({ body }) => written.comments.push(body) } },
-    },
-    {
-      repo: { owner: "example", repo: "app" },
-      serverUrl: "https://github.example",
-      runId: 99,
-      payload: { sender: { login: "labeler" }, pull_request: { number: 7, head: { sha } } },
-    },
-    {
-      setFailed: (message) => (written.failed = message),
-      setOutput: (name, value) => (outputs[name] = value),
-      summary: {
-        addRaw(text) {
-          written.summary += text;
-          return this;
-        },
-        async write() {},
-      },
-    },
-  );
-  return { outputs, ...written };
+  return expressions;
 }
 
-test("a fork preview request names the commit where the reviewer reads it", async () => {
-  process.env.ENVIRONMENT = forkPreviewEnvironment;
-  const sha = "a".repeat(40);
-  const reviewers = { type: "required_reviewers", reviewers: [{ type: "Team" }] };
-  const named = await runPin({ protection_rules: [{ type: "branch_policy" }, reviewers] });
-  assert.deepEqual(named.outputs, { sha });
-  assert.equal(named.failed, "");
-  assert.deepEqual(named.comments, [named.summary]);
-  assert.ok(named.summary.includes(`https://github.example/example/app/pull/7/commits/${sha}`));
-  assert.ok(named.summary.includes("https://github.example/example/app/actions/runs/99"));
-  // Quoted, or YAML would end the title at the " #".
-  assert.match(
-    read("workflows/mobile-eas-preview-fork.yml"),
-    /^run-name: "\$\{\{ .*format\('Mobile preview of #\{0\} at \{1\}', github\.event\.pull_request\.number, github\.event\.pull_request\.head\.sha\) \|\| '' \}\}"$/m,
-  );
-});
-
-test("a fork preview request builds nothing unless the environment has required reviewers", async () => {
-  process.env.ENVIRONMENT = forkPreviewEnvironment;
-  for (const environment of [
-    undefined,
-    {},
-    { protection_rules: [] },
-    { protection_rules: [{ type: "branch_policy" }, { type: "wait_timer", wait_timer: 5 }] },
-    { protection_rules: [{ type: "required_reviewers", reviewers: [] }] },
-  ]) {
-    const refused = await runPin(environment);
-    assert.deepEqual([refused.outputs, refused.comments, refused.summary], [{}, [], ""]);
-    assert.match(refused.failed, /no required reviewers/);
+function collectExpressions(value, key = "", out = []) {
+  if (typeof value === "string") {
+    if (key === "if" && !value.includes("${{")) {
+      out.push(...extractExpressions(`\${{${value}}}`));
+    } else {
+      out.push(...extractExpressions(value));
+    }
+    return out;
   }
-  const noCommit = await runPin(
-    { protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User" }] }] },
-    "main",
-  );
-  assert.deepEqual([noCommit.outputs, noCommit.comments], [{}, []]);
-  assert.match(noCommit.failed, /no head commit/);
-});
-
-async function runConsume(permission, removeStatus, removed = []) {
-  const outputs = {};
-  await consume(
-    {
-      rest: {
-        repos: {
-          async getCollaboratorPermissionLevel({ username }) {
-            assert.equal(username, "labeler");
-            if (permission === undefined) throw Object.assign(new Error("denied"), { status: 403 });
-            return { data: { permission } };
-          },
-        },
-        issues: {
-          async removeLabel(params) {
-            if (removeStatus) throw Object.assign(new Error("gone"), { status: removeStatus });
-            removed.push(params.name);
-          },
-        },
-      },
-    },
-    {
-      repo: { owner: "example", repo: "app" },
-      payload: {
-        sender: { login: "labeler" },
-        label: { name: "deploy" },
-        pull_request: { number: 7 },
-      },
-    },
-    { info() {}, warning() {}, setOutput: (name, value) => (outputs[name] = value) },
-  );
-  return { outputs, removed };
+  if (Array.isArray(value)) {
+    for (const item of value) collectExpressions(item, "", out);
+    return out;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value)) {
+      out.push(...extractExpressions(k));
+      collectExpressions(v, k, out);
+    }
+  }
+  return out;
 }
 
-for (const [permission, consumed] of [
-  ["admin", "true"],
-  ["maintain", "true"],
-  ["write", "true"],
-  ["triage", "false"],
-  ["read", "false"],
-  ["none", "false"],
-]) {
-  test(`a fork preview label from ${permission} access is removed and ${consumed === "true" ? "builds" : "builds nothing"}`, async () => {
-    assert.deepEqual(await runConsume(permission), {
-      outputs: { consumed },
-      removed: ["deploy"],
+const hasSecrets = (value) =>
+  collectExpressions(value).some((expr) => /\bsecrets\b/i.test(expr));
+
+function referencedSecrets(value, where) {
+  const found = new Set();
+  for (const expr of collectExpressions(value)) {
+    if (!/\bsecrets\b/i.test(expr)) continue;
+    const remainder = expr.replace(/\bsecrets\.([A-Za-z_][A-Za-z0-9_]*)\b/gi, (_, name) => {
+      found.add(name);
+      return "";
     });
+    assert.doesNotMatch(
+      remainder,
+      /\bsecrets\b/i,
+      `${where}: secrets must be referenced by explicit property name`,
+    );
+  }
+  return Array.from(found).sort();
+}
+
+function expression(value) {
+  return /^\s*\$\{\{\s*(.*?)\s*\}\}\s*$/.exec(value)?.[1]?.toLowerCase();
+}
+
+function checksOutUntrustedRef(step) {
+  if (isCheckout(step)) {
+    const { repository, ref } = step.with ?? {};
+    return (
+      (repository != null && expression(repository) !== "github.repository") ||
+      (ref != null && !trustedPrRefs.has(expression(ref)))
+    );
+  }
+  return (
+    /\bgit\s+(?:checkout|switch|worktree\s+add)\b/.test(step.run ?? "") &&
+    /\b(?:head_ref|pull_request\.head|refs\/pull\/|GITHUB_HEAD_REF)\b/i.test(JSON.stringify(step))
+  );
+}
+
+function releaseTriggersOnly(events) {
+  return events.every(([event, filters]) => {
+    if (event === "workflow_dispatch") return true;
+    return (
+      event === "push" &&
+      filters?.tags?.length > 0 &&
+      !Object.hasOwn(filters, "branches") &&
+      !Object.hasOwn(filters, "branches-ignore")
+    );
   });
 }
 
-test("a version override rewrites only the app version", () => {
-  const config = read("../apps/mobile/app.config.ts");
-  const next = setMobileVersion(config, "9.8.7");
-  assert.match(next, /^ {2}version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "9\.8\.7",$/m);
-  assert.equal(setMobileVersion(next, "9.8.7"), next);
-  assert.deepEqual(
-    next.split("\n").filter((line, index) => line !== config.split("\n")[index]).length,
-    1,
+function auditPermissions(permissions, where) {
+  assert.notEqual(permissions, "write-all", `${where}: write-all is forbidden`);
+  assert.ok(
+    permissions === "read-all" ||
+      (permissions &&
+        typeof permissions === "object" &&
+        !Array.isArray(permissions) &&
+        Object.values(permissions).every((level) => ["read", "write", "none"].includes(level))),
+    `${where}: invalid permissions`,
   );
-  for (const version of ["", "1", "1.2.3.4", "1.2-beta", '1.2", extra: "x']) {
-    assert.throws(() => setMobileVersion(config, version), /two or three dot-separated integers/);
+}
+
+function readWorkflow(name) {
+  return parse(readFileSync(join(workflowDir, name), "utf8"));
+}
+
+for (const name of workflows) {
+  test(`${name}: workflow credentials and permissions`, () => {
+    const source = readFileSync(join(workflowDir, name), "utf8");
+    assert.doesNotMatch(source, upstreamReference, `${name}: upstream-only reference`);
+    assert.doesNotMatch(source, retiredWorkflow, `${name}: retired workflow reference`);
+    const { on, permissions, jobs, ...workflow } = parse(source);
+    const events =
+      typeof on === "string"
+        ? [[on, null]]
+        : Array.isArray(on)
+          ? on.map((event) => [event, null])
+          : Object.entries(on ?? {});
+    assert.ok(events.length, `${name}: no triggers`);
+    assert.ok(Object.keys(jobs ?? {}).length, `${name}: no jobs`);
+    if (permissions !== undefined) auditPermissions(permissions, name);
+    assert.ok(!hasSecrets(workflow), `${name}: secrets must not be scoped to the workflow`);
+
+    const targetsPullRequest = events.some(([event]) => event === "pull_request_target");
+    for (const [id, job] of Object.entries(jobs)) {
+      const where = `${name}:${id}`;
+      const effectivePermissions = job.permissions === undefined ? permissions : job.permissions;
+      auditPermissions(effectivePermissions, where);
+      const writeScopes =
+        effectivePermissions && typeof effectivePermissions === "object"
+          ? Object.entries(effectivePermissions)
+              .filter(([, level]) => level === "write")
+              .map(([scope]) => scope)
+              .sort()
+          : [];
+      assert.deepEqual(
+        writeScopes,
+        [...(allowedWriteScopes[where] ?? [])].sort(),
+        `${where}: unexpected write permissions`,
+      );
+      if (effectivePermissions?.contents === "write") {
+        assert.ok(
+          releaseTriggersOnly(events),
+          `${where}: contents: write requires tag pushes or dispatch`,
+        );
+      }
+      const { steps = [], ...jobFields } = job;
+      assert.ok(
+        !jobFields.secrets && !hasSecrets(jobFields),
+        `${where}: pass secrets only to the steps that need them`,
+      );
+      assert.deepEqual(
+        referencedSecrets(steps, where),
+        [...(allowedJobSecrets[where] ?? [])].sort(),
+        `${where}: unexpected step secret reference`,
+      );
+      if (job.uses?.startsWith("./.github/workflows/")) {
+        assert.ok(
+          workflows.has(job.uses.slice("./.github/workflows/".length)),
+          `${where}: missing reusable workflow`,
+        );
+      }
+      if (targetsPullRequest && steps.some(checksOutUntrustedRef)) {
+        assert.ok(
+          !Object.values(effectivePermissions).includes("write") && !hasSecrets(steps),
+          `${where}: untrusted PR checkout must not have write permissions or secrets`,
+        );
+      }
+    }
+  });
+}
+
+test("workflow credential allowlists reference only existing workflow jobs", () => {
+  const existingJobs = new Set();
+  for (const name of workflows) {
+    for (const id of Object.keys(readWorkflow(name).jobs ?? {})) {
+      existingJobs.add(`${name}:${id}`);
+    }
   }
-  assert.throws(() => setMobileVersion("export default {};", "1.2.3"), /Could not update/);
+  for (const key of [
+    ...Object.keys(allowedWriteScopes),
+    ...Object.keys(allowedJobSecrets),
+  ]) {
+    assert.ok(existingJobs.has(key), `stale allowlist entry: ${key}`);
+  }
+});
+
+test("Android builds and verifies the APK before handing it to the release publisher", () => {
+  const {
+    permissions,
+    jobs: { build, publish },
+  } = readWorkflow("mobile-android-apk.yml");
+  assert.deepEqual(build.permissions ?? permissions, { contents: "read" });
+  assert.deepEqual(publish.permissions, { contents: "write" });
+  assert.equal(publish.needs, "build");
+
+  const [checkout, dropCredentials] = build.steps;
+  assert.ok(isCheckout(checkout));
+  assert.equal(dropCredentials.uses, "./.github/actions/drop-checkout-credentials");
+  const sign = build.steps.find((step) => step.run?.includes('"$apksigner" sign'));
+  assert.ok(sign, "missing APK signing step");
+  assert.deepEqual(build.steps.filter(hasSecrets), [sign]);
+  assert.deepEqual(Object.fromEntries(Object.entries(sign.env).filter(hasSecrets)), {
+    ANDROID_KEYSTORE_BASE64: "${{ secrets.ANDROID_KEYSTORE_BASE64 }}",
+    ANDROID_KEYSTORE_PASSWORD: "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}",
+    ANDROID_KEY_ALIAS: "${{ secrets.ANDROID_KEY_ALIAS }}",
+    ANDROID_KEY_PASSWORD: "${{ secrets.ANDROID_KEY_PASSWORD }}",
+  });
+  assert.match(sign.run, /"\$apksigner" verify/);
+  assert.match(sign.run, /\bcanicode-android\.apk\b/);
+  assert.match(sign.run, /\bcanicode-android-debug-signed\.apk\b/);
+  assert.match(sign.run, /sha256sum .*SHA256SUMS/);
+  const upload = build.steps.find((step) => /^actions\/upload-artifact@/.test(step.uses ?? ""));
+  assert.ok(build.steps.indexOf(upload) > build.steps.indexOf(sign));
+  assert.equal(upload.with.path, "dist/android/");
+  const [download, attach] = publish.steps;
+  assert.match(download.uses, /^actions\/download-artifact@/);
+  assert.equal(download.with.name, upload.with.name);
+  assert.equal(download.with.path, "dist/android");
+  assert.deepEqual(publish.steps.filter((step) => step.env?.GH_TOKEN), [attach]);
+  assert.equal(attach.env.GH_TOKEN, "${{ github.token }}");
+  assert.ok(!hasSecrets(publish.steps), "APK publisher must not have signing secrets");
+  assert.match(attach.run, /gh release upload .*\.sha256/);
 });
 
 test("a release version bump rewrites only the version of each release manifest", () => {
-  const listed = /releasePackageFiles = \[\n([^\]]+)\]/.exec(
-    read("../scripts/lib/tagged-source-version.ts"),
-  )[1];
-  assert.deepEqual(
-    RELEASE_PACKAGE_FILES,
-    Array.from(listed.matchAll(/"([^"]+)"/g), (m) => m[1]),
-  );
+  assert.deepEqual(RELEASE_PACKAGE_FILES, releasePackageFiles);
   for (const file of RELEASE_PACKAGE_FILES) {
-    const manifest = read(`../${file}`);
+    const manifest = readFileSync(join(__dirname, "../..", file), "utf8");
     const next = setReleaseVersion(manifest, "98.7.6");
-    assert.equal(JSON.parse(next).version, "98.7.6");
-    assert.deepEqual(
-      { ...JSON.parse(next), version: "" },
-      { ...JSON.parse(manifest), version: "" },
-    );
+    assert.deepEqual(JSON.parse(next), { ...JSON.parse(manifest), version: "98.7.6" });
     assert.equal(setReleaseVersion(next, "98.7.6"), next);
-    assert.deepEqual(
-      next.split("\n").filter((line, index) => line !== manifest.split("\n")[index]).length,
-      1,
-    );
+    const originalLines = manifest.split("\n");
+    assert.equal(next.split("\n").filter((line, index) => line !== originalLines[index]).length, 1);
   }
   for (const version of ["", "1", "1.2", "v1.2.3", '1.2.3", "x": "y']) {
     assert.throws(() => setReleaseVersion('{\n  "version": "1.0.0"\n}\n', version), /Invalid/);

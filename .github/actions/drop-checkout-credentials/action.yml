@@ -13,24 +13,21 @@ runs:
         # Status 1 means no match; any other failure stops the step.
         lookup() {
           local status=0
-          git -C "$dir" config --local "$@" || status=$?
+          git config --local "$@" || status=$?
           if [ "$status" -gt 1 ]; then exit "$status"; fi
         }
-        for dir in . .trusted; do
-          [ -e "$dir/.git" ] || continue
-          lookup --get-regexp '^includeif\..*\.path$' | while read -r key file; do
-            rm -f "$file"
-            git -C "$dir" config --local --unset-all "$key"
-          done
-          lookup --name-only --get-regexp '^http\..*\.extraheader$' | while read -r key; do
-            git -C "$dir" config --local --unset-all "$key"
-          done
-          remaining="$(lookup --get-regexp 'extraheader|includeif')"
-          if [ -n "$remaining" ]; then
-            echo "::error::checkout credentials are still configured in $dir"
-            exit 1
-          fi
+        lookup --get-regexp '^includeif\..*\.path$' | while read -r key file; do
+          rm -f "$file"
+          git config --local --unset-all "$key"
         done
+        lookup --name-only --get-regexp '^http\..*\.extraheader$' | while read -r key; do
+          git config --local --unset-all "$key"
+        done
+        remaining="$(lookup --get-regexp '^http\..*\.extraheader$|^includeif\..*\.path$')"
+        if [ -n "$remaining" ]; then
+          echo "::error::checkout credentials are still configured"
+          exit 1
+        fi
         rm -f "$RUNNER_TEMP"/git-credentials-*.config
         if ls "$RUNNER_TEMP"/git-credentials-*.config 2>/dev/null; then
           echo "::error::a checkout credential file is still present"
