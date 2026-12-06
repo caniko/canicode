@@ -45,6 +45,8 @@ import {
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
+import { openResumeSessionDialog } from "../components/resumeSessionDialogState";
+import { readEnvironmentSupportsSessionResume } from "./useAcpNativeSessions";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -162,6 +164,7 @@ export function useThreadActionMenu(input: {
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      canResumeSession: readEnvironmentSupportsSessionResume(threadRef.environmentId),
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -207,6 +210,9 @@ export function useThreadActionMenu(input: {
       switch (action) {
         case "find":
           onFind?.(threadRef);
+          return;
+        case "resume-session":
+          openResumeSessionDialog(scopeProjectRef(threadRef.environmentId, thread.projectId));
           return;
         case "project-settings": {
           const project = projects.find(

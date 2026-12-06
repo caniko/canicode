@@ -63,8 +63,13 @@ import {
   type MessageId,
   type AcpRegistryDeleteSessionInput,
   type AcpRegistryDisableProviderInput,
+  type AcpRegistryListExtensionsInput,
+  type AcpRegistryListProjectsInput,
   type AcpRegistryListProvidersInput,
+  type AcpRegistrySetExtensionSourceInput,
+  type AcpRegistryListAllSessionsInput,
   type AcpRegistryListSessionsInput,
+  type AcpRegistrySession,
   type AcpRegistrySetProviderInput,
   OrchestrationGetFullThreadDiffError,
   OrchestrationSearchThreadsError,
@@ -117,6 +122,8 @@ import {
   ThreadId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
+  type ProjectId,
+  type ProviderInstanceId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -143,6 +150,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -210,12 +218,14 @@ import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as ClientSettings from "./clientSettings.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as WebPushNotifier from "./webPush/WebPushNotifier.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
@@ -1681,6 +1691,8 @@ export const layerWsRpc = (
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
+      const webPushNotifier = yield* WebPushNotifier.WebPushNotifier;
+      const clientSettings = yield* ClientSettings.ClientSettingsService;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -1755,6 +1767,157 @@ export const layerWsRpc = (
           ? effect
           : Effect.fail(rpcAuthorizationError(requiredScope));
 
+      const ompLogin = Effect.fn("ws.ompLogin.resolve")(function* (instanceId: ProviderInstanceId) {
+        const instance = yield* providerInstances.getInstance(instanceId);
+        if (instance === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "instance_not_found",
+            message: `Provider instance ${instanceId} was not found.`,
+          });
+        }
+        if (instance.modelProviderLogin === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "login_unsupported",
+            message: `Provider instance ${instanceId} has no model provider sign-in.`,
+          });
+        }
+        return instance.modelProviderLogin;
+      });
+
+      const ompMcp = Effect.fn("ws.ompMcp.resolve")(function* (instanceId: ProviderInstanceId) {
+        const instance = yield* providerInstances.getInstance(instanceId);
+        if (instance === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "instance_not_found",
+            message: `Provider instance ${instanceId} was not found.`,
+          });
+        }
+        if (instance.mcpManagement === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "mcp_unsupported",
+            message: `Provider instance ${instanceId} does not manage MCP servers.`,
+          });
+        }
+        return instance.mcpManagement;
+      });
+
+      // No project runs omp in a neutral directory, where only user-scoped servers apply.
+      const ompMcpTarget = Effect.fn("ws.ompMcp.target")(function* (input: {
+        readonly instanceId: ProviderInstanceId;
+        readonly projectId?: ProjectId | undefined;
+        readonly scope?: "user" | "project";
+      }) {
+        const mcp = yield* ompMcp(input.instanceId);
+        if (input.projectId === undefined) {
+          if (input.scope === "project") {
+            return yield* new AcpRegistryOperationError({
+              reason: "mcp_failed",
+              message: "Pick a project to change project-scoped servers.",
+            });
+          }
+          return { mcp, cwd: undefined };
+        }
+        const project = yield* acpRegistrySessions.project(input.projectId);
+        return { mcp, cwd: project.workspaceRoot };
+      });
+
+      const boundAcpThreadIds = Effect.fn("ws.acpRegistry.boundThreadIds")(function* (input: {
+        readonly driver: ProviderDriverKind;
+        readonly instanceId: ProviderInstanceId;
+        readonly sessionIds: ReadonlyArray<string>;
+      }) {
+        const inspectionFailed = (cause: unknown) =>
+          new AcpRegistryOperationError({
+            reason: "session_import_failed",
+            message: "Could not inspect existing ACP session bindings.",
+            cause,
+          });
+        const bound = yield* threadManagement
+          .findThreadIdsByNativeThread({
+            driver: input.driver,
+            providerInstanceId: input.instanceId,
+            nativeIds: input.sessionIds,
+          })
+          .pipe(Effect.mapError(inspectionFailed));
+        const threadIds = new Map<string, ThreadId>();
+        for (const { nativeId, threadId } of bound) {
+          if (!threadIds.has(nativeId)) threadIds.set(nativeId, threadId);
+        }
+        yield* Effect.forEach(
+          input.sessionIds.filter((sessionId) => !threadIds.has(sessionId)),
+          (sessionId) => {
+            const threadId = AcpRegistrySessions.importedThreadId({
+              driver: input.driver,
+              instanceId: input.instanceId,
+              sessionId,
+            });
+            return threadManagement.getThreadShell(threadId).pipe(
+              Effect.mapError(inspectionFailed),
+              Effect.map((thread) => {
+                if (thread !== null) threadIds.set(sessionId, threadId);
+              }),
+            );
+          },
+          { concurrency: 16, discard: true },
+        );
+        return threadIds;
+      });
+
+      // T3 Code owns the title of a bound session; otherwise the agent's own title, then its first prompt.
+      const decorateAcpSessions = Effect.fn("ws.acpRegistry.decorateSessions")(function* (input: {
+        readonly driver: ProviderDriverKind;
+        readonly instanceId: ProviderInstanceId;
+        readonly manager: NonNullable<ProviderInstance["acpSessionManagement"]>;
+        readonly sessions: ReadonlyArray<AcpRegistrySession>;
+      }) {
+        const boundThreadIds = yield* boundAcpThreadIds({
+          driver: input.driver,
+          instanceId: input.instanceId,
+          sessionIds: input.sessions.map((session) => session.sessionId),
+        });
+        const boundTitles = new Map<string, string>();
+        const historyPending = new Set<string>();
+        yield* Effect.forEach(
+          boundThreadIds,
+          ([sessionId, threadId]) =>
+            threadManagement.getThreadShell(threadId).pipe(
+              Effect.tap((thread) =>
+                Effect.sync(() => {
+                  if (thread === null) return;
+                  boundTitles.set(sessionId, thread.title.slice(0, 1_024));
+                  if (
+                    AgentSessionImporter.isNativeHistoryPending({
+                      historyOrigin: thread.historyOrigin,
+                      hasRun: thread.latestRunId !== null,
+                    })
+                  ) {
+                    historyPending.add(sessionId);
+                  }
+                }),
+              ),
+              Effect.ignore,
+            ),
+          { concurrency: 16, discard: true },
+        );
+        const untitledIds = input.sessions
+          .filter((session) => session.title === null && !boundTitles.has(session.sessionId))
+          .map((session) => session.sessionId);
+        const firstMessages =
+          untitledIds.length === 0 || input.manager.resolveFirstMessages === undefined
+            ? new Map<string, string>()
+            : yield* input.manager.resolveFirstMessages(untitledIds);
+        return input.sessions.map((session) => ({
+          ...session,
+          title:
+            boundTitles.get(session.sessionId) ??
+            session.title ??
+            firstMessages.get(session.sessionId) ??
+            null,
+          importedThreadId: boundThreadIds.get(session.sessionId) ?? null,
+          ...(historyPending.has(session.sessionId) ? { nativeHistoryPending: true } : {}),
+        }));
+      });
+
       const listAcpRegistrySessions = Effect.fn("ws.acpRegistry.listSessions")(function* (
         input: AcpRegistryListSessionsInput,
       ) {
@@ -1772,46 +1935,55 @@ export const layerWsRpc = (
           cwd: project.workspaceRoot,
           ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
         });
-        const sessions = yield* Effect.forEach(
-          listed.sessions,
-          (session) => {
-            const idInput = {
-              driver: instance.driverKind,
-              instanceId: input.instanceId,
-              sessionId: session.sessionId,
-            };
-            return acpRegistrySessions.findOwner(idInput).pipe(
-              Effect.flatMap((owner) => {
-                const threadId = owner ?? AcpRegistrySessions.importedThreadId(idInput);
-                return threadManagement.getThreadShell(threadId).pipe(
-                  Effect.map((thread) => ({
-                    ...session,
-                    importedThreadId: thread === null ? null : threadId,
-                    ...(thread !== null &&
-                    AgentSessionImporter.isNativeHistoryPending({
-                      historyOrigin: thread.historyOrigin,
-                      hasRun: thread.latestRunId !== null,
-                    })
-                      ? { nativeHistoryPending: true }
-                      : {}),
-                  })),
-                  Effect.mapError(
-                    (cause) =>
-                      new AcpRegistryOperationError({
-                        reason: "session_import_failed",
-                        message: "Could not inspect existing imported ACP sessions.",
-                        cause,
-                      }),
-                  ),
-                );
-              }),
-            );
-          },
-          { concurrency: 16 },
-        );
+        const sessions = yield* decorateAcpSessions({
+          driver: instance.driverKind,
+          instanceId: input.instanceId,
+          manager,
+          sessions: listed.sessions,
+        });
         return { ...listed, sessions };
       });
 
+      const listAllAcpRegistrySessions = Effect.fn("ws.acpRegistry.listAllSessions")(function* (
+        input: AcpRegistryListAllSessionsInput,
+      ) {
+        const { instance, manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
+        if (manager.listAllSessions === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "session_list_unsupported",
+            message: "The ACP agent cannot list sessions across projects.",
+          });
+        }
+        const listed = yield* manager.listAllSessions(
+          input.cursor === undefined ? {} : { cursor: input.cursor },
+        );
+        const projectRows = yield* projectStore.list().pipe(
+          Effect.mapError(
+            (cause) =>
+              new AcpRegistryOperationError({
+                reason: "project_not_found",
+                message: "Could not read the T3 Code projects.",
+                cause,
+              }),
+          ),
+        );
+        const projectIdByRoot = new Map(
+          projectRows.map((project) => [project.workspaceRoot, project.projectId] as const),
+        );
+        const sessions = yield* decorateAcpSessions({
+          driver: instance.driverKind,
+          instanceId: input.instanceId,
+          manager,
+          sessions: listed.sessions,
+        });
+        return {
+          ...listed,
+          sessions: sessions.map((session) => ({
+            ...session,
+            projectId: projectIdByRoot.get(session.cwd) ?? null,
+          })),
+        };
+      });
       const deleteAcpRegistrySession = Effect.fn("ws.acpRegistry.deleteSession")(function* (
         input: AcpRegistryDeleteSessionInput,
       ) {
@@ -1875,6 +2047,53 @@ export const layerWsRpc = (
         }
         return yield* manager.listProviders(project.workspaceRoot);
       });
+
+      const listAcpRegistryProjects = Effect.fn("ws.acpRegistry.listProjects")(function* (
+        input: AcpRegistryListProjectsInput,
+      ) {
+        const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
+        if (manager.listProjects === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "projects_unsupported",
+            message: "The ACP agent does not advertise project listing.",
+          });
+        }
+        return yield* manager.listProjects();
+      });
+
+      const listAcpRegistryExtensions = Effect.fn("ws.acpRegistry.listExtensions")(function* (
+        input: AcpRegistryListExtensionsInput,
+      ) {
+        const project = yield* acpRegistrySessions.project(input.projectId);
+        const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
+        if (manager.listExtensions === undefined) {
+          return yield* new AcpRegistryOperationError({
+            reason: "extensions_unsupported",
+            message: "The ACP agent does not advertise extension management.",
+          });
+        }
+        return yield* manager.listExtensions(project.workspaceRoot);
+      });
+
+      const setAcpRegistryExtensionSource = Effect.fn("ws.acpRegistry.setExtensionSource")(
+        function* (input: AcpRegistrySetExtensionSourceInput) {
+          const project = yield* acpRegistrySessions.project(input.projectId);
+          const { manager } = yield* acpRegistrySessions.sessionManager(input.instanceId);
+          if (manager.setExtensionSource === undefined) {
+            return yield* new AcpRegistryOperationError({
+              reason: "extensions_unsupported",
+              message: "The ACP agent does not advertise extension management.",
+            });
+          }
+          const result = yield* manager.setExtensionSource({
+            cwd: project.workspaceRoot,
+            providerId: input.providerId,
+            enabled: input.enabled,
+          });
+          yield* providerRegistry.refreshInstance(input.instanceId);
+          return result;
+        },
+      );
 
       const setAcpRegistryProvider = Effect.fn("ws.acpRegistry.setProvider")(function* (
         input: AcpRegistrySetProviderInput,
@@ -2533,6 +2752,16 @@ export const layerWsRpc = (
               Effect.as(commandOutputHub.subscribe(input)),
             ),
           ),
+        [WS_METHODS.clientSettingsSubscribe]: (_input) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              // Subscribe first so a write between the snapshot and the subscription is not lost.
+              const updates = yield* clientSettings.subscribeChanges;
+              const snapshot = yield* clientSettings.get;
+              return Stream.concat(rpcInitialItems([snapshot]), updates);
+            }),
+          ),
+        [WS_METHODS.clientSettingsUpdate]: (input) => clientSettings.update(input),
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),
         [WS_METHODS.workflowsSubscribe]: (input) =>
@@ -2660,6 +2889,10 @@ export const layerWsRpc = (
             "provider.instance_id": input.instanceId,
             "project.id": input.projectId,
           }).pipe(Effect.andThen(listAcpRegistrySessions(input))),
+        [WS_METHODS.serverListAllAcpRegistrySessions]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+          }).pipe(Effect.andThen(listAllAcpRegistrySessions(input))),
         [WS_METHODS.serverImportAcpRegistrySession]: (input) =>
           Effect.annotateCurrentSpan({
             "provider.instance_id": input.instanceId,
@@ -2675,6 +2908,20 @@ export const layerWsRpc = (
             "provider.instance_id": input.instanceId,
             "project.id": input.projectId,
           }).pipe(Effect.andThen(listAcpRegistryProviders(input))),
+        [WS_METHODS.serverListAcpRegistryProjects]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+          }).pipe(Effect.andThen(listAcpRegistryProjects(input))),
+        [WS_METHODS.serverListAcpRegistryExtensions]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(Effect.andThen(listAcpRegistryExtensions(input))),
+        [WS_METHODS.serverSetAcpRegistryExtensionSource]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(Effect.andThen(setAcpRegistryExtensionSource(input))),
         [WS_METHODS.serverSetAcpRegistryProvider]: (input) =>
           Effect.annotateCurrentSpan({
             "provider.instance_id": input.instanceId,
@@ -2685,6 +2932,141 @@ export const layerWsRpc = (
             "provider.instance_id": input.instanceId,
             "project.id": input.projectId,
           }).pipe(Effect.andThen(disableAcpRegistryProvider(input))),
+        [WS_METHODS.ompLoginListProviders]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(ompLogin(input.instanceId)),
+            Effect.flatMap((login) => login.listProviders),
+            Effect.map((providers) => ({ providers })),
+          ),
+        [WS_METHODS.ompLoginStart]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "omp_login.provider_id": input.providerId,
+          }).pipe(
+            Effect.andThen(ompLogin(input.instanceId)),
+            Effect.flatMap((login) => login.start(input.providerId)),
+          ),
+        // The pasted value is a code or key: it never reaches a span attribute.
+        [WS_METHODS.ompLoginRespond]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(ompLogin(input.instanceId)),
+            Effect.flatMap((login) =>
+              login.respond({
+                flowId: input.flowId,
+                promptId: input.promptId,
+                value: input.value,
+              }),
+            ),
+          ),
+        [WS_METHODS.ompLoginCancel]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(ompLogin(input.instanceId)),
+            Effect.flatMap((login) => login.cancel(input.flowId)),
+          ),
+        [WS_METHODS.ompLoginSignOut]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "omp_login.provider_id": input.providerId,
+          }).pipe(
+            Effect.andThen(ompLogin(input.instanceId)),
+            Effect.flatMap((login) => login.signOut(input.providerId, input.credentialId)),
+          ),
+        // The credentials are write-only secrets: they never reach a span attribute or a log.
+        [WS_METHODS.ompLoginImportCredentials]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(ompLogin(input.instanceId)),
+            Effect.flatMap((login) => login.importCredentials(input.credentials)),
+          ),
+        [WS_METHODS.ompLoginSubscribe]: (input) =>
+          Stream.unwrap(ompLogin(input.instanceId).pipe(Effect.map((login) => login.state))),
+        [WS_METHODS.ompMcpList]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) => mcp.list(cwd)),
+          ),
+        // The token is a write-only secret: it never reaches a span attribute or a log.
+        [WS_METHODS.ompMcpAddServer]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+            "omp_mcp.scope": input.scope,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) =>
+              mcp.addServer({
+                cwd,
+                name: input.name,
+                scope: input.scope,
+                transport: input.transport,
+                ...(input.url === undefined ? {} : { url: input.url }),
+                ...(input.token === undefined ? {} : { token: input.token }),
+                ...(input.command === undefined ? {} : { command: input.command }),
+              }),
+            ),
+          ),
+        [WS_METHODS.ompMcpRemoveServer]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+            "omp_mcp.scope": input.scope,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) =>
+              mcp.removeServer({ cwd, name: input.name, scope: input.scope }),
+            ),
+          ),
+        [WS_METHODS.ompMcpSetServerEnabled]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) =>
+              mcp.setServerEnabled({ cwd, name: input.name, enabled: input.enabled }),
+            ),
+          ),
+        [WS_METHODS.ompMcpTestServer]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) => mcp.testServer({ cwd, name: input.name })),
+          ),
+        [WS_METHODS.ompMcpInspect]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) => mcp.inspect(cwd)),
+          ),
+        [WS_METHODS.ompMcpAuthStart]: (input) =>
+          Effect.annotateCurrentSpan({
+            "provider.instance_id": input.instanceId,
+            "project.id": input.projectId,
+          }).pipe(
+            Effect.andThen(ompMcpTarget(input)),
+            Effect.flatMap(({ mcp, cwd }) => mcp.startAuth({ cwd, name: input.name })),
+          ),
+        // The callback address carries the authorization code: it never reaches a span attribute or a log.
+        [WS_METHODS.ompMcpAuthCallback]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(ompMcp(input.instanceId)),
+            Effect.flatMap((mcp) =>
+              mcp.completeAuth({ flowId: input.flowId, callbackUrl: input.callbackUrl }),
+            ),
+          ),
+        [WS_METHODS.ompMcpAuthCancel]: (input) =>
+          Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
+            Effect.andThen(ompMcp(input.instanceId)),
+            Effect.flatMap((mcp) => mcp.cancelAuth(input.flowId)),
+          ),
+        [WS_METHODS.ompMcpAuthSubscribe]: (input) =>
+          Stream.unwrap(ompMcp(input.instanceId).pipe(Effect.map((mcp) => mcp.authState))),
         [WS_METHODS.serverLogoutAcpRegistry]: (input) =>
           Effect.annotateCurrentSpan({ "provider.instance_id": input.instanceId }).pipe(
             Effect.andThen(
@@ -3105,6 +3487,14 @@ export const layerWsRpc = (
         [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
         [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
+        [WS_METHODS.webPushGetPublicKey]: () =>
+          webPushNotifier.getPublicKey.pipe(Effect.map((publicKey) => ({ publicKey }))),
+        [WS_METHODS.webPushSubscribe]: (input) =>
+          webPushNotifier.subscribe({ ...input, sessionId: currentSessionId }).pipe(Effect.as({})),
+        [WS_METHODS.webPushUnsubscribe]: (input) =>
+          webPushNotifier
+            .unsubscribe({ ...input, sessionId: currentSessionId })
+            .pipe(Effect.as({})),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
           Ref.update(rpcClientIds, (clientIds) => {
             const next = new Set(clientIds);

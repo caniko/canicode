@@ -12,6 +12,7 @@ import {
   connectionRouteLabelText,
   connectionRoutes,
   isLearned,
+  isSavedVpnRoute,
   pendingRouteOrder,
 } from "@t3tools/client-runtime/connection";
 import { type EnvironmentId, sessionGrantsScope } from "@t3tools/contracts";
@@ -46,11 +47,11 @@ const ROUTE_ICONS: Record<ConnectionRouteKind, AppSymbolName> = {
   loopback: "desktopcomputer",
   lan: "wifi",
   tailnet: "point.3.connected.trianglepath.dotted",
-  vpn: { ios: "lock.shield", android: "lock" },
   public: "globe",
   ssh: "terminal",
 };
 
+const VPN_ROUTE_ICON: AppSymbolName = { ios: "lock.shield", android: "lock" };
 export function EnvironmentRoutesSection({
   environmentId,
   connected,
@@ -254,7 +255,11 @@ function RouteRow(props: {
   const gt = useGT();
   const messages = useMessages();
   const { route, lifted, offset } = props;
-  const label = connectionRouteLabelText(route, messages);
+  const profile = Option.getOrUndefined(route.profile);
+  const label =
+    profile?._tag === "BearerConnectionProfile" && profile.network === "wireguard"
+      ? gt`WireGuard`
+      : connectionRouteLabelText(route, messages);
   const address = connectionRouteAddress(route);
   const refusedHint =
     props.refused && address !== null
@@ -314,7 +319,7 @@ function RouteRow(props: {
         )}
       >
         <SymbolView
-          name={ROUTE_ICONS[connectionRouteKind(route)]}
+          name={isSavedVpnRoute(route) ? VPN_ROUTE_ICON : ROUTE_ICONS[connectionRouteKind(route)]}
           size={ICON_SIZE}
           tintColorClassName="accent-icon"
           type="monochrome"

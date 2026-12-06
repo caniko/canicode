@@ -157,10 +157,11 @@ function modelsFromDiscovery(
   previousModels: ReadonlyArray<ServerProviderModel> = [],
 ): ReadonlyArray<ServerProviderModel> {
   const discovered = discovery?.models ?? [];
+  const optionDescriptors = discovery?.configOptions;
   const capabilities =
-    discovery === undefined || discovery.configOptions.length === 0
+    optionDescriptors === undefined || optionDescriptors.length === 0
       ? EMPTY_CAPABILITIES
-      : createModelCapabilities({ optionDescriptors: discovery.configOptions });
+      : createModelCapabilities({ optionDescriptors });
   // Model-specific options describe only the session's current model; other
   // models keep the shared ones plus what an earlier session reported for them.
   const modelOptionIds = new Set(discovery?.modelOptionIds ?? []);
@@ -284,8 +285,9 @@ function baseSnapshot(
     readonly probeError?: AcpRegistryOperationError;
   },
 ): ServerProvider {
+  const iconDataUrl = input.probe?.probe.iconDataUrl;
   const iconUrl =
-    input.settings.source === "local"
+    input.settings.source === "local" || iconDataUrl
       ? null
       : (resolveOfficialAcpRegistryIconUrl(input.probe?.probe.icon) ??
         officialAcpRegistryIconUrlForAgentId(input.settings.agentId));
@@ -295,6 +297,7 @@ function baseSnapshot(
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     ...(iconUrl ? { iconUrl } : {}),
+    ...(iconDataUrl ? { iconDataUrl } : {}),
     continuation: { groupKey: input.continuationKey },
     enabled: input.settings.enabled,
     installed: input.installed,
@@ -613,7 +616,11 @@ export type AcpRegistryDriverEnv =
   | Digest.Digest
   | ProviderHost.ProviderHost;
 
-export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
+export const AcpRegistryDriver: ProviderDriver<
+  AcpRegistrySettings,
+  AcpRegistryDriverEnv,
+  Path.Path
+> = {
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "ACP Registry",

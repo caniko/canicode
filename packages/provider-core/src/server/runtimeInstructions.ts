@@ -22,6 +22,7 @@ export function buildRuntimeInstructions(runtime: {
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+  readonly runtimeInfo?: boolean;
   /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
   /** Adds the folder list of a multi-folder thread. */
@@ -40,11 +41,12 @@ export function buildRuntimeInstructions(runtime: {
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
-  const linked =
-    runtime.pullRequestLinking === false
-      ? runtimeInfo
-      : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  const linked = [
+    ...(runtime.runtimeInfo === false ? [] : [runtimeInfo]),
+    ...(runtime.pullRequestLinking === false ? [] : [PULL_REQUEST_LINKING_INSTRUCTIONS]),
+  ].join("\n\n");
+  const head = linked === "" ? feedbackLine : linked + feedback;
+  return [head, workspace].filter((section) => section !== "").join("\n\n");
 }
 
 function toSingleLine(value: string): string {

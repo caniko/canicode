@@ -1,8 +1,29 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  CLI_ARCHIVE_PLATFORM_KEYS,
+  cliArchiveFileName,
+  cliArchiveTarCommand,
+  cliReleaseAssetUrl,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
+  it("uses the Canicode Harbor names for every release target", () => {
+    expect(CLI_ARCHIVE_PLATFORM_KEYS.map((key) => cliArchiveFileName("1.2.3", key))).toEqual([
+      "canicode-1.2.3-darwin-arm64.tar.gz",
+      "canicode-1.2.3-darwin-x64.tar.gz",
+      "canicode-1.2.3-linux-arm64.tar.gz",
+      "canicode-1.2.3-linux-x64.tar.gz",
+      "canicode-1.2.3-windows-arm64.zip",
+      "canicode-1.2.3-windows-x64.zip",
+    ]);
+    expect(cliReleaseAssetUrl("1.2.3", cliArchiveFileName("1.2.3", "win32-x64"))).toBe(
+      "https://github.com/caniko/canicode/releases/download/v1.2.3/canicode-1.2.3-windows-x64.zip",
+    );
+  });
+
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [

@@ -3,7 +3,10 @@ import {
   providerAccentForegroundColor,
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
+import {
+  normalizeAcpRegistryIconDataUrl,
+  resolveOfficialAcpRegistryIconUrl,
+} from "@t3tools/contracts";
 import { memo } from "react";
 import { Image, type ImageStyleProps, Text, View } from "nitro-ui-renderer";
 
@@ -74,7 +77,10 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
           ? OPACITY_STYLE_03
           : { opacity: props.opacity };
   const acpIconUrl =
-    props.driver === "acpRegistry" ? resolveOfficialAcpRegistryIconUrl(props.iconUrl) : null;
+    props.driver === "acpRegistry"
+      ? (normalizeAcpRegistryIconDataUrl(props.iconUrl) ??
+        resolveOfficialAcpRegistryIconUrl(props.iconUrl))
+      : null;
   if (acpIconUrl !== null) {
     return (
       <Image

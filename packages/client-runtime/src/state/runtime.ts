@@ -5,11 +5,7 @@ import { createCommandPermissions } from "./commandPermissions.ts";
 import { followStreamInEnvironment } from "./environmentStreams.ts";
 import { reuseUnchanged } from "./serverConfigProjection.ts";
 export { runStreamInEnvironment, followStreamInEnvironment } from "./environmentStreams.ts";
-import {
-  type ClientGuardedRpcTag,
-  EnvironmentId,
-  type EnvironmentId as EnvironmentIdType,
-} from "@t3tools/contracts";
+import { EnvironmentId, type EnvironmentId as EnvironmentIdType } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -39,6 +35,7 @@ import {
   RpcPermissionGuard,
   subscribe,
 } from "../rpc/client.ts";
+import type { RuntimeGuardedRpcTag } from "../rpc/permissions.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
 
@@ -1014,7 +1011,7 @@ export function createEnvironmentCommand<R, ER, Input, A, E>(
 export function createEnvironmentRpcQueryAtomFamily<
   R,
   ER,
-  TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>,
+  TTag extends Exclude<EnvironmentUnaryRpcTag, RuntimeGuardedRpcTag>,
 >(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
   options: {

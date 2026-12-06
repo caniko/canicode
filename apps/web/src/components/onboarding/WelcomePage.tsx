@@ -101,6 +101,7 @@ import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getProviderSummary } from "../settings/providerStatus";
 import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog";
+import { OmpModelLoginDialog } from "../settings/OmpModelLoginDialog";
 import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
 import { CodexSetupSection } from "../settings/CodexSetupSection";
 import { readCodexSetupMode } from "../settings/CodexSetupSection.logic";
@@ -493,6 +494,7 @@ function AgentsSection({
   const [addingProvider, setAddingProvider] = useState(false);
   const [codexSetupId, setCodexSetupId] = useState<ProviderInstanceId | null>(null);
   const [cliTerminalFor, setCliTerminalFor] = useState<ProviderInstanceId | null>(null);
+  const [ompLoginFor, setOmpLoginFor] = useState<ProviderInstanceId | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the environment to refresh its provider list when the environment changes
   useEffect(() => {
@@ -643,6 +645,19 @@ function AgentsSection({
         </Button>
       );
     }
+    // Oh My Pi signs in to a model provider inside the app, not through its CLI terminal.
+    if (provider.driver === "ohmypi" && provider.installed && state === "signIn") {
+      return (
+        <Button
+          size="xs"
+          variant="outline"
+          aria-label={gt`Sign in: ${{ agent: name }}`}
+          onClick={() => setOmpLoginFor(provider.instanceId)}
+        >
+          <T>Sign in</T>
+        </Button>
+      );
+    }
     if (needsInstallOrSignIn(provider)) {
       return (
         <TerminalAction
@@ -763,6 +778,18 @@ function AgentsSection({
         </div>
       ) : null}
       {isPrimary ? <CliPathSetup /> : null}
+      {ompLoginFor !== null ? (
+        <OmpModelLoginDialog
+          environmentId={environmentId}
+          instanceId={ompLoginFor}
+          open
+          onOpenChange={(open) => {
+            if (open) return;
+            setOmpLoginFor(null);
+            void refreshProviders({ environmentId, input: {} });
+          }}
+        />
+      ) : null}
       {terminalSession !== null ? (
         <AgentInstallTerminal
           key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.driver}`}

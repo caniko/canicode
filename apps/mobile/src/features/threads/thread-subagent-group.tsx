@@ -27,6 +27,7 @@ import { subagentCardElapsed } from "./subagent-card-presentation";
 import { useServerConfigs } from "../../state/entities";
 import { SubagentRow } from "./SubagentRow";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
+import { SubagentStopButton } from "./SubagentStopButton";
 import { subagentThreadTarget } from "@t3tools/client-runtime/state/thread-subagents";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 import { WorkLogBlock } from "./work-log-layout";
@@ -86,7 +87,7 @@ function SubagentAvatar(props: {
       {showBadge ? (
         <ProviderInstanceIcon
           provider={provider.driver}
-          iconUrl={provider.iconUrl}
+          iconUrl={provider.iconDataUrl ?? provider.iconUrl}
           size={15}
           displayName={resolveProviderInstanceDisplayName(provider)}
           accentColor={provider.accentColor}
@@ -95,7 +96,12 @@ function SubagentAvatar(props: {
       ) : driver === undefined ? (
         <SymbolView name="robot" size={13} tintColorClassName="accent-icon-muted" />
       ) : (
-        <ProviderIcon provider={driver} iconUrl={provider?.iconUrl} size={15} />
+        <ProviderIcon
+          provider={driver}
+          iconUrl={provider?.iconUrl}
+          iconDataUrl={provider?.iconDataUrl}
+          size={15}
+        />
       )}
     </View>
   );
@@ -107,6 +113,7 @@ export function ThreadSubagentGroup(props: {
   readonly anchorKey: string;
   readonly expandedRows: Readonly<Record<string, boolean>>;
   readonly iconSubtleColor: ColorValue;
+  readonly fullTranscript: boolean;
   readonly onToggleRow: (rowId: string, anchorKey: string) => void;
 }) {
   const gt = useGT();
@@ -127,6 +134,8 @@ export function ThreadSubagentGroup(props: {
     return {
       ...item,
       item,
+      live,
+      usage: live?.usage,
       status: live?.status ?? item.status,
       startedAt: live?.startedAt ?? item.startedAt,
       completedAt: live?.completedAt ?? item.completedAt,
@@ -149,7 +158,7 @@ export function ThreadSubagentGroup(props: {
     agents.map((agent) => agent.status),
     messages,
   );
-  const expanded = props.expandedRows[props.anchorKey] ?? false;
+  const expanded = props.fullTranscript || (props.expandedRows[props.anchorKey] ?? false);
   const serverConfigs = useServerConfigs();
   // A task in a linked environment runs a provider instance of that environment.
   const configOf = (item: SubagentItem) =>
@@ -158,10 +167,14 @@ export function ThreadSubagentGroup(props: {
     <WorkLogBlock>
       {grouped ? (
         <Pressable
-          accessibilityRole="button"
+          accessibilityRole={props.fullTranscript ? undefined : "button"}
           accessibilityLabel={gt`${{ label }}, ${{ summary }}`}
           accessibilityState={{ expanded }}
-          onPress={() => props.onToggleRow(props.anchorKey, props.anchorKey)}
+          onPress={
+            props.fullTranscript
+              ? undefined
+              : () => props.onToggleRow(props.anchorKey, props.anchorKey)
+          }
           className="min-h-14 flex-row items-center gap-3 rounded-lg py-2 active:bg-subtle"
         >
           <View className="flex-row items-center">
@@ -194,11 +207,13 @@ export function ThreadSubagentGroup(props: {
             </Text>
           </View>
           <SubagentElapsed agents={agents} />
-          <SymbolView
-            name={expanded ? "chevron.up" : "chevron.down"}
-            size={11}
-            tintColor={props.iconSubtleColor}
-          />
+          {!props.fullTranscript ? (
+            <SymbolView
+              name={expanded ? "chevron.up" : "chevron.down"}
+              size={11}
+              tintColor={props.iconSubtleColor}
+            />
+          ) : null}
         </Pressable>
       ) : null}
       {!grouped || expanded ? (
@@ -212,56 +227,60 @@ export function ThreadSubagentGroup(props: {
               reach.isLinked,
             );
             return (
-              <Pressable
-                key={agent.item.id}
-                accessible
-                accessibilityRole={target === null ? undefined : "link"}
-                accessibilityHint={
-                  target === null
-                    ? gt`Provider-managed agent`
-                    : target.linked === undefined
-                      ? gt`Opens this agent's thread`
-                      : gt`Opens a read-only view of this agent's thread on ${{ label: target.linked.label }}`
-                }
-                disabled={target === null}
-                onPress={() => {
-                  if (target === null) return;
-                  if (target.linked !== undefined) {
-                    openLinkedRead(target, target.linked, agent.title, {
-                      source: {
-                        environmentId: props.environmentId,
-                        threadId: members[0]!.threadId,
-                      },
-                    });
-                    return;
+              <View key={agent.item.id} className="flex-row items-center">
+                <Pressable
+                  accessible
+                  accessibilityRole={target === null ? undefined : "link"}
+                  accessibilityHint={
+                    target === null
+                      ? gt`Provider-managed agent`
+                      : target.linked === undefined
+                        ? gt`Opens this agent's thread`
+                        : gt`Opens a read-only view of this agent's thread on ${{ label: target.linked.label }}`
                   }
-                  if (
-                    openInspector(
-                      { environmentId: props.environmentId, threadId: members[0]!.threadId },
-                      {
-                        type: "thread",
-                        environmentId: target.environmentId,
-                        threadId: target.threadId,
-                      },
+                  disabled={target === null}
+                  onPress={() => {
+                    if (target === null) return;
+                    if (target.linked !== undefined) {
+                      openLinkedRead(target, target.linked, agent.title, {
+                        source: {
+                          environmentId: props.environmentId,
+                          threadId: members[0]!.threadId,
+                        },
+                      });
+                      return;
+                    }
+                    if (
+                      openInspector(
+                        { environmentId: props.environmentId, threadId: members[0]!.threadId },
+                        {
+                          type: "thread",
+                          environmentId: target.environmentId,
+                          threadId: target.threadId,
+                        },
+                      )
                     )
-                  )
-                    return;
-                  navigation.dispatch(
-                    StackActions.push("Thread", {
-                      environmentId: String(target.environmentId),
-                      threadId: String(target.threadId),
-                    }),
-                  );
-                }}
-                className="rounded-lg px-3 py-3 active:bg-subtle"
-              >
-                <SubagentRow
-                  environmentId={props.environmentId}
-                  subagent={agent}
-                  canOpenRemote={target !== null}
-                  elapsed={<SubagentElapsed agents={[agent]} />}
-                />
-              </Pressable>
+                      return;
+                    navigation.dispatch(
+                      StackActions.push("Thread", {
+                        environmentId: String(target.environmentId),
+                        threadId: String(target.threadId),
+                      }),
+                    );
+                  }}
+                  className="min-w-0 flex-1 rounded-lg px-3 py-3 active:bg-subtle"
+                >
+                  <SubagentRow
+                    environmentId={props.environmentId}
+                    subagent={agent}
+                    canOpenRemote={target !== null}
+                    elapsed={<SubagentElapsed agents={[agent]} />}
+                  />
+                </Pressable>
+                {agent.live === undefined ? null : (
+                  <SubagentStopButton environmentId={props.environmentId} subagent={agent.live} />
+                )}
+              </View>
             );
           })}
         </View>

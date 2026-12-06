@@ -125,6 +125,29 @@ describe("isProviderInstancePickerReady", () => {
 });
 
 describe("applyProviderInstanceSettings", () => {
+  it("prefers streamed overlay artwork to the registry icon saved in settings", () => {
+    const driver = ProviderDriverKind.make("acpRegistry");
+    const iconDataUrl = "data:image/svg+xml;base64,PHN2Zy8+";
+    const entries = deriveProviderInstanceEntries([
+      { ...provider({ provider: driver, instanceId: "overlay" }), iconDataUrl },
+    ]);
+    const [entry] = applyProviderInstanceSettings(
+      entries,
+      {
+        providerInstances: {
+          [ProviderInstanceId.make("overlay")]: {
+            driver,
+            enabled: true,
+            config: { registryIconUrl: "https://cdn.agentclientprotocol.com/overlay.svg" },
+          },
+        },
+        projectSettingsOverrides: {},
+      },
+      null,
+    );
+    expect(entry?.acpRegistryIconUrl).toBe(iconDataUrl);
+  });
+
   it("uses settings when a streamed snapshot still reports a disabled default as enabled", () => {
     const entries = deriveProviderInstanceEntries([
       provider({ provider: ProviderDriverKind.make("codex"), instanceId: "codex" }),

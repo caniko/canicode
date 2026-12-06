@@ -10,6 +10,7 @@ import { useGT, useMessages, plural, part } from "gt-react";
 import { memo, use, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { useFullTranscript } from "~/hooks/useFullTranscript";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collapsible";
 import { EnvironmentSubagentAvatar, SubagentElapsed, V2LifecycleRow } from "./V2LifecycleRow";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
@@ -91,9 +92,11 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
   const gt = useGT();
   const m = useMessages();
   const groupId = `subagent-group:${row.id}`;
-  const [expanded, setExpanded] = useState(() =>
+  const fullTranscript = useFullTranscript();
+  const [localExpanded, setExpanded] = useState(() =>
     ctx.workGroupViewState.expandedEntries.has(groupId),
   );
+  const expanded = fullTranscript || localExpanded;
   const members = (row.subagents ?? [row.projectedItem]).flatMap(({ item }) =>
     item.type === "subagent" ? [item] : [],
   );
@@ -125,6 +128,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
     m,
   );
   const toggleExpanded = (open: boolean) => {
+    if (fullTranscript) return;
     ctx.onToggleWorkEntry(row.id);
     if (open) ctx.workGroupViewState.expandedEntries.add(groupId);
     else ctx.workGroupViewState.expandedEntries.delete(groupId);

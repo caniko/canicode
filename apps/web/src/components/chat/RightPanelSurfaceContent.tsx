@@ -27,6 +27,7 @@ import { IssueDetailPanel } from "../issue/IssueDetailPanel";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
+import { AgentHubPanel } from "../agentHub/AgentHubPanel";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { ThreadPullRequestsPanel } from "../pullRequest/ThreadPullRequestsPanel";
@@ -187,6 +188,8 @@ export function RightPanelSurfaceContent(props: {
         />
       );
     }
+    case "agent-hub":
+      return <AgentHubPanel threadRef={threadRef} surface={surface} />;
     case "issue":
       if (!props.pullRequest.capabilityKnown) return <PullRequestDetailGhost />;
       if (!props.issuesSupported) {

@@ -4,6 +4,7 @@ import {
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  formatAgentHubTotals,
   subagentThreadTarget,
   type SubagentThreadTarget,
   type ThreadTurnSubagents,
@@ -33,13 +34,14 @@ import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { orderAgentsSheetRows } from "./threadAgentsPresentation";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 type AgentsTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+
+const NO_AGENTS: ReadonlyArray<OrchestrationV2Subagent> = [];
 
 const EMPTY_TURN_SUBAGENTS_ATOM = Atom.make<ThreadTurnSubagents | null>(null).pipe(
   Atom.withLabel("mobile-thread-turn-subagents:empty"),
@@ -61,9 +63,13 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   const insets = useSafeAreaInsets();
   const gt = useGT();
   const messages = useMessages();
-  const turn = useThreadTurnSubagents(target);
-  const subagents = turn?.subagents ?? [];
-  const hasLiveAgent = (turn?.liveCount ?? 0) > 0;
+  const hub = useAtomValue(environmentThreadDetails.agentHubAtom(target));
+  const subagents = useMemo(
+    () => (hub === null ? NO_AGENTS : [...hub.live, ...hub.settled]),
+    [hub],
+  );
+  const hasLiveAgent = (hub?.live.length ?? 0) > 0;
+  const totals = hub === null ? null : formatAgentHubTotals(hub.totals, messages);
   const workflowGroups = useMemo(
     () =>
       new Map(
@@ -107,12 +113,15 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
       contentContainerClassName="px-5 pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
+      {totals ? (
+        <Text className="py-2 text-xs tabular-nums text-foreground-muted">{totals}</Text>
+      ) : null}
       {subagents.length === 0 ? (
         <Text className="pt-6 text-center text-sm text-foreground-muted">
-          <T>No agents in this turn.</T>
+          <T>No agents in this thread.</T>
         </Text>
       ) : (
-        orderAgentsSheetRows(subagents).map((subagent) => {
+        subagents.map((subagent) => {
           const group = workflowGroups.get(subagent.id);
           return group === undefined ? (
             <View key={subagent.id} className="border-b border-border">

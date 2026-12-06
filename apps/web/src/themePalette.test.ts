@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   getThemeColorsForMode,
+  getThemeDefinition,
   getThemeModes,
   getCustomThemes,
   getStoredCustomThemeCollection,
@@ -49,6 +50,16 @@ function contrastRatio(first: string, second: string): number {
   const darker = Math.min(luminance(first), luminance(second));
   return (lighter + 0.05) / (darker + 0.05);
 }
+
+describe("Ocean Blue", () => {
+  it("keeps distinct light and dark canvases behind the preset", () => {
+    const preset = getThemeDefinition("ocean-blue")!;
+    expect(getThemeColorsForMode(preset, "light")?.canvas).toBe("#f5f9ff");
+    expect(getThemeColorsForMode(preset, "dark")?.canvas).toBe("#05080d");
+    expect(getThemeDefinition("light")).toBeNull();
+    expect(getThemeDefinition("dark")).toBeNull();
+  });
+});
 
 describe("theme files", () => {
   it("derives readable, distinctive vivid palettes from exact seeds", () => {

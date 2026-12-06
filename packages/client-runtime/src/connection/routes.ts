@@ -3,6 +3,7 @@ import {
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
   isTailnetHost,
+  normalizeHostname,
 } from "@t3tools/shared/hostClassification";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -22,14 +23,7 @@ import {
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-export type ConnectionRouteKind =
-  | "relay"
-  | "loopback"
-  | "lan"
-  | "tailnet"
-  | "vpn"
-  | "public"
-  | "ssh";
+export type ConnectionRouteKind = "relay" | "loopback" | "lan" | "tailnet" | "public" | "ssh";
 
 export const RELAY_ROUTE_ID = "relay";
 
@@ -102,10 +96,9 @@ function routeHostname(route: ConnectionRoute): string | null {
   }
 }
 
-function directAddressKind(hostname: string, tailscale = false) {
+function directAddressKind(hostname: string, network?: BearerConnectionProfile["network"]) {
   if (isLocalLoopbackHost(hostname)) return "loopback";
-  if (tailscale || isTailnetHost(hostname)) return "tailnet";
-  if (isSharedAddressSpaceHost(hostname)) return "vpn";
+  if (network === "tailscale" || isTailnetHost(hostname)) return "tailnet";
   return isPrivateNetworkHost(hostname) ? "lan" : "public";
 }
 
@@ -122,7 +115,7 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       const profile = Option.getOrNull(route.profile);
       return directAddressKind(
         hostname,
-        profile?._tag === "BearerConnectionProfile" && profile.network === "tailscale",
+        profile?._tag === "BearerConnectionProfile" ? profile.network : undefined,
       );
     }
   }
@@ -153,11 +146,14 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   loopback: 0,
   lan: 1,
   tailnet: 2,
-  vpn: 2,
   public: 3,
   ssh: 4,
   relay: 5,
 };
+
+function routeRank(route: ConnectionRoute, kind: ConnectionRouteKind): number {
+  return isSavedVpnRoute(route) ? 0.5 : ROUTE_KIND_RANK[kind];
+}
 
 export function insertRoute(
   routes: ReadonlyArray<ConnectionRoute>,
@@ -165,10 +161,13 @@ export function insertRoute(
   { aheadOfSameKind = false }: { readonly aheadOfSameKind?: boolean } = {},
 ): ReadonlyArray<ConnectionRoute> {
   const kind = connectionRouteKind(route);
-  const rank = ROUTE_KIND_RANK[kind];
+  const rank = routeRank(route, kind);
   const index = routes.findIndex((existing) => {
     const existingKind = connectionRouteKind(existing);
-    return ROUTE_KIND_RANK[existingKind] > rank || (aheadOfSameKind && existingKind === kind);
+    const existingRank = routeRank(existing, existingKind);
+    return (
+      existingRank > rank || (aheadOfSameKind && existingRank === rank && existingKind === kind)
+    );
   });
   return index === -1
     ? [...routes, route]
@@ -224,8 +223,6 @@ function connectionRouteLabel(route: ConnectionRoute): string {
       return routeHttpBaseUrl(route)?.startsWith("https:") === true
         ? msg("Tailscale HTTPS")
         : "Tailscale";
-    case "vpn":
-      return "VPN";
     case "ssh": {
       const profile = Option.getOrNull(route.profile);
       return profile?._tag === "SshConnectionProfile"
@@ -239,6 +236,7 @@ function connectionRouteLabel(route: ConnectionRoute): string {
 
 /** @public */
 export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mFallback): string {
+  if (isSavedVpnRoute(route)) return "VPN";
   switch (connectionRouteKind(route)) {
     case "loopback":
       return resolve(msg("This device"));
@@ -419,7 +417,34 @@ export function sendsTokenInClear(
 /** Routes a connect may use: none sends a paired token over plain HTTP it wasn't paired over. */
 export function usableRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   const routes = connectionRoutes(entry);
-  return routes.filter((route) => !sendsTokenInClear(routes, route));
+  const usable = routes.filter((route) => !sendsTokenInClear(routes, route));
+  if (usable.length < 2) return usable;
+  // Keep the relative order of non-VPN routes, including any user-ordered relay.
+  let firstFallback = -1;
+  for (let index = 0; index < usable.length; index += 1) {
+    const route = usable[index]!;
+    const kind = connectionRouteKind(route);
+    if (firstFallback === -1) {
+      if ((kind === "lan" || kind === "relay") && !isSavedVpnRoute(route)) firstFallback = index;
+    } else if (isSavedVpnRoute(route)) {
+      usable.splice(index, 1);
+      usable.splice(firstFallback, 0, route);
+      firstFallback += 1;
+    }
+  }
+  return usable;
+}
+
+export function isSavedVpnRoute(route: ConnectionRoute): boolean {
+  if (route.target._tag !== "BearerConnectionTarget" || isLearned(route)) return false;
+  const profile = Option.getOrNull(route.profile);
+  if (profile?._tag !== "BearerConnectionProfile") return false;
+  const hostname = routeHostname(route);
+  if (hostname === null || isLocalLoopbackHost(hostname)) return false;
+  if (profile.network === "wireguard" || profile.network === "vpn") return true;
+  if (profile.network === "tailscale" || isTailnetHost(hostname)) return false;
+  const host = normalizeHostname(hostname);
+  return isSharedAddressSpaceHost(host) || /^fd[0-9a-f]{2}:/.test(host) || host.endsWith(".wg");
 }
 
 export interface ReportedEndpoint {
@@ -430,6 +455,7 @@ export interface ReportedEndpoint {
 function withNetwork(route: ConnectionRoute, tailscale: boolean): ConnectionRoute {
   const profile = Option.getOrNull(route.profile);
   if (profile?._tag !== "BearerConnectionProfile") return route;
+  if (profile.network === "wireguard" || profile.network === "vpn") return route;
   if ((profile.network === "tailscale") === tailscale) return route;
   return {
     target: route.target,

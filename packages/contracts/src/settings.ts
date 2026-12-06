@@ -447,6 +447,7 @@ export const ClientSettingsSchema = Schema.Struct({
   browserDefaultViewport: PreviewViewportSetting.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_VIEWPORT)),
   ),
+  revealAccountEmails: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   browserDefaultZoomFactor: PreviewZoomFactor.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PREVIEW_ZOOM_FACTOR)),
   ),
@@ -638,6 +639,8 @@ export const ClientSettingsSchema = Schema.Struct({
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // Expands every thinking block and tool call inline, with no height caps.
+  fullTranscript: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 
@@ -1716,7 +1719,7 @@ const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new S
 );
 
 const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new Set(
-  ["codex", "claudeAgent"].map((instanceId) => ProviderInstanceId.make(instanceId)),
+  ["codex", "claudeAgent", "ohmypi"].map((instanceId) => ProviderInstanceId.make(instanceId)),
 );
 
 export const isUnconfiguredDefaultInstanceEnabled = (instanceId: ProviderInstanceId): boolean =>
@@ -2190,6 +2193,7 @@ export const ClientSettingsPatch = Schema.Struct({
   panelAnimationDurationMs: Schema.optionalKey(PanelAnimationDurationMs),
   browserDefaultViewport: Schema.optionalKey(PreviewViewportSetting),
   browserDefaultZoomFactor: Schema.optionalKey(PreviewZoomFactor),
+  revealAccountEmails: Schema.optionalKey(Schema.Boolean),
   browserDefaultAppearance: Schema.optionalKey(PreviewAppearancePreference),
   browserRecordingFrameRate: Schema.optionalKey(BrowserRecordingFrameRate),
   browserRecordingShowKeyPresses: Schema.optionalKey(Schema.Boolean),
@@ -2272,5 +2276,95 @@ export const ClientSettingsPatch = Schema.Struct({
   snapShotAnimations: Schema.optionalKey(Schema.Boolean),
   wordWrap: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
+  fullTranscript: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;
+
+/**
+ * Client settings that describe one device rather than the user, so they never sync through the
+ * server: desktop-only shortcuts/capture/window chrome, preview and recording defaults tied to a
+ * display, and typography that depends on the fonts and screen of the machine in use.
+ */
+export const DEVICE_LOCAL_CLIENT_SETTING_KEYS = [
+  "snapShotEnabled",
+  "snapShotIncludeAccessibility",
+  "snapShotShortcut",
+  "snapShotPlaySound",
+  "snapShotSound",
+  "snapShotFlash",
+  "snapShotAnimations",
+  "confirmQuit",
+  "browserProfiles",
+  "browserDefaultProfileId",
+  "browserDefaultViewport",
+  "browserDefaultZoomFactor",
+  "browserRecordingFrameRate",
+  "browserRecordingShowKeyPresses",
+  "browserRecordingShowMousePresses",
+  "panelAnimationDurationMs",
+  "glassOpacity",
+  "fontSizeInterface",
+  "fontSizePrompt",
+  "fontSizeCode",
+  "fontSizeTerminal",
+  "fontFamilyCode",
+  "fontFamilyComposer",
+  "fontFamilySans",
+  "fontFamilyTerminal",
+  "fontSmoothing",
+] as const satisfies ReadonlyArray<keyof ClientSettings>;
+export type DeviceLocalClientSettingKey = (typeof DEVICE_LOCAL_CLIENT_SETTING_KEYS)[number];
+
+const DEVICE_LOCAL_CLIENT_SETTING_KEY_SET: ReadonlySet<string> = new Set(
+  DEVICE_LOCAL_CLIENT_SETTING_KEYS,
+);
+
+export const isSyncedClientSettingKey = (key: string): boolean =>
+  !DEVICE_LOCAL_CLIENT_SETTING_KEY_SET.has(key);
+
+/** Client settings stored on the server and shared by every device connected to it. */
+export const SyncedClientSettingsSchema = ClientSettingsSchema.mapFields(
+  Struct.omit(DEVICE_LOCAL_CLIENT_SETTING_KEYS),
+);
+export type SyncedClientSettings = typeof SyncedClientSettingsSchema.Type;
+
+export const SyncedClientSettingsPatch = ClientSettingsPatch.mapFields(
+  Struct.omit(DEVICE_LOCAL_CLIENT_SETTING_KEYS),
+);
+export type SyncedClientSettingsPatch = typeof SyncedClientSettingsPatch.Type;
+
+export const ClientSettingsSyncSnapshot = Schema.Struct({
+  settings: SyncedClientSettingsSchema,
+  /** False until a client first writes; the first client then seeds it from its local copy. */
+  seeded: Schema.Boolean,
+});
+export type ClientSettingsSyncSnapshot = typeof ClientSettingsSyncSnapshot.Type;
+
+export const ClientSettingsSyncUpdateInput = Schema.Struct({
+  patch: SyncedClientSettingsPatch,
+  /** Applies only while nothing is stored yet, so a late client cannot overwrite shared settings. */
+  onlyIfUnseeded: Schema.optionalKey(Schema.Boolean),
+});
+export type ClientSettingsSyncUpdateInput = typeof ClientSettingsSyncUpdateInput.Type;
+
+export const ClientSettingsSyncOperation = Schema.Literals([
+  "check-exists",
+  "read-file",
+  "decode-file",
+  "encode-file",
+  "write-file",
+]);
+export type ClientSettingsSyncOperation = typeof ClientSettingsSyncOperation.Type;
+
+export class ClientSettingsSyncError extends Schema.TaggedError<ClientSettingsSyncError>()(
+  "ClientSettingsSyncError",
+  {
+    settingsPath: Schema.String,
+    operation: ClientSettingsSyncOperation,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Client settings ${this.operation} failed at ${this.settingsPath}.`;
+  }
+}

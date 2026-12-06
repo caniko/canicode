@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
+import { AcpRegistryIconDataUrl, AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
 import {
   type EnvironmentMachineKind,
   ExecutionEnvironmentDescriptor,
@@ -28,7 +28,11 @@ import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } 
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
-import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
+import {
+  ServerProviderUsageAccount,
+  ServerProviderUsageLimits,
+  UsageLimitSourceSnapshots,
+} from "./providerUsageLimits.ts";
 import { ServerSettings } from "./settings.ts";
 import { DesktopUpdateChannelSchema } from "./ipc.ts";
 
@@ -114,10 +118,19 @@ export const ServerProviderSlashCommandInput = Schema.Struct({
 });
 export type ServerProviderSlashCommandInput = typeof ServerProviderSlashCommandInput.Type;
 
+/** A second word a command takes, such as `/mcp add`, with the arguments that follow it. */
+export const ServerProviderSlashSubcommand = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(TrimmedNonEmptyString),
+  usage: Schema.optional(TrimmedNonEmptyString),
+});
+export type ServerProviderSlashSubcommand = typeof ServerProviderSlashSubcommand.Type;
+
 export const ServerProviderSlashCommand = Schema.Struct({
   name: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
   input: Schema.optional(ServerProviderSlashCommandInput),
+  subcommands: Schema.optional(Schema.Array(ServerProviderSlashSubcommand)),
 });
 export type ServerProviderSlashCommand = typeof ServerProviderSlashCommand.Type;
 
@@ -264,6 +277,7 @@ export const ServerProvider = Schema.Struct({
   accentColor: Schema.optional(TrimmedNonEmptyString),
   // Validate driver-supplied remote icons against the driver's trusted origin.
   iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
+  iconDataUrl: AcpRegistryIconDataUrl,
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),
@@ -271,6 +285,8 @@ export const ServerProvider = Schema.Struct({
   supportedRuntimeModes: Schema.optional(ForwardCompatibleArray(RuntimeMode)),
   supportsConversationRollback: Schema.optional(Schema.Boolean),
   supportsTextGeneration: Schema.optional(Schema.Boolean),
+  /** Running provider-native subagents of this provider can be stopped one at a time. */
+  supportsSubagentStop: Schema.optional(Schema.Boolean),
   setup: Schema.optional(
     Schema.Struct({
       canAuthenticate: Schema.Boolean,
@@ -284,9 +300,15 @@ export const ServerProvider = Schema.Struct({
       canLoad: Schema.Boolean,
       canResume: Schema.Boolean,
       canDelete: Schema.optional(Schema.Boolean),
+      canListProjects: Schema.optional(Schema.Boolean),
+      canListAllSessions: Schema.optional(Schema.Boolean),
     }),
   ),
   configurableProviders: Schema.optional(Schema.Boolean),
+  manageableExtensions: Schema.optional(Schema.Boolean),
+  modelProviderLogin: Schema.optional(Schema.Boolean),
+  // Oh My Pi: MCP servers and skills are managed through `ompMcp*` RPCs.
+  mcpManagement: Schema.optional(Schema.Boolean),
   runtimePaths: Schema.optionalKey(
     Schema.Struct({
       homePath: TrimmedNonEmptyString,
@@ -325,6 +347,7 @@ export const ServerProvider = Schema.Struct({
    */
   workspaceRescannedAt: Schema.optionalKey(IsoDateTime),
   usageLimits: Schema.optional(ServerProviderUsageLimits),
+  usageLimitAccounts: Schema.optional(ForwardCompatibleArray(ServerProviderUsageAccount)),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

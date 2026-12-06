@@ -12,11 +12,11 @@ import {
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
+  it.each(["canicode://", "t3code://"])("ignores scheme-only URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 
-  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
+  it.each(["canicode://threads/env-1/thread-1", "canicode://pair?pairingUrl=x"])(
     "handles path-bearing URL %s",
     (url) => {
       expect(shouldHandleAppLink(url, true)).toBe(true);
@@ -55,9 +55,9 @@ describe("file deep links", () => {
 });
 
 describe("cloud-only deep links", () => {
-  it.each(["t3code://connect-onboarding"])("ignores %s without cloud config", (url) => {
-    expect(shouldHandleAppLink(url, false)).toBe(false);
-    expect(shouldHandleAppLink(url, true)).toBe(true);
+  it("ignores the removed cloud onboarding route even if cloud is configured", () => {
+    expect(shouldHandleAppLink("t3code://connect-onboarding", true)).toBe(false);
+    expect(shouldHandleAppLink("canicode://connect-onboarding", false)).toBe(false);
   });
 
   it.each(["t3code://settings"])("still handles %s without cloud config", (url) => {

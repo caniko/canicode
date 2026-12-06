@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useId, useState } from "react";
 import {
+  normalizeAcpRegistryIconDataUrl,
   resolveOfficialAcpRegistryIconUrl,
   officialAcpRegistryIconUrlForAgentId,
 } from "@t3tools/contracts";
@@ -107,12 +108,25 @@ export function AcpRegistryAgentIcon({
 }) {
   const colorFilterId = useId();
   const iconUrl = resolveOfficialAcpRegistryIconUrl(icon);
+  // Inline overlay icons are local, full-color artwork; CDN icons are monochrome glyphs.
+  const inlineIcon = normalizeAcpRegistryIconDataUrl(icon);
+  const isInlineIcon = inlineIcon !== null;
+  const inlinePayloadLength =
+    inlineIcon === null ? 0 : inlineIcon.length - "data:image/svg+xml;base64,".length;
+  const padding = inlineIcon?.endsWith("==") ? 2 : inlineIcon?.endsWith("=") ? 1 : 0;
+  const inlineSource =
+    isInlineIcon &&
+    inlinePayloadLength % 4 === 0 &&
+    (inlinePayloadLength / 4) * 3 - padding <= MAX_ICON_BYTES
+      ? inlineIcon
+      : null;
   // Render only after the load pipeline resolves, so the fallback icon does
   // not flash a broken image.
-  const source = AsyncResult.getOrElse(
+  const fetchedSource = AsyncResult.getOrElse(
     useAtomValue(iconUrl === null ? NO_ICON_SOURCE_ATOM : acpRegistryIconSourceAtom(iconUrl)),
     () => null,
   );
+  const source = inlineSource ?? fetchedSource;
   const [image, setImage] = useState<{
     readonly source: string;
     readonly status: "loaded" | "failed";
@@ -123,20 +137,23 @@ export function AcpRegistryAgentIcon({
     <span
       aria-hidden
       className={cn(
-        "relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-muted-foreground",
+        "relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg",
+        !isInlineIcon && "bg-muted text-muted-foreground",
         className,
       )}
     >
       {/* Recolor alpha because external images cannot inherit currentColor; local SVG filters work despite
        * CDN mask CORS restrictions. */}
-      <svg aria-hidden className="pointer-events-none absolute size-0" focusable="false">
-        <defs>
-          <filter id={colorFilterId} colorInterpolationFilters="sRGB">
-            <feFlood floodColor="currentColor" />
-            <feComposite in2="SourceAlpha" operator="in" />
-          </filter>
-        </defs>
-      </svg>
+      {isInlineIcon ? null : (
+        <svg aria-hidden className="pointer-events-none absolute size-0" focusable="false">
+          <defs>
+            <filter id={colorFilterId} colorInterpolationFilters="sRGB">
+              <feFlood floodColor="currentColor" />
+              <feComposite in2="SourceAlpha" operator="in" />
+            </filter>
+          </defs>
+        </svg>
+      )}
       {status !== "loaded" ? (
         <ACPRegistryIcon
           className={cn("size-4", fallbackClassName)}
@@ -150,7 +167,7 @@ export function AcpRegistryAgentIcon({
             "size-full object-contain",
             status !== "loaded" && "invisible absolute inset-0",
           )}
-          style={{ filter: `url(#${colorFilterId})` }}
+          style={isInlineIcon ? undefined : { filter: `url(#${colorFilterId})` }}
           decoding="async"
           referrerPolicy="no-referrer"
           src={source}

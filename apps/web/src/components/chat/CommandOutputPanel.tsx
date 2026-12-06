@@ -4,7 +4,9 @@ import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminal
 import { T, Var } from "gt-react";
 import { useLayoutEffect, useRef } from "react";
 
+import { useFullTranscript } from "../../hooks/useFullTranscript";
 import { useTheme } from "../../hooks/useTheme";
+import { cn } from "~/lib/utils";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -40,6 +42,7 @@ export function CommandOutputPanel(props: {
   const followRef = useRef(true);
   const text = data?.output.text ?? "";
   const { resolvedTheme } = useTheme();
+  const fullTranscript = useFullTranscript();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the output scroller's scrollTop to the bottom after each commit while the user follows
   useLayoutEffect(() => {
@@ -73,31 +76,36 @@ export function CommandOutputPanel(props: {
   // Parse after all hooks to preserve the text/theme compiler cache.
   const spans = terminalOutputSpans(text, TERMINAL_PALETTES[resolvedTheme]);
   return (
-    <div
-      ref={scrollRef}
-      onScroll={(event) => {
-        const element = event.currentTarget;
-        followRef.current =
-          element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
-      }}
-      className="max-h-80 overflow-auto text-muted-foreground"
-    >
+    <div>
       {data?.output.truncated ? (
-        <div className="italic">
+        <div className="text-muted-foreground italic">
           <T>Earlier output not shown</T>
         </div>
       ) : null}
-      {spans.map((span, index) =>
-        span.style === null ? (
-          span.text
-        ) : (
-          // Spans never reorder and are rebuilt on each update.
-          // oxlint-disable-next-line react/no-array-index-key
-          <span key={index} style={span.style}>
-            {span.text}
-          </span>
-        ),
-      )}
+      <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          followRef.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
+        }}
+        className={cn(
+          "text-muted-foreground",
+          fullTranscript ? "overflow-x-auto" : "max-h-80 overflow-auto",
+        )}
+      >
+        {spans.map((span, index) =>
+          span.style === null ? (
+            span.text
+          ) : (
+            // Spans never reorder and are rebuilt on each update.
+            // oxlint-disable-next-line react/no-array-index-key
+            <span key={index} style={span.style}>
+              {span.text}
+            </span>
+          ),
+        )}
+      </div>
     </div>
   );
 }

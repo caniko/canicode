@@ -322,7 +322,14 @@ export function deriveProviderSettingsFields(
       ) {
         return [];
       }
-      if (isLocalAcp && key !== "source" && key !== "commandPath") return [];
+      if (
+        isLocalAcp &&
+        key !== "source" &&
+        key !== "commandPath" &&
+        !key.startsWith("instruction")
+      ) {
+        return [];
+      }
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");

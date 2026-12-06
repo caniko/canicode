@@ -108,6 +108,28 @@ const LAN_ROUTE = {
     }),
   ),
 } satisfies ConnectionRoute;
+const VPN_TARGET = new BearerConnectionTarget({
+  environmentId: TARGET.environmentId,
+  label: TARGET.label,
+  connectionId: "bearer:vpn",
+});
+const VPN_ROUTE = {
+  target: VPN_TARGET,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: VPN_TARGET.connectionId,
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "https://desk.wg/",
+      wsBaseUrl: "wss://desk.wg/",
+    }),
+  ),
+} satisfies ConnectionRoute;
+const LAN_THEN_VPN_ENTRY: ConnectionCatalogEntry = {
+  ...LAN_ROUTE,
+  alternateRoutes: [VPN_ROUTE],
+  enabled: true,
+};
 const LAN_THEN_RELAY_ENTRY: ConnectionCatalogEntry = {
   target: LAN_ROUTE.target,
   profile: LAN_ROUTE.profile,
@@ -466,6 +488,90 @@ describe("EnvironmentSupervisor", () => {
       expect(settled.phase).toBe(phase);
       expect(yield* Ref.get(harness.sessionCount)).toBe(sessions);
     }),
+  );
+
+  it.effect.each(["network-changed", "application-active"] as const)(
+    "restarts a hung LAN dial at the VPN route on %s without advancing the clock",
+    (reason) =>
+      Effect.gen(function* () {
+        const lanDialed = yield* Deferred.make<void>();
+        const switched = yield* Ref.make(false);
+        const harness = yield* makeHarness({
+          checkRoute: (route) =>
+            Ref.get(switched).pipe(
+              Effect.map((changed) =>
+                route.target === VPN_TARGET && !changed ? "silent" : "answered",
+              ),
+            ),
+          prepare: (_attempt, target) =>
+            target === LAN_TARGET
+              ? Deferred.succeed(lanDialed, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed(preparedFor(target)),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_VPN_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* Deferred.await(lanDialed);
+        yield* Ref.set(switched, true);
+        yield* harness.wake(reason);
+        const connected = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected",
+        );
+        expect(connected.attempt).toBe(1);
+        expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target).toBe(
+          VPN_TARGET,
+        );
+      }),
+  );
+
+  it.effect("clears VPN backoff on a network status change", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        prepare: (attempt, target) =>
+          attempt <= 2 ? Effect.fail(transient()) : Effect.succeed(preparedFor(target)),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_VPN_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+      yield* harness.setNetworkStatus("unknown");
+      const connected = yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(connected.attempt).toBe(1);
+      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target).toBe(
+        VPN_TARGET,
+      );
+    }),
+  );
+
+  it.effect(
+    "dials a fresh VPN socket during a network switch without waiting on the old HTTP pool",
+    () =>
+      Effect.gen(function* () {
+        const probeStarted = yield* Deferred.make<void>();
+        const replacementStarted = yield* Deferred.make<ConnectionTarget>();
+        const harness = yield* makeHarness({
+          initialConfig: () => Effect.succeed(PROBE_CAPABLE_CONFIG),
+          probe: () => Deferred.succeed(probeStarted, undefined).pipe(Effect.andThen(Effect.never)),
+          checkHost: () => Effect.never,
+          prepare: (attempt, target) =>
+            (attempt === 2 ? Deferred.succeed(replacementStarted, target) : Effect.void).pipe(
+              Effect.as(preparedFor(target)),
+            ),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_VPN_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+        yield* harness.wake("network-changed");
+        yield* Deferred.await(probeStarted);
+        yield* TestClock.adjust("150 millis");
+        expect(yield* Deferred.await(replacementStarted)).toBe(VPN_TARGET);
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+      }),
   );
 
   it.effect("connects to the primary environment while the device reports offline", () =>

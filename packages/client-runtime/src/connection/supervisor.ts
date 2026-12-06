@@ -44,6 +44,7 @@ import {
   type ConnectionRouteKind,
   entryWithRoutes,
   insertRoute,
+  isSavedVpnRoute,
   usableRoutes,
   type ReportedEndpoint,
 } from "./routes.ts";
@@ -402,6 +403,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // fresh by each attempt and check instead of being fixed at creation.
   const currentEntry = yield* Ref.make(entry);
   const currentRoutes = Ref.get(currentEntry).pipe(Effect.map(connectionRoutes));
+  const currentUsableRoutes = Ref.get(currentEntry).pipe(Effect.map(usableRoutes));
+  const hasSavedVpnRoute = currentUsableRoutes.pipe(
+    Effect.map((routes) => routes.some(isSavedVpnRoute)),
+  );
   const preferredRouteId = yield* Ref.make(Option.none<string>());
   const routeCooldowns = yield* Ref.make<ReadonlyMap<string, bigint>>(new Map());
   // Outlives sessions so a reconnect shows a refusal seen earlier; a route leaves once it connects.
@@ -537,7 +542,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   });
 
   const routeIndex = (lease: ConnectedLease) =>
-    currentRoutes.pipe(
+    currentUsableRoutes.pipe(
       Effect.map((routes) => {
         const activeId = connectionRouteId(lease.prepared.target);
         const index = routes.findIndex((route) => connectionRouteId(route.target) === activeId);
@@ -582,7 +587,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const now = yield* Clock.monotonicTimeNanos;
     const cooldowns = yield* Ref.get(routeCooldowns);
     const silent = yield* Ref.get(silentRoutes);
-    const better = connectionRoutes(latest)
+    const better = usableRoutes(latest)
       .slice(0, current)
       .filter((route) => {
         const id = connectionRouteId(route.target);
@@ -907,15 +912,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // Counted apart from the attempt that adopts the replacement, so that attempt
   // still gives a route that reached synchronizing its snapshot budget.
   const replacementSynchronizedRoutes = yield* Ref.make(0);
-  const connectReplacement = Effect.fnUntraced(function* (lease: ConnectedLease) {
-    yield* Effect.raceAll(
-      Array.from({ length: RESUME_HOST_CHECKS }, (_, turn) =>
-        Effect.sleep(Duration.times(RESUME_HOST_CHECK_EVERY, turn)).pipe(
-          Effect.andThen(driver.checkHost(lease.prepared)),
-          Effect.filterOrFail((check) => check !== "silent"),
+  const connectReplacement = Effect.fnUntraced(function* (lease: ConnectedLease, fastVpn: boolean) {
+    if (!fastVpn) {
+      yield* Effect.raceAll(
+        Array.from({ length: RESUME_HOST_CHECKS }, (_, turn) =>
+          Effect.sleep(Duration.times(RESUME_HOST_CHECK_EVERY, turn)).pipe(
+            Effect.andThen(driver.checkHost(lease.prepared)),
+            Effect.filterOrFail((check) => check !== "silent"),
+          ),
         ),
-      ),
-    ).pipe(Effect.ignore, Effect.timeoutOption(RESUME_HOST_CHECK_LIMIT));
+      ).pipe(Effect.ignore, Effect.timeoutOption(RESUME_HOST_CHECK_LIMIT));
+    }
     const scope = yield* Scope.make();
     // Progress is not published, so the live session stays the one on screen.
     const dial = driver.connect(yield* Ref.get(currentEntry), (progress) =>
@@ -951,6 +958,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
   }).pipe(Effect.uninterruptible);
 
+  const isReconnectSignal = (next: ConnectedLeaseSignal) =>
+    (next._tag === "NetworkChanged" && next.network !== "offline") ||
+    (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason));
+
   const waitForEstablishmentInterrupt = Effect.fnUntraced(function* (ignoreOffline: boolean) {
     // A primary attempt keeps running through an offline report, so the
     // network returning restarts it in case it stalled meanwhile.
@@ -977,13 +988,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           } else if (deviceOffline) {
             return true;
           }
+          if (isReconnectSignal(next) && (yield* hasSavedVpnRoute)) return true;
           break;
         case "ConnectRequested":
         case "BetterRouteAvailable":
           break;
         case "Wakeup":
-          // An attempt that ran into a long suspension is likely stuck.
-          if (next.reason === "application-active-long") {
+          if (
+            next.reason === "application-active-long" ||
+            (isReconnectSignal(next) && (yield* hasSavedVpnRoute))
+          ) {
             return true;
           }
           if (next.reason === "credentials-changed" && usesRelay) {
@@ -1045,12 +1059,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const probeTimeoutFor = (
     next: ConnectedLeaseSignal,
     routeKind: ConnectionRouteKind | undefined,
+    fastVpn: boolean,
   ): Duration.Input | undefined => {
     switch (next._tag) {
       case "RetryRequested":
         return QUICK_CONNECTION_PROBE_TIMEOUT;
       case "NetworkChanged":
-        return next.network === "offline" ? QUICK_CONNECTION_PROBE_TIMEOUT : undefined;
+        return next.network === "offline" || fastVpn ? QUICK_CONNECTION_PROBE_TIMEOUT : undefined;
       case "Wakeup":
         if (next.reason === "application-active") {
           return CONNECTION_PROBE_TIMEOUT;
@@ -1165,13 +1180,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (end !== undefined) {
         return end === "reset";
       }
-      if (
-        (next._tag === "NetworkChanged" && next.network !== "offline") ||
-        (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason))
-      ) {
-        yield* requestBetterRouteCheck(lease);
-      }
-      const probeTimeout = probeTimeoutFor(next, routeKind);
+      const reconnect = isReconnectSignal(next);
+      const fastVpn = reconnect && (yield* hasSavedVpnRoute);
+      if (reconnect) yield* requestBetterRouteCheck(lease);
+      const probeTimeout = probeTimeoutFor(next, routeKind, fastVpn);
       if (probeTimeout === undefined) {
         continue;
       }
@@ -1204,12 +1216,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       });
       yield* armSilentSocketCheck(next);
       let replacementDue: Fiber.Fiber<void> | undefined;
-      const armReplacement = Effect.fnUntraced(function* (signal: ConnectedLeaseSignal) {
+      let replacementUsesFastVpn = false;
+      const armReplacement = Effect.fnUntraced(function* (
+        signal: ConnectedLeaseSignal,
+        fast: boolean,
+      ) {
         if (replacement !== undefined || replacementDue !== undefined) return;
-        if (!isMobileResume(signal)) return;
+        if (!fast && !isMobileResume(signal)) return;
+        replacementUsesFastVpn = fast;
         replacementDue = yield* Effect.forkChild(Effect.sleep(RESUME_REPLACEMENT_AFTER));
       });
-      yield* armReplacement(next);
+      yield* armReplacement(next, fastVpn);
       const stopSilentSocketCheck = Effect.suspend(() =>
         silentSocket ? Fiber.interrupt(silentSocket) : Effect.void,
       );
@@ -1247,7 +1264,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (probeEvent._tag === "ReplacementDue") {
           replacementDue = undefined;
           yield* Ref.set(replacementSynchronizedRoutes, 0);
-          replacement = yield* connectReplacement(lease).pipe(Effect.forkIn(supervisorScope));
+          replacement = yield* connectReplacement(lease, replacementUsesFastVpn).pipe(
+            Effect.forkIn(supervisorScope),
+          );
           continue;
         }
         if (probeEvent._tag === "ReplacementReady") {
@@ -1312,7 +1331,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           yield* stopSilentSocketCheck;
           return endDuringProbe === "reset";
         }
-        const signalTimeout = probeTimeoutFor(probeEvent.signal, routeKind);
+        const reconnectDuringProbe = isReconnectSignal(probeEvent.signal);
+        const fastVpnDuringProbe = reconnectDuringProbe && (yield* hasSavedVpnRoute);
+        const signalTimeout = probeTimeoutFor(probeEvent.signal, routeKind, fastVpnDuringProbe);
+        if (reconnectDuringProbe) yield* requestBetterRouteCheck(lease);
         if (signalTimeout !== undefined) {
           // A retry or network signal wants a definite answer, even when its
           // own deadline lands after the foreground one.
@@ -1322,7 +1344,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             longResumeStartedAt = yield* Clock.monotonicTimeNanos;
           }
           yield* armSilentSocketCheck(probeEvent.signal);
-          yield* armReplacement(probeEvent.signal);
+          yield* armReplacement(probeEvent.signal, fastVpnDuringProbe);
           const signalDeadline =
             (yield* Clock.monotonicTimeNanos) + Duration.toNanosUnsafe(signalTimeout);
           if (signalDeadline < deadline) deadline = signalDeadline;
@@ -1565,10 +1587,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           switch (next._tag) {
             case "Wakeup":
               return ConnectionWakeups.resetsRetryBackoff(next.reason);
+            case "NetworkChanged":
+              return next.network !== "offline" && (yield* hasSavedVpnRoute);
             case "ConnectRequested":
             case "DisconnectRequested":
             case "RetryRequested":
-            case "NetworkChanged":
               return false;
             case "BetterRouteAvailable":
               break;
@@ -1803,14 +1826,19 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     "wakeup-listener",
     wakeups.changes.pipe(
       Stream.filter(ConnectionWakeups.reachesConnectionSupervisor),
-      Stream.runForEach((reason) =>
-        // A mobile app switch can hide a network change even after a brief suspension.
-        (reason === "network-changed" ||
-        reason === "application-active-probe" ||
-        reason === "application-active-long"
-          ? forgetSilentRoutes
-          : Effect.void
-        ).pipe(Effect.andThen(signal({ _tag: "Wakeup", reason }))),
+      Stream.runForEach(
+        Effect.fnUntraced(function* (reason) {
+          // A mobile app switch can hide a network change even after a brief suspension.
+          if (
+            reason === "network-changed" ||
+            reason === "application-active-probe" ||
+            reason === "application-active-long" ||
+            (reason === "application-active" && (yield* hasSavedVpnRoute))
+          ) {
+            yield* forgetSilentRoutes;
+          }
+          yield* signal({ _tag: "Wakeup", reason });
+        }),
       ),
     ),
   );

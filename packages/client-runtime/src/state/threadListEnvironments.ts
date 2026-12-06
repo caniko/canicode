@@ -18,13 +18,13 @@ function selectEnvironment(config: ServerConfig, isConnected: boolean) {
   return {
     isConnected,
     providers: config.providers.map(
-      ({ instanceId, driver, enabled, displayName, accentColor, iconUrl }) => ({
+      ({ instanceId, driver, enabled, displayName, accentColor, iconUrl, iconDataUrl }) => ({
         instanceId,
         driver,
         enabled,
         displayName,
         accentColor,
-        iconUrl,
+        iconUrl: iconDataUrl ?? iconUrl,
       }),
     ),
     machineKind: resolveEnvironmentMachineKind(config),

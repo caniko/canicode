@@ -333,6 +333,12 @@ export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
   "thought_level",
 ];
 
+export function getReasoningEffortOptionValue(
+  selection: ModelSelection | null | undefined,
+): string | undefined {
+  return readSelectedEffortValue(selection ?? undefined) ?? undefined;
+}
+
 export function formatModelSelectionEffort(
   selection: ModelSelection,
   models: ReadonlyArray<ServerProviderModel> = [],

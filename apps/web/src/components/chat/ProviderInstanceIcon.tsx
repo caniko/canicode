@@ -18,6 +18,7 @@ import {
 } from "../Icons";
 
 import { cn } from "~/lib/utils";
+import { normalizeAcpRegistryIconDataUrl } from "@t3tools/contracts";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
@@ -81,6 +82,7 @@ function resolveProviderInstanceAcpRegistryIconUrl(input: {
 }): string | null {
   if (input.driverKind !== "acpRegistry") return null;
   return (
+    normalizeAcpRegistryIconDataUrl(input.iconUrl) ??
     resolveOfficialAcpRegistryIconUrl(input.iconUrl ?? null) ??
     officialAcpRegistryIconUrlForAgentId(input.agentId?.trim() || null)
   );

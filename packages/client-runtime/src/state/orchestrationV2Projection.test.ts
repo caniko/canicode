@@ -727,6 +727,26 @@ it("restores deduped bodies from the records it already holds, also in a partial
     event("subagent.updated", { ...subagent, prompt: "", promptOmitted: true, progress: "step 2" }),
   );
   expect(progressed?.subagents).toEqual([{ ...subagent, progress: "step 2" }]);
+
+  const interrupted = { ...subagent, id: NodeId.make("node-interrupted"), status: "interrupted" };
+  const stopped = applyOrchestrationV2ProjectionEvent(
+    { ...projection, subagents: [subagent, { ...interrupted, status: "running" }] },
+    event("subagent.updated", interrupted),
+  )!;
+  const failed = applyOrchestrationV2ProjectionEvent(
+    stopped,
+    event("subagent.updated", {
+      ...subagent,
+      prompt: "",
+      promptOmitted: true,
+      status: "failed",
+      usage: { tokens: 42 },
+    }),
+  );
+  expect(failed?.subagents).toEqual([
+    { ...subagent, status: "failed", usage: { tokens: 42 } },
+    interrupted,
+  ]);
 });
 
 describe("provider-thread.updated", () => {

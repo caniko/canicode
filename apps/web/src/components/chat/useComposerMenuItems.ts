@@ -34,6 +34,7 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
+import { slashCommandArgumentChoices } from "./slashCommandArguments";
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
@@ -273,6 +274,13 @@ export function useComposerMenuItems({
           label: "/model",
           description: gt`Switch response model for this thread`,
         },
+        {
+          id: "slash:loop",
+          type: "slash-command",
+          command: "loop",
+          label: "/loop",
+          description: gt`Repeat the next message after each turn`,
+        },
         ...(sideChatAvailable
           ? ([
               {
@@ -341,6 +349,20 @@ export function useComposerMenuItems({
         composerTrigger.rangeStart === 0,
       );
       return searchSlashCommandItems(slashCommandItems, query);
+    }
+    if (composerTrigger.kind === "slash-argument") {
+      const commandName = composerTrigger.command?.toLowerCase();
+      const command = selectedProviderSlashCommands.find(
+        (candidate) => candidate.name.toLowerCase() === commandName,
+      );
+      if (!command) return [];
+      return slashCommandArgumentChoices(command, composerTrigger.query).map((choice) => ({
+        id: `slash-argument:${command.name}:${choice.value}`,
+        type: "slash-argument" as const,
+        value: choice.value,
+        label: choice.value,
+        description: choice.description,
+      }));
     }
     if (composerTrigger.kind === "skill") {
       return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({

@@ -46,6 +46,7 @@ import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { groupBy } from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import { useNavigate, useRouter } from "@tanstack/react-router";
+import { useRightPanelStore } from "../../rightPanelStore";
 import {
   ArrowRightIcon,
   BotIcon,
@@ -57,6 +58,7 @@ import {
   PlusIcon,
   SquareIcon,
   UnplugIcon,
+  ChevronRightIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -758,6 +760,7 @@ export function ThreadRelationshipsPanel(props: {
     ).length ?? 0) +
     active.filter(({ edge }) => edge.status === "running").length +
     reopened.size;
+  const agentHubLiveCount = projected.filter((item) => item.status === "running").length;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
@@ -771,6 +774,7 @@ export function ThreadRelationshipsPanel(props: {
       remoteActive.length > 0 ||
       remotePrevious.length > 0 ||
       delegatedFrom !== undefined ||
+      projected.length > 0 ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
@@ -1233,6 +1237,22 @@ export function ThreadRelationshipsPanel(props: {
               }
             </ThreadLineageGroup>
           ))}
+          {projected.length > 0 ? (
+            <ThreadDetailsControl
+              onClick={() => useRightPanelStore.getState().open(ref, "agent-hub")}
+            >
+              <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+              <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
+                <T>Agent Hub</T>
+              </span>
+              {agentHubLiveCount > 0 ? (
+                <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
+                  {agentHubLiveCount} running
+                </span>
+              ) : null}
+              <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+            </ThreadDetailsControl>
+          ) : null}
         </ThreadDetailsSection>
       ) : null}
       {sideChatsVisible ? (

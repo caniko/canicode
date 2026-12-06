@@ -14,7 +14,12 @@ import {
   runStopRequested,
   type ThreadQueueWorkflowState,
 } from "./threadWorkflows.ts";
-import { deriveThreadTurnSubagents, type ThreadTurnSubagents } from "./threadSubagents.ts";
+import {
+  deriveThreadAgentHub,
+  deriveThreadTurnSubagents,
+  type ThreadAgentHub,
+  type ThreadTurnSubagents,
+} from "./threadSubagents.ts";
 import {
   deriveUsageLimitNoticeRows,
   presentRunStop,
@@ -514,6 +519,21 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-turn-subagents:${key}`));
   });
 
+  const agentHubAtomFamily = Atom.family((key: string) => {
+    let runs: OrchestrationV2ThreadProjection["runs"] | undefined;
+    let subagents: OrchestrationV2ThreadProjection["subagents"] | undefined;
+    let value: ThreadAgentHub | null = null;
+    return Atom.make((get) => {
+      const projection = Option.getOrNull(get(threadStateValueAtomFamily(key)).data);
+      if (projection?.runs !== runs || projection?.subagents !== subagents) {
+        runs = projection?.runs;
+        subagents = projection?.subagents;
+        value = projection === null ? null : deriveThreadAgentHub(projection);
+      }
+      return value;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-agent-hub:${key}`));
+  });
+
   const checkpointSummariesAtomFamily = Atom.family((key: string) => {
     let previous: Pick<
       OrchestrationV2ThreadProjection,
@@ -644,6 +664,7 @@ export function createEnvironmentThreadDetailAtoms<E>(
     queuedCountAtom: (ref: ScopedThreadRef) => queuedCountAtomFamily(threadKey(ref)),
     runStopAtom: (ref: ScopedThreadRef) => runStopAtomFamily(threadKey(ref)),
     turnSubagentsAtom: (ref: ScopedThreadRef) => turnSubagentsAtomFamily(threadKey(ref)),
+    agentHubAtom: (ref: ScopedThreadRef) => agentHubAtomFamily(threadKey(ref)),
     checkpointSummariesAtom: (ref: ScopedThreadRef) =>
       checkpointSummariesAtomFamily(threadKey(ref)),
     stateAtom: (ref: ScopedThreadRef) => threadStateValueAtomFamily(threadKey(ref)),

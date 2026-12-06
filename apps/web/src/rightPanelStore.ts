@@ -30,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
   "terminal",
   "pull-request",
   "pull-requests",
+  "agent-hub",
   "issue",
   "thread",
   "linked-thread",
@@ -90,6 +91,13 @@ export type RightPanelSurface =
       detailTab?: PullRequestDetailTab;
     }
   | { id: "pull-requests"; kind: "pull-requests" }
+  | {
+      id: "agent-hub";
+      kind: "agent-hub";
+      mode?: "technical";
+      view?: "activity";
+      focusedSubagentId?: string;
+    }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -250,6 +258,14 @@ interface RightPanelStoreState {
     surfaceId: string,
     detailTab: PullRequestDetailTab,
   ) => void;
+  updateAgentHub: (
+    ref: ScopedThreadRef,
+    patch: {
+      mode?: "panel" | "technical";
+      view?: "grid" | "activity";
+      focusedSubagentId?: string | null;
+    },
+  ) => void;
   /** Clears the surface's pending link only while it is still `revealUrl`. */
   settlePullRequestReveal: (ref: ScopedThreadRef, surfaceId: string, revealUrl: string) => void;
   openTerminal: (ref: ScopedThreadRef, terminalId: string) => void;
@@ -339,6 +355,8 @@ const singletonSurface = (
       return { id: "files", kind };
     case "pull-requests":
       return { id: "pull-requests", kind };
+    case "agent-hub":
+      return { id: "agent-hub", kind };
     case "device":
       return { id: "device", kind };
   }
@@ -1073,6 +1091,40 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 return { ...rest, ...surface, ...(revealUrl ? { revealUrl } : {}) };
               }),
             };
+          }),
+        ),
+      updateAgentHub: (ref, patch) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find(
+              (surface): surface is Extract<RightPanelSurface, { kind: "agent-hub" }> =>
+                surface.kind === "agent-hub",
+            );
+            const mode = patch.mode === undefined ? existing?.mode : patch.mode;
+            const view = patch.view === undefined ? existing?.view : patch.view;
+            const focusedSubagentId =
+              patch.focusedSubagentId === undefined
+                ? existing?.focusedSubagentId
+                : patch.focusedSubagentId;
+            const surface: Extract<RightPanelSurface, { kind: "agent-hub" }> = {
+              id: "agent-hub",
+              kind: "agent-hub",
+              ...(mode === "technical" ? { mode } : {}),
+              ...(view === "activity" ? { view } : {}),
+              ...(focusedSubagentId ? { focusedSubagentId } : {}),
+            };
+            const next = upsertSurface(
+              {
+                ...current,
+                surfaces: current.surfaces.map((entry) =>
+                  entry.id === surface.id ? surface : entry,
+                ),
+              },
+              surface,
+            );
+            if (patch.mode === undefined) return next;
+            const { maximized: _maximized, ...rest } = next;
+            return patch.mode === "technical" ? { ...rest, maximized: true } : rest;
           }),
         ),
       openIssue: (ref, target) =>

@@ -413,7 +413,7 @@ export function parseHomebrewLatestVersion(
   return version === "latest" ? null : version;
 }
 
-const runProbe = Effect.fn("runProbe")(function* (
+export const runMaintenanceProbe = Effect.fn("runMaintenanceProbe")(function* (
   command: string,
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
@@ -488,7 +488,7 @@ const resolvePnpmGlobalLatestVersion = Effect.fn("resolvePnpmGlobalLatestVersion
   });
   if (!pnpmPath) return null;
   // Silent reporting keeps project package-manager warnings out of the JSON.
-  const outdated = yield* runProbe(
+  const outdated = yield* runMaintenanceProbe(
     pnpmPath,
     ["outdated", "-g", "--reporter=silent", "--format", "json", packageName],
     env,
@@ -500,7 +500,7 @@ const resolvePnpmGlobalLatestVersion = Effect.fn("resolvePnpmGlobalLatestVersion
   const latest = nonEmptyString(outdatedEntries[packageName]?.latest);
   if (latest) return latest;
   // An empty result means the installed version is still the eligible release.
-  const listed = yield* runProbe(
+  const listed = yield* runMaintenanceProbe(
     pnpmPath,
     ["ls", "-g", "--reporter=silent", "--depth", "0", "--json", packageName],
     env,
@@ -540,7 +540,7 @@ const runNpmGlobalLatestVersions = Effect.fn("runNpmGlobalLatestVersions")(funct
   );
   const packageNames = [packageName, ...others];
   const versions = new Map<string, string | null>(packageNames.map((name) => [name, null]));
-  const outdated = yield* runProbe(
+  const outdated = yield* runMaintenanceProbe(
     npmPath,
     ["outdated", "-g", "--prefix", npmPrefix, "--json", ...packageNames],
     env,
@@ -557,7 +557,7 @@ const runNpmGlobalLatestVersions = Effect.fn("runNpmGlobalLatestVersions")(funct
   // An empty result means the installed version is still the eligible release.
   const current = packageNames.filter((name) => versions.get(name) === null);
   if (current.length === 0) return versions;
-  const listed = yield* runProbe(
+  const listed = yield* runMaintenanceProbe(
     npmPath,
     ["ls", "-g", "--prefix", npmPrefix, "--depth", "0", "--json", ...current],
     env,
@@ -645,13 +645,13 @@ const resolveVitePlusInstallableLatestVersion = Effect.fn(
   "resolveVitePlusInstallableLatestVersion",
 )(function* (packageName: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
   const path = yield* Path.Path;
-  const current = yield* runProbe("vp", ["env", "current", "--json"], env);
+  const current = yield* runMaintenanceProbe("vp", ["env", "current", "--json"], env);
   const node = current ? Option.getOrUndefined(decodeVitePlusCurrentEnv(current))?.node : undefined;
   if (!node?.installed || node.source === "system PATH" || !path.isAbsolute(node.bin_path)) {
     return null;
   }
   const npmPath = path.join(path.dirname(node.bin_path), platform === "win32" ? "npm.cmd" : "npm");
-  const packed = yield* runProbe(
+  const packed = yield* runMaintenanceProbe(
     npmPath,
     ["pack", "--dry-run", "--json=false", "--global", `${packageName}@latest`],
     env,
@@ -682,7 +682,7 @@ const resolveBunGlobalLatestVersion = Effect.fn("resolveBunGlobalLatestVersion")
   });
   if (!bunPath) return null;
   // FORCE_COLOR=1 draws the table with box characters and splits versions with ANSI codes.
-  const outdated = yield* runProbe(bunPath, ["outdated", "-g", packageName], {
+  const outdated = yield* runMaintenanceProbe(bunPath, ["outdated", "-g", packageName], {
     ...env,
     FORCE_COLOR: "0",
   });
@@ -752,14 +752,16 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
       (isShim ? context.realCommandPath : null);
     if (!misePath) return notOwned(context.realCommandPath);
     // Asked even off mise's usual paths, since `MISE_DATA_DIR` can put installs anywhere.
-    const which = nonEmptyString(yield* runProbe(misePath, ["which", miseTool], context.env));
+    const which = nonEmptyString(
+      yield* runMaintenanceProbe(misePath, ["which", miseTool], context.env),
+    );
     const resolvedPath = which ? yield* realPath(which) : null;
     // Through a shim T3 Code runs whatever mise resolves; otherwise the configured binary.
     const binaryPath = isShim ? resolvedPath : context.realCommandPath;
     if (!binaryPath) return manual(context.realCommandPath);
     const binary = normalizeCommandPath(binaryPath);
     const runsBinary = resolvedPath !== null && normalizeCommandPath(resolvedPath) === binary;
-    const listing = yield* runProbe(
+    const listing = yield* runMaintenanceProbe(
       misePath,
       ["ls", "--json", "--installed", miseTool],
       context.env,
@@ -792,7 +794,9 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
     }
     // `mise upgrade <short name>` skips a tool configured by its backend name, like `npm:<pkg>`.
     const configured = Option.getOrUndefined(
-      decodeMiseInstalls(yield* runProbe(misePath, ["ls", "--json", "--installed"], context.env)),
+      decodeMiseInstalls(
+        yield* runMaintenanceProbe(misePath, ["ls", "--json", "--installed"], context.env),
+      ),
     );
     const configuredTool =
       Object.entries(configured ?? {}).find(([, installs]) =>
@@ -812,7 +816,7 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
       // Settings such as `minimum_release_age` can hold mise behind the registry,
       // so only mise can say what it installs. It may go to the network, so ask lazily.
       latestVersion: null,
-      lookupLatestVersion: runProbe(misePath, ["latest", miseTool], context.env).pipe(
+      lookupLatestVersion: runMaintenanceProbe(misePath, ["latest", miseTool], context.env).pipe(
         Effect.map((latest) => {
           const version = nonEmptyString(latest);
           return version && /^\S+$/.test(version) ? version : null;
@@ -923,7 +927,7 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       packageName,
       installPath: context.realCommandPath,
       manualCommand: "choco upgrade claude-code",
-      lookupLatestVersion: runProbe(
+      lookupLatestVersion: runMaintenanceProbe(
         "choco",
         ["search", CHOCOLATEY_CLAUDE_PACKAGE_ID, "--exact", "--limit-output"],
         context.env,
@@ -1026,7 +1030,7 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
   }
   if (commandPaths.some(isPnpmGlobalCommandPath)) {
     // pnpm 10 skips unapproved scripts; the approval flag requires 10.4+.
-    const pnpmVersion = yield* runProbe("pnpm", ["--version"], context.env);
+    const pnpmVersion = yield* runMaintenanceProbe("pnpm", ["--version"], context.env);
     const allowBuild =
       pnpmVersion !== null && satisfiesSemverRange(pnpmVersion, ">=10.4.0")
         ? [`--allow-build=${packageName}`]
@@ -1139,7 +1143,9 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
     if (!brewPath) {
       return null;
     }
-    const brewPrefix = nonEmptyString(yield* runProbe(brewPath, ["--prefix"], context.env));
+    const brewPrefix = nonEmptyString(
+      yield* runMaintenanceProbe(brewPath, ["--prefix"], context.env),
+    );
     const realBrewPrefix = brewPrefix
       ? yield* fileSystem.realPath(brewPrefix).pipe(Effect.orElseSucceed(() => brewPrefix))
       : null;
@@ -1161,7 +1167,7 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
       updateCommand: ["brew", ...args].join(" "),
       // Brew's release can lag npm; only its own channel can say what upgrade installs.
       latestVersion: null,
-      lookupLatestVersion: runProbe(
+      lookupLatestVersion: runMaintenanceProbe(
         brewPath,
         ["info", "--json=v2", homebrew.name],
         context.env,
@@ -1219,7 +1225,7 @@ export const resolveMacPortsOwner = Effect.fn("resolveMacPortsOwner")(function* 
       normalizeCommandPath(commandPath).startsWith(prefix),
     );
     if (owned.length === 0) continue;
-    const output = yield* runProbe(portPath, ["provides", ...owned], context.env);
+    const output = yield* runMaintenanceProbe(portPath, ["provides", ...owned], context.env);
     // A failed registry lookup is no proof that the files are free to update.
     if (output === null) return "";
     const name = /\bis provided by: (\S+)/.exec(output)?.[1];
@@ -1338,7 +1344,7 @@ const withConfiguredNpmVersionLookup = Effect.fn("withConfiguredNpmVersionLookup
   const cacheDir = npmCacheDir && path.join(npmCacheDir, encodeURIComponent(packageName));
   const lookup = Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
-    return yield* runProbe(
+    return yield* runMaintenanceProbe(
       npmPath,
       ["view", "--global", "--json", `${packageName}@latest`, "version"],
       cacheDir ? { ...env, npm_config_cache: cacheDir } : env,

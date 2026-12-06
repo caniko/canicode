@@ -12,6 +12,7 @@ import {
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   type LimitPool,
   type LimitPresentations,
+  hubAccountLabel,
   providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
@@ -102,6 +103,14 @@ export function collectLimitNotices(
       const notice = limits ? limitsNotice(limits, resolve) : null;
       const name = provider.displayName?.trim() || String(provider.driver);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
+      for (const account of provider.usageLimitAccounts ?? []) {
+        const accountNotice = limitsNotice(account.usageLimits, resolve);
+        if (accountNotice) {
+          notices.add(
+            `${label(environmentLabel, name)} · ${hubAccountLabel(account)}: ${accountNotice}`,
+          );
+        }
+      }
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {

@@ -252,7 +252,7 @@ function HandoffEndpoint(props: {
       {showBadge && provider !== undefined ? (
         <ProviderInstanceIcon
           provider={provider.driver}
-          iconUrl={provider.iconUrl}
+          iconUrl={provider.iconDataUrl ?? provider.iconUrl}
           size={14}
           displayName={resolveProviderInstanceDisplayName(provider)}
           accentColor={provider.accentColor}
@@ -263,6 +263,7 @@ function HandoffEndpoint(props: {
         <ProviderIcon
           provider={provider?.driver ?? props.instanceId}
           iconUrl={provider?.iconUrl}
+          iconDataUrl={provider?.iconDataUrl}
           size={12}
         />
       )}

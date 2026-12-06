@@ -7,9 +7,11 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
+  type OrchestrationV2PlanStep,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
+  type PlanId,
   type RunId,
   type ToolActivitySurface,
   type ToolActivityIcon,
@@ -241,6 +243,58 @@ export function derivePendingUserInputs(
   return [...inputs].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
+function planItemTime(
+  projection: ThreadStructure,
+  plan: Pick<OrchestrationV2PlanArtifact, "id" | "runId">,
+): string {
+  const item = projection.turnItems.findLast(
+    (candidate) =>
+      (candidate.type === "proposed_plan" || candidate.type === "todo_list") &&
+      candidate.planId === plan.id,
+  );
+  if (item?.type === "proposed_plan" || item?.type === "todo_list") {
+    return DateTime.formatIso(item.updatedAt);
+  }
+  // Without a plan item, the plan's run dates it; the thread's own timestamps move while a reply streams.
+  const run = projection.runs.find((candidate) => candidate.id === plan.runId);
+  return DateTime.formatIso(
+    run?.completedAt ?? run?.startedAt ?? run?.requestedAt ?? projection.thread.createdAt,
+  );
+}
+
+export interface LatestTodoListState {
+  readonly planId: PlanId;
+  readonly runId: RunId | null;
+  readonly explanation: string | undefined;
+  readonly steps: ReadonlyArray<OrchestrationV2PlanStep>;
+}
+
+/** The newest todo list, preferring the latest run's. Hidden once that run settles with nothing left to do. */
+export function findLatestTodoList(
+  projection: ThreadStructure | null,
+  latestRunId: RunId | string | null | undefined,
+  latestRunSettled: boolean,
+): LatestTodoListState | null {
+  if (projection === null) return null;
+  const lists = projection.plans.filter((plan) => plan.kind === "todo_list");
+  const ofLatestRun = latestRunId ? lists.filter((plan) => plan.runId === latestRunId) : [];
+  const plan = [...(ofLatestRun.length > 0 ? ofLatestRun : lists)]
+    .toSorted(
+      (left, right) =>
+        planItemTime(projection, left).localeCompare(planItemTime(projection, right)) ||
+        left.id.localeCompare(right.id),
+    )
+    .at(-1);
+  if (plan === undefined || plan.steps.length === 0) return null;
+  if (latestRunSettled && plan.steps.every((step) => step.status === "completed")) return null;
+  return {
+    planId: plan.id,
+    runId: plan.runId,
+    explanation: plan.explanation,
+    steps: plan.steps,
+  };
+}
+
 export type TaskListPlan = Extract<OrchestrationV2PlanArtifact, { readonly kind: "todo_list" }>;
 
 // Snapshots do not load plans in run order, so the run ordinal decides which list is newest.
@@ -399,9 +453,9 @@ function providerErrorPresentation(
   };
 }
 
-function projectedWorkEntry(
+export function workLogEntryFromProjectedItem(
   row: OrchestrationV2ProjectedTurnItem,
-  resolve: MessageResolver,
+  resolve: MessageResolver = m,
 ): WorkLogEntry {
   const { item } = row;
   const title = item.title?.trim() || null;
@@ -778,7 +832,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       id: item.id,
       kind: "work",
       createdAt,
-      entry: projectedWorkEntry(row, input.resolve ?? m),
+      entry: workLogEntryFromProjectedItem(row, input.resolve ?? m),
       ...attemptMetadata,
     });
 

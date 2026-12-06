@@ -489,6 +489,7 @@ interface ThreadWorkLogProps {
   readonly workspaceRoot?: string | null | undefined;
   readonly copiedRowId: string | null;
   readonly expandedRows: Readonly<Record<string, boolean>>;
+  readonly fullTranscript: boolean;
   readonly rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
   readonly scrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
   readonly iconSubtleColor: ColorValue;
@@ -509,7 +510,8 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       row={row}
       anchorKey={props.anchorKey}
       copied={props.copiedRowId === row.id}
-      expanded={props.expandedRows[row.id] ?? false}
+      expanded={props.fullTranscript || (props.expandedRows[row.id] ?? false)}
+      fullTranscript={props.fullTranscript}
       environmentId={props.environmentId}
       iconSubtleColor={props.iconSubtleColor}
       onCopyRow={props.onCopyRow}
@@ -542,6 +544,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
   }
 
   if (
+    !props.fullTranscript &&
     props.activities[0]?.groupedToolDetail &&
     props.activities.every((row) => row.projectedItem.item.type === "reasoning")
   ) {
@@ -558,7 +561,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
 
   return (
     <WorkLogBlock continues={props.continuesWorkLog}>
-      {props.activities[0]?.groupedToolDetail ? (
+      {!props.fullTranscript && props.activities[0]?.groupedToolDetail ? (
         <ThreadWorkGroupList
           activities={props.activities}
           edgeFadeColor={props.edgeFadeColor}
@@ -1120,7 +1123,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   // Signed in, the notice is an ordinary row again.
   const opensMcpSignIn = mcpSignInTarget !== null && !mcpSignedIn;
   // A sign-in notice opens its sheet instead; a nested button would be out of VoiceOver's reach.
-  const canExpand = row.canExpand && notifiedSubagentThreadId === undefined && !opensMcpSignIn;
+  const canExpand =
+    !props.fullTranscript &&
+    row.canExpand &&
+    notifiedSubagentThreadId === undefined &&
+    !opensMcpSignIn;
   const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
   const fetchedItem = fetchedDetail.data?.item ?? null;
   const isRead = toolGroupAction(row.workEntry) === "read";
@@ -1426,7 +1433,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             nestedScrollEnabled
             directionalLockEnabled
             showsVerticalScrollIndicator
-            className="max-h-60"
+            className={props.fullTranscript ? undefined : "max-h-60"}
             contentContainerStyle={{ paddingRight: 8 }}
           >
             {reasoning ? (
@@ -1554,7 +1561,7 @@ export function ThreadWorkGroupToggle(props: {
   readonly hasFailure: boolean;
   readonly shimmer: boolean;
   readonly thought?: string | undefined;
-  readonly onToggle: () => void;
+  readonly onToggle: (() => void) | undefined;
 }) {
   const gt = useGT();
   const serverIcon = useMcpServerIcon(props.toolSourceKey);
@@ -1593,30 +1600,35 @@ export function ThreadWorkGroupToggle(props: {
       <View className="flex-row items-center">
         <View className="min-w-0 flex-1">
           <WorkLogPressable
-            accessibilityRole="button"
+            accessibilityRole={props.onToggle ? "button" : undefined}
             accessibilityState={{ expanded: props.expanded }}
             accessibilityLabel={accessibilityLabel}
             accessibilityHint={
-              props.expanded
-                ? gt`${plural(
-                    { count: props.hiddenCount },
-                    {
-                      one: part`Double tap to hide ${{ count: props.hiddenCount }} tool call.`,
-                      other: part`Double tap to hide ${{ count: props.hiddenCount }} tool calls.`,
-                    },
-                  )}`
-                : gt`${plural(
-                    { count: props.hiddenCount },
-                    {
-                      one: part`Double tap to show ${{ count: props.hiddenCount }} tool call.`,
-                      other: part`Double tap to show ${{ count: props.hiddenCount }} tool calls.`,
-                    },
-                  )}`
+              !props.onToggle
+                ? undefined
+                : props.expanded
+                  ? gt`${plural(
+                      { count: props.hiddenCount },
+                      {
+                        one: part`Double tap to hide ${{ count: props.hiddenCount }} tool call.`,
+                        other: part`Double tap to hide ${{ count: props.hiddenCount }} tool calls.`,
+                      },
+                    )}`
+                  : gt`${plural(
+                      { count: props.hiddenCount },
+                      {
+                        one: part`Double tap to show ${{ count: props.hiddenCount }} tool call.`,
+                        other: part`Double tap to show ${{ count: props.hiddenCount }} tool calls.`,
+                      },
+                    )}`
             }
-            onPress={() => {
-              void Haptics.selectionAsync();
-              props.onToggle();
-            }}
+            onPress={
+              props.onToggle &&
+              (() => {
+                void Haptics.selectionAsync();
+                props.onToggle?.();
+              })
+            }
             rowSizing={props.rowSizing}
           >
             {props.shimmer ? (
@@ -1643,12 +1655,14 @@ export function ThreadWorkGroupToggle(props: {
                 <WorkLogLabel>{props.summary}</WorkLogLabel>
               </>
             )}
-            <ThreadDisclosureChevron
-              expanded={props.expanded}
-              collapsedDirection="down"
-              size={11}
-              tintColor={props.iconSubtleColor}
-            />
+            {props.onToggle ? (
+              <ThreadDisclosureChevron
+                expanded={props.expanded}
+                collapsedDirection="down"
+                size={11}
+                tintColor={props.iconSubtleColor}
+              />
+            ) : null}
           </WorkLogPressable>
         </View>
       </View>

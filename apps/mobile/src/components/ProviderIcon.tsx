@@ -9,7 +9,10 @@ import {
 import { useId, useState } from "react";
 
 export { providerInstanceNameLabel } from "@t3tools/client-runtime/state/thread-provider-instance";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
+import {
+  normalizeAcpRegistryIconDataUrl,
+  resolveOfficialAcpRegistryIconUrl,
+} from "@t3tools/contracts";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
 import { cn } from "../lib/cn";
@@ -22,6 +25,7 @@ import {
 type ProviderIconProps = {
   readonly provider: string | null | undefined;
   readonly iconUrl?: string | null | undefined;
+  readonly iconDataUrl?: string | null | undefined;
   readonly size?: number;
 };
 
@@ -41,7 +45,9 @@ function AcpRegistryProviderIcon(props: {
   readonly iconUrl: string | null | undefined;
   readonly size: number;
 }) {
-  const iconUrl = resolveOfficialAcpRegistryIconUrl(props.iconUrl);
+  const iconUrl =
+    normalizeAcpRegistryIconDataUrl(props.iconUrl) ??
+    resolveOfficialAcpRegistryIconUrl(props.iconUrl);
   const [image, setImage] = useState<{
     readonly iconUrl: string;
     readonly status: "loaded" | "failed";
@@ -64,7 +70,7 @@ function AcpRegistryProviderIcon(props: {
             width: props.size,
             height: props.size,
             opacity: loaded ? 1 : 0,
-            tintColor: props.color,
+            tintColor: iconUrl.startsWith("data:") ? undefined : props.color,
           }}
           onError={() => setImage({ iconUrl, status: "failed" })}
           onLoad={() => setImage({ iconUrl, status: "loaded" })}
@@ -91,7 +97,13 @@ export function ProviderIcon(props: ProviderIconProps) {
     );
   }
   if (props.provider === "acpRegistry") {
-    return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
+    return (
+      <AcpRegistryProviderIcon
+        color={mono}
+        iconUrl={props.iconDataUrl ?? props.iconUrl}
+        size={size}
+      />
+    );
   }
 
   if (props.provider === "claudeAgent") {
@@ -104,13 +116,12 @@ export function ProviderIcon(props: ProviderIconProps) {
       </Svg>
     );
   }
-
   const packageIcon =
     props.provider === "openrouter"
       ? openRouterIcon
       : props.provider === "xai"
         ? xaiIcon
-        : getProviderClient(props.provider)?.icon;
+        : getProviderClient(props.provider === "omp" ? "ohmypi" : props.provider)?.icon;
   if (packageIcon) {
     const themeFill = (fill: { readonly light: string; readonly dark: string }) =>
       isDarkMode ? fill.dark : fill.light;

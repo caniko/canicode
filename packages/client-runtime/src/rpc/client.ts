@@ -8,11 +8,9 @@ import {
 } from "../errors/translatable.ts";
 import {
   EnvironmentAuthorizationError,
-  clientRpcRequiredScopes,
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
   type EnvironmentId,
-  type ClientGuardedRpcTag,
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -29,6 +27,7 @@ import { RpcClientError } from "effect/rpc";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { runtimeRpcRequiredScopes, type RuntimeGuardedRpcTag } from "./permissions.ts";
 
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
   "EnvironmentRpcUnavailableError",
@@ -61,6 +60,8 @@ type RpcMethod<TTag extends EnvironmentRpcTag> = WsRpcProtocolClient[TTag];
 export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
+  | typeof WS_METHODS.ompLoginSubscribe
+  | typeof WS_METHODS.ompMcpAuthSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeThread
   | typeof WS_METHODS.peerLinksSubscribeThread
@@ -69,6 +70,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof ORCHESTRATION_V2_WS_METHODS.searchThreadStream
   | typeof WS_METHODS.subscribeAuthAccess
   | typeof WS_METHODS.subscribeServerConfig
+  | typeof WS_METHODS.clientSettingsSubscribe
   | typeof WS_METHODS.subscribeServerLifecycle
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.workflowsSubscribe
@@ -210,7 +212,7 @@ export class RpcPermissionGuard extends Context.Reference<{
 }>("@t3tools/client-runtime/rpc/RpcPermissionGuard", {
   defaultValue: () => ({
     authorize: (_environmentId, method, input) => {
-      const scope = clientRpcRequiredScopes(method, input)[0];
+      const scope = runtimeRpcRequiredScopes(method, input)[0];
       return scope === undefined ? Effect.void : Effect.fail(scopeRequiredError(scope));
     },
   }),
@@ -220,7 +222,7 @@ const authorizeRequest = Effect.fn("EnvironmentRpc.authorize")(function* (
   method: string,
   input: unknown,
 ) {
-  if (clientRpcRequiredScopes(method, input).length === 0) return;
+  if (runtimeRpcRequiredScopes(method, input).length === 0) return;
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const guard = yield* RpcPermissionGuard;
   yield* guard.authorize(supervisor.target.environmentId, method, input);
@@ -632,13 +634,13 @@ export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(fun
   // Older hosts retain their existing status stream without adding per-row wake scans.
 });
 
-export const request = <TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>>(
+export const request = <TTag extends Exclude<EnvironmentUnaryRpcTag, RuntimeGuardedRpcTag>>(
   tag: TTag,
   input: EnvironmentRpcInput<TTag>,
 ) => requestGuarded(tag, input);
 
 export const runStream = <
-  TTag extends Exclude<EnvironmentStreamCommandRpcTag, ClientGuardedRpcTag>,
+  TTag extends Exclude<EnvironmentStreamCommandRpcTag, RuntimeGuardedRpcTag>,
 >(
   tag: TTag,
   input: EnvironmentRpcInput<TTag>,

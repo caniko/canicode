@@ -65,6 +65,13 @@ export type ComposerCommandItem =
     }
   | {
       id: string;
+      type: "slash-argument";
+      value: string;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
       type: "skill";
       provider: ProviderDriverKind;
       skill: ServerProviderSkill;
@@ -410,6 +417,7 @@ const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {
   path: msg("Files and folders"),
   "pull-request": msg("Pull requests"),
   "slash-command": msg("Commands"),
+  "slash-argument": msg("Command arguments"),
   skill: msg("Skills"),
 };
 

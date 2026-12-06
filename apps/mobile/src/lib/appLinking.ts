@@ -12,10 +12,13 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
   return (
     !route.includes("://expo-development-client") &&
     !route.includes("://expo-sharing") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !/^(?:canicode|t3code(?:-dev|-preview)?):\/*$/.test(url) &&
+    !RETIRED_ONBOARDING_PATH.test(route) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
 }
+
+const RETIRED_ONBOARDING_PATH = /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?connect-onboarding\/*$/i;
 
 /**
  * Screens that only exist with T3 Connect configured. A build without it has
@@ -23,8 +26,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
  * app-relative path (after `exp://host/--/` in Expo Go) so a file route whose
  * path merely ends in one of these names still opens.
  */
-const CLOUD_ONLY_LINK_PATH =
-  /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?(?:connect-onboarding|settings\/(?:auth|waitlist))\/*$/i;
+const CLOUD_ONLY_LINK_PATH = /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?settings\/(?:auth|waitlist)\/*$/i;
 
 /**
  * A file path param spanning every remaining segment. React Navigation 7 has no `:param*`

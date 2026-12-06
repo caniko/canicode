@@ -4,7 +4,7 @@ import {
   AcpRegistryOperationError,
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
-  type ServerProvider,
+  ServerProvider,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -98,6 +98,40 @@ function providerWithModels(
 }
 
 describe("acpRegistrySnapshotReadiness", () => {
+  it("publishes inline overlay artwork without a legacy iconUrl", () => {
+    const iconDataUrl = `data:image/svg+xml;base64,${"AAAA".repeat(513)}`;
+    const snapshot = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ agentId: "test-agent" }),
+      checkedAt: "2026-08-13T10:00:00.000Z",
+      inspection: {
+        status: "ready",
+        agentId: "test-agent",
+        version: "1.0.0",
+        distribution: "npx",
+      },
+      probe: {
+        probe: {
+          instanceId: identity.instanceId,
+          ready: true,
+          icon: null,
+          iconDataUrl,
+          authMethods: [],
+          models: [],
+          currentModelId: null,
+          configOptions: [],
+          sessionManagement: noSessionManagement,
+        },
+        slashCommands: [],
+        skills: [],
+      },
+    });
+
+    const wire = Schema.encodeSync(ServerProvider)(snapshot);
+    expect(wire.iconDataUrl).toBe(iconDataUrl);
+    expect(wire).not.toHaveProperty("iconUrl");
+  });
+
   it("keeps authentication unknown when an agent permits a discovery session before sign-in", () => {
     const snapshot = buildCheckedAcpRegistrySnapshot({
       ...identity,

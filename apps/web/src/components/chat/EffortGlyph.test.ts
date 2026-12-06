@@ -28,4 +28,10 @@ describe("resolveEffortGlyph", () => {
       });
     }
   });
+  it("names Auto instead of drawing it as a level above off", () => {
+    const omp = descriptor(["off", "auto", "minimal", "low", "medium", "high"]);
+    expect(resolveEffortGlyph(omp, "auto")).toMatchObject({ count: 4, special: "Auto" });
+    expect(resolveEffortGlyph(omp, "off")).toMatchObject({ count: 4, filled: 0, special: null });
+    expect(resolveEffortGlyph(omp, "minimal")).toMatchObject({ count: 4, filled: 1 });
+  });
 });

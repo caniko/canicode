@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { nativeSessionOwnerDrivers } from "../legacyOmpInstances.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
@@ -85,7 +86,7 @@ const make = Effect.gen(function* () {
       SELECT provider.thread_id
       FROM orchestration_v2_projection_provider_threads AS provider
       JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = provider.thread_id
-      WHERE provider.driver = ${input.driver}
+      WHERE provider.driver IN ${sql.in(nativeSessionOwnerDrivers(input.driver))}
         AND provider.provider_instance_id = ${input.instanceId}
         AND json_extract(provider.payload_json, '$.nativeThreadRef.nativeId') = ${input.sessionId}
         AND thread.deleted_at IS NULL
@@ -148,7 +149,7 @@ const make = Effect.gen(function* () {
     input: AcpRegistryImportSessionInput,
   ) {
     const { workspaceRoot } = yield* project(input.projectId);
-    const { instance } = yield* sessionManager(input.instanceId);
+    const { instance, manager } = yield* sessionManager(input.instanceId);
     const providerSnapshot = yield* instance.snapshot.getSnapshot;
     if (
       providerSnapshot.nativeSessions?.canLoad !== true &&
@@ -199,6 +200,12 @@ const make = Effect.gen(function* () {
       return { threadId, imported: true } as const;
     }
 
+    const title =
+      input.title ??
+      (manager.resolveFirstMessages === undefined
+        ? undefined
+        : (yield* manager.resolveFirstMessages([input.sessionId])).get(input.sessionId));
+
     const provider = (yield* providerRegistry.getProviders).find(
       (candidate) => candidate.instanceId === input.instanceId,
     );
@@ -212,7 +219,7 @@ const make = Effect.gen(function* () {
         threadLaunch.launch({
           commandId,
           projectId: input.projectId,
-          title: input.title ?? "Imported ACP session",
+          title: title ?? "Imported ACP session",
           modelSelection: { instanceId: input.instanceId, model },
           runtimeMode: "approval-required",
           interactionMode: "default",
@@ -225,7 +232,7 @@ const make = Effect.gen(function* () {
             },
             metadata: {
               itemIdentityVersion: 2,
-              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(title === undefined ? {} : { title }),
               ...(input.updatedAt === undefined ? {} : { updatedAt: input.updatedAt }),
             },
           },

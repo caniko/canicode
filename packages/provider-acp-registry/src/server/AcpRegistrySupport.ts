@@ -27,6 +27,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -53,6 +54,10 @@ import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSession
 const ACP_REGISTRY_URL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 
 const MAX_REGISTRY_BYTES = 1024 * 1024;
+const MAX_OVERLAY_ICON_BYTES = 512 * 1024;
+const MAX_SEARCH_ICON_DATA_URL_BYTES = 1024 * 1024;
+const OVERLAY_ICON_DATA_URL_PREFIX = "data:image/svg+xml;base64,";
+const OVERLAY_SVG_START = /^(?:<\?xml\s[^]*?\?>\s*)?<svg(?=[\s/>])/u;
 const MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024;
 const MAX_COMMAND_OUTPUT_BYTES = 1024 * 1024;
 // Install errors become the provider status message; npm and uv print the actionable error last.
@@ -143,7 +148,7 @@ const AcpRegistryBinaryTarget = Schema.Struct({
   env: Schema.optionalKey(Schema.Record(BoundedMetadata, BoundedArgument)),
 });
 
-const AcpRegistryAgent = Schema.Struct({
+const AcpRegistryAgentManifest = Schema.Struct({
   id: BoundedAgentId,
   name: BoundedName,
   version: BoundedVersion,
@@ -159,7 +164,11 @@ const AcpRegistryAgent = Schema.Struct({
     uvx: Schema.optionalKey(AcpRegistryUvxDistribution),
   }),
 });
-export type AcpRegistryAgent = typeof AcpRegistryAgent.Type;
+export type AcpRegistryAgent = typeof AcpRegistryAgentManifest.Type & {
+  readonly iconDataUrl?: string;
+};
+
+type CatalogAgent = AcpRegistryAgent & { readonly overlayIconPath?: string };
 
 const NpmPackageManifest = Schema.Struct({
   name: Schema.String,
@@ -186,11 +195,11 @@ const AcpRegistryIndexEnvelope = Schema.Struct({
 });
 export interface AcpRegistryIndex {
   readonly version: string;
-  readonly agents: ReadonlyArray<AcpRegistryAgent>;
+  readonly agents: ReadonlyArray<CatalogAgent>;
 }
 
 const decodeRegistryIndexEnvelope = Schema.decodeUnknownEffect(AcpRegistryIndexEnvelope);
-const decodeRegistryAgent = Schema.decodeUnknownOption(AcpRegistryAgent);
+const decodeRegistryAgent = Schema.decodeUnknownOption(AcpRegistryAgentManifest);
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeNpmPackageManifest = Schema.decodeUnknownEffect(
@@ -564,6 +573,7 @@ export const layerFromHost = Layer.merge(
       return layer({
         cacheDir: paths.providerStatusCacheDir,
         toolsDir: path.join(paths.baseDir, "tools"),
+        overlayDir: path.join(paths.baseDir, "acp-registry-overlay"),
         // Beside the built-in driver's runtime temp, short for Windows' 260-character path limit.
         runtimeTempDir: path.join(paths.stateDir, "antigravity-tmp", "acp-registry"),
       });
@@ -578,6 +588,8 @@ export interface AcpRegistryCatalogOptions {
   /** Owns the temp files of agents whose unpacker cannot clean up after a kill. */
   readonly runtimeTempDir?: string;
   readonly registryUrl?: string;
+  /** Local `<agentId>/agent.json` (+ optional `icon.svg`) entries merged into the official index. */
+  readonly overlayDir?: string;
 }
 
 // Unpacks about 140 MB into TEMP on every launch and cannot remove it when the process is killed.
@@ -664,6 +676,21 @@ function archiveFileName(kind: ArchiveKind): string {
 
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+// Official entries win on id collisions so the overlay can never shadow a published agent.
+function mergeOverlayAgents(
+  registry: AcpRegistryIndex,
+  overlay: ReadonlyArray<CatalogAgent>,
+): AcpRegistryIndex {
+  if (overlay.length === 0) return registry;
+  const ids = new Set(registry.agents.map((agent) => agent.id));
+  const additions = overlay.filter((agent) => {
+    if (ids.has(agent.id)) return false;
+    ids.add(agent.id);
+    return true;
+  });
+  return { version: registry.version, agents: [...registry.agents, ...additions] };
 }
 
 function searchRank(agent: AcpRegistryAgent, query: string): number | undefined {
@@ -938,9 +965,75 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     return { version: envelope.version, agents } satisfies AcpRegistryIndex;
   });
 
+  const overlayIconDataUrlLength = (bytes: number) =>
+    OVERLAY_ICON_DATA_URL_PREFIX.length + Math.ceil(bytes / 3) * 4;
+
+  const readOverlayIcon = Effect.fn("AcpRegistryCatalog.readOverlayIcon")(function* (
+    iconPath: string,
+    budget = Infinity,
+  ) {
+    const info = yield* fileSystem.lstat(iconPath).pipe(Effect.option);
+    if (Option.isNone(info)) return undefined;
+    const size = Number(info.value.size);
+    const isReadableIcon = info.value.type === "File" && size <= MAX_OVERLAY_ICON_BYTES;
+    if (isReadableIcon && overlayIconDataUrlLength(size) > budget) return null;
+    const bytes = isReadableIcon
+      ? yield* fileSystem.readFile(iconPath).pipe(Effect.option)
+      : Option.none<Uint8Array>();
+    const head = Option.isSome(bytes)
+      ? new TextDecoder().decode(bytes.value.subarray(0, 256)).trimStart()
+      : "";
+    if (
+      Option.isNone(bytes) ||
+      bytes.value.byteLength > MAX_OVERLAY_ICON_BYTES ||
+      !OVERLAY_SVG_START.test(head)
+    ) {
+      yield* Effect.logWarning("ignored invalid ACP Registry overlay icon", { iconPath });
+      return undefined;
+    }
+    return overlayIconDataUrlLength(bytes.value.byteLength) > budget
+      ? null
+      : `${OVERLAY_ICON_DATA_URL_PREFIX}${Base64.encode(bytes.value)}`;
+  });
+
+  const readOverlayAgents = Effect.fn("AcpRegistryCatalog.readOverlayAgents")(function* () {
+    const overlayDir = input.overlayDir;
+    if (overlayDir === undefined) return [];
+    const entries = yield* fileSystem
+      .readDirectory(overlayDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const agents: CatalogAgent[] = [];
+    for (const entry of [...entries].sort(compareText)) {
+      const agentDirectory = path.join(overlayDir, entry);
+      const info = yield* fileSystem.lstat(agentDirectory).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "Directory") continue;
+      const manifestPath = path.join(agentDirectory, "agent.json");
+      const manifestInfo = yield* fileSystem.lstat(manifestPath).pipe(Effect.option);
+      if (
+        Option.isNone(manifestInfo) ||
+        manifestInfo.value.type !== "File" ||
+        Number(manifestInfo.value.size) > MAX_REGISTRY_BYTES
+      )
+        continue;
+      const manifest = yield* fileSystem
+        .readFileString(manifestPath)
+        .pipe(Effect.flatMap(decodeJson), Effect.option);
+      const agent = Option.flatMap(manifest, decodeRegistryAgent);
+      if (Option.isNone(agent) || agent.value.id !== entry) {
+        yield* Effect.logWarning("ignored invalid ACP Registry overlay entry", { agentDirectory });
+        continue;
+      }
+      agents.push({ ...agent.value, overlayIconPath: path.join(agentDirectory, "icon.svg") });
+    }
+    return agents;
+  });
+
+  const withOverlay = (registry: AcpRegistryIndex) =>
+    readOverlayAgents().pipe(Effect.map((overlay) => mergeOverlayAgents(registry, overlay)));
+
   const readCachedRegistry = fileSystem
     .readFileString(registryCachePath)
-    .pipe(Effect.flatMap(decodeRegistryText), Effect.option);
+    .pipe(Effect.flatMap(decodeRegistryText), Effect.flatMap(withOverlay), Effect.option);
 
   const writeRegistryCache = (text: string) =>
     random.uuidV4().pipe(
@@ -1016,8 +1109,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       });
     }
     const registry = yield* decodeRegistryText(collected.text);
+    // The cache keeps the official index only; overlay entries are re-read from disk.
     yield* writeRegistryCache(collected.text);
-    return registry;
+    return yield* withOverlay(registry);
   });
 
   const refreshRegistry = Effect.fn("AcpRegistryCatalog.refreshRegistry")(function* (options?: {
@@ -1998,8 +2092,15 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           compareText(left.agent.id, right.agent.id),
       );
       const limit = input.limit ?? DEFAULT_SEARCH_LIMIT;
-      return {
-        agents: ranked.slice(0, limit).map(({ agent, distribution }) => ({
+      let iconBudget = MAX_SEARCH_ICON_DATA_URL_BYTES;
+      const agents = [];
+      for (const { agent, distribution } of ranked.slice(0, limit)) {
+        const iconDataUrl =
+          agent.overlayIconPath === undefined
+            ? undefined
+            : yield* readOverlayIcon(agent.overlayIconPath, iconBudget);
+        if (typeof iconDataUrl === "string") iconBudget -= iconDataUrl.length;
+        agents.push({
           id: agent.id,
           name: agent.name,
           version: agent.version,
@@ -2008,14 +2109,16 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           license: agent.license ?? null,
           website: agent.website ?? null,
           repository: agent.repository ?? null,
-          icon: agent.icon ?? null,
+          icon: iconDataUrl === undefined ? (agent.icon ?? null) : null,
+          ...(typeof iconDataUrl === "string" ? { iconDataUrl } : {}),
           distribution: distribution.kind,
           integrity:
             distribution.kind === "binary" && distribution.binaryTarget?.sha256 !== undefined
               ? "sha256"
               : "registry",
-        })),
-      } satisfies AcpRegistrySearchResult;
+        } satisfies AcpRegistrySearchResult["agents"][number]);
+      }
+      return { agents } satisfies AcpRegistrySearchResult;
     },
   );
 
@@ -2250,9 +2353,18 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       runtimeTempDir !== undefined && UNPACKING_AGENT_IDS.has(agent.id)
         ? yield* acquireRuntimeTempEnvironment(runtimeTempDir, pathEnvironment)
         : pathEnvironment;
+    let resolvedAgent: AcpRegistryAgent = agent;
+    if (agent.overlayIconPath !== undefined) {
+      const { overlayIconPath, icon, ...metadata } = agent;
+      const iconDataUrl = yield* readOverlayIcon(overlayIconPath);
+      resolvedAgent =
+        iconDataUrl == null
+          ? { ...metadata, ...(icon === undefined ? {} : { icon }) }
+          : { ...metadata, iconDataUrl };
+    }
 
     return {
-      agent,
+      agent: resolvedAgent,
       distribution: distribution.kind,
       spawn: {
         command,

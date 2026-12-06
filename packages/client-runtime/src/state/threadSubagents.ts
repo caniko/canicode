@@ -2,10 +2,12 @@ import * as DateTime from "effect/DateTime";
 import type {
   EnvironmentId,
   OrchestrationV2Subagent,
+  OrchestrationV2SubagentUsage,
   OrchestrationV2ThreadProjection,
   ThreadId,
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
+import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { isActiveSubagentStatus, isTerminalSubagentStatus } from "./subagentRuntime.ts";
@@ -32,19 +34,38 @@ export interface SubagentPillSegment {
   readonly accessibilityLabel: string;
 }
 
+export interface ThreadAgentHub {
+  readonly live: ReadonlyArray<Subagent>;
+  readonly settled: ReadonlyArray<Subagent>;
+  readonly totals: {
+    readonly tokens: number;
+    readonly costUsd: number;
+    readonly toolCount: number;
+  };
+}
+
 function orderKey(subagent: Subagent): number {
   return DateTime.toEpochMillis(subagent.startedAt ?? subagent.updatedAt);
+}
+
+function nonRolledBackSubagents(projection: Pick<Projection, "runs" | "subagents">) {
+  const rolledBackRunIds = new Set<RunId>();
+  for (const run of projection.runs) {
+    if (run.status === "rolled_back") rolledBackRunIds.add(run.id);
+  }
+  const eligible =
+    rolledBackRunIds.size === 0
+      ? projection.subagents
+      : projection.subagents.filter(
+          (subagent) => subagent.runId === null || !rolledBackRunIds.has(subagent.runId),
+        );
+  return { rolledBackRunIds, eligible };
 }
 
 export function deriveThreadTurnSubagents(
   projection: Pick<Projection, "runs" | "subagents">,
 ): ThreadTurnSubagents | null {
-  const rolledBackRunIds = new Set(
-    projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
-  );
-  const eligible = projection.subagents.filter(
-    (subagent) => subagent.runId === null || !rolledBackRunIds.has(subagent.runId),
-  );
+  const { rolledBackRunIds, eligible } = nonRolledBackSubagents(projection);
   const [first] = eligible;
   if (first === undefined) return null;
   const activeRun = resolveActiveThreadRun(projection);
@@ -96,6 +117,67 @@ export function deriveThreadTurnSubagents(
     liveCount,
     settledCount,
   };
+}
+
+export function deriveThreadAgentHub(
+  projection: Pick<Projection, "runs" | "subagents">,
+): ThreadAgentHub | null {
+  const { eligible } = nonRolledBackSubagents(projection);
+  if (eligible.length === 0) return null;
+  const live: Array<Subagent> = [];
+  const settled: Array<Subagent> = [];
+  const totals = { tokens: 0, costUsd: 0, toolCount: 0 };
+  for (const subagent of eligible) {
+    (isActiveSubagentStatus(subagent.status) ? live : settled).push(subagent);
+    totals.tokens += subagent.usage?.tokens ?? 0;
+    totals.costUsd += subagent.usage?.costUsd ?? 0;
+    totals.toolCount += subagent.usage?.toolCount ?? 0;
+  }
+  const settledKey = (subagent: Subagent) =>
+    DateTime.toEpochMillis(subagent.completedAt ?? subagent.updatedAt);
+  live.sort((left, right) => orderKey(left) - orderKey(right) || left.id.localeCompare(right.id));
+  settled.sort(
+    (left, right) => settledKey(right) - settledKey(left) || left.id.localeCompare(right.id),
+  );
+  return { live, settled, totals };
+}
+
+export function formatSubagentUsage(
+  usage: OrchestrationV2SubagentUsage | undefined,
+  resolve: M = mFallback,
+): string | null {
+  if (usage === undefined) return null;
+  const parts: Array<string> = [];
+  if (usage.tokens !== undefined) {
+    parts.push(resolve(msg`${{ tokens: formatTokens(usage.tokens) }} tok`));
+  }
+  if (usage.costUsd !== undefined) parts.push(formatUsd(usage.costUsd));
+  if (usage.contextTokens !== undefined && usage.contextWindow) {
+    const percent = Math.round((usage.contextTokens / usage.contextWindow) * 100);
+    parts.push(resolve(msg`ctx ${{ percent }}%`));
+  }
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+export function formatAgentHubTotals(totals: ThreadAgentHub["totals"], resolve: M = mFallback) {
+  const parts: Array<string> = [];
+  if (totals.tokens > 0) parts.push(resolve(msg`${{ tokens: formatTokens(totals.tokens) }} tok`));
+  if (totals.costUsd > 0) parts.push(formatUsd(totals.costUsd));
+  if (totals.toolCount > 0) {
+    const { toolCount } = totals;
+    parts.push(
+      resolve(
+        msg`${plural(
+          { toolCount },
+          {
+            one: part`${{ toolCount }} tool`,
+            other: part`${{ toolCount }} tools`,
+          },
+        )}`,
+      ),
+    );
+  }
+  return parts.length === 0 ? null : parts.join(" · ");
 }
 
 export function resolveSubagentPillSegment(
@@ -192,6 +274,7 @@ export function resolveSubagentStopTarget(
     | "nativeTaskRef"
     | "workflow"
   >,
+  supportsNativeStop?: boolean,
 ) {
   if (!isActiveSubagentStatus(subagent.status)) return null;
   if (subagent.workflow !== undefined) {
@@ -213,7 +296,7 @@ export function resolveSubagentStopTarget(
   }
   if (
     subagent.origin === "provider_native" &&
-    subagent.driver === "claudeAgent" &&
+    (supportsNativeStop ?? subagent.driver === "claudeAgent") &&
     subagent.runId !== null &&
     subagent.nativeTaskRef?.strength === "strong" &&
     subagent.nativeTaskRef.nativeId !== null

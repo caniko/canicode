@@ -181,6 +181,23 @@ describe("composerSubmissionIntentForKey", () => {
 });
 
 describe("detectComposerTrigger", () => {
+  it("detects slash command arguments after the command and a space", () => {
+    expect(detectComposerTrigger("/fast o", 7)).toEqual({
+      kind: "slash-argument",
+      command: "fast",
+      query: "o",
+      rangeStart: 6,
+      rangeEnd: 7,
+    });
+    expect(detectComposerTrigger("/fast ", 6)).toMatchObject({
+      kind: "slash-argument",
+      command: "fast",
+      query: "",
+    });
+    expect(detectComposerTrigger("/fast", 5)?.kind).toBe("slash-command");
+    expect(detectComposerTrigger("hello world", 11)).toBeNull();
+  });
+
   it.each(["\u3000"])("detects completion after Unicode space %j", (space) => {
     for (const [token, kind, query] of [
       ["@src", "path", "src"],
@@ -220,6 +237,13 @@ describe("detectComposerTrigger", () => {
   it.each(["https://example.com/review", "Use /review "])("does not trigger for %j", (text) =>
     expect(detectComposerTrigger(text, text.length)).toBeNull(),
   );
+
+  it("treats /model arguments as slash-argument triggers that never match a menu", () => {
+    const text = "/model spark";
+    const trigger = detectComposerTrigger(text, text.length);
+
+    expect(trigger).toMatchObject({ kind: "slash-argument", command: "model", query: "spark" });
+  });
 
   it.each(["It costs $5", "raise $10k"])(
     "does not detect a skill trigger for the amount in %j",

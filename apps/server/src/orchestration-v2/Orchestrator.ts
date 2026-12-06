@@ -594,6 +594,12 @@ export interface OrchestratorV2Shape {
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
   ) => Effect.Effect<ThreadId | null, OrchestratorV2Error>;
+  readonly findThreadIdsByNativeThread: (
+    input: Parameters<ProjectionStoreV2["Service"]["findThreadIdsByNativeThread"]>[0],
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly nativeId: string; readonly threadId: ThreadId }>,
+    OrchestratorV2Error
+  >;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -14867,7 +14873,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       subagent === undefined ||
       subagent.runId !== command.runId ||
       subagent.origin !== "provider_native" ||
-      subagent.driver !== "claudeAgent" ||
       subagent.nativeTaskRef?.strength !== "strong" ||
       subagent.nativeTaskRef.nativeId === null
     ) {
@@ -18823,6 +18828,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .findGuestShareThreadId(shareId)
         .pipe(Effect.mapError(shellProjectionError));
     }),
+    findThreadIdsByNativeThread: Effect.fn("OrchestratorV2.findThreadIdsByNativeThread")(
+      function (input) {
+        return projectionStore
+          .findThreadIdsByNativeThread(input)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     getThreadLinkMetadata: Effect.fn("OrchestratorV2.getThreadLinkMetadata")(function (threadIds) {
       return projectionStore
         .getThreadLinkMetadata(threadIds)

@@ -1,4 +1,5 @@
 import {
+  normalizeAcpRegistryIconDataUrl,
   resolveOfficialAcpRegistryIconUrl,
   type EnvironmentId,
   type ProviderDriverKind,
@@ -71,6 +72,7 @@ export function providerInstanceNameLabel(props: {
 }): string | null {
   return props.showBadge &&
     props.provider === "acpRegistry" &&
+    normalizeAcpRegistryIconDataUrl(props.iconUrl) === null &&
     resolveOfficialAcpRegistryIconUrl(props.iconUrl) === null
     ? props.displayName
     : null;

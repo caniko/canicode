@@ -12,27 +12,18 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { REASONING_EFFORT_OPTION_IDS } from "@t3tools/client-runtime/state/thread-execution";
 import type { OrchestrationV2Subagent, ServerProvider } from "@t3tools/contracts";
-import { copySorted } from "@t3tools/shared/Array";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import { formatSubagentUsage } from "@t3tools/client-runtime/state/thread-subagents";
 
 export type SubagentRowTone = "working" | "completed" | "failed" | "stopped";
-
-export function orderAgentsSheetRows<T extends Pick<OrchestrationV2Subagent, "status">>(
-  subagents: ReadonlyArray<T>,
-): ReadonlyArray<T> {
-  return copySorted(
-    subagents,
-    (left, right) =>
-      Number(isActiveSubagentStatus(right.status)) - Number(isActiveSubagentStatus(left.status)),
-  );
-}
 
 export interface SubagentRowPresentation {
   readonly title: string;
   readonly detail: string | null;
+  readonly usage: string | null;
   readonly statusLabel: string;
   readonly tone: SubagentRowTone;
   readonly live: boolean;
@@ -85,7 +76,14 @@ function rowStatusLabel(
 export function resolveSubagentRowPresentation(
   subagent: Pick<
     OrchestrationV2Subagent,
-    "title" | "prompt" | "status" | "progress" | "result" | "childThreadId" | "remoteChild"
+    | "title"
+    | "prompt"
+    | "status"
+    | "progress"
+    | "result"
+    | "childThreadId"
+    | "remoteChild"
+    | "usage"
   >,
   canOpenRemote = false,
   resolve: MessageResolver = m,
@@ -94,6 +92,7 @@ export function resolveSubagentRowPresentation(
   return {
     title: rowTitle(subagent, resolve),
     detail: subagentDetailPreview(subagent),
+    usage: formatSubagentUsage(subagent.usage, resolve),
     statusLabel: rowStatusLabel(subagent.status, resolve),
     tone: rowTone(subagent.status),
     live,

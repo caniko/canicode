@@ -339,3 +339,70 @@ export function parseElicitationForm(
     },
   };
 }
+
+export interface ElicitationChoices {
+  readonly options: ReadonlyArray<Option>;
+  readonly values: ReadonlySet<string>;
+  readonly multiSelect: boolean;
+}
+
+export { unknownRecord };
+
+export function trimmedText(value: unknown): string | undefined {
+  return text(value);
+}
+
+// Untitled `enum` values and titled `oneOf`/`anyOf` options (`const` + `title`) per the ACP form schema.
+function ompEnumOptions(container: Readonly<Record<string, unknown>> | undefined, key: string) {
+  const entries = container?.[key];
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry): Array<{ value: string; title: string; description?: string }> => {
+    if (typeof entry === "string") return entry.length > 0 ? [{ value: entry, title: entry }] : [];
+    const option = unknownRecord(entry);
+    if (typeof option?.const !== "string" || option.const.length === 0) return [];
+    const title = trimmedText(option.title) ?? option.const;
+    const description = trimmedText(option.description);
+    return [{ value: option.const, title, ...(description ? { description } : {}) }];
+  });
+}
+
+/** Choices of a single-select (`enum`/`oneOf`), multi-select (`items.enum`/`items.anyOf`), or boolean field. */
+export function elicitationChoices(property: unknown): ElicitationChoices | undefined {
+  const schema = unknownRecord(property);
+  if (schema?.type === "boolean") {
+    return {
+      options: [
+        { label: "true", description: "Yes", value: "true" },
+        { label: "false", description: "No", value: "false" },
+      ],
+      values: new Set(["true", "false"]),
+      multiSelect: false,
+    };
+  }
+  const multiSelect = schema?.type === "array";
+  const items = multiSelect ? unknownRecord(schema.items) : schema;
+  const entries =
+    schema?.type === "string"
+      ? [...ompEnumOptions(items, "enum"), ...ompEnumOptions(items, "oneOf")]
+      : multiSelect
+        ? [...ompEnumOptions(items, "enum"), ...ompEnumOptions(items, "anyOf")]
+        : [];
+  if (entries.length === 0) return undefined;
+  const defaults = new Set(
+    Array.isArray(schema?.default)
+      ? schema.default.filter((value): value is string => typeof value === "string")
+      : typeof schema?.default === "string"
+        ? [schema.default]
+        : [],
+  );
+  return {
+    // The question UI has no preselection; mark the agent's default the way native pickers do.
+    options: entries.map((entry) => ({
+      label: defaults.has(entry.value) ? `${entry.title} (Recommended)` : entry.title,
+      description: entry.description ?? entry.title,
+      value: entry.value,
+    })),
+    values: new Set(entries.map((entry) => entry.value)),
+    multiSelect,
+  };
+}

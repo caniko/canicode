@@ -2,10 +2,11 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as RpcSession from "../rpc/session.ts";
-import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
   BearerConnectionTarget,
@@ -31,6 +32,44 @@ const ENTRY: ConnectionCatalogEntry = {
 };
 
 describe("ConnectionDriver", () => {
+  it.effect.each(["answered", "silent"] as const)(
+    "honors a saved VPN check that reports %s after the LAN head start",
+    (check) =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("environment-1");
+        const route = (connectionId: string, hostname: string) => {
+          const identity = { environmentId, connectionId, label: "Host" };
+          return {
+            target: new BearerConnectionTarget(identity),
+            profile: Option.some(
+              new BearerConnectionProfile({
+                ...identity,
+                httpBaseUrl: `https://${hostname}/`,
+                wsBaseUrl: `wss://${hostname}/`,
+              }),
+            ),
+          };
+        };
+        const lan = route("lan", "192.168.1.10");
+        const vpn = route("vpn", "desk.wg");
+        const result = yield* ConnectionDriver.connectOverRoutes(
+          { ...lan, enabled: true, alternateRoutes: [vpn] },
+          (route) =>
+            route.target === vpn.target
+              ? Effect.sleep("600 millis").pipe(Effect.as(check))
+              : Effect.succeed("answered"),
+          ({ target }) =>
+            Effect.succeed({
+              prepared: { target } as PreparedConnection,
+              session: {} as RpcSession.RpcSession,
+            }),
+        ).pipe(Effect.scoped, Effect.forkChild);
+        yield* TestClock.adjust("600 millis");
+        const connection = yield* Fiber.join(result);
+        expect(connection.prepared.target).toBe(check === "answered" ? vpn.target : lan.target);
+      }),
+  );
+
   it.effect("a silent route's network failure does not hide an answered route's refusal", () =>
     Effect.gen(function* () {
       const refused = new ConnectionBlockedError({

@@ -1,10 +1,13 @@
 import {
+  BotIcon,
   PanelBottomIcon,
   PanelRightIcon,
+  ScrollTextIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
 } from "lucide-react";
+import { toggleFullTranscript, useFullTranscript } from "~/hooks/useFullTranscript";
 import { useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
@@ -14,6 +17,7 @@ import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
+import { Button } from "../ui/button";
 import { Toggle } from "../ui/toggle";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -24,6 +28,9 @@ export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
+  showFullTranscriptControl?: boolean;
+  onOpenAgentHub?: (() => void) | undefined;
+  fullTranscriptShortcutLabel?: string | null;
   terminalAvailable: boolean;
   terminalOpen: boolean;
   terminalShortcutLabel: string | null;
@@ -44,6 +51,9 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
+  showFullTranscriptControl = false,
+  onOpenAgentHub,
+  fullTranscriptShortcutLabel = null,
   terminalAvailable,
   terminalOpen,
   terminalShortcutLabel,
@@ -59,6 +69,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleThreadPanel,
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
+  const fullTranscript = useFullTranscript();
   const gt = useGT();
   const closeFromPanelByPointer = useRef(false);
   const threadPanelToggle = (
@@ -97,6 +108,44 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       data-panel-layout-controls
     >
       {showThreadPanelControl ? threadPanelControl : null}
+      {onOpenAgentHub ? (
+        <SharedTooltipTrigger
+          render={<span className="flex shrink-0" />}
+          label={gt`Open Agent Hub`}
+          side="bottom"
+        >
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={gt`Open Agent Hub`}
+            onClick={onOpenAgentHub}
+          >
+            <BotIcon className="size-4" />
+          </Button>
+        </SharedTooltipTrigger>
+      ) : null}
+      {showFullTranscriptControl ? (
+        <SharedTooltipTrigger
+          render={<span className="flex shrink-0" />}
+          label={
+            fullTranscriptShortcutLabel
+              ? gt`Toggle full transcript (${{ shortcut: fullTranscriptShortcutLabel }})`
+              : gt`Toggle full transcript`
+          }
+          side="bottom"
+        >
+          <Toggle
+            className="shrink-0 [-webkit-app-region:no-drag]"
+            pressed={fullTranscript}
+            onPressedChange={toggleFullTranscript}
+            aria-label={gt`Toggle full transcript`}
+            variant="ghost"
+            size="sm"
+          >
+            <ScrollTextIcon className="size-4" />
+          </Toggle>
+        </SharedTooltipTrigger>
+      ) : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
           render={<span className="flex shrink-0" />}

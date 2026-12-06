@@ -17,4 +17,16 @@ describe("resolveComposerControlsOwnership", () => {
       pickerOwnsModeShortcut: false,
     });
   });
+
+  it("keeps plan and loop available in overflow without stealing the permissions shortcut", () => {
+    const result = resolveComposerControlsOwnership({
+      ...base,
+      hasPlan: true,
+      hasLoop: true,
+      collapsed: true,
+      measuredHiddenBlockCount: 2,
+    });
+    expect(result.hiddenBlockIds).toEqual(["plan", "loop"]);
+    expect(result.pickerOwnsModeShortcut).toBe(true);
+  });
 });

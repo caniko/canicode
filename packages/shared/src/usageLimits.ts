@@ -11,6 +11,7 @@ import {
   isProviderAvailable,
   PROVIDER_DISPLAY_NAMES,
   type ServerProvider,
+  type ServerProviderUsageAccount,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
@@ -24,13 +25,12 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
-export function exhaustedUsageWindow(
-  provider: ServerProvider | undefined,
+const exhaustedWindowsOf = (
+  limits: ServerProviderUsageLimits | undefined,
   now: number,
   model?: string,
-) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const exhausted = windows.filter(
+) =>
+  (limits?.windows ?? []).filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
@@ -41,6 +41,40 @@ export function exhaustedUsageWindow(
         !Number.isFinite(Date.parse(window.resetsAt)) ||
         Date.parse(window.resetsAt) > now),
   );
+
+/**
+ * A harness that multiplexes upstream logins (Oh My Pi) reports one account per login and no
+ * limits of its own. A model slug reads `<upstream>/<model>`: the provider is out of usage for it
+ * only when every login of that upstream is.
+ */
+function exhaustedAccountWindow(
+  accounts: readonly ServerProviderUsageAccount[],
+  now: number,
+  model: string | undefined,
+) {
+  const separator = model?.indexOf("/") ?? -1;
+  const upstream = model !== undefined && separator > 0 ? model.slice(0, separator) : null;
+  const candidates = upstream
+    ? accounts.filter((account) => account.nativeProvider === upstream)
+    : accounts;
+  const exhausted = candidates.map((account) =>
+    exhaustedWindowsOf(account.usageLimits, now, model),
+  );
+  return exhausted.length > 0 && exhausted.every((windows) => windows.length > 0)
+    ? exhausted[0]![0]
+    : undefined;
+}
+
+export function exhaustedUsageWindow(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string,
+) {
+  if (provider?.usageLimits === undefined && (provider?.usageLimitAccounts?.length ?? 0) > 0) {
+    return exhaustedAccountWindow(provider!.usageLimitAccounts!, now, model);
+  }
+  const windows = provider?.usageLimits?.windows ?? [];
+  const exhausted = exhaustedWindowsOf(provider?.usageLimits, now, model);
   if (model === undefined) return exhausted[0];
   switch (provider?.driver) {
     case "cursor": {
@@ -167,9 +201,18 @@ export function providersWithLimits(
       provider.enabled &&
       provider.installed &&
       isProviderAvailable(provider) &&
-      provider.usageLimits !== undefined,
+      (provider.usageLimits !== undefined || (provider.usageLimitAccounts?.length ?? 0) > 0),
   );
 }
+
+const hubAccountReport = (account: ServerProviderUsageAccount): AccountReport => ({
+  driver: account.driver,
+  email: account.email,
+  usageLimits: account.usageLimits,
+});
+
+export const hubAccountLabel = (account: ServerProviderUsageAccount): string =>
+  `${account.nativeProviderLabel ?? account.nativeProvider} · ${account.email ?? account.nativeAccountId ?? account.id}`;
 
 export type LimitPresentations = ReadonlyMap<
   EnvironmentId,
@@ -264,9 +307,11 @@ const hubAccountName = (account: { readonly id: string }) => account.id.replace(
 function limitAccountKeyResolver(presentations: LimitPresentations) {
   return accountKeyResolver(
     [...presentations.values()].flatMap((presentation) => [
-      ...(presentation.serverConfig?.providers ?? [])
-        .filter((provider) => provider.enabled)
-        .map(nativeReport),
+      ...(presentation.serverConfig?.providers ?? []).flatMap((provider) =>
+        provider.enabled
+          ? [nativeReport(provider), ...(provider.usageLimitAccounts ?? []).map(hubAccountReport)]
+          : [],
+      ),
       ...(presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) => source.accounts),
     ]),
   );
@@ -313,6 +358,8 @@ export interface LimitAccount {
     readonly label: string;
   }>;
   readonly sourceLabel: string | null;
+  /** Accounts a harness reports through its own login (e.g. Oh My Pi) pool apart from native logins. */
+  readonly group?: { readonly key: string; readonly label: string };
   readonly redeem: {
     readonly environmentId: EnvironmentId;
     readonly input: ProviderConsumeResetCreditInput;
@@ -433,6 +480,31 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   }
   const labelEnvironment = presentations.size > 1;
   for (const [environmentId, presentation] of presentations) {
+    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      const providerName = provider.displayName?.trim() || provider.instanceId;
+      const sourceLabel = labelEnvironment
+        ? `${presentation.entry.target.label} · ${providerName}`
+        : providerName;
+      for (const account of provider.usageLimitAccounts ?? []) {
+        if (limitsNotice(account.usageLimits) !== null) continue;
+        const key = `${environmentId}:${provider.instanceId}:${account.id}`;
+        merge(key, {
+          key,
+          group: { key: `${environmentId}:${provider.instanceId}`, label: sourceLabel },
+          driver: account.driver,
+          displayName: account.email ? null : hubAccountLabel(account),
+          email: account.email,
+          plan: account.plan,
+          accentColor: undefined,
+          environments: [],
+          sourceLabel,
+          redeem: null,
+          limits: account.usageLimits,
+        });
+      }
+    }
+  }
+  for (const [environmentId, presentation] of presentations) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       const sourceLabel = labelEnvironment
         ? `${presentation.entry.target.label} · ${source.label}`
@@ -530,6 +602,7 @@ export interface LimitPoolWindow {
 
 export interface LimitPool {
   readonly driver: ServerProvider["driver"];
+  readonly group?: { readonly key: string; readonly label: string };
   readonly accounts: readonly LimitAccount[];
   readonly windows: readonly LimitPoolWindow[];
 }
@@ -575,13 +648,16 @@ export function collectLimitPools(
   accounts: readonly LimitAccount[],
   now: number,
 ): readonly LimitPool[] {
-  const byDriver = new Map<ServerProvider["driver"], LimitAccount[]>();
+  const byPool = new Map<string, LimitAccount[]>();
   for (const account of accounts) {
-    const list = byDriver.get(account.driver);
+    const poolId = `${account.group?.key ?? ""}\0${account.driver}`;
+    const list = byPool.get(poolId);
     if (list) list.push(account);
-    else byDriver.set(account.driver, [account]);
+    else byPool.set(poolId, [account]);
   }
-  return [...byDriver].map(([driver, members]) => {
+  return [...byPool.values()].map((members) => {
+    const driver = members[0]!.driver;
+    const group = members[0]!.group;
     const orderWindow = members
       .flatMap((account) => account.limits.windows)
       .sort((left, right) => WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind])[0];
@@ -600,7 +676,12 @@ export function collectLimitPools(
         accountSortName(left).localeCompare(accountSortName(right)) ||
         left.key.localeCompare(right.key),
     );
-    return { driver, accounts: sorted, windows: poolWindows(sorted, now) };
+    return {
+      driver,
+      ...(group ? { group } : {}),
+      accounts: sorted,
+      windows: poolWindows(sorted, now),
+    };
   });
 }
 
@@ -858,15 +939,24 @@ const unreadableHub = (source: UsageLimitSourceSnapshots[number]) =>
   source.kind === "cliproxy" && source.error !== undefined && source.accounts.length === 0;
 
 export function hasProviderUsageLimits(
-  driver: ServerProvider["driver"],
+  provider: Pick<ServerProvider, "driver" | "instanceId">,
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
 ): boolean {
+  const limited = providersWithLimits(providers);
   return (
-    providersWithLimits(providers).some((provider) => provider.driver === driver) ||
+    limited.some(
+      (candidate) =>
+        candidate.driver === provider.driver &&
+        (candidate.usageLimits !== undefined || candidate.instanceId === provider.instanceId),
+    ) ||
+    limited.some((candidate) =>
+      candidate.usageLimitAccounts?.some((account) => account.driver === provider.driver),
+    ) ||
     sources.some(
       (source) =>
-        source.accounts.some((account) => account.driver === driver) || unreadableHub(source),
+        source.accounts.some((account) => account.driver === provider.driver) ||
+        unreadableHub(source),
     )
   );
 }
@@ -891,13 +981,8 @@ export function withUsageLimitsCommands(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
 ): ServerProvider[] {
-  const supportedDrivers = new Set([
-    ...providersWithLimits(providers).map((provider) => provider.driver),
-    ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
-  ]);
-  const unreadableSource = sources.some(unreadableHub);
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
+    if (!hasProviderUsageLimits(provider, providers, sources)) return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,
@@ -972,11 +1057,19 @@ export function collectProviderUsageLimits(
     shownHubs.flatMap((source) => source.accounts.filter(routes).map((account) => account.driver)),
   );
   if (drivers.size === 0) drivers.add(selected.driver);
-  if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources))) {
+  if (
+    ![...drivers].some((driver) =>
+      hasProviderUsageLimits({ driver, instanceId: selected.instanceId }, providers, sources),
+    )
+  ) {
     return null;
   }
   const resolveKey = accountKeyResolver([
-    ...providers.filter((provider) => provider.enabled).map(nativeReport),
+    ...providers.flatMap((provider) =>
+      provider.enabled
+        ? [nativeReport(provider), ...(provider.usageLimitAccounts ?? []).map(hubAccountReport)]
+        : [],
+    ),
     ...sources.flatMap((source) => source.accounts),
   ]);
   // Behind a hub, a local login counts only when it is one of the accounts the hub routes to.
@@ -1071,6 +1164,27 @@ export function collectProviderUsageLimits(
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
       limits: shownCredits ? { ...limits, resetCredits: shownCredits } : limits,
     });
+  }
+  for (const provider of providersWithLimits(providers)) {
+    const own = provider.instanceId === selected.instanceId;
+    for (const account of provider.usageLimitAccounts ?? []) {
+      if (!own && account.driver !== selected.driver) continue;
+      const key = resolveKey(hubAccountReport(account));
+      if (!own && key && nativeAccountKeys.has(key)) continue;
+      accounts.push({
+        id: `${provider.instanceId}:${account.id}`,
+        driver: account.driver,
+        label: hubAccountLabel(account),
+        sourceLabel: provider.displayName?.trim() || provider.instanceId,
+        nativeProvider: account.nativeProvider,
+        ...(account.nativeAccountId ? { nativeAccountId: account.nativeAccountId } : {}),
+        ...(account.credentialPin ? { credentialPin: account.credentialPin } : {}),
+        ...(account.plan ? { plan: account.plan } : {}),
+        ...(account.email ? { email: account.email } : {}),
+        instanceId: provider.instanceId,
+        limits: account.usageLimits,
+      });
+    }
   }
   for (const source of shownHubs) {
     const matching = source.accounts.filter(routes);

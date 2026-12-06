@@ -1,7 +1,7 @@
 {
   "cli": {
     "version": ">= 18.4.0",
-    "appVersionSource": "remote",
+    "appVersionSource": "local",
     "promptToConfigurePushNotifications": false
   },
   "build": {
@@ -11,9 +11,9 @@
         "APP_VARIANT": "development",
         "NODE_OPTIONS": "--max-old-space-size=4096"
       },
-      "channel": "development",
       "developmentClient": true,
       "distribution": "internal",
+      "android": { "buildType": "apk" },
       "ios": {
         "image": "macos-tahoe-26.6-xcode-27.1"
       }
@@ -31,8 +31,7 @@
         "APP_VARIANT": "preview",
         "NODE_OPTIONS": "--max-old-space-size=4096"
       },
-      "channel": "preview",
-      "environment": "preview",
+      "android": { "buildType": "apk" },
       "distribution": "internal",
       "ios": {
         "image": "macos-tahoe-26.6-xcode-27.1"
@@ -45,8 +44,6 @@
         "MOBILE_VERSION_POLICY": "fingerprint",
         "NODE_OPTIONS": "--max-old-space-size=4096"
       },
-      "channel": "preview",
-      "environment": "preview",
       "developmentClient": true,
       "distribution": "internal",
       "android": {
@@ -67,14 +64,10 @@
       "env": {
         "APP_VARIANT": "production",
         "NODE_OPTIONS": "--max-old-space-size=4096",
-        "SOURCEMAP_FILE": "/tmp/t3code-ios-main.jsbundle.map",
         "ORG_GRADLE_PROJECT_reactNativeArchitectures": "armeabi-v7a,arm64-v8a"
       },
-      "channel": "production",
-      "environment": "production",
-      "autoIncrement": true,
       "android": {
-        "gradleCommand": ":app:bundleRelease -x lintVitalAnalyzeRelease -x lintVitalRelease"
+        "buildType": "apk"
       },
       "ios": {
         "image": "macos-tahoe-26.6-xcode-27.1"
@@ -88,9 +81,6 @@
     "production": {
       "ios": {
         "ascAppId": "6787819824"
-      },
-      "android": {
-        "track": "internal"
       }
     }
   }

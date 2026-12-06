@@ -346,14 +346,25 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       const command = commands.find((candidate) => candidate.name === "skill:" + name);
       if (command === undefined) continue;
       seen.add(name);
-      const path = command.sourceInfo.path;
+      let path: string | undefined;
       try {
+        const sourcePath = command.sourceInfo?.path;
+        const skillPath =
+          typeof sourcePath === "string" && sourcePath.length > 0
+            ? sourcePath
+            : "path" in command
+              ? command.path
+              : undefined;
+        if (typeof skillPath !== "string" || skillPath.length === 0) continue;
+        path = skillPath;
         const body = stripFrontmatter(await NodeFSP.readFile(path, "utf8")).trim();
         blocks.push(
           \`<skill name="\${name}" location="\${path}">\\nReferences are relative to \${NodePath.dirname(path)}.\\n\\n\${body}\\n</skill>\`,
         );
       } catch {
-        ctx.ui.notify(\`Could not load skill \${name} from \${path}.\`, "error");
+        if (path !== undefined) {
+          ctx.ui.notify(\`Could not load skill \${name} from \${path}.\`, "error");
+        }
       }
     }
     if (blocks.length === 0) return;

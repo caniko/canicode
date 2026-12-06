@@ -42,7 +42,6 @@ vi.mock("@react-navigation/native", () => ({
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
-vi.mock("@clerk/expo", () => ({ useAuth: () => ({ isLoaded: false, isSignedIn: false }) }));
 vi.mock("expo-camera", () => ({
   CameraView: () => null,
   useCameraPermissions: () => [null, vi.fn()],
@@ -51,7 +50,6 @@ vi.mock("expo-haptics", () => ({
   notificationAsync: harness.haptics,
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
-vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -96,17 +94,30 @@ vi.mock("../settings/components/SettingsScreen", () => ({
     </>
   ),
 }));
+vi.mock("../settings/components/SettingsSwitchRow", () => ({
+  SettingsSwitchRow: ({
+    label,
+    value,
+    onValueChange,
+  }: {
+    label: string;
+    value: boolean;
+    onValueChange: (value: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      aria-label={label}
+      checked={value}
+      onChange={(event) => onValueChange(event.currentTarget.checked)}
+    />
+  ),
+}));
 vi.mock("../settings/settings-navigation", () => ({
   leaveSettingsPage: harness.leaveSettingsPage,
   openSettings: vi.fn(),
 }));
 vi.mock("../layout/workspace/workspace-selection-store", () => ({
   workspaceHasColumns: () => false,
-}));
-vi.mock("../cloud/publicConfig", () => ({ hasCloudPublicConfig: () => false }));
-vi.mock("./CloudEnvironmentRows", () => ({ CloudEnvironmentRows: () => null }));
-vi.mock("./environmentSections", () => ({
-  splitEnvironmentSections: () => ({ connectedCloudEnvironments: [] }),
 }));
 vi.mock("./devAutoConnect", () => ({
   autoConnectReport: () => ({ connecting: false, error: null }),
@@ -119,12 +130,9 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   },
   useRemoteConnections: () => ({
     connectionPairingUrl: "",
-    connectedEnvironments: [],
     pairingConnectionError: harness.pendingConnectionError,
     onChangeConnectionPairingUrl: vi.fn(),
     onConnectPress: harness.connectPress,
-    onSetEnvironmentEnabled: vi.fn(),
-    onRemoveEnvironmentPress: vi.fn(),
   }),
 }));
 
@@ -166,3 +174,42 @@ it("splits a pasted pairing link and preserves the code during address edits", (
     act(() => root.unmount());
   }
 });
+
+it.each([true, false])(
+  "passes WireGuard route metadata only when enabled (%s)",
+  async (wireGuard) => {
+    vi.stubGlobal("__DEV__", false);
+    harness.pendingConnectionError = null;
+    harness.connectPress.mockReset().mockResolvedValue({ ok: false, error: "Pairing rejected" });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
+      const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+      const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
+      act(() => {
+        for (const [input, value] of [
+          [address, "http://192.168.1.2:3773"],
+          [code, "pairing-code"],
+        ] as const) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            input,
+            value,
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        if (!wireGuard)
+          container.querySelector<HTMLInputElement>('input[aria-label="WireGuard route"]')!.click();
+      });
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label="submit"]')!.click(),
+      );
+      const [url, environmentId, network] = harness.connectPress.mock.calls[0]!;
+      expect(new URL(url).origin).toBe("http://192.168.1.2:3773");
+      expect(environmentId).toBeUndefined();
+      expect(network).toBe(wireGuard ? "wireguard" : undefined);
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);

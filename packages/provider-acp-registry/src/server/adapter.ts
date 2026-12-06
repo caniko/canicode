@@ -260,9 +260,17 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     ? yield* makeKimiPromptOutcomeWatch(options.environment.KIMI_CODE_HOME)
     : undefined;
   const copilotRouting = isCopilot ? makeCopilotSubagentRouting() : undefined;
+  const onAvailableCommandsUpdate: AcpAdapterV2Flavor["onAvailableCommandsUpdate"] =
+    runtimeCoordinator === undefined
+      ? undefined
+      : (commands) =>
+          runtimeCoordinator.publishAvailableCommands(
+            options.instanceId,
+            normalizeAcpRegistryCommands(commands),
+          );
   // Copilot CLI 1.0.105 rejects stdio MCP servers from the client, and Command Code cannot
   // start the stdio bridge on Windows (it spawns MCP commands through cmd.exe, which splits
-  // the unquoted "T3 Code (Beta).exe" path). Both take T3's MCP endpoint over ACP HTTP.
+  // the unquoted "T3 Code (Beta).exe" path). Both take T3 Code's MCP endpoint over ACP HTTP.
   const useHttpMcpServers =
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterV2Flavor = {
@@ -281,6 +289,12 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
       : {}),
     promptFailure: (cause) =>
       acpRegistryPromptFailure(isVibe ? "mistral-vibe" : registryAgentId, cause),
+    instructionSections: {
+      interactionMode: options.settings.instructionInteractionMode,
+      t3Tools: options.settings.instructionT3Tools,
+      runtimeInfo: options.settings.instructionRuntimeInfo,
+      pullRequestLinking: options.settings.instructionPullRequestLinking,
+    },
     ...(isDroid
       ? { extractElicitationForm: extractDroidElicitationForm }
       : isOmp
@@ -349,14 +363,10 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         }),
     mcpOverHttp: useHttpMcpServers,
     makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
+    ...(onAvailableCommandsUpdate === undefined ? {} : { onAvailableCommandsUpdate }),
     ...(runtimeCoordinator === undefined
       ? {}
       : {
-          onAvailableCommandsUpdate: (commands) =>
-            runtimeCoordinator.publishAvailableCommands(
-              options.instanceId,
-              normalizeAcpRegistryCommands(commands),
-            ),
           // A new Copilot session starts at its own effort, not the one the composer shows.
           ...(isCopilot
             ? {

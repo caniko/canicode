@@ -64,6 +64,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -73,11 +74,13 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  HistoryIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
   RotateCcwIcon,
+  ScrollTextIcon,
   SettingsIcon,
   MonitorIcon,
   PinIcon,
@@ -122,6 +125,7 @@ import {
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { toggleFullTranscript, useFullTranscript } from "../hooks/useFullTranscript";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
@@ -280,6 +284,11 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openResumeSessionDialog } from "./resumeSessionDialogState";
+import {
+  readEnvironmentSupportsSessionResume,
+  useOfferSessionResume,
+} from "../hooks/useAcpNativeSessions";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -506,6 +515,7 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  const fullTranscript = useFullTranscript();
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -515,6 +525,7 @@ function OpenCommandPaletteDialog(props: {
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
+  const offerSessionResume = useOfferSessionResume();
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     label: "project unarchive",
   });
@@ -1535,6 +1546,19 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-full-transcript",
+    searchTerms: ["full transcript", "expand", "reasoning", "tool calls", "thinking", "output"],
+    title: fullTranscript ? gt`Hide full transcript` : gt`Show full transcript`,
+    description: gt`Expand reasoning and tool calls with their full input and output`,
+    icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "chat.fullTranscript.toggle",
+    run: async () => {
+      toggleFullTranscript();
+    },
+  });
+
   if (activeThreadKey !== null && supportsThreadFind) {
     actionItems.push({
       kind: "action",
@@ -1660,6 +1684,39 @@ function OpenCommandPaletteDialog(props: {
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
+      },
+    });
+  }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:open-agent-hub",
+    searchTerms: ["agent hub", "agents", "subagents", "tasks"],
+    title: gt`Open Agent Hub`,
+    disabled: activeThread === null,
+    icon: <BotIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      if (activeThread === null) return;
+      useRightPanelStore
+        .getState()
+        .open(scopeThreadRef(activeThread.environmentId, activeThread.id), "agent-hub");
+    },
+  });
+
+  if (
+    currentProjectEnvironmentId !== null &&
+    currentProjectId !== null &&
+    readEnvironmentSupportsSessionResume(currentProjectEnvironmentId)
+  ) {
+    const projectRef = scopeProjectRef(currentProjectEnvironmentId, currentProjectId);
+    actionItems.push({
+      kind: "action",
+      value: "action:resume-session",
+      searchTerms: ["resume", "session", "continue", "history", "agent", "native", "import"],
+      title: gt`Resume session…`,
+      icon: <HistoryIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openResumeSessionDialog(projectRef);
       },
     });
   }
@@ -1852,6 +1909,18 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:open-running-agents",
+    searchTerms: ["running agents", "agents", "subagents", "live", "tasks", "hub"],
+    title: gt`Open running agents`,
+    icon: <BotIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "agents.open",
+    run: async () => {
+      await navigate({ to: "/agents", search: {} });
+    },
+  });
 
   actionItems.push({
     kind: "action",
@@ -2297,6 +2366,10 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
+    void offerSessionResume(
+      scopeProjectRef(input.environmentId, projectId),
+      inferProjectTitleFromPath(cwd),
+    );
     closeProjectView();
   };
 

@@ -31,6 +31,10 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
+import type {
+  ThreadAgentHub,
+  ThreadTurnSubagents,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
@@ -71,6 +75,10 @@ const EMPTY_VISIBLE_TURN_ITEMS_ATOM = Atom.make(EMPTY_VISIBLE_TURN_ITEMS).pipe(
 const EMPTY_CHECKPOINT_SUMMARIES_ATOM = Atom.make<ReadonlyArray<ThreadCheckpointSummary>>(
   Object.freeze([]),
 ).pipe(Atom.withLabel("web-thread-checkpoint-summaries:empty"));
+const EMPTY_AGENT_HUB_ATOM = Atom.make<ThreadAgentHub | null>(null);
+const EMPTY_TURN_SUBAGENTS_ATOM = Atom.make<ThreadTurnSubagents | null>(null).pipe(
+  Atom.withLabel("web-thread-turn-subagents:empty"),
+);
 const EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM = Atom.make<string | null>(null).pipe(
   Atom.withLabel("web-assistant-message-text:empty"),
 );
@@ -291,6 +299,18 @@ export function useThreadCheckpointSummaries(
     ref === null
       ? EMPTY_CHECKPOINT_SUMMARIES_ATOM
       : environmentThreadDetails.checkpointSummariesAtom(ref),
+  );
+}
+
+export function useThreadAgentHub(ref: ScopedThreadRef | null): ThreadAgentHub | null {
+  return useAtomValue(
+    ref === null ? EMPTY_AGENT_HUB_ATOM : environmentThreadDetails.agentHubAtom(ref),
+  );
+}
+
+export function useThreadTurnSubagents(ref: ScopedThreadRef | null): ThreadTurnSubagents | null {
+  return useAtomValue(
+    ref === null ? EMPTY_TURN_SUBAGENTS_ATOM : environmentThreadDetails.turnSubagentsAtom(ref),
   );
 }
 

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
+  AcpRegistrySearchResult,
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -939,6 +940,133 @@ describe("AcpRegistrySupport", () => {
       ),
     );
   });
+
+  it.effect("merges valid local agents without replacing official entries", () => {
+    const agent = {
+      ...makeAgent({ npx: { package: "@example/acp@1.2.3" } }),
+      icon: "https://example.test/agent.svg",
+    };
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const overlayDir = `${cacheDir}/acp-registry-overlay`;
+      const writeAgent = (dir: string, manifest: string, icon: string) =>
+        Effect.gen(function* () {
+          const entry = `${overlayDir}/${dir}`;
+          yield* fs.makeDirectory(entry, { recursive: true });
+          yield* fs.writeFileString(`${entry}/agent.json`, manifest);
+          yield* fs.writeFileString(`${entry}/icon.svg`, icon);
+        });
+      yield* writeAgent(agent.id, JSON.stringify({ ...agent, name: "Local shadow" }), "<svg/>");
+      const overlaySvg = `<svg xmlns="http://www.w3.org/2000/svg"><!--${" ".repeat(2_048)}--></svg>`;
+      yield* writeAgent("local-agent", JSON.stringify({ ...agent, id: "local-agent" }), overlaySvg);
+      yield* writeAgent(
+        "big-icon",
+        JSON.stringify({ ...agent, id: "big-icon" }),
+        `<svg>${" ".repeat(512 * 1024)}</svg>`,
+      );
+      yield* writeAgent("mismatch", JSON.stringify({ ...agent, id: "other-id" }), "<svg/>");
+      yield* writeAgent("malformed", "{", "<svg/>");
+
+      const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+        cacheDir,
+        overlayDir,
+        toolsDir: `${cacheDir}/tools`,
+        registryUrl,
+      }).pipe(Effect.provideService(SpawnExecutableResolution, async () => "/bin/npm"));
+      const result = yield* Schema.encodeEffect(AcpRegistrySearchResult)(
+        yield* catalog.search({ query: "" }),
+      );
+      const inline = `data:image/svg+xml;base64,${Buffer.from(overlaySvg).toString("base64")}`;
+      expect(inline.length).toBeGreaterThan(2_048);
+      expect(
+        result.agents.map(({ id, name, icon, iconDataUrl }) => [id, name, icon, iconDataUrl]),
+      ).toEqual(
+        expect.arrayContaining([
+          [agent.id, agent.name, agent.icon, undefined],
+          ["local-agent", agent.name, null, inline],
+          ["big-icon", agent.name, agent.icon, undefined],
+        ]),
+      );
+      expect(result.agents.map(({ id }) => id).sort()).toEqual(
+        [agent.id, "local-agent", "big-icon"].sort(),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerResolver((request) =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(makeRegistry(agent)))),
+        ),
+      ),
+    );
+  });
+
+  it.effect(
+    "bounds inline artwork in ranked search results without losing single-agent artwork",
+    () => {
+      const agent = {
+        ...makeAgent({ npx: { package: "@example/acp@1.2.3" } }),
+        icon: "https://example.test/agent.svg",
+      };
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const overlayDir = `${cacheDir}/acp-registry-overlay`;
+        const svg = `<svg><!--${" ".repeat(440 * 1024)}--></svg>`;
+        for (const id of ["art-a", "art-b", "art-c"]) {
+          const dir = `${overlayDir}/${id}`;
+          yield* fs.makeDirectory(dir, { recursive: true });
+          yield* fs.writeFileString(`${dir}/agent.json`, JSON.stringify({ ...agent, id }));
+          yield* fs.writeFileString(
+            `${dir}/icon.svg`,
+            id === "art-c" ? `<svg>${" ".repeat(512 * 1024)}</svg>` : svg,
+          );
+        }
+        const iconReads: string[] = [];
+        const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir,
+          overlayDir,
+          toolsDir: `${cacheDir}/tools`,
+          registryUrl,
+        }).pipe(
+          Effect.provideService(SpawnExecutableResolution, async () => "/bin/npm"),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFile: (file) => {
+              if (file.endsWith("/icon.svg")) iconReads.push(file);
+              return fs.readFile(file);
+            },
+          }),
+        );
+        const { agents } = yield* catalog.search({ query: "art" });
+        const inline = `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+        expect(
+          agents.map(({ id, icon, iconDataUrl }) => ({ id, icon, bytes: iconDataUrl?.length })),
+        ).toEqual([
+          { id: "art-a", icon: null, bytes: inline.length },
+          { id: "art-b", icon: null, bytes: undefined },
+          { id: "art-c", icon: agent.icon, bytes: undefined },
+        ]);
+        expect(iconReads).toEqual([`${overlayDir}/art-a/icon.svg`]);
+        expect(
+          agents.reduce((sum, { iconDataUrl }) => sum + (iconDataUrl?.length ?? 0), 0),
+        ).toBeLessThanOrEqual(1024 * 1024);
+        const resolved = yield* catalog.resolve(
+          settings({ agentId: "art-b", commandPath: "/bin/npm" }),
+          "/workspace",
+        );
+        expect(resolved.agent?.iconDataUrl).toBe(inline);
+        expect(iconReads).toEqual([`${overlayDir}/art-a/icon.svg`, `${overlayDir}/art-b/icon.svg`]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerResolver((request) =>
+            Effect.succeed(HttpClientResponse.fromWeb(request, new Response(makeRegistry(agent)))),
+          ),
+        ),
+      );
+    },
+  );
 
   it.effect("discards registry agents with blank names or unsafe versions", () => {
     const distribution = {

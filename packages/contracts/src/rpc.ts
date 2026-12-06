@@ -85,12 +85,30 @@ import {
   AcpRegistryDisableProviderResult,
   AcpRegistryImportSessionInput,
   AcpRegistryImportSessionResult,
+  AcpRegistryListAllSessionsInput,
   AcpRegistryListSessionsInput,
   AcpRegistryListSessionsResult,
   AcpRegistryListProvidersInput,
   AcpRegistryListProvidersResult,
+  AcpRegistryListProjectsInput,
+  AcpRegistryListProjectsResult,
+  AcpRegistryListExtensionsInput,
+  AcpRegistryListExtensionsResult,
+  AcpRegistrySetExtensionSourceInput,
+  AcpRegistrySetExtensionSourceResult,
   AcpRegistryLogoutInput,
   AcpRegistryLogoutResult,
+  OmpLoginCancelInput,
+  OmpLoginListProvidersInput,
+  OmpLoginListProvidersResult,
+  OmpLoginRespondInput,
+  OmpLoginImportCredentialsInput,
+  OmpLoginImportCredentialsResult,
+  OmpLoginSignOutInput,
+  OmpLoginSignOutResult,
+  OmpLoginStartInput,
+  OmpLoginState,
+  OmpLoginSubscribeInput,
   AcpRegistryManagedBinaryUninstallInput,
   AcpRegistryManagedBinaryUninstallResult,
   AcpRegistryOperationError,
@@ -101,6 +119,23 @@ import {
   AcpRegistrySetProviderInput,
   AcpRegistrySetProviderResult,
 } from "./acpRegistry.ts";
+import {
+  OmpMcpAddServerInput,
+  OmpMcpAuthCallbackInput,
+  OmpMcpAuthCancelInput,
+  OmpMcpAuthStartInput,
+  OmpMcpAuthState,
+  OmpMcpAuthSubscribeInput,
+  OmpMcpChangeResult,
+  OmpMcpInspectInput,
+  OmpMcpInspectResult,
+  OmpMcpListInput,
+  OmpMcpListResult,
+  OmpMcpRemoveServerInput,
+  OmpMcpSetServerEnabledInput,
+  OmpMcpTestServerInput,
+  OmpMcpTestServerResult,
+} from "./ompMcp.ts";
 import { ExternalLauncherError, LaunchEditorInput } from "./editor.ts";
 import {
   AuthAccessStreamError,
@@ -139,6 +174,12 @@ import {
   AgentSessionScanResult,
   AgentSessionScanError,
 } from "./agentSessions.ts";
+import {
+  WebPushError,
+  WebPushPublicKeyResult,
+  WebPushSubscribeInput,
+  WebPushUnsubscribeInput,
+} from "./webPush.ts";
 import {
   AssetAccessError,
   AssetCreateUrlInput,
@@ -441,6 +482,9 @@ import {
   StorageCleanupReport,
   DatabaseReclaimError,
   DatabaseStorageStatus,
+  ClientSettingsSyncError,
+  ClientSettingsSyncSnapshot,
+  ClientSettingsSyncUpdateInput,
   ServerSettings,
   ServerSettingsError,
   ClientServerSettingsPatch,
@@ -658,12 +702,33 @@ export const WS_METHODS = {
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
   serverAcceptAcpRegistryUrlAuth: "server.acceptAcpRegistryUrlAuth",
   serverListAcpRegistrySessions: "server.listAcpRegistrySessions",
+  serverListAllAcpRegistrySessions: "server.listAllAcpRegistrySessions",
   serverImportAcpRegistrySession: "server.importAcpRegistrySession",
   serverDeleteAcpRegistrySession: "server.deleteAcpRegistrySession",
   serverListAcpRegistryProviders: "server.listAcpRegistryProviders",
+  serverListAcpRegistryProjects: "server.listAcpRegistryProjects",
+  serverListAcpRegistryExtensions: "server.listAcpRegistryExtensions",
+  serverSetAcpRegistryExtensionSource: "server.setAcpRegistryExtensionSource",
   serverSetAcpRegistryProvider: "server.setAcpRegistryProvider",
   serverDisableAcpRegistryProvider: "server.disableAcpRegistryProvider",
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
+  ompLoginListProviders: "server.ompLogin.listProviders",
+  ompLoginStart: "server.ompLogin.start",
+  ompLoginRespond: "server.ompLogin.respond",
+  ompLoginCancel: "server.ompLogin.cancel",
+  ompLoginSignOut: "server.ompLogin.signOut",
+  ompLoginImportCredentials: "server.ompLogin.importCredentials",
+  ompLoginSubscribe: "server.ompLogin.subscribe",
+  ompMcpList: "server.ompMcp.list",
+  ompMcpAddServer: "server.ompMcp.addServer",
+  ompMcpRemoveServer: "server.ompMcp.removeServer",
+  ompMcpSetServerEnabled: "server.ompMcp.setServerEnabled",
+  ompMcpTestServer: "server.ompMcp.testServer",
+  ompMcpInspect: "server.ompMcp.inspect",
+  ompMcpAuthStart: "server.ompMcp.authStart",
+  ompMcpAuthCallback: "server.ompMcp.authCallback",
+  ompMcpAuthCancel: "server.ompMcp.authCancel",
+  ompMcpAuthSubscribe: "server.ompMcp.authSubscribe",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetHostResources: "server.getHostResources",
@@ -677,7 +742,12 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  webPushGetPublicKey: "webPush.getPublicKey",
+  webPushSubscribe: "webPush.subscribe",
+  webPushUnsubscribe: "webPush.unsubscribe",
 
+  clientSettingsSubscribe: "clientSettings.subscribe",
+  clientSettingsUpdate: "clientSettings.update",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -1199,6 +1269,15 @@ const WsServerListAcpRegistrySessionsRpc = Rpc.make(WS_METHODS.serverListAcpRegi
   error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsServerListAllAcpRegistrySessionsRpc = Rpc.make(
+  WS_METHODS.serverListAllAcpRegistrySessions,
+  {
+    payload: AcpRegistryListAllSessionsInput,
+    success: AcpRegistryListSessionsResult,
+    error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsServerImportAcpRegistrySessionRpc = Rpc.make(WS_METHODS.serverImportAcpRegistrySession, {
   payload: AcpRegistryImportSessionInput,
   success: AcpRegistryImportSessionResult,
@@ -1216,6 +1295,27 @@ const WsServerListAcpRegistryProvidersRpc = Rpc.make(WS_METHODS.serverListAcpReg
   success: AcpRegistryListProvidersResult,
   error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
 });
+
+const WsServerListAcpRegistryProjectsRpc = Rpc.make(WS_METHODS.serverListAcpRegistryProjects, {
+  payload: AcpRegistryListProjectsInput,
+  success: AcpRegistryListProjectsResult,
+  error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsServerListAcpRegistryExtensionsRpc = Rpc.make(WS_METHODS.serverListAcpRegistryExtensions, {
+  payload: AcpRegistryListExtensionsInput,
+  success: AcpRegistryListExtensionsResult,
+  error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSetAcpRegistryExtensionSourceRpc = Rpc.make(
+  WS_METHODS.serverSetAcpRegistryExtensionSource,
+  {
+    payload: AcpRegistrySetExtensionSourceInput,
+    success: AcpRegistrySetExtensionSourceResult,
+    error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+  },
+);
 
 const WsServerSetAcpRegistryProviderRpc = Rpc.make(WS_METHODS.serverSetAcpRegistryProvider, {
   payload: AcpRegistrySetProviderInput,
@@ -1236,6 +1336,112 @@ const WsServerLogoutAcpRegistryRpc = Rpc.make(WS_METHODS.serverLogoutAcpRegistry
   payload: AcpRegistryLogoutInput,
   success: AcpRegistryLogoutResult,
   error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+});
+
+const OmpLoginRpcError = Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]);
+
+const WsOmpLoginListProvidersRpc = Rpc.make(WS_METHODS.ompLoginListProviders, {
+  payload: OmpLoginListProvidersInput,
+  success: OmpLoginListProvidersResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpLoginStartRpc = Rpc.make(WS_METHODS.ompLoginStart, {
+  payload: OmpLoginStartInput,
+  success: OmpLoginState,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpLoginRespondRpc = Rpc.make(WS_METHODS.ompLoginRespond, {
+  payload: OmpLoginRespondInput,
+  success: OmpLoginState,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpLoginCancelRpc = Rpc.make(WS_METHODS.ompLoginCancel, {
+  payload: OmpLoginCancelInput,
+  success: OmpLoginState,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpLoginSignOutRpc = Rpc.make(WS_METHODS.ompLoginSignOut, {
+  payload: OmpLoginSignOutInput,
+  success: OmpLoginSignOutResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpLoginImportCredentialsRpc = Rpc.make(WS_METHODS.ompLoginImportCredentials, {
+  payload: OmpLoginImportCredentialsInput,
+  success: OmpLoginImportCredentialsResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpLoginSubscribeRpc = Rpc.make(WS_METHODS.ompLoginSubscribe, {
+  payload: OmpLoginSubscribeInput,
+  success: OmpLoginState,
+  error: OmpLoginRpcError,
+  stream: true,
+});
+
+const WsOmpMcpListRpc = Rpc.make(WS_METHODS.ompMcpList, {
+  payload: OmpMcpListInput,
+  success: OmpMcpListResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpAddServerRpc = Rpc.make(WS_METHODS.ompMcpAddServer, {
+  payload: OmpMcpAddServerInput,
+  success: OmpMcpChangeResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpRemoveServerRpc = Rpc.make(WS_METHODS.ompMcpRemoveServer, {
+  payload: OmpMcpRemoveServerInput,
+  success: OmpMcpChangeResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpSetServerEnabledRpc = Rpc.make(WS_METHODS.ompMcpSetServerEnabled, {
+  payload: OmpMcpSetServerEnabledInput,
+  success: OmpMcpChangeResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpTestServerRpc = Rpc.make(WS_METHODS.ompMcpTestServer, {
+  payload: OmpMcpTestServerInput,
+  success: OmpMcpTestServerResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpInspectRpc = Rpc.make(WS_METHODS.ompMcpInspect, {
+  payload: OmpMcpInspectInput,
+  success: OmpMcpInspectResult,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpAuthStartRpc = Rpc.make(WS_METHODS.ompMcpAuthStart, {
+  payload: OmpMcpAuthStartInput,
+  success: OmpMcpAuthState,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpAuthCallbackRpc = Rpc.make(WS_METHODS.ompMcpAuthCallback, {
+  payload: OmpMcpAuthCallbackInput,
+  success: OmpMcpAuthState,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpAuthCancelRpc = Rpc.make(WS_METHODS.ompMcpAuthCancel, {
+  payload: OmpMcpAuthCancelInput,
+  success: OmpMcpAuthState,
+  error: OmpLoginRpcError,
+});
+
+const WsOmpMcpAuthSubscribeRpc = Rpc.make(WS_METHODS.ompMcpAuthSubscribe, {
+  payload: OmpMcpAuthSubscribeInput,
+  success: OmpMcpAuthState,
+  error: OmpLoginRpcError,
+  stream: true,
 });
 
 const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
@@ -1329,6 +1535,24 @@ const WsCloudInstallRelayClientRpc = Rpc.make(WS_METHODS.cloudInstallRelayClient
 const WsServerReportClientActivityRpc = Rpc.make(WS_METHODS.serverReportClientActivity, {
   payload: ClientActivityReportInput,
   error: EnvironmentAuthorizationError,
+});
+
+const WsWebPushGetPublicKeyRpc = Rpc.make(WS_METHODS.webPushGetPublicKey, {
+  payload: Schema.Struct({}),
+  success: WebPushPublicKeyResult,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
+const WsWebPushSubscribeRpc = Rpc.make(WS_METHODS.webPushSubscribe, {
+  payload: WebPushSubscribeInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
+const WsWebPushUnsubscribeRpc = Rpc.make(WS_METHODS.webPushUnsubscribe, {
+  payload: WebPushUnsubscribeInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
 });
 
 const PullRequestRpcError = Schema.Union([
@@ -2513,6 +2737,19 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
+const WsClientSettingsSubscribeRpc = Rpc.make(WS_METHODS.clientSettingsSubscribe, {
+  payload: Schema.Struct({}),
+  success: ClientSettingsSyncSnapshot,
+  error: Schema.Union([ClientSettingsSyncError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsClientSettingsUpdateRpc = Rpc.make(WS_METHODS.clientSettingsUpdate, {
+  payload: ClientSettingsSyncUpdateInput,
+  success: ClientSettingsSyncSnapshot,
+  error: Schema.Union([ClientSettingsSyncError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
   payload: WorkflowRunsSubscribeInput,
   success: WorkflowRunsUpdate,
@@ -2735,13 +2972,34 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUninstallAcpRegistryManagedBinaryRpc,
   WsServerAcceptAcpRegistryUrlAuthRpc,
   WsServerListAcpRegistrySessionsRpc,
+  WsServerListAllAcpRegistrySessionsRpc,
   WsServerImportAcpRegistrySessionRpc,
   WsServerDeleteAcpRegistrySessionRpc,
   WsServerListAcpRegistryProvidersRpc,
+  WsServerListAcpRegistryProjectsRpc,
+  WsServerListAcpRegistryExtensionsRpc,
+  WsServerSetAcpRegistryExtensionSourceRpc,
   WsServerGetProviderRuntimeModeLimitsRpc,
   WsServerSetAcpRegistryProviderRpc,
   WsServerDisableAcpRegistryProviderRpc,
   WsServerLogoutAcpRegistryRpc,
+  WsOmpLoginListProvidersRpc,
+  WsOmpLoginStartRpc,
+  WsOmpLoginRespondRpc,
+  WsOmpLoginCancelRpc,
+  WsOmpLoginSignOutRpc,
+  WsOmpLoginImportCredentialsRpc,
+  WsOmpLoginSubscribeRpc,
+  WsOmpMcpListRpc,
+  WsOmpMcpAddServerRpc,
+  WsOmpMcpRemoveServerRpc,
+  WsOmpMcpSetServerEnabledRpc,
+  WsOmpMcpTestServerRpc,
+  WsOmpMcpInspectRpc,
+  WsOmpMcpAuthStartRpc,
+  WsOmpMcpAuthCallbackRpc,
+  WsOmpMcpAuthCancelRpc,
+  WsOmpMcpAuthSubscribeRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerGetHostResourcesRpc,
@@ -2754,6 +3012,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
+  WsClientSettingsSubscribeRpc,
+  WsClientSettingsUpdateRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
@@ -2775,6 +3035,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,
+  WsWebPushGetPublicKeyRpc,
+  WsWebPushSubscribeRpc,
+  WsWebPushUnsubscribeRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
   WsPullRequestsListRpc,

@@ -243,6 +243,7 @@ import {
 import { uuidv4 } from "../../lib/uuid";
 import { resolveNativeMarkdownTypography } from "../../lib/appearancePreferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { useFullTranscript } from "../../state/full-transcript";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import {
   normalizeNativeMarkdownUrl,
@@ -253,7 +254,6 @@ import {
   feedEntryHistoryEndOrdinal,
   threadFeedCompactionLabels,
   failedFeedRunIds,
-  deriveThreadFeedPresentation,
   threadFeedRunIsUnsettled,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
@@ -271,6 +271,7 @@ import {
   type ThreadHistoryGapSeam,
 } from "@t3tools/client-runtime/state/threads";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
+import { presentMobileThreadFeed } from "./thread-feed-presentation";
 import {
   resolveThreadFeedReflowAnchor,
   type ThreadFeedReflowAnchor,
@@ -1690,7 +1691,7 @@ function AgentMessageFoldHeader(props: {
   readonly senderTitle?: string;
   readonly summary: string;
   readonly expanded: boolean;
-  readonly onToggle: () => void;
+  readonly onToggle: (() => void) | undefined;
   readonly iconSubtleColor: ColorValue;
 }) {
   const senderShell = useQuietThreadShell(
@@ -1700,18 +1701,25 @@ function AgentMessageFoldHeader(props: {
   const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt`Agent`;
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={props.onToggle ? "button" : undefined}
       accessibilityLabel={gt`${{ label }}: ${{ summary: props.summary }}`}
       accessibilityHint={
-        props.expanded ? gt`Double tap to hide the message.` : gt`Double tap to show the message.`
+        props.onToggle
+          ? props.expanded
+            ? gt`Double tap to hide the message.`
+            : gt`Double tap to show the message.`
+          : undefined
       }
       accessibilityState={{ expanded: props.expanded }}
       hitSlop={4}
       className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
-      onPress={() => {
-        void Haptics.selectionAsync();
-        props.onToggle();
-      }}
+      onPress={
+        props.onToggle &&
+        (() => {
+          void Haptics.selectionAsync();
+          props.onToggle?.();
+        })
+      }
     >
       <SymbolView
         name="bubble.left.and.bubble.right"
@@ -1729,12 +1737,14 @@ function AgentMessageFoldHeader(props: {
       <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
         {props.summary}
       </Text>
-      <ThreadDisclosureChevron
-        expanded={props.expanded}
-        collapsedDirection="down"
-        size={11}
-        tintColor={props.iconSubtleColor}
-      />
+      {props.onToggle ? (
+        <ThreadDisclosureChevron
+          expanded={props.expanded}
+          collapsedDirection="down"
+          size={11}
+          tintColor={props.iconSubtleColor}
+        />
+      ) : null}
     </Pressable>
   );
 }
@@ -1774,7 +1784,7 @@ function ThreadAutomationMessageRow(props: {
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   readonly timestampLabel: string;
   readonly expanded: boolean;
-  readonly onToggle: () => void;
+  readonly onToggle: (() => void) | undefined;
   readonly bubbleColor: ColorValue;
   readonly bubbleMaxWidth: number | "85%";
   readonly contentMaxWidth: number;
@@ -1806,18 +1816,25 @@ function ThreadAutomationMessageRow(props: {
         }}
       >
         <Pressable
-          accessibilityRole="button"
+          accessibilityRole={props.onToggle ? "button" : undefined}
           accessibilityLabel={gt`Automation: ${{ summary }}`}
           accessibilityHint={
-            props.expanded ? gt`Double tap to hide the prompt.` : gt`Double tap to show the prompt.`
+            props.onToggle
+              ? props.expanded
+                ? gt`Double tap to hide the prompt.`
+                : gt`Double tap to show the prompt.`
+              : undefined
           }
           accessibilityState={{ expanded: props.expanded }}
           hitSlop={4}
           className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
-          onPress={() => {
-            void Haptics.selectionAsync();
-            props.onToggle();
-          }}
+          onPress={
+            props.onToggle &&
+            (() => {
+              void Haptics.selectionAsync();
+              props.onToggle?.();
+            })
+          }
         >
           <SymbolView
             name="calendar.badge.clock"
@@ -1832,12 +1849,14 @@ function ThreadAutomationMessageRow(props: {
           <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
             {summary}
           </Text>
-          <ThreadDisclosureChevron
-            expanded={props.expanded}
-            collapsedDirection="down"
-            size={11}
-            tintColor={props.iconSubtleColor}
-          />
+          {props.onToggle ? (
+            <ThreadDisclosureChevron
+              expanded={props.expanded}
+              collapsedDirection="down"
+              size={11}
+              tintColor={props.iconSubtleColor}
+            />
+          ) : null}
         </Pressable>
         {props.expanded ? (
           <View className="px-3.5 pb-2.5">
@@ -1942,6 +1961,7 @@ function RunFoldButton({
   onToggle,
   rowSizing,
   iconColor,
+  fullTranscript,
 }: {
   entry: Extract<ThreadFeedEntry, { type: "run-fold" }>;
   environmentId: EnvironmentId;
@@ -1949,6 +1969,7 @@ function RunFoldButton({
   onToggle: (runId: RunId) => void;
   rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
   iconColor: ColorValue;
+  fullTranscript: boolean;
 }) {
   const gt = useGT();
   const loadWork = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
@@ -1982,9 +2003,9 @@ function RunFoldButton({
   return (
     <View className="min-w-0 flex-1">
       <Pressable
-        accessibilityRole="button"
+        accessibilityRole={fullTranscript && !error ? undefined : "button"}
         accessibilityState={{ expanded: entry.expanded, busy: loading }}
-        onPress={toggle}
+        onPress={fullTranscript && !error ? undefined : toggle}
         hitSlop={4}
         className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2"
         style={{ minHeight: Math.max(TURN_FOLD_HEIGHT - 3.5, rowSizing.estimatedRowHeight) }}
@@ -1997,12 +2018,14 @@ function RunFoldButton({
           {entry.label}
           {error ? ` · ${error}` : ""}
         </Text>
-        <ThreadDisclosureChevron
-          expanded={entry.expanded}
-          collapsedDirection="right"
-          size={15}
-          tintColor={iconColor}
-        />
+        {!fullTranscript ? (
+          <ThreadDisclosureChevron
+            expanded={entry.expanded}
+            collapsedDirection="right"
+            size={15}
+            tintColor={iconColor}
+          />
+        ) : null}
       </Pressable>
       {loading ? (
         <View
@@ -2044,6 +2067,7 @@ function renderFeedEntry(
     readonly formatMessageTime: (input: string) => string;
     readonly copiedRowId: string | null;
     readonly expandedWorkRows: Record<string, boolean>;
+    readonly fullTranscript: boolean;
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
@@ -2141,6 +2165,7 @@ function renderFeedEntry(
             onToggle={props.onToggleTurnFold}
             rowSizing={props.workRowSizing}
             iconColor={iconSubtleColor}
+            fullTranscript={props.fullTranscript}
           />
         )}
         {props.worktreeSetup && entry.id === props.setupFoldRowId ? (
@@ -2253,7 +2278,9 @@ function renderFeedEntry(
         hasFailure={entry.hasFailure}
         shimmer={entry.shimmer}
         thought={entry.thought}
-        onToggle={() => props.onToggleWorkGroup(entry.groupId, entry.id)}
+        onToggle={
+          props.fullTranscript ? undefined : () => props.onToggleWorkGroup(entry.groupId, entry.id)
+        }
       />
     );
   }
@@ -2404,8 +2431,8 @@ function renderFeedEntry(
           context={message.context}
           scheduledTaskId={presentation.scheduledTaskId}
           timestampLabel={props.formatMessageTime(message.createdAt)}
-          expanded={props.expandedWorkRows[rowId] ?? false}
-          onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
+          expanded={props.fullTranscript || (props.expandedWorkRows[rowId] ?? false)}
+          onToggle={props.fullTranscript ? undefined : () => props.onToggleWorkRow(rowId, entry.id)}
           bubbleColor={userBubbleColor}
           bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
           contentMaxWidth={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
@@ -2427,7 +2454,9 @@ function renderFeedEntry(
         (message.senderThreadId
           ? scopeThreadRef(props.environmentId, message.senderThreadId)
           : null);
-      const foldExpanded = foldRowId !== null && (props.expandedWorkRows[foldRowId] ?? false);
+      const foldExpanded =
+        foldRowId !== null &&
+        (props.fullTranscript || (props.expandedWorkRows[foldRowId] ?? false));
       const bubbleBodyVisible = foldRowId === null || foldExpanded;
       const intentBadge = props.userMessageGrouping.continuesSteer
         ? null
@@ -2560,7 +2589,11 @@ function renderFeedEntry(
                       ?.trim() ?? "",
                   ).trim()}
                   expanded={foldExpanded}
-                  onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
+                  onToggle={
+                    props.fullTranscript
+                      ? undefined
+                      : () => props.onToggleWorkRow(foldRowId, entry.id)
+                  }
                   iconSubtleColor={iconSubtleColor}
                 />
               ) : null}
@@ -2642,7 +2675,7 @@ function renderFeedEntry(
                       value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
                     >
                       <CollapsibleUserMessageBody
-                        collapsible={foldRowId === null}
+                        collapsible={!props.fullTranscript && foldRowId === null}
                         expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
                         onToggle={() =>
                           props.onToggleUserMessage(`message:${message.id}`, entry.id)
@@ -2825,6 +2858,7 @@ function renderFeedEntry(
       anchorKey={entry.id}
       copiedRowId={props.copiedRowId}
       expandedRows={props.expandedWorkRows}
+      fullTranscript={props.fullTranscript}
       rowSizing={props.workRowSizing}
       scrollPositions={props.workGroupScrollPositions}
       iconSubtleColor={iconSubtleColor}
@@ -3083,24 +3117,32 @@ function useThreadFeedPresentation(
   expandedTurnIds: ReadonlySet<RunId>,
   expandedWorkGroups: Record<string, boolean>,
   revealedMessageId: MessageId | null,
+  fullTranscript: boolean,
 ) {
-  const [feedCache] = useState(createThreadFeedCache);
+  const [compactCache] = useState(createThreadFeedCache);
+  const [transcriptCache] = useState(createThreadFeedCache);
   const messages = useMessages();
   const locale = useLocale();
   return appendPendingThreadMessages(
-    deriveThreadFeedPresentation(
+    presentMobileThreadFeed(
+      fullTranscript ? transcriptCache : undefined,
       props.feed,
       props.latestRun,
       expandedTurnIds,
-      new Set(
-        Object.entries(expandedWorkGroups)
-          .filter(([, expanded]) => expanded)
-          .map(([groupId]) => groupId),
-      ),
+      fullTranscript
+        ? undefined
+        : new Set(
+            Object.entries(expandedWorkGroups)
+              .filter(([, expanded]) => expanded)
+              .map(([groupId]) => groupId),
+          ),
       props.activeWorkStartedAt,
       props.runlessWorkActive ?? false,
-      feedCache,
-      { toolCallVisibility: props.toolCallVisibility ?? "showAll", revealedMessageId },
+      compactCache,
+      {
+        toolCallVisibility: props.toolCallVisibility ?? "showAll",
+        revealedMessageId,
+      },
       messages,
       locale,
     ),
@@ -3233,6 +3275,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const headerMaterialVisibleRef = useRef(false);
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const { appearance } = useAppearancePreferences();
+  const fullTranscript = useFullTranscript(props.environmentId);
   const workRowSizing = deriveThreadWorkLogSizing({
     baseFontSize: appearance.baseFontSize,
     fontScale,
@@ -3957,8 +4000,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [appendPendingTurn] = useState(createPendingTurnAppender);
   const presentedFeed = appendGuestPendingMessages(
     appendPendingTurn(
-      useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
-      { zen: props.toolCallVisibility === "zen" },
+      useThreadFeedPresentation(
+        props,
+        expandedTurnIds,
+        expandedWorkGroups,
+        revealedMessageId,
+        fullTranscript,
+      ),
+      { zen: !fullTranscript && props.toolCallVisibility === "zen" },
       m,
     ),
     guestShare,
@@ -4221,6 +4270,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const onToggleWorkGroup = (groupId: string, anchorKey: string) => {
+    if (fullTranscript) return;
     preserveDisclosurePosition(anchorKey, true);
     setInteractionState((current) => ({
       ...current,
@@ -4246,11 +4296,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const onToggleWorkRow = (rowId: string, anchorKey: string) => {
+    if (fullTranscript) return;
     preserveDisclosurePosition(anchorKey);
     toggleWorkRow(rowId);
   };
 
   const onToggleToolRow = (rowId: string, anchorKey: string, groupId?: string) => {
+    if (fullTranscript) return;
     preserveDisclosurePosition(anchorKey, true);
     toggleWorkRow(rowId, groupId);
   };
@@ -4312,6 +4364,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       case "thinking":
         return WORK_GROUP_TOGGLE_HEIGHT;
       case "activity-group":
+        if (fullTranscript) return undefined;
         if (entry.activities[0]?.projectedItem.item.type === "subagent") {
           return undefined;
         }
@@ -4339,17 +4392,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // re-caches old sizes.
   const { textSizeKey } = workRowSizing;
   const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
-  const previousRowGeometry = useRef({ textSizeKey, contentWidth, gapRowsKey });
+  const previousRowGeometry = useRef({ textSizeKey, contentWidth, gapRowsKey, fullTranscript });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears LegendList size caches after the commit that brings new row geometry
   useLayoutEffect(() => {
     const previous = previousRowGeometry.current;
     if (
       previous.textSizeKey === textSizeKey &&
       previous.contentWidth === contentWidth &&
-      previous.gapRowsKey === gapRowsKey
+      previous.gapRowsKey === gapRowsKey &&
+      previous.fullTranscript === fullTranscript
     )
       return;
-    previousRowGeometry.current = { textSizeKey, contentWidth, gapRowsKey };
+    previousRowGeometry.current = { textSizeKey, contentWidth, gapRowsKey, fullTranscript };
     const list = listRef.current;
     // Rows re-wrap, so MVCP's hold on the first visible row's top would let a long message above
     // the reading line move the passage being read. Take the row under the line while the list
@@ -4375,6 +4429,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (
       previous.textSizeKey !== textSizeKey ||
       previous.gapRowsKey !== gapRowsKey ||
+      previous.fullTranscript !== fullTranscript ||
       hasHtmlRenders
     ) {
       list?.clearCaches({ mode: "sizes" });
@@ -4397,6 +4452,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     contentWidth,
     hasHtmlRenders,
     gapRowsKey,
+    fullTranscript,
     listRef,
     previousRowGeometry,
     anchorTopInset,
@@ -4455,6 +4511,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             threadId: props.threadId,
             copiedRowId,
             expandedWorkRows,
+            fullTranscript,
             workRowSizing,
             workGroupScrollPositions,
             terminalAssistantMessageIds,

@@ -15,6 +15,7 @@ import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages } from "gt-react";
 import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useFullTranscript } from "~/hooks/useFullTranscript";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
@@ -132,6 +133,49 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
 const compactWorkEntryHeight = 24;
 const workGroupOverflowAllowance = 2 * compactWorkEntryHeight;
 
+function ExpandedWorkGroupEntries(props: {
+  anchorKey: string;
+  entries: TimelineWorkEntry[];
+  groupedEntries: ReadonlyArray<TimelineWorkEntry>;
+  workspaceRoot: string | undefined;
+}) {
+  const fullTranscript = useFullTranscript();
+  return fullTranscript ? (
+    <FullWorkGroupEntries {...props} />
+  ) : (
+    <ScrollingWorkGroupEntries {...props} />
+  );
+}
+
+function FullWorkGroupEntries({
+  anchorKey,
+  entries,
+  groupedEntries,
+  workspaceRoot,
+}: {
+  anchorKey: string;
+  entries: TimelineWorkEntry[];
+  groupedEntries: ReadonlyArray<TimelineWorkEntry>;
+  workspaceRoot: string | undefined;
+}) {
+  const { workGroupViewState: viewState, onToggleWorkEntry } = use(TimelineRowCtx);
+  const viewedImages = useWorkGroupViewedImages(groupedEntries);
+  const groupView = {
+    state: viewState,
+    viewedImages,
+    onToggleEntry: () => onToggleWorkEntry(anchorKey),
+  };
+  return (
+    <WorkGroupViewCtx value={groupView}>
+      <WorkLogList>
+        {entries.map((entry) => (
+          <SimpleWorkEntryRow key={entry.id} workEntry={entry} workspaceRoot={workspaceRoot} />
+        ))}
+      </WorkLogList>
+    </WorkGroupViewCtx>
+  );
+}
+
 // The thumbnail strip below the group is its own virtualized row, so the gallery an expanded
 // entry opens is built from the same entries rather than from the strip's mounted images.
 function useWorkGroupViewedImages(
@@ -177,7 +221,7 @@ function useWorkGroupViewedImages(
   });
 }
 
-function ExpandedWorkGroupEntries({
+function ScrollingWorkGroupEntries({
   anchorKey,
   entries,
   groupedEntries,

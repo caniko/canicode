@@ -21,6 +21,7 @@ import {
   CircleStopIcon,
   GitBranchIcon,
   MessageCircleIcon,
+  RepeatIcon,
   ShieldQuestionIcon,
   TargetIcon,
   TerminalIcon,
@@ -33,7 +34,9 @@ import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+import { loopTitle, type LoopState } from "./loopMode.logic";
 import type { ThreadNowItem } from "./ThreadNow";
+import { truncate } from "@t3tools/shared/String";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function extensionStatusBannerItem(
@@ -146,6 +149,30 @@ export function goalNowItem(
           <T context="verb, clears the goal">Clear</T>
         </InlineButton>
       </>
+    ),
+  };
+}
+
+/** A loop that has its prompt, for the end of the timeline. */
+export function loopNowItem(
+  input: {
+    readonly threadKey: string;
+    readonly loop: LoopState;
+    readonly onStop: () => void;
+  },
+  resolve: MessageResolver = m,
+): ThreadNowItem | null {
+  const { loop } = input;
+  if (loop.prompt === null) return null;
+  return {
+    id: `loop:${input.threadKey}`,
+    icon: <RepeatIcon />,
+    title: loopTitle(loop, resolve),
+    description: truncate(loop.prompt.text.trim().split("\n")[0] ?? "", 80),
+    actions: (
+      <InlineButton tone="muted" onClick={input.onStop}>
+        <T>Stop loop</T>
+      </InlineButton>
     ),
   };
 }

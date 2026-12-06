@@ -29,6 +29,28 @@ describe("resolveSubagentRowPresentation", () => {
     expect(row.tone).toBe("completed");
     expect(row.statusLabel).toBe("Completed");
   });
+
+  it("distinguishes failure from interruption and omits usage unless the provider reports it", () => {
+    const failed = resolveSubagentRowPresentation({
+      ...base,
+      status: "failed",
+      result: "Tool exited with code 1",
+      usage: { tokens: 100, costUsd: 0.5, contextTokens: 25, contextWindow: 100 },
+    });
+    const interrupted = resolveSubagentRowPresentation({ ...base, status: "interrupted" });
+
+    expect([failed.tone, failed.statusLabel, failed.detail]).toEqual([
+      "failed",
+      "Failed",
+      "Tool exited with code 1",
+    ]);
+    expect(failed.usage).toBe("100 tok · $0.50 · ctx 25%");
+    expect([interrupted.tone, interrupted.statusLabel, interrupted.usage]).toEqual([
+      "stopped",
+      "Interrupted",
+      null,
+    ]);
+  });
 });
 
 type WorkflowAgent = OrchestrationV2SubagentWorkflow["agents"][number];

@@ -102,6 +102,10 @@ describe("command permissions", () => {
   it.effect.each([
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.clientSettingsUpdate, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.ompLoginStart, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.serverSetAcpRegistryExtensionSource, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.webPushSubscribe, scope: AuthOrchestrationReadScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;

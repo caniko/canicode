@@ -215,6 +215,14 @@
       "types": "./src/rpc/index.ts",
       "default": "./src/rpc/index.ts"
     },
+    "./ompLoginAccounts": {
+      "types": "./src/ompLoginAccounts.ts",
+      "default": "./src/ompLoginAccounts.ts"
+    },
+    "./sessionPin": {
+      "types": "./src/sessionPin.ts",
+      "default": "./src/sessionPin.ts"
+    },
     "./state/resume-thread": {
       "types": "./src/state/resumeThread.ts",
       "default": "./src/state/resumeThread.ts"
@@ -794,6 +802,7 @@
     "@t3tools/provider-fx": "workspace:*",
     "@t3tools/provider-kiro": "workspace:*",
     "@t3tools/provider-muse": "workspace:*",
+    "@t3tools/provider-ohmypi": "workspace:*",
     "@t3tools/provider-opencode": "workspace:*",
     "@t3tools/provider-pi": "workspace:*",
     "@t3tools/secret-provider-definitions": "workspace:*",

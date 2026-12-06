@@ -75,6 +75,7 @@ import {
   redactMcpServerSecrets,
 } from "./mcpServerSecrets.ts";
 
+import { migrateLegacyOmpInstances } from "./legacyOmpInstances.ts";
 import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
@@ -160,6 +161,7 @@ const normalizeServerSettings = (
   encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
     Effect.map(normalizeProviderInstances),
+    Effect.map(migrateLegacyOmpInstances),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -1137,13 +1139,14 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = migrateProviderDisplayNames(
+    const beforeOmpMigration = migrateProviderDisplayNames(
       normalizeProviderInstances(
         legacyProviders === undefined
           ? settings
           : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),
       ),
     );
+    const loaded = migrateLegacyOmpInstances(beforeOmpMigration);
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
       : loaded;
@@ -1177,6 +1180,7 @@ const make = Effect.gen(function* () {
       : folded;
     if (
       migrated !== loaded ||
+      (settingsFileTrusted && loaded !== beforeOmpMigration) ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
     ) {

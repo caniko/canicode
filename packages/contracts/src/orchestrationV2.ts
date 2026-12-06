@@ -1108,6 +1108,16 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const OrchestrationV2SubagentUsage = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  costUsd: Schema.optional(Schema.Number),
+  contextTokens: Schema.optional(Schema.Number),
+  contextWindow: Schema.optional(Schema.Number),
+  toolCount: Schema.optional(Schema.Number),
+  requests: Schema.optional(Schema.Number),
+});
+export type OrchestrationV2SubagentUsage = typeof OrchestrationV2SubagentUsage.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1141,6 +1151,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  usage: Schema.optional(OrchestrationV2SubagentUsage),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1307,6 +1318,18 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   claudeAttachmentBudget: Schema.optional(
     Schema.Struct({ bytesUsed: NonNegativeInt, pagesUsed: NonNegativeInt }),
   ),
+  /**
+   * Per upstream provider, the account that last served the thread (Oh My Pi): omp's
+   * `credential_pin` hash and when omp recorded it.
+   */
+  accountPins: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({ hash: TrimmedNonEmptyString, recordedAt: IsoDateTime }),
+    ),
+  ),
+  /** The hash-only form used in Oh My Pi threads before account pin timestamps were recorded. */
+  credentialPins: Schema.optional(Schema.Record(Schema.String, TrimmedNonEmptyString)),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });

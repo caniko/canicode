@@ -4,10 +4,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 
 describe("buildPairingUrl", () => {
-  it("uses HTTP for a schemeless IP address", () => {
-    expect(buildPairingUrl("192.168.1.100:3773", "pairing-token")).toBe(
-      "http://192.168.1.100:3773/#token=pairing-token",
+  it("uses HTTPS for a schemeless WireGuard IP address", () => {
+    expect(buildPairingUrl("100.82.53.91:3773", "pairing-token")).toBe(
+      "https://100.82.53.91:3773/#token=pairing-token",
     );
+    expect(buildPairingUrl("http://canicode.wg:3773", "pairing-token")).toBe(
+      "http://canicode.wg:3773/#token=pairing-token",
+    );
+    expect(buildPairingUrl("100.82.53.91:3773", "")).toBe("https://100.82.53.91:3773");
   });
 
   it("keeps HTTPS as the default for a schemeless hostname", () => {
@@ -32,10 +36,10 @@ describe("buildPairingUrl", () => {
 });
 
 describe("extractPairingUrlFromQrPayload", () => {
-  it("unwraps mobile deep links that carry an encoded pairing url", () => {
+  it.each(["canicode", "t3code"])("unwraps %s QR links", (scheme) => {
     expect(
       extractPairingUrlFromQrPayload(
-        "t3code://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token",
+        `${scheme}://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token`,
       ),
     ).toBe("https://remote.example.com/pair#token=pairing-token");
   });

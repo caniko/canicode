@@ -9,6 +9,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { IconButton } from "../../components/ui/IconButton";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
+import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 
@@ -19,7 +20,13 @@ export function SubagentStopButton(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const target = resolveSubagentStopTarget(props.subagent);
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId));
+  const provider = providers?.find(
+    (candidate) =>
+      candidate.instanceId === props.subagent.providerInstanceId &&
+      candidate.driver === props.subagent.driver,
+  );
+  const target = resolveSubagentStopTarget(props.subagent, provider?.supportsSubagentStop);
   const canStop = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
   );

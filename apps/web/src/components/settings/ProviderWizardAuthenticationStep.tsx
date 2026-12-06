@@ -6,6 +6,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
+import { OmpModelLoginSection } from "./OmpModelLoginSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
@@ -42,7 +43,7 @@ export function ProviderWizardAuthenticationStep({
     <>
       <WizardPanel className="min-h-72">
         <SettingsGroup variant="plain">
-          {provider && (canAuthenticate || signedIn) ? (
+          {provider && provider.modelProviderLogin !== true && (canAuthenticate || signedIn) ? (
             <ProviderAuthenticationSection
               environmentId={environmentId}
               environmentLabel={environmentLabel}
@@ -57,7 +58,7 @@ export function ProviderWizardAuthenticationStep({
               }}
               readOnly={false}
             />
-          ) : (
+          ) : provider?.modelProviderLogin === true ? null : (
             <SettingsRow
               title={gt`Account`}
               description={
@@ -86,6 +87,13 @@ export function ProviderWizardAuthenticationStep({
               }
             />
           )}
+          {provider?.modelProviderLogin === true ? (
+            <OmpModelLoginSection
+              environmentId={environmentId}
+              instanceId={instanceId}
+              readOnly={false}
+            />
+          ) : null}
         </SettingsGroup>
       </WizardPanel>
       <WizardFooter>

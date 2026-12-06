@@ -1043,6 +1043,58 @@ it.layer(
       );
     });
 
+    it("keeps Oh My Pi's models through a pending readiness check but drops them once signed out", () => {
+      const previousProvider = {
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        driver: ProviderDriverKind.make("ohmypi"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        checkedAt: "2026-10-29T00:00:00.000Z",
+        version: "18.13.2",
+        nativeSessions: { canList: true, canLoad: true, canResume: true },
+        models: [
+          {
+            slug: "anthropic/claude-opus-5-5",
+            name: "Claude",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      } as const satisfies ServerProvider;
+      const defaultModel = {
+        slug: "default",
+        name: "Default",
+        isCustom: false,
+        capabilities: null,
+      };
+      const readinessProvider = {
+        ...previousProvider,
+        checkedAt: "2026-10-29T00:01:00.000Z",
+        nativeSessions: undefined,
+        models: [defaultModel],
+      } satisfies ServerProvider;
+      const signedOutProvider = {
+        ...readinessProvider,
+        status: "error",
+        auth: { status: "unauthenticated" },
+      } satisfies ServerProvider;
+
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(previousProvider, readinessProvider).models.map(
+          (model) => model.slug,
+        ),
+        ["default", "anthropic/claude-opus-5-5"],
+      );
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(previousProvider, signedOutProvider).models,
+        [defaultModel],
+      );
+    });
+
     it.each([["cursor", "error"]] as const)(
       "drops %s models a completed listing no longer returns",
       (driver, failedStatus) => {
@@ -2615,6 +2667,7 @@ it.layer(
           auth: { status: "unauthenticated" },
           checkedAt: "2026-06-10T00:01:01.000Z",
           message: "Sign in to Gemini to use this agent.",
+          iconDataUrl: `data:image/svg+xml;base64,${"AAAA".repeat(513)}`,
         } as const satisfies ServerProvider;
         const snapshotRef = yield* Ref.make<ServerProvider>(initialProvider);
         const changes = yield* PubSub.unbounded<ServerProvider>();
@@ -2699,12 +2752,15 @@ it.layer(
             auth: enrichedProvider.auth,
             message: enrichedProvider.message,
             checkedAt: enrichedProvider.checkedAt,
+            iconDataUrl: enrichedProvider.iconDataUrl,
           };
           expect(
             yield* registry.getProviders,
             "getProviders should hold the enriched snapshot, not the stale pending one refresh returned",
           ).toEqual([expect.objectContaining(enriched)]);
           expect(returned).toEqual([expect.objectContaining(enriched)]);
+          const wire = yield* Schema.encodeEffect(ServerProvider)(returned[0]!);
+          expect(wire).not.toHaveProperty("iconUrl");
           expect(yield* readProviderStatusCache(filePath)).toEqual(
             expect.objectContaining(enriched),
           );
@@ -2978,7 +3034,7 @@ it.layer(
           decodeServerSettings(
             deepMerge(encodedDefaultServerSettings, {
               providerInstances: {
-                ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode"),
+                ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode", "ohmypi"),
                 [ProviderInstanceId.make("codex")]: {
                   driver: ProviderDriverKind.make("codex"),
                   enabled: true,
@@ -3081,7 +3137,7 @@ it.layer(
           );
           yield* serverSettings.updateSettings({
             providerInstances: {
-              ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode"),
+              ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode", "ohmypi"),
               [ProviderInstanceId.make("codex")]: {
                 driver: ProviderDriverKind.make("codex"),
                 enabled: true,

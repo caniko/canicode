@@ -19,6 +19,8 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  // Synced client settings are shared by every device on this server, like server settings.
+  [WS_METHODS.clientSettingsUpdate]: AuthSettingsWriteScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -81,6 +83,24 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.vcsCreateRef]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsSwitchRef]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsInit]: AuthSourceControlWriteScope,
+  [WS_METHODS.serverImportAcpRegistrySession]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverDeleteAcpRegistrySession]: AuthOrchestrationOperateScope,
+  // Signing in or out changes the model credentials every Oh My Pi session on this environment uses.
+  [WS_METHODS.ompLoginStart]: AuthProvidersManageScope,
+  [WS_METHODS.ompLoginRespond]: AuthProvidersManageScope,
+  [WS_METHODS.ompLoginCancel]: AuthProvidersManageScope,
+  [WS_METHODS.ompLoginSignOut]: AuthProvidersManageScope,
+  // Copies the user's own model credentials to this environment.
+  [WS_METHODS.ompLoginImportCredentials]: AuthProvidersManageScope,
+  // MCP servers run commands and hold credentials on this environment; testing one starts it.
+  [WS_METHODS.ompMcpAddServer]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpRemoveServer]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpSetServerEnabled]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpTestServer]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpInspect]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpAuthStart]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpAuthCallback]: AuthProvidersManageScope,
+  [WS_METHODS.ompMcpAuthCancel]: AuthProvidersManageScope,
 
   // Starts an agent session on this environment that can read its logs and database.
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,

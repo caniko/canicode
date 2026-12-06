@@ -130,6 +130,14 @@ describe("ssh tunnel scripts", () => {
     );
   });
 
+  it("uses Harbor release archives for the supported remote hosts", () => {
+    const script = SshTunnel.buildRemoteT3RunnerScript(ARCHIVE);
+    for (const target of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]) {
+      assert.include(script, `'canicode-${ARCHIVE.archiveVersion}-${target}.tar.gz'`);
+    }
+    assert.include(script, "'https://github.com/caniko/canicode/releases/download'");
+  });
+
   it("names a mirror without its credentials when its download fails", () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runner-"));
     try {
@@ -173,10 +181,10 @@ describe("ssh tunnel scripts", () => {
         const bin = NodePath.join(root, "bin");
         NodeFS.mkdirSync(bin);
         NodeFS.mkdirSync(NodePath.join(root, "home"));
-        // A host the release archive cannot run on, so only reuse can succeed.
+        // Use an unsupported architecture so a version mismatch cannot trigger a download.
         NodeFS.writeFileSync(
           NodePath.join(bin, "uname"),
-          `#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n`,
+          `#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac\n`,
           { mode: 0o755 },
         );
         NodeFS.writeFileSync(
@@ -1201,7 +1209,9 @@ const canBind = (port) =>
   const runScript = (home: string, args: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const child = yield* spawner.spawn(ChildProcess.make("sh", args, { env: { HOME: home } }));
+      const child = yield* spawner.spawn(
+        ChildProcess.make("sh", args, { env: { HOME: home }, extendEnv: true }),
+      );
       const collect = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
         stream.pipe(Stream.decodeText(), Stream.mkString);
       const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -1227,7 +1237,7 @@ const canBind = (port) =>
       for (const version of versions) {
         const runtimeDir = `${home}/.t3/runtime/versions/${version}`;
         yield* fs.makeDirectory(runtimeDir, { recursive: true });
-        // The runner gets only HOME, so `node` would resolve on sh's default PATH, which may not have it.
+        // Resolve the test's Node binary independently of the remote shell's PATH.
         yield* fs.writeFileString(
           `${runtimeDir}/t3`,
           `#!/bin/sh\nexec '${process.execPath}' '${fakeT3}' '${version}' "$@"\n`,

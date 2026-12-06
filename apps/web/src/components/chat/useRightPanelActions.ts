@@ -341,6 +341,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
+    "agentHub.toggle": () => {
+      if (activeThreadRef) useRightPanelStore.getState().toggle(activeThreadRef, "agent-hub");
+    },
   } satisfies ChatShortcutCommands;
 
   return {

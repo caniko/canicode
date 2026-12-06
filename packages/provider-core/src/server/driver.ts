@@ -2,9 +2,25 @@
 import type {
   ProviderConsumeResetCreditOutcome,
   AcpRegistryListSessionsResult,
+  AcpRegistryListExtensionsResult,
+  AcpRegistryListProjectsResult,
   AcpRegistryListProvidersResult,
+  AcpRegistrySetExtensionSourceResult,
   AcpRegistryOperationError,
   AcpRegistrySetProviderInput,
+  OmpLoginProvider,
+  OmpLoginImportCredentialsResult,
+  OmpLoginSignOutResult,
+  OmpLoginState,
+  OmpMcpAddServerInput,
+  OmpMcpAuthState,
+  OmpMcpChangeResult,
+  OmpMcpInspectResult,
+  OmpMcpListResult,
+  OmpMcpRemoveServerInput,
+  OmpMcpSetServerEnabledInput,
+  OmpMcpTestServerResult,
+  ServerProviderSlashSubcommand,
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
@@ -40,6 +56,76 @@ export type ProviderWorkspaceSnapshot = ServerProvider &
     /** The directory's catalog could not be read, so keep the models found before. */
     readonly workspaceModelsPending?: boolean;
   };
+
+/** Signing in to the model providers behind an agent that has its own login command. */
+export interface ProviderModelLogin {
+  readonly listProviders: Effect.Effect<ReadonlyArray<OmpLoginProvider>, AcpRegistryOperationError>;
+  readonly start: (providerId: string) => Effect.Effect<OmpLoginState, AcpRegistryOperationError>;
+  readonly respond: (input: {
+    readonly flowId: string;
+    readonly promptId: string;
+    readonly value: string;
+  }) => Effect.Effect<OmpLoginState, AcpRegistryOperationError>;
+  readonly cancel: (flowId: string) => Effect.Effect<OmpLoginState, AcpRegistryOperationError>;
+  /** Removes one stored account (`credentialId`), or every account of the provider. */
+  readonly signOut: (
+    providerId: string,
+    credentialId?: number,
+  ) => Effect.Effect<OmpLoginSignOutResult, AcpRegistryOperationError>;
+  /** Merges credentials exported by another machine's `omp auth export` into this instance. */
+  readonly importCredentials: (
+    credentials: string,
+  ) => Effect.Effect<OmpLoginImportCredentialsResult, AcpRegistryOperationError>;
+  readonly state: Stream.Stream<OmpLoginState>;
+}
+
+/** Where an MCP operation runs: a project's workspace root, or `undefined` for a neutral directory with only user-scoped servers. */
+export interface ProviderMcpTarget {
+  readonly cwd: string | undefined;
+}
+
+/** MCP server and skill management through the agent's own commands; T3 Code never edits its config. */
+export interface ProviderMcpManagement {
+  readonly list: (
+    cwd: string | undefined,
+  ) => Effect.Effect<OmpMcpListResult, AcpRegistryOperationError>;
+  readonly addServer: (
+    input: ProviderMcpTarget & Omit<OmpMcpAddServerInput, "instanceId" | "projectId">,
+  ) => Effect.Effect<OmpMcpChangeResult, AcpRegistryOperationError>;
+  readonly removeServer: (
+    input: ProviderMcpTarget & Omit<OmpMcpRemoveServerInput, "instanceId" | "projectId">,
+  ) => Effect.Effect<OmpMcpChangeResult, AcpRegistryOperationError>;
+  readonly setServerEnabled: (
+    input: ProviderMcpTarget & Omit<OmpMcpSetServerEnabledInput, "instanceId" | "projectId">,
+  ) => Effect.Effect<OmpMcpChangeResult, AcpRegistryOperationError>;
+  readonly testServer: (
+    input: ProviderMcpTarget & { readonly name: string },
+  ) => Effect.Effect<OmpMcpTestServerResult, AcpRegistryOperationError>;
+  readonly inspect: (
+    cwd: string | undefined,
+  ) => Effect.Effect<OmpMcpInspectResult, AcpRegistryOperationError>;
+  readonly startAuth: (
+    input: ProviderMcpTarget & { readonly name: string },
+  ) => Effect.Effect<OmpMcpAuthState, AcpRegistryOperationError>;
+  /** Finishes a flow whose browser could not reach the host's loopback callback; `callbackUrl` must be the flow's own redirect URI. */
+  readonly completeAuth: (input: {
+    readonly flowId: string;
+    readonly callbackUrl: string;
+  }) => Effect.Effect<OmpMcpAuthState, AcpRegistryOperationError>;
+  readonly cancelAuth: (
+    flowId: string,
+  ) => Effect.Effect<OmpMcpAuthState, AcpRegistryOperationError>;
+  readonly authState: Stream.Stream<OmpMcpAuthState>;
+  /** Subcommands of the agent's builtin slash commands, by command name; loaded once and kept. */
+  readonly subcommandCatalog: Effect.Effect<
+    ReadonlyMap<string, ReadonlyArray<ServerProviderSlashSubcommand>>,
+    AcpRegistryOperationError
+  >;
+  /** The catalog if it was already loaded; never starts a process. */
+  readonly cachedSubcommandCatalog: Effect.Effect<
+    ReadonlyMap<string, ReadonlyArray<ServerProviderSlashSubcommand>> | undefined
+  >;
+}
 
 export interface ProviderInstance {
   readonly instanceId: ProviderInstanceId;
@@ -96,7 +182,34 @@ export interface ProviderInstance {
       readonly cwd: string;
       readonly providerId: string;
     }) => Effect.Effect<void, AcpRegistryOperationError>;
+    readonly listProjects?: () => Effect.Effect<
+      AcpRegistryListProjectsResult,
+      AcpRegistryOperationError
+    >;
+    /** Sessions across every working directory; the caller attaches T3 project ids. */
+    readonly listAllSessions?: (input: {
+      readonly cursor?: string;
+    }) => Effect.Effect<AcpRegistryListSessionsResult, AcpRegistryOperationError>;
+    /** First user message per session id, for sessions the agent has not titled. Best-effort. */
+    readonly resolveFirstMessages?: (
+      sessionIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyMap<string, string>>;
+    /** Writes a T3 thread title back into the agent's own session record. Best-effort. */
+    readonly renameSession?: (input: {
+      readonly sessionId: string;
+      readonly title: string;
+    }) => Effect.Effect<void>;
+    readonly listExtensions?: (
+      cwd: string,
+    ) => Effect.Effect<AcpRegistryListExtensionsResult, AcpRegistryOperationError>;
+    readonly setExtensionSource?: (input: {
+      readonly cwd: string;
+      readonly providerId: string;
+      readonly enabled: boolean;
+    }) => Effect.Effect<AcpRegistrySetExtensionSourceResult, AcpRegistryOperationError>;
   };
+  readonly modelProviderLogin?: ProviderModelLogin;
+  readonly mcpManagement?: ProviderMcpManagement;
 }
 
 export interface ProviderContinuationIdentity {

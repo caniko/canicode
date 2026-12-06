@@ -10,6 +10,7 @@ import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
+import { toggleFullTranscript } from "../hooks/useFullTranscript";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -98,6 +99,11 @@ export function installCommandPaletteCommands(
           timeout: 1500,
         });
       },
+      "chat.fullTranscript.toggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        toggleFullTranscript();
+      },
       "theme.select": (event) => {
         consume(event);
         if (event.repeat) return;
@@ -108,6 +114,11 @@ export function installCommandPaletteCommands(
         if (event.repeat) return;
         const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
+      },
+      "agents.open": (event) => {
+        consume(event);
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        void router.navigate({ to: "/agents", search: {} });
       },
       "usage.open": (event) => {
         consume(event);
