@@ -61,6 +61,7 @@ const runExecutable = Effect.fn("runExecutable")(function* (
 const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   readonly archive: string;
   readonly expectVersion: string;
+  readonly requireNativeBin: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -114,9 +115,40 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     }
   }
 
+  const nativeBin = path.join(
+    contentDir,
+    platform === "win32" ? "canicode-native.exe" : "canicode-native",
+  );
+  const nativePresent = yield* fs.exists(nativeBin);
+  if (input.requireNativeBin && !nativePresent) {
+    return yield* new CliArchiveSmokeError({
+      step: "checking the archive layout",
+      detail: `missing ${path.basename(nativeBin)} beside ${path.basename(executable)}`,
+    });
+  }
+  if (nativePresent) {
+    const stat = yield* fs.stat(nativeBin);
+    if (stat.type !== "File" || (platform !== "win32" && (stat.mode & 0o111) === 0)) {
+      return yield* new CliArchiveSmokeError({
+        step: "checking the bundled native sidecar",
+        detail: `${path.basename(nativeBin)} is not an executable file`,
+      });
+    }
+    const nativeVersion = yield* runExecutable(nativeBin, ["--version"], contentDir);
+    if (nativeVersion.exitCode !== 0 || !nativeVersion.stdout.startsWith("canicode-native ")) {
+      return yield* new CliArchiveSmokeError({
+        step: "running bundled canicode-native --version with an empty PATH",
+        detail: `exit ${String(nativeVersion.exitCode)}\n${nativeVersion.stdout}${nativeVersion.stderr}`,
+      });
+    }
+    yield* Effect.log(`[cli-smoke] Bundled ${nativeVersion.stdout.trim()} ran with an empty PATH.`);
+  }
+
   // The runner has libatomic installed; fresh Ubuntu servers do not.
   if (platform === "linux") {
-    const ldd = yield* spawner.string(ChildProcess.make("ldd", [executable]));
+    const runtimeNode = path.join(contentDir, "runtime", "node");
+    const nodePath = (yield* fs.exists(runtimeNode)) ? runtimeNode : executable;
+    const ldd = yield* spawner.string(ChildProcess.make("ldd", [nodePath]));
     // Older glibc prints the path as given, newer prints it resolved; compare both resolved.
     const loaded = /libatomic\.so\.1 => (\/.*) \(0x[0-9a-f]+\)/.exec(ldd)?.[1];
     if (
@@ -133,7 +165,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   const version = yield* runExecutable(executable, ["--version"], contentDir);
   if (version.exitCode !== 0 || !version.stdout.includes(input.expectVersion)) {
     return yield* new CliArchiveSmokeError({
-      step: "running --version",
+      step: "running canicode --version with an empty PATH",
       detail: `exit ${String(version.exitCode)}\n${version.stdout}${version.stderr}`,
     });
   }
@@ -212,7 +244,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     });
   }
   yield* Effect.log(
-    `[cli-smoke] ${root}: --version and __service-launcher passed, and serve answered on ${String(port)}.`,
+    `[cli-smoke] ${root}: --version (${version.stdout.trim()}) and __service-launcher passed with an empty PATH; serve returned HTTP 200 on ${String(port)}.`,
   );
 });
 
@@ -221,6 +253,10 @@ const command = Command.make(
   {
     archive: Flag.String("archive"),
     expectVersion: Flag.String("expect-version"),
+    requireNativeBin: Flag.Boolean("require-native-bin").pipe(
+      Flag.withDescription("Fail if canicode-native is missing beside the CLI executable."),
+      Flag.withDefault(false),
+    ),
   },
   (input) => smokeCliArchive(input).pipe(Effect.scoped),
 ).pipe(Command.withDescription("Extract a CLI archive and run its executable."));
