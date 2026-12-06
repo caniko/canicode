@@ -1,0 +1,58 @@
+[package]
+name = "canicode-desktop"
+version = "0.1.13"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+canicode-native = { path = "../../../native/canicode-native" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+getrandom = "0.3"
+futures = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libp2p = { version = "0.57.0", default-features = false, features = ["tokio", "quic", "request-response", "macros"] }
+piying = { git = "https://github.com/caniko/piying-rs", rev = "23ceb0d7b1338c4926083071c14e77bc65fcca6c", default-features = false, features = ["macros", "tracing", "rkyv", "rkyv-codec", "remote"] }
+qrcode = { version = "0.14", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rkyv = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+sysinfo = { version = "0.39.3", default-features = false, features = ["system"] }
+sys-locale = "0.3"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "process", "net", "time", "sync", "test-util"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+url = "2"
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[target.'cfg(target_os = "linux")'.dependencies.rustix]
+version = "1"
+features = ["net", "process"]
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["signal", "user"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

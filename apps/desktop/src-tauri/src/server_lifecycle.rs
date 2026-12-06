@@ -1,0 +1,975 @@
+use anyhow::{Context, Result, bail};
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::{Request, body::Bytes, client::conn::http1, header};
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
+use tokio::{
+    net::TcpStream,
+    process::Command,
+    task::JoinHandle,
+    time::{Instant, sleep, timeout},
+};
+
+const LOOPBACK: &str = "127.0.0.1";
+const STARTUP: Duration = Duration::from_secs(60);
+const STOP: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_millis(200);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServerState {
+    pub(crate) pid: u32,
+    pub(crate) version: String,
+    pub(crate) port: u16,
+    bind_host: String,
+    pub(crate) bearer_token: String,
+    started_at: String,
+    #[serde(default)]
+    process_started_at: Option<u64>,
+}
+
+impl ServerState {
+    pub(crate) fn origin(&self) -> String {
+        format!("http://{LOOPBACK}:{}", self.port)
+    }
+
+    fn matches(&self, running: &RuntimeRecord) -> bool {
+        self.bind_host == LOOPBACK
+            && self.pid == running.pid
+            && self.version == running.server_version
+            && self.port == running.port
+            && self.started_at == running.started_at
+            && self
+                .process_started_at
+                .is_none_or(|birth| process_birth(self.pid) == Some(birth))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeRecord {
+    pid: u32,
+    host: String,
+    port: u16,
+    origin: String,
+    started_at: String,
+    server_version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Descriptor {
+    environment_id: String,
+    server_version: String,
+}
+
+#[derive(Deserialize)]
+struct Session {
+    authenticated: bool,
+}
+
+#[derive(Deserialize)]
+struct Pairing {
+    credential: String,
+}
+
+struct LoopbackHttp {
+    server: SocketAddrV4,
+    client: SocketAddrV4,
+    requests: http1::SendRequest<Empty<Bytes>>,
+    driver: JoinHandle<()>,
+}
+
+impl LoopbackHttp {
+    async fn connect(server: SocketAddrV4) -> Result<Self> {
+        let stream = timeout(HTTP_TIMEOUT, TcpStream::connect(server)).await??;
+        let SocketAddr::V4(client) = stream.local_addr()? else {
+            bail!("The local Canicode connection is not IPv4");
+        };
+        let (requests, connection) = http1::handshake(TokioIo::new(stream)).await?;
+        let driver = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Ok(Self {
+            server,
+            client,
+            requests,
+            driver,
+        })
+    }
+
+    async fn get<T: serde::de::DeserializeOwned>(
+        &mut self,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> Result<T> {
+        let mut request = Request::get(path).header(header::HOST, self.server.to_string());
+        if let Some(bearer) = bearer {
+            let mut value = header::HeaderValue::from_str(&format!("Bearer {bearer}"))?;
+            value.set_sensitive(true);
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        let request = request.body(Empty::new())?;
+        timeout(HTTP_TIMEOUT, async {
+            self.requests.ready().await?;
+            let response = self.requests.send_request(request).await?;
+            if !response.status().is_success() {
+                bail!("Canicode {path} returned {}", response.status());
+            }
+            let body = Limited::new(response.into_body(), 64 * 1024)
+                .collect()
+                .await
+                .map_err(anyhow::Error::from_boxed)?;
+            Ok(serde_json::from_slice(&body.to_bytes())?)
+        })
+        .await?
+    }
+}
+
+impl Drop for LoopbackHttp {
+    fn drop(&mut self) {
+        self.driver.abort();
+    }
+}
+
+pub(crate) struct Lifecycle {
+    pub(crate) home: PathBuf,
+    expected: String,
+    launcher: PathBuf,
+}
+
+impl Lifecycle {
+    pub(crate) fn new(home: PathBuf, bundled_launcher: Option<PathBuf>) -> Self {
+        let launcher = env::var_os("CANICODE_SERVER_BIN")
+            .map(PathBuf::from)
+            .or(bundled_launcher)
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "t3.exe" } else { "t3" }));
+        let expected = env::var("CANICODE_SERVER_VERSION")
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
+        Self {
+            home,
+            expected,
+            launcher,
+        }
+    }
+
+    pub(crate) async fn attach_or_start(&self) -> Result<(ServerState, String)> {
+        let _lock = self.lock().await?;
+        let saved: Option<ServerState> = read_json(&self.state_path())?;
+        let running = self.running()?;
+        let mut stop = None;
+        if let Some(running) = running {
+            let known = saved.as_ref().filter(|saved| saved.matches(&running));
+            let mut state = self.state_for(&running)?;
+            if running.server_version == self.expected
+                && let Ok((mut environment, mut http)) = self.descriptor(&state).await
+            {
+                if let Some(saved) = known {
+                    state.bearer_token.clone_from(&saved.bearer_token);
+                }
+                if !self.authenticated(&state, &mut http).await {
+                    drop(http);
+                    state.bearer_token = self.issue_session().await?;
+                    let (descriptor, mut http) = self.descriptor(&state).await?;
+                    if !self.authenticated(&state, &mut http).await {
+                        bail!("The loopback server did not accept the desktop session");
+                    }
+                    environment = descriptor;
+                }
+                write_json(&self.state_path(), &state)?;
+                return Ok((state, environment.environment_id));
+            }
+            if known.is_none() {
+                bail!(
+                    "A non-managed server (PID {}, version {}) owns this home but is not a healthy version {} server; stop it before retrying",
+                    running.pid,
+                    running.server_version,
+                    self.expected
+                );
+            }
+            stop = Some((
+                state.pid,
+                state
+                    .process_started_at
+                    .context("Missing process identity")?,
+            ));
+        } else if let Some(saved) = saved
+            && let Some(birth) = saved.process_started_at
+        {
+            stop = Some((saved.pid, birth));
+        }
+        let mut version = self.command();
+        version.arg("--version");
+        let version = command_output(version, "read Canicode server version").await?;
+        let reported = version.split_ascii_whitespace().last();
+        if reported.map(|value| value.strip_prefix('v').unwrap_or(value))
+            != Some(self.expected.as_str())
+        {
+            bail!(
+                "The installed server does not match version {}; set CANICODE_SERVER_BIN to a matching executable",
+                self.expected
+            );
+        }
+        if let Some((pid, birth)) = stop {
+            terminate(pid, birth).await?;
+        }
+        remove_if_present(&self.state_path())?;
+        self.start().await
+    }
+
+    pub(crate) async fn stop(&self) -> Result<()> {
+        let _lock = self.lock().await?;
+        if let Some(saved) = read_json::<ServerState>(&self.state_path())? {
+            if let Some(birth) = saved.process_started_at {
+                terminate(saved.pid, birth).await?;
+            } else if let Some(running) = self.running()?.filter(|running| saved.matches(running)) {
+                let state = self.state_for(&running)?;
+                terminate(
+                    state.pid,
+                    state
+                        .process_started_at
+                        .context("Missing process identity")?,
+                )
+                .await?;
+            }
+            remove_if_present(&self.state_path())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn live(&self, state: &ServerState) -> bool {
+        self.descriptor(state).await.is_ok()
+    }
+
+    pub(crate) async fn pairing_credential(&self, state: &ServerState) -> Result<String> {
+        self.require_current(state)?;
+        let mut command = self.command();
+        command
+            .args([
+                "auth",
+                "pairing",
+                "create",
+                "--ttl",
+                "5m",
+                "--label",
+                "WireGuard pairing",
+                "--json",
+            ])
+            .arg("--base-dir")
+            .arg(&self.home);
+        let output = command_output(command, "issue a WireGuard pairing credential").await?;
+        Ok(serde_json::from_str::<Pairing>(&output)?.credential)
+    }
+
+    async fn start(&self) -> Result<(ServerState, String)> {
+        let port = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
+        let log = private_options()
+            .append(true)
+            .create(true)
+            .open(self.home.join("server.log"))?;
+        let mut command = self.command();
+        command
+            .args([
+                "start",
+                "--mode",
+                "desktop",
+                "--no-browser",
+                "--host",
+                LOOPBACK,
+                "--port",
+            ])
+            .arg(port.to_string())
+            .arg("--base-dir")
+            .arg(&self.home)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        // A launcher bootstrap descriptor opts the server into parent-death shutdown.
+        // This lifecycle issues its session through the host CLI instead.
+        command.env_remove("T3CODE_BOOTSTRAP_FD");
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+        let mut child = command
+            .spawn()
+            .context("Start the Canicode server (set CANICODE_SERVER_BIN if needed)")?;
+        let pid = child.id().context("The Canicode server did not start")?;
+        let birth = process_birth(pid);
+        let result = async {
+            let deadline = Instant::now() + STARTUP;
+            let running = loop {
+                if let Some(status) = child.try_wait()? {
+                    bail!("Server exited with {status}; see server.log in CANICODE_HOME");
+                }
+                if let Some(record) = self.running()? {
+                    if record.pid != pid
+                        || record.port != port
+                        || record.server_version != self.expected
+                    {
+                        bail!("The running server does not match the process started by Canicode");
+                    }
+                    break record;
+                }
+                if Instant::now() >= deadline {
+                    bail!("Canicode server startup timed out; see server.log in CANICODE_HOME");
+                }
+                sleep(RETRY).await;
+            };
+            let mut state = self.state_for(&running)?;
+            let (descriptor, mut http) = self.descriptor(&state).await?;
+            state.bearer_token = self.issue_session().await?;
+            if !self.authenticated(&state, &mut http).await {
+                bail!("The loopback server did not accept the desktop session");
+            }
+            write_json(&self.state_path(), &state)?;
+            Ok((state, descriptor.environment_id))
+        }
+        .await;
+        if result.is_err()
+            && let Some(birth) = birth
+            && let Err(error) = terminate(pid, birth).await
+        {
+            tracing::warn!(%error, "Could not stop the unsuccessful server launch");
+        }
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        result
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.launcher);
+        // The packaged backend is isolated from Electron and development launcher settings.
+        for (name, _) in env::vars_os() {
+            if matches!(name.to_str(), Some(name) if name.starts_with("T3CODE_") || name == "VITE_DEV_SERVER_URL")
+            {
+                command.env_remove(name);
+            }
+        }
+        command
+    }
+
+    async fn issue_session(&self) -> Result<String> {
+        let mut command = self.command();
+        command
+            .args([
+                "auth",
+                "session",
+                "issue",
+                "--token-only",
+                "--subject",
+                "desktop",
+                "--label",
+                "Canicode Desktop",
+            ])
+            .arg("--base-dir")
+            .arg(&self.home);
+        let output = command_output(command, "issue the Canicode desktop session").await?;
+        let token = output.trim();
+        if token.is_empty() || token.bytes().any(|b| !b.is_ascii_graphic()) {
+            bail!("The server CLI returned an invalid session token");
+        }
+        Ok(token.to_owned())
+    }
+
+    async fn descriptor(&self, state: &ServerState) -> Result<(Descriptor, LoopbackHttp)> {
+        self.require_current(state)?;
+        verify_listener_owner(state.pid, state.port).await?;
+        let mut http =
+            LoopbackHttp::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, state.port)).await?;
+        let info: Descriptor = http.get("/.well-known/t3/environment", None).await?;
+        let expected_id = fs::read_to_string(self.home.join("userdata/environment-id"))?;
+        if info.server_version != state.version || info.environment_id != expected_id.trim() {
+            bail!("The loopback server identity or version does not match this home");
+        }
+        Ok((info, http))
+    }
+
+    async fn authenticated(&self, state: &ServerState, http: &mut LoopbackHttp) -> bool {
+        if state.bearer_token.is_empty() {
+            return false;
+        }
+        async {
+            self.require_current(state)?;
+            // The listener check precedes the descriptor. Verify the accepted socket too:
+            // the bearer must go down that same connection, never a new dial to the port.
+            verify_socket_owner(state.pid, http.server, Some(http.client)).await?;
+            let session: Session = http
+                .get("/api/auth/session", Some(&state.bearer_token))
+                .await?;
+            Ok::<_, anyhow::Error>(session.authenticated)
+        }
+        .await
+        .unwrap_or(false)
+    }
+
+    fn require_current(&self, state: &ServerState) -> Result<()> {
+        if !self
+            .running()?
+            .is_some_and(|running| state.matches(&running))
+        {
+            bail!("The local Canicode server is no longer running");
+        }
+        Ok(())
+    }
+
+    fn state_for(&self, running: &RuntimeRecord) -> Result<ServerState> {
+        Ok(ServerState {
+            pid: running.pid,
+            process_started_at: Some(process_birth(running.pid).context("Server exited")?),
+            version: running.server_version.clone(),
+            port: running.port,
+            bind_host: LOOPBACK.into(),
+            bearer_token: String::new(),
+            started_at: running.started_at.clone(),
+        })
+    }
+
+    fn running(&self) -> Result<Option<RuntimeRecord>> {
+        let Some(record) =
+            read_json::<RuntimeRecord>(&self.home.join("userdata/server-runtime.json"))?
+        else {
+            return Ok(None);
+        };
+        let Some((_, started)) = process_identity(record.pid) else {
+            return Ok(None);
+        };
+        let expected_origin = format!("http://{LOOPBACK}:{}", record.port);
+        if record.host != LOOPBACK || record.port == 0 || record.origin != expected_origin {
+            bail!("This Canicode home is owned by a non-loopback server");
+        }
+        // A stale runtime file may name a reused PID. Its replacement cannot predate the record.
+        let created = chrono::DateTime::parse_from_rfc3339(&record.started_at)?.timestamp();
+        if i64::try_from(started).is_ok_and(|birth| birth > created) {
+            return Ok(None);
+        }
+        Ok(Some(record))
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.home.join("server-state.json")
+    }
+
+    async fn lock(&self) -> Result<File> {
+        let file = private_options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.home.join("desktop-server.lock"))?;
+        let deadline = Instant::now() + STARTUP;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    sleep(RETRY).await
+                }
+                Err(error) => return Err(error).context("Lock Canicode desktop server state"),
+            }
+        }
+    }
+}
+
+pub(crate) fn home() -> Result<PathBuf> {
+    let home = env::var_os("CANICODE_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".canicode-v2")))
+        .context("No home directory; set CANICODE_HOME")?;
+    if !home.is_dir() {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&home)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = fs::metadata(&home)?;
+        if meta.uid() != nix::unistd::geteuid().as_raw() || meta.permissions().mode() & 0o022 != 0 {
+            bail!("CANICODE_HOME must be owned by this user and not writable by others");
+        }
+    }
+    Ok(fs::canonicalize(home)?)
+}
+
+fn private_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(
+            serde_json::from_slice(&bytes).with_context(|| format!("Read {}", path.display()))?,
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let mut tempfile =
+        tempfile::NamedTempFile::new_in(path.parent().context("Missing data directory")?)?;
+    serde_json::to_writer(&mut tempfile, value)?;
+    tempfile.write_all(b"\n")?;
+    tempfile.as_file().sync_all()?;
+    tempfile.persist(path)?;
+    Ok(())
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+async fn verify_listener_owner(pid: u32, port: u16) -> Result<()> {
+    verify_socket_owner(pid, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), None).await
+}
+
+#[cfg(target_os = "linux")]
+async fn verify_socket_owner(
+    pid: u32,
+    local: SocketAddrV4,
+    peer: Option<SocketAddrV4>,
+) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    fn proc_address(address: SocketAddrV4) -> String {
+        let ip = u32::from_ne_bytes(address.ip().octets());
+        format!("{ip:08X}:{:04X}", address.port())
+    }
+
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    if fs::metadata(&process)?.uid() != nix::unistd::geteuid().as_raw() {
+        bail!("The Canicode socket owner is not the current OS user");
+    }
+
+    let (remote, status) = match peer {
+        Some(peer) => (proc_address(peer), "01"),
+        None => ("00000000:0000".into(), "0A"),
+    };
+    let local_address = proc_address(local);
+    let table = fs::read_to_string("/proc/net/tcp")?;
+    let mut inodes = table.lines().skip(1).filter_map(|line| {
+        let mut fields = line.split_ascii_whitespace().skip(1);
+        if fields.next()? == local_address && fields.next()? == remote && fields.next()? == status {
+            return fields.nth(5).filter(|inode| *inode != "0");
+        }
+        None
+    });
+    let inode = inodes.next().context("No matching Canicode TCP socket")?;
+    if inodes.next().is_some() {
+        bail!("Multiple TCP sockets match the Canicode endpoint");
+    }
+
+    let socket = PathBuf::from(format!("socket:[{inode}]"));
+    for entry in fs::read_dir(process.join("fd"))? {
+        match fs::read_link(entry?.path()) {
+            Ok(target) if target == socket => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!("Canicode PID {pid} does not own the TCP socket on {local}");
+}
+
+#[cfg(target_os = "macos")]
+async fn verify_socket_owner(
+    pid: u32,
+    local: SocketAddrV4,
+    peer: Option<SocketAddrV4>,
+) -> Result<()> {
+    let (state, name) = match peer {
+        Some(peer) => ("-sTCP:ESTABLISHED", format!("n{local}->{peer}")),
+        None => ("-sTCP:LISTEN", format!("n{local}")),
+    };
+    let mut command = Command::new("/usr/sbin/lsof");
+    command.args([
+        "-nP",
+        "-a",
+        "-p",
+        &pid.to_string(),
+        &format!("-iTCP@{local}"),
+        state,
+        "-Fn",
+    ]);
+    let output = command_output(command, "verify the Canicode TCP socket owner").await?;
+    if !output.lines().any(|line| line == name) {
+        bail!("Canicode PID {pid} does not own the TCP socket on {local}");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn verify_socket_owner(
+    pid: u32,
+    local: SocketAddrV4,
+    peer: Option<SocketAddrV4>,
+) -> Result<()> {
+    let system_root = env::var_os("SystemRoot").context("Missing Windows system root")?;
+    let mut command = Command::new(PathBuf::from(system_root).join("System32/netstat.exe"));
+    command
+        .args(["-ano", "-p", "tcp"])
+        .creation_flags(0x0800_0000);
+    let output = command_stdout(command, "verify the Canicode TCP socket owner").await?;
+    let output = String::from_utf8_lossy(&output);
+    let remote_address = peer
+        .unwrap_or_else(|| SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+        .to_string();
+    let local_address = local.to_string();
+    let mut owners = output.lines().filter_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        // netstat -a lists active connections and listeners. Match numeric endpoints,
+        // not localized status labels; listeners have a zero remote address and port.
+        if fields.next()? == "TCP"
+            && fields.next()? == local_address
+            && fields.next()? == remote_address
+        {
+            return fields.last()?.parse::<u32>().ok();
+        }
+        None
+    });
+    if owners.next() != Some(pid) || owners.next().is_some() {
+        bail!("Canicode PID {pid} does not uniquely own the TCP socket on {local}");
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+async fn verify_socket_owner(_: u32, _: SocketAddrV4, _: Option<SocketAddrV4>) -> Result<()> {
+    bail!("Canicode cannot verify TCP socket ownership on this platform");
+}
+
+fn process_birth(pid: u32) -> Option<u64> {
+    process_identity(pid).map(|(birth, _)| birth)
+}
+
+fn process_identity(pid: u32) -> Option<(u64, u64)> {
+    if pid == 0 {
+        return None;
+    }
+    let mut system = System::new();
+    let process_id = Pid::from_u32(pid);
+    system.refresh_processes(ProcessesToUpdate::Some(&[process_id]), true);
+    let process = system.process(process_id)?;
+    if matches!(
+        process.status(),
+        ProcessStatus::Zombie | ProcessStatus::Dead
+    ) {
+        return None;
+    }
+    let started = process.start_time();
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (_, fields) = stat.rsplit_once(") ")?;
+        let ticks: u64 = fields.split_ascii_whitespace().nth(19)?.parse().ok()?;
+        let boot_time = System::boot_time();
+        Some((boot_time.rotate_left(32) ^ ticks, started))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Some((started, started))
+}
+
+async fn terminate(pid: u32, birth: u64) -> Result<()> {
+    if pid == std::process::id() || process_birth(pid) != Some(birth) {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+        let pidfd = match pidfd_open(
+            Pid::from_raw(i32::try_from(pid)?).context("Invalid server PID")?,
+            PidfdFlags::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::SRCH) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if process_birth(pid) != Some(birth) {
+            return Ok(());
+        }
+        match pidfd_send_signal(&pidfd, Signal::TERM) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::SRCH) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use nix::{
+            errno::Errno,
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        match kill(Pid::from_raw(i32::try_from(pid)?), Signal::SIGTERM) {
+            Ok(()) => {}
+            Err(Errno::ESRCH) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut command = Command::new("taskkill.exe");
+        command.args(["/PID", &pid.to_string()]);
+        command_output(command, "stop the Canicode server").await?;
+    }
+    let deadline = Instant::now() + STOP;
+    while process_birth(pid) == Some(birth) {
+        if Instant::now() >= deadline {
+            bail!("Server PID {pid} did not exit after the graceful shutdown request");
+        }
+        sleep(RETRY).await;
+    }
+    Ok(())
+}
+
+async fn command_output(command: Command, purpose: &str) -> Result<String> {
+    Ok(String::from_utf8(command_stdout(command, purpose).await?)?)
+}
+
+async fn command_stdout(mut command: Command, purpose: &str) -> Result<Vec<u8>> {
+    let output = timeout(Duration::from_secs(20), command.kill_on_drop(true).output())
+        .await
+        .with_context(|| format!("Timed out: {purpose}"))??;
+    if !output.status.success() {
+        bail!("Could not {purpose} ({})", output.status);
+    }
+    Ok(output.stdout)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use http_body_util::Full;
+    use hyper::{Response, body::Bytes, server::conn::http1, service::service_fn};
+    use hyper_util::rt::TokioIo;
+    use serde_json::json;
+
+    fn lifecycle(home: PathBuf, launcher: PathBuf) -> Lifecycle {
+        Lifecycle {
+            home,
+            launcher,
+            expected: "1.2.3".into(),
+        }
+    }
+
+    fn write_runtime(manager: &Lifecycle, pid: u32, port: u16) -> Result<ServerState> {
+        let start = Utc::now().to_rfc3339();
+        fs::create_dir(manager.home.join("userdata"))?;
+        fs::write(manager.home.join("userdata/environment-id"), "fixture\n")?;
+        write_json(
+            &manager.home.join("userdata/server-runtime.json"),
+            &json!({
+                "pid":pid, "host":LOOPBACK, "port":port, "origin":format!("http://{LOOPBACK}:{port}"),
+                "serverVersion":"1.2.3", "startedAt":start,
+            }),
+        )?;
+        Ok(ServerState {
+            pid,
+            version: "1.2.3".into(),
+            port,
+            bind_host: LOOPBACK.into(),
+            bearer_token: "fixture-token".into(),
+            started_at: start,
+            process_started_at: process_birth(pid),
+        })
+    }
+
+    #[tokio::test]
+    async fn attaches_to_authenticated_matching_server() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let pid = std::process::id();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let manager = lifecycle(home.path().to_owned(), home.path().join("must-not-execute"));
+        let state = write_runtime(&manager, pid, listener.local_addr()?.port())?;
+        write_json(&manager.state_path(), &state)?;
+        let http = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let descriptor_sent = std::cell::Cell::new(false);
+            let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                let authorization = request.headers().get(header::AUTHORIZATION);
+                let body = match request.uri().path() {
+                    "/.well-known/t3/environment" => {
+                        assert!(!descriptor_sent.replace(true));
+                        assert!(authorization.is_none());
+                        json!({"environmentId":"fixture", "serverVersion":"1.2.3"})
+                    }
+                    "/api/auth/session" => {
+                        assert!(descriptor_sent.get());
+                        assert_eq!(
+                            authorization,
+                            Some(&header::HeaderValue::from_static("Bearer fixture-token"))
+                        );
+                        json!({"authenticated":true})
+                    }
+                    path => panic!("Unexpected fixture request: {path}"),
+                };
+                std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                    Bytes::from(body.to_string()),
+                ))))
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let (attached, environment) = manager.attach_or_start().await?;
+        assert_eq!(attached.pid, pid);
+        assert_eq!(environment, "fixture");
+        http.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refuses_to_contact_a_listener_not_owned_by_the_recorded_pid() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut child = Command::new("sleep").arg("60").kill_on_drop(true).spawn()?;
+        let pid = child.id().context("test child PID")?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let manager = lifecycle(home.path().to_owned(), home.path().join("must-not-execute"));
+        let state = write_runtime(&manager, pid, listener.local_addr()?.port())?;
+        manager.require_current(&state)?;
+        assert!(manager.descriptor(&state).await.is_err());
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+        );
+        child.kill().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_a_descriptor_with_the_wrong_environment_or_version() -> Result<()> {
+        for (environment, version) in [("wrong", "1.2.3"), ("fixture", "0.0.1")] {
+            let home = tempfile::tempdir()?;
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let manager = lifecycle(home.path().to_owned(), home.path().join("must-not-execute"));
+            let state = write_runtime(&manager, std::process::id(), listener.local_addr()?.port())?;
+            let http = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await?;
+                let service = service_fn(|request: hyper::Request<hyper::body::Incoming>| {
+                    assert_eq!(request.uri().path(), "/.well-known/t3/environment");
+                    assert!(!request.headers().contains_key(header::AUTHORIZATION));
+                    let body = json!({"environmentId":environment, "serverVersion":version});
+                    std::future::ready(Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                        Bytes::from(body.to_string()),
+                    ))))
+                });
+                http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await?;
+                Ok::<_, anyhow::Error>(())
+            });
+            let error = manager
+                .descriptor(&state)
+                .await
+                .err()
+                .context("must reject descriptor")?;
+            assert!(
+                error
+                    .to_string()
+                    .contains("identity or version does not match")
+            );
+            http.await??;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_explicit_stop_terminates_the_managed_process() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut child = Command::new("sleep").arg("60").kill_on_drop(true).spawn()?;
+        let pid = child.id().context("test child PID")?;
+        let manager = lifecycle(home.path().to_owned(), PathBuf::new());
+        let state = write_runtime(&manager, pid, 5773)?;
+        write_json(&manager.state_path(), &state)?;
+        drop(manager);
+        assert!(child.try_wait()?.is_none());
+        lifecycle(home.path().to_owned(), PathBuf::new())
+            .stop()
+            .await?;
+        child.wait().await?;
+        assert!(!home.path().join("server-state.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_descriptor_never_signals_a_process_with_a_different_birth_identity() -> Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let mut child = Command::new("sleep").arg("60").kill_on_drop(true).spawn()?;
+        let pid = child.id().context("test child PID")?;
+        let manager = lifecycle(home.path().to_owned(), PathBuf::new());
+        write_json(
+            &manager.state_path(),
+            &ServerState {
+                pid,
+                version: "0.0.1".into(),
+                port: 5773,
+                bind_host: LOOPBACK.into(),
+                bearer_token: "stale-token".into(),
+                started_at: Utc::now().to_rfc3339(),
+                process_started_at: process_birth(pid).map(|birth| birth ^ 1),
+            },
+        )?;
+        manager.stop().await?;
+        assert!(child.try_wait()?.is_none());
+        assert!(!manager.state_path().exists());
+        child.kill().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn does_not_replace_an_unknown_version_owner() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut child = Command::new("sleep").arg("60").kill_on_drop(true).spawn()?;
+        let pid = child.id().context("test child PID")?;
+        fs::create_dir(home.path().join("userdata"))?;
+        write_json(
+            &home.path().join("userdata/server-runtime.json"),
+            &json!({
+                "pid":pid, "host":LOOPBACK, "port":5773, "origin":"http://127.0.0.1:5773",
+                "serverVersion":"1.2.2", "startedAt":Utc::now().to_rfc3339()
+            }),
+        )?;
+        let manager = lifecycle(home.path().to_owned(), home.path().join("must-not-execute"));
+        let error = manager
+            .attach_or_start()
+            .await
+            .err()
+            .context("must reject unexpected owner")?;
+        assert!(error.to_string().contains("non-managed server"));
+        assert!(child.try_wait()?.is_none());
+        child.kill().await?;
+        Ok(())
+    }
+}
