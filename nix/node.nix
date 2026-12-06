@@ -61,7 +61,9 @@
         runHook preInstall
         mkdir -p "$out"
         cp -r bin include lib share "$out/"
-        PATH="$out/bin:$PATH" patchShebangs --host "$out/bin" "$out/lib/node_modules"
+        HOST_PATH="$out/bin:''${HOST_PATH:-}" patchShebangs --host "$out/bin" "$out/lib/node_modules"
+        substituteInPlace "$out/lib/node_modules/npm/bin/npm-cli.js" "$out/lib/node_modules/npm/bin/npx-cli.js" \
+          --replace-quiet "#!/usr/bin/env node" "#!$out/bin/node"
         runHook postInstall
       '';
     }).overrideAttrs (_: {
