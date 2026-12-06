@@ -15,7 +15,7 @@ while (($#)); do
 done
 cd -- "$root"
 root=$PWD
-if ((${#paths[@]} == 0)); then paths=(apps/server apps/web apps/desktop apps/mobile packages native); fi
+if ((${#paths[@]} == 0)); then paths=(apps/server apps/web apps/desktop apps/mobile apps/mobile-nitro packages native); fi
 
 pattern='(?:[a-z0-9-]+\.)*clerk\.(?:dev|com|accounts\.dev)(?:[^a-z0-9.-]|$)|https?://(?:[a-z0-9-]+\.)*clerk\.[a-z][a-z0-9.-]*|(?:[a-z0-9-]+\.)*clerk\.[a-z0-9-]+\.[a-z]{2,}(?:[^a-z0-9.(-]|$)|\bposthog\b|axiom\.co|/api/oauth/usage|t3\.codes|kcode\.agentbox\.io\.vn'
 
@@ -65,7 +65,7 @@ for target in "${paths[@]}"; do
   if ((artifact == 0)); then
     case /${target#"$root"/}/ in
       */node_modules/*|*/dist/*|*/release/*|*/artifacts/*) ;;
-      /apps/server/*|/apps/web/*|/apps/desktop/*|/apps/mobile/*|/packages/*|/native/*) skip_deps=1 ;;
+      /apps/server/*|/apps/web/*|/apps/desktop/*|/apps/mobile/*|/apps/mobile-nitro/*|/packages/*|/native/*) skip_deps=1 ;;
     esac
   fi
   if allowed "$target"; then continue; fi

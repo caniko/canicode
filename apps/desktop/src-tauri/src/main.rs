@@ -121,19 +121,8 @@ fn create_window(app: &AppHandle) -> Result<()> {
 
 fn setup(app: &mut tauri::App) -> Result<()> {
     let home = server_lifecycle::home()?;
-    let bundled = app
-        .path()
-        .resource_dir()
-        .ok()
-        .map(|directory| {
-            directory.join(if cfg!(windows) {
-                "canicode-server.exe"
-            } else {
-                "canicode-server"
-            })
-        })
-        .filter(|path| path.is_file());
-    let lifecycle = Arc::new(server_lifecycle::Lifecycle::new(home.clone(), bundled));
+    let resources = app.path().resource_dir().ok();
+    let lifecycle = Arc::new(server_lifecycle::Lifecycle::new(home.clone(), resources));
     let control =
         tauri::async_runtime::block_on(async { piying_control::Controller::start(lifecycle) });
     app.manage(bridge::State::new(home.clone(), control.clone())?);

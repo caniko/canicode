@@ -131,6 +131,119 @@ const requireInput = Effect.fn("requireInput")(function* (inputPath: string, hin
   }
 });
 
+const statInput = Effect.fn("statInput")(function* (inputPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.stat(inputPath).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound" || error.reason._tag === "BadResource",
+      () => Effect.undefined,
+    ),
+  );
+});
+
+export const stageNodeRuntime = Effect.fn("stageNodeRuntime")(function* (input: {
+  readonly nodeRuntime: string;
+  readonly serverDist: string;
+  readonly contentDir: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if ((yield* statInput(input.nodeRuntime))?.type !== "File") {
+    return yield* new CliArchiveInputMissingError({
+      inputPath: input.nodeRuntime,
+      hint: "--node-runtime must point to an existing regular file.",
+    });
+  }
+  const entrypoint = path.join(input.serverDist, "bin.mjs");
+  if ((yield* statInput(entrypoint))?.type !== "File") {
+    return yield* new CliArchiveInputMissingError({
+      inputPath: entrypoint,
+      hint: "Run `node apps/server/scripts/cli.ts build` first.",
+    });
+  }
+
+  const runtimeDir = path.join(input.contentDir, "runtime");
+  const nodePath = path.join(runtimeDir, "node");
+  yield* fs.makeDirectory(runtimeDir);
+  yield* fs.copyFile(input.nodeRuntime, nodePath);
+  yield* fs.chmod(nodePath, 0o755);
+  for (const entry of yield* fs.readDirectory(input.serverDist, { recursive: true })) {
+    const [topLevel] = entry.split(path.sep, 1);
+    if (topLevel === "client" || topLevel === "resource-monitor" || !/\.[cm]?js$/.test(entry)) {
+      continue;
+    }
+    const source = path.join(input.serverDist, entry);
+    if ((yield* fs.stat(source)).type !== "File") continue;
+    const target = path.join(input.contentDir, entry);
+    yield* fs.makeDirectory(path.dirname(target), { recursive: true });
+    yield* fs.copyFile(source, target);
+  }
+  yield* fs.writeFileString(
+    path.join(input.contentDir, "canicode"),
+    '#!/bin/sh\ndir="${0%/*}"\n[ "$dir" != "$0" ] || dir="."\nexec "$dir/runtime/node" "$dir/bin.mjs" "$@"\n',
+    { mode: 0o755 },
+  );
+  return nodePath;
+});
+
+const resolveSeaExecutable = Effect.fn("resolveSeaExecutable")(function* (input: {
+  readonly serverDir: string;
+  readonly platform: BuildPlatform;
+  readonly arch: BuildArch;
+  readonly hostPlatform: NodeJS.Platform;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
+  const suffix = input.platform === "win" ? ".exe" : "";
+  const targetExecutable = path.join(input.serverDir, "dist-exe", `t3-${targetKey}${suffix}`);
+  const hostKey = `${input.hostPlatform === "win32" ? "win" : input.hostPlatform}-${yield* HostProcess.Architecture}`;
+  // tsdown suffixes cross-built executables; the unsuffixed executable is native only.
+  const builtExecutable =
+    targetKey === hostKey && !(yield* fs.exists(targetExecutable))
+      ? path.join(input.serverDir, "dist-exe", `t3${suffix}`)
+      : targetExecutable;
+  yield* requireInput(
+    builtExecutable,
+    `Run \`node apps/server/scripts/cli.ts build-exe${targetKey === hostKey ? "" : ` --target ${targetKey}`}\` first.`,
+  );
+  return builtExecutable;
+});
+
+export const stageNativeBinary = Effect.fn("stageNativeBinary")(function* (input: {
+  readonly repoRoot: string;
+  readonly contentDir: string;
+  readonly platform: BuildPlatform;
+  readonly arch: BuildArch;
+  readonly nativeBin: Option.Option<string>;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const name = input.platform === "win" ? "canicode-native.exe" : "canicode-native";
+  const explicit = Option.getOrUndefined(input.nativeBin);
+  if (
+    explicit === undefined &&
+    cliArchivePlatformKey(input.platform, input.arch) !==
+      `${yield* HostProcess.Platform}-${yield* HostProcess.Architecture}`
+  ) {
+    return;
+  }
+  const source = explicit ?? path.join(input.repoRoot, "target", "release", name);
+  const stat = yield* statInput(source);
+  if (stat?.type !== "File") {
+    if (explicit === undefined) return;
+    return yield* new CliArchiveInputMissingError({
+      inputPath: source,
+      hint: "--native-bin must point to an existing regular file.",
+    });
+  }
+
+  const staged = path.join(input.contentDir, name);
+  yield* fs.copyFile(source, staged);
+  if (input.platform !== "win") yield* fs.chmod(staged, 0o755);
+  return staged;
+});
+
 /** Installed runtimes cannot rely on pnpm's store layout surviving archival. */
 const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (input: {
   readonly repoRoot: string;
@@ -309,8 +422,12 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
   );
 
   // RUNPATH resolves through symlinks and is not inherited by child processes, unlike LD_LIBRARY_PATH.
+  const libDir = path.relative(
+    path.dirname(input.executablePath),
+    path.join(input.contentDir, "lib"),
+  );
   yield* runCommand(
-    ChildProcess.make("patchelf", ["--set-rpath", "$ORIGIN/lib", input.executablePath]),
+    ChildProcess.make("patchelf", ["--set-rpath", `$ORIGIN/${libDir}`, input.executablePath]),
     "patchelf --set-rpath",
   );
   yield* Effect.log(`[cli-archive] Bundled ${source} as lib/libatomic.so.1.`);
@@ -408,6 +525,7 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
   readonly repoRoot: string;
   readonly contentDir: string;
   readonly executablePath: string;
+  readonly nativeExecutablePath: string | undefined;
   readonly notarySubmissionFile: Option.Option<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -428,6 +546,7 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
     )
     .map((entry) => path.join(input.contentDir, entry));
 
+  if (input.nativeExecutablePath !== undefined) libraries.push(input.nativeExecutablePath);
   for (const target of [...libraries, input.executablePath]) {
     yield* runCommand(
       ChildProcess.make("codesign", [
@@ -452,15 +571,19 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
     return;
   }
   // notarytool requires an archive; bare executables rely on online tickets because they cannot be stapled.
-  const notarizeZip = path.join(path.dirname(input.executablePath), ".notarize-t3.zip");
-  yield* runCommand(
-    ChildProcess.make("ditto", ["-c", "-k", "--keepParent", input.executablePath, notarizeZip]),
+  const notarizeZip = path.join(path.dirname(input.contentDir), ".notarize-canicode.zip");
+  const submission = yield* runCommand(
+    ChildProcess.make("ditto", ["-c", "-k", "--keepParent", input.contentDir, notarizeZip]),
     "ditto (notarization zip)",
+  ).pipe(
+    Effect.andThen(
+      notarytool(
+        ["submit", notarizeZip, ...(deferred === undefined ? ["--wait"] : [])],
+        credentials.value,
+      ),
+    ),
+    Effect.ensuring(fs.remove(notarizeZip, { force: true }).pipe(Effect.ignore)),
   );
-  const submission = yield* notarytool(
-    ["submit", notarizeZip, ...(deferred === undefined ? ["--wait"] : [])],
-    credentials.value,
-  ).pipe(Effect.ensuring(fs.remove(notarizeZip, { force: true }).pipe(Effect.ignore)));
   if (deferred === undefined) {
     yield* requireAccepted(submission);
     return;
@@ -540,8 +663,9 @@ const stripStaleAuthenticodeEntry = Effect.fn("stripStaleAuthenticodeEntry")(fun
   );
 });
 
-const signWindowsExecutable = Effect.fn("signWindowsExecutable")(function* (
+export const signWindowsArchiveExecutables = Effect.fn("signWindowsArchiveExecutables")(function* (
   executablePath: string,
+  nativeExecutablePath: string | undefined,
 ) {
   const signing = yield* WindowsSigningConfig;
   const endpoint = Option.getOrUndefined(signing.endpoint);
@@ -552,9 +676,13 @@ const signWindowsExecutable = Effect.fn("signWindowsExecutable")(function* (
     return;
   }
   yield* stripStaleAuthenticodeEntry(executablePath);
+  const executables =
+    nativeExecutablePath === undefined ? [executablePath] : [executablePath, nativeExecutablePath];
   if ((yield* HostProcess.Platform) !== "win32") {
-    yield* signWithJsign(executablePath);
-    yield* Effect.log("[cli-archive] Signed t3.exe (Azure Trusted Signing via jsign).");
+    for (const executable of executables) yield* signWithJsign(executable);
+    yield* Effect.log(
+      "[cli-archive] Signed Windows executables (Azure Trusted Signing via jsign).",
+    );
     return;
   }
   const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -567,13 +695,19 @@ const signWindowsExecutable = Effect.fn("signWindowsExecutable")(function* (
     "-FileDigest 'SHA256'",
     "-TimestampRfc3161 'http://timestamp.acs.microsoft.com'",
     "-TimestampDigest 'SHA256'",
-    `-Files ${quote(executablePath)}`,
   ].join(" ");
-  yield* runCommand(
-    ChildProcess.make("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script]),
-    "Invoke-TrustedSigning t3.exe",
-  );
-  yield* Effect.log("[cli-archive] Signed t3.exe (Azure Trusted Signing).");
+  for (const executable of executables) {
+    yield* runCommand(
+      ChildProcess.make("pwsh", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `${script} -Files ${quote(executable)}`,
+      ]),
+      "Invoke-TrustedSigning",
+    );
+  }
+  yield* Effect.log("[cli-archive] Signed Windows executables (Azure Trusted Signing).");
 });
 
 const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
@@ -581,6 +715,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly arch: BuildArch;
   readonly version: string;
   readonly outputDir: string;
+  readonly nativeBin: Option.Option<string>;
+  readonly nodeRuntime: Option.Option<string>;
   readonly resourceMonitorDir: Option.Option<string>;
   readonly notarySubmissionFile: Option.Option<string>;
 }) {
@@ -588,44 +724,43 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
   const serverDir = path.join(repoRoot, "apps/server");
-  const executableName = input.platform === "win" ? "canicode.exe" : "canicode";
-  // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
-  const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
-  const targetExecutable = path.join(
-    serverDir,
-    "dist-exe",
-    `t3-${targetKey}${input.platform === "win" ? ".exe" : ""}`,
-  );
-  // The unsuffixed executable is valid only for the host platform and architecture.
+  const serverDist = path.join(serverDir, "dist");
   const hostPlatform = yield* HostProcess.Platform;
-  const hostKey = `${hostPlatform === "win32" ? "win" : hostPlatform}-${yield* HostProcess.Architecture}`;
-  const builtExecutable = (yield* fs.exists(targetExecutable))
-    ? targetExecutable
-    : targetKey === hostKey
-      ? path.join(serverDir, "dist-exe", input.platform === "win" ? "t3.exe" : "t3")
-      : targetExecutable;
-  const webClient = path.join(serverDir, "dist/client");
+  const nodeRuntime = Option.getOrUndefined(input.nodeRuntime);
+  if (nodeRuntime !== undefined && input.platform === "win") {
+    return yield* new CliArchiveInputMissingError({
+      inputPath: nodeRuntime,
+      hint: "--node-runtime is only supported for Unix archives.",
+    });
+  }
+  const webClient = path.join(serverDist, "client");
   const resourceMonitorDir = Option.getOrElse(input.resourceMonitorDir, () =>
     path.join(serverDir, "dist/resource-monitor"),
   );
 
-  yield* requireInput(
-    builtExecutable,
-    `Run \`node apps/server/scripts/cli.ts build-exe${targetKey === hostKey ? "" : ` --target ${targetKey}`}\` first.`,
+  const stem = cliArchiveStem(input.version, input.platform, input.arch);
+  const stageRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-archive-" });
+  const contentDir = path.join(stageRoot, stem);
+  yield* fs.makeDirectory(contentDir);
+  const executablePath = path.join(
+    contentDir,
+    input.platform === "win" ? "canicode.exe" : "canicode",
   );
+  let nodePath = executablePath;
+  if (nodeRuntime === undefined) {
+    const builtExecutable = yield* resolveSeaExecutable({ ...input, serverDir, hostPlatform });
+    yield* fs.copyFile(builtExecutable, executablePath);
+  } else {
+    nodePath = yield* stageNodeRuntime({ nodeRuntime, serverDist, contentDir });
+  }
+  const nativeExecutablePath = yield* stageNativeBinary({ ...input, repoRoot, contentDir });
   yield* requireInput(path.join(webClient, "index.html"), "Run `vp run --filter t3 build` first.");
   yield* requireInput(
     resourceMonitorDir,
     "Build the resource monitor or pass --resource-monitor-dir.",
   );
 
-  const stem = cliArchiveStem(input.version, input.platform, input.arch);
-  const stageRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-archive-" });
-  const contentDir = path.join(stageRoot, stem);
-  yield* fs.makeDirectory(contentDir, { recursive: true });
-
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
-  yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
   for (const name of ["LICENSE", "NOTICE.md"]) {
     yield* fs.copyFile(path.join(repoRoot, name), path.join(contentDir, name));
   }
@@ -639,39 +774,44 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     version: input.version,
   });
 
-  const executablePath = path.join(contentDir, executableName);
+  if (input.platform !== "win") {
+    if (nodeRuntime === undefined) yield* fs.chmod(executablePath, 0o755);
+    const alias = path.join(contentDir, "c2");
+    if (nodeRuntime === undefined) {
+      yield* fs.writeFileString(alias, '#!/bin/sh\nexec "$(dirname "$0")/canicode" "$@"\n', {
+        mode: 0o755,
+      });
+    } else {
+      yield* fs.symlink("canicode", alias);
+    }
+  } else {
+    yield* fs.writeFileString(
+      path.join(contentDir, "c2.cmd"),
+      '@echo off\r\n"%~dp0canicode.exe" %*\r\n',
+    );
+  }
+
   if (input.platform === "linux") {
-    yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
+    yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath: nodePath });
   }
   // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
   if (input.platform === "linux" && input.arch === "arm64") {
-    const bytes = yield* fs.readFile(executablePath);
+    const bytes = yield* fs.readFile(nodePath);
     yield* Effect.try({
       try: () => assertLinuxArm64PageCompatibility(bytes),
-      catch: (cause) => new CliArchiveLinuxArm64PageError({ executablePath, cause }),
+      catch: (cause) => new CliArchiveLinuxArm64PageError({ executablePath: nodePath, cause }),
     });
   }
   if (input.platform === "mac") {
     yield* signMacArchiveContents({
       repoRoot,
       contentDir,
-      executablePath,
+      executablePath: nodePath,
+      nativeExecutablePath,
       notarySubmissionFile: input.notarySubmissionFile,
     });
   } else if (input.platform === "win") {
-    yield* signWindowsExecutable(executablePath);
-  }
-  if (input.platform !== "win") {
-    yield* fs.chmod(executablePath, 0o755);
-    const alias = path.join(contentDir, "c2");
-    yield* fs.writeFileString(alias, '#!/bin/sh\nexec "$(dirname "$0")/canicode" "$@"\n', {
-      mode: 0o755,
-    });
-  } else {
-    yield* fs.writeFileString(
-      path.join(contentDir, "c2.cmd"),
-      '@echo off\r\n"%~dp0canicode.exe" %*\r\n',
-    );
+    yield* signWindowsArchiveExecutables(executablePath, nativeExecutablePath);
   }
 
   yield* fs.makeDirectory(input.outputDir, { recursive: true });
@@ -723,6 +863,18 @@ const command = Command.make(
       Flag.withDescription("Release version for the archive name."),
     ),
     outputDir: Flag.String("output-dir").pipe(Flag.withDefault("release-cli")),
+    nativeBin: Flag.String("native-bin").pipe(
+      Flag.withDescription(
+        "Path to canicode-native for this target. Defaults to target/release on native builds if present.",
+      ),
+      Flag.optional,
+    ),
+    nodeRuntime: Flag.String("node-runtime").pipe(
+      Flag.withDescription(
+        "Bundle this Node executable and the server JavaScript instead of a SEA (Unix only).",
+      ),
+      Flag.optional,
+    ),
     resourceMonitorDir: Flag.String("resource-monitor-dir").pipe(
       Flag.withDescription(
         "Directory laid out like dist/resource-monitor (defaults to apps/server/dist/resource-monitor).",
@@ -738,7 +890,7 @@ const command = Command.make(
   },
   (input) => buildCliArchive(input).pipe(Effect.scoped),
 ).pipe(
-  Command.withDescription("Package the t3 single-executable into a per-platform archive."),
+  Command.withDescription("Package a self-contained Canicode CLI archive."),
   Command.withSubcommands([
     Command.make(
       "await-notarization",

@@ -23,6 +23,7 @@ import { msg, type Msg } from "gt-i18n";
 import { useState } from "react";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
+import { hasCloudPublicConfig } from "../../cloud/config.ts";
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import {
@@ -109,7 +110,7 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
       appAtomRegistry.get(relayEnvironmentDiscovery.stateValueAtom),
       environmentId,
     );
-    const withAccount = registration !== "unregistered";
+    const withAccount = hasCloudPublicConfig && registration !== "unregistered";
     removeIndex = withAccount ? 2 : 1;
     choice = await showAlert(
       mNow(msg("Remove from this device?")),

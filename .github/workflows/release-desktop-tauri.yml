@@ -1,0 +1,144 @@
+name: Release Canicode Tauri desktop
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Desktop version (defaults to the tag or desktop config version)
+        type: string
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Desktop version (defaults to the desktop config version)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-desktop-tauri-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Desktop (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,rpm,appimage
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      RUST_TOOLCHAIN: 1.98.1-${{ matrix.target }}
+      TAURI_BUNDLES: ${{ matrix.bundles }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter @canicode/desktop... --filter @t3tools/web...
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Import optional Windows code-signing certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (!$env:WINDOWS_CERTIFICATE -or !$env:WINDOWS_CERTIFICATE_PASSWORD) { exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP canicode-signing.pfx
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+            $thumbprint = $certificate | Where-Object HasPrivateKey | Select-Object -First 1 -ExpandProperty Thumbprint
+            if (!$thumbprint) { throw 'Signing certificate did not contain a private key.' }
+            "WINDOWS_CERTIFICATE_THUMBPRINT=$thumbprint" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item $pfx -ErrorAction SilentlyContinue
+          }
+      - name: Build Tauri bundles
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          elif [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            unset APPLE_SIGNING_IDENTITY
+          fi
+          if [[ -z ${APPLE_ID:-} || -z ${APPLE_PASSWORD:-} || -z ${APPLE_TEAM_ID:-} ]]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          export APP_VERSION="$INPUT_VERSION"
+          if [[ -z "$APP_VERSION" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+              APP_VERSION=${GITHUB_REF_NAME#v}
+            else
+              APP_VERSION=$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')
+            fi
+          fi
+          config="$RUNNER_TEMP/canicode-tauri-release.json"
+          node > "$config" <<'JS'
+          const { APP_VERSION, WINDOWS_CERTIFICATE_THUMBPRINT } = process.env;
+          const bundle = {
+            ...(WINDOWS_CERTIFICATE_THUMBPRINT && { windows: {
+              certificateThumbprint: WINDOWS_CERTIFICATE_THUMBPRINT,
+              digestAlgorithm: 'sha256',
+              timestampUrl: 'http://timestamp.digicert.com',
+              tsp: true,
+            } }),
+          };
+          console.log(JSON.stringify({
+            version: APP_VERSION,
+            build: { beforeBuildCommand: 'vp run --filter @t3tools/web build' },
+            bundle,
+          }));
+          JS
+          RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" vp run --filter @canicode/desktop build \
+            --target "$RUST_TARGET" --bundles "$TAURI_BUNDLES" --config "$config" -- --locked
+      - name: Collect desktop installers
+        run: |
+          mkdir -p release-desktop
+          find "target/$RUST_TARGET/release/bundle" -type f \( -name '*.deb' -o -name '*.rpm' \
+            -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \) -exec bash -c '
+              for file do cp "$file" "release-desktop/$RUST_TARGET-${file##*/}"; done
+            ' _ '{}' +
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.target }}
+          path: release-desktop/
+          if-no-files-found: error
+          compression-level: 0

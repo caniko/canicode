@@ -10,14 +10,14 @@ describe("incomingShareModel", () => {
     const text = sharedTextFromPayloads([
       {
         shareType: "url",
-        value: "https://t3.codes",
+        value: "https://example.com",
         mimeType: "text/uri-list",
         originalName: "",
         sizeBytes: -1,
       },
       {
         shareType: "text",
-        value: "  https://t3.codes  ",
+        value: "  https://example.com  ",
         mimeType: "text/plain",
         originalName: "",
         sizeBytes: -1,
@@ -37,7 +37,7 @@ describe("incomingShareModel", () => {
         sizeBytes: 120,
       },
     ]);
-    expect(text).toBe("https://t3.codes\n\nCheck this out");
+    expect(text).toBe("https://example.com\n\nCheck this out");
   });
 
   it("extracts text, media, and file payloads with a stable fingerprint", () => {
@@ -86,9 +86,9 @@ describe("incomingShareModel", () => {
   });
 
   it("merges shared text into an existing draft cleanly", () => {
-    expect(mergeSharedText("", "https://t3.codes")).toBe("https://t3.codes");
-    expect(mergeSharedText("Fix this bug:", "https://t3.codes")).toBe(
-      "Fix this bug:\n\nhttps://t3.codes",
+    expect(mergeSharedText("", "https://example.com")).toBe("https://example.com");
+    expect(mergeSharedText("Fix this bug:", "https://example.com")).toBe(
+      "Fix this bug:\n\nhttps://example.com",
     );
     expect(mergeSharedText("Existing", "   ")).toBe("Existing");
   });

@@ -6,6 +6,7 @@ import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
+import { hasCloudPublicConfig } from "../../cloud/config.ts";
 import { useMessages, type MessageResolver } from "../../i18n/messages.ts";
 import {
   NAVIGATION_TAB_SETTINGS_LABELS,
@@ -119,7 +120,6 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "Diagnostics":
     case "Licenses":
     case "LicenseDetail":
-    case "Legal":
       return "about";
     case "Archive":
       return "archive";
@@ -177,21 +177,25 @@ function settingsSections(input: {
     {
       title: m(msg("Connections")),
       rows: [
-        {
-          id: "account",
-          icon: "person.crop.circle",
-          title: m(msg("T3 Account")),
-          detail: input.accountLabel,
-          disabled: !input.accountLoaded,
-          terms: [
-            msg({ context: "settings search keyword" })`sign in`,
-            msg({ context: "settings search keyword" })`sign out`,
-            msg({ context: "settings search keyword" })`login`,
-            "clerk",
-            msg({ context: "settings search keyword" })`connect`,
-          ],
-          open: () => openAccount(),
-        },
+        ...(hasCloudPublicConfig
+          ? [
+              {
+                id: "account",
+                icon: "person.crop.circle",
+                title: m(msg("T3 Account")),
+                detail: input.accountLabel,
+                disabled: !input.accountLoaded,
+                terms: [
+                  msg({ context: "settings search keyword" })`sign in`,
+                  msg({ context: "settings search keyword" })`sign out`,
+                  msg({ context: "settings search keyword" })`login`,
+                  "clerk",
+                  msg({ context: "settings search keyword" })`connect`,
+                ],
+                open: () => openAccount(),
+              },
+            ]
+          : []),
         {
           id: "environments",
           icon: "desktopcomputer",
@@ -207,18 +211,22 @@ function settingsSections(input: {
           ],
           open: openPage("Environments"),
         },
-        {
-          id: "notifications",
-          icon: "bell.badge",
-          title: m(msg("Notifications")),
-          terms: [
-            msg({ context: "settings search keyword" })`push`,
-            msg({ context: "settings search keyword" })`alerts`,
-            msg({ context: "settings search keyword" })`live activity`,
-            msg({ context: "settings search keyword" })`agent activity`,
-          ],
-          open: openPage("Notifications"),
-        },
+        ...(hasCloudPublicConfig
+          ? [
+              {
+                id: "notifications",
+                icon: "bell.badge",
+                title: m(msg("Notifications")),
+                terms: [
+                  msg({ context: "settings search keyword" })`push`,
+                  msg({ context: "settings search keyword" })`alerts`,
+                  msg({ context: "settings search keyword" })`live activity`,
+                  msg({ context: "settings search keyword" })`agent activity`,
+                ],
+                open: openPage("Notifications"),
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -459,9 +467,6 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`diagnostics`,
             msg({ context: "settings search keyword" })`crash log`,
             msg({ context: "settings search keyword" })`connection traces`,
-            msg({ context: "settings search keyword" })`legal`,
-            msg({ context: "settings search keyword" })`privacy`,
-            msg({ context: "settings search keyword" })`terms`,
             msg({ context: "settings search keyword" })`open source licenses`,
           ],
           open: openPage("About"),
