@@ -5,13 +5,16 @@
   harbor,
   craneLib,
   cross,
-  nativeLibraries,
+  extraTauriLibraries,
   androidEnv,
+  androidSdk,
+  androidSdkArgs,
   nodejs,
   pnpm,
 }: let
   inherit (pkgs) lib;
-  inherit (harbor.lib) rust;
+  inherit (harbor.lib) android rust;
+  inherit (harbor.lib.javascript) node;
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   root = ../.;
   exists = file: builtins.pathExists (root + "/${file}");
@@ -45,7 +48,7 @@
     inherit src version;
     strictDeps = true;
     doCheck = false;
-    nativeBuildInputs = [pkgs.cmake pkgs.pkg-config pkgs.protobuf];
+    nativeBuildInputs = [pkgs.cmake pkgs.protobuf];
   };
   isWindowsBuilder = system == "x86_64-linux";
   buildNative =
@@ -73,6 +76,7 @@
         commonArgs =
           cargoArgs
           // {
+            nativeBuildInputs = cargoArgs.nativeBuildInputs ++ [pkgs.pkg-config];
             cargoExtraArgs = "--locked --package canicode-native --bin canicode-native";
             meta.mainProgram = "canicode-native";
             installPhaseCommand = ''
@@ -89,24 +93,18 @@
   inherit (buildNative) canicode-native;
 
   # The hash binds the completed workspace lockfile, not the pre-integration upstream lockfile.
-  pnpmHashes =
-    if exists "nix/pnpm-deps.json"
-    then readJson "nix/pnpm-deps.json"
-    else {};
-  pnpmBuilderPkgs =
-    if system == "x86_64-darwin"
-    then import harbor.inputs.nixpkgs {inherit system;}
-    else pkgs;
-  pnpmDeps = pnpmBuilderPkgs.fetchPnpmDeps {
-    inherit src pnpm;
+  # On x86_64-darwin, pkgs comes from nixpkgs-darwin 26.05 (fetcherVersion = 4, sqlite 3.51.2); nixpkgs 26.11 dropped x86_64-darwin.
+  pnpmDeps = node.mkPnpmDeps {
+    inherit pkgs src pnpm;
     pname = "canicode";
-    hash = pnpmHashes.${system} or "";
+    hashesFile = ./pnpm-deps.json;
     fetcherVersion = 4;
   };
+  nodeBuildInputs = [pnpm pkgs.pnpmConfigHook pkgs.git pkgs.python3];
   nodeArgs = {
     inherit src pnpmDeps version;
     strictDeps = true;
-    nativeBuildInputs = [nodejs pnpm pnpmBuilderPkgs.pnpmConfigHook pkgs.git pkgs.python3];
+    nativeBuildInputs = [nodejs] ++ nodeBuildInputs;
     APP_VERSION = version;
   };
   webBuild = ''pnpm exec vp run --filter './apps/web' build'';
@@ -153,57 +151,48 @@
   canicode-desktop =
     if !hasDesktop
     then unavailable "canicode-desktop" "canicode-desktop" "the root Cargo workspace and apps/desktop/src-tauri/Cargo.toml are required"
-    else let
-      args =
-        cargoArgs
-        // {
-          pname = "canicode-desktop";
-          cargoExtraArgs = "--locked --package canicode-desktop";
-          buildInputs = nativeLibraries;
-        };
-    in
-      craneLib.buildPackage (args
-        // {
-          cargoArtifacts = craneLib.buildDepsOnly args;
-          cargoExtraArgs = args.cargoExtraArgs + " --features custom-protocol";
-          APP_VERSION = version;
-          inherit pnpmDeps;
-          nativeBuildInputs = args.nativeBuildInputs ++ nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper] ++ lib.optional isLinux pkgs.wrapGAppsHook3;
-          preBuild = webBuild;
+    else
+      (rust.mkTauriPackage {
+        inherit pkgs craneLib version src;
+        pname = "canicode-desktop";
+        cargoExtraArgs = "--locked --package canicode-desktop --features custom-protocol";
+        commonArgs = cargoArgs;
+        nativeBuildInputs = lib.optional (!isLinux) pkgs.pkg-config;
+        extraLibraries = extraTauriLibraries;
+        preBuild = webBuild;
+        extraArgs = {
+          inherit (nodeArgs) APP_VERSION pnpmDeps;
           postInstall = ''
             wrapProgram "$out/bin/canicode-desktop" \
               --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server}
           '';
           meta.mainProgram = "canicode-desktop";
-        });
-  hasAndroidDeps = androidEnv != {} && exists "nix/android-gradle-deps.json";
+        };
+      }).overrideAttrs (old: {
+        nativeBuildInputs = old.nativeBuildInputs ++ nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper];
+      });
+  gradleDepsFile = root + "/nix/android-gradle-mitm-deps.json";
   canicode-android-apk =
-    if !hasAndroidDeps
-    then unavailable "canicode-android-apk" "canicode-android-apk" "an x86_64 Linux Android SDK and a pinned offline Gradle dependency cache (nix/android-gradle-deps.json) are required"
-    else let
-      gradleCache = pkgs.fetchurl (readJson "nix/android-gradle-deps.json");
-    in
-      pkgs.stdenvNoCC.mkDerivation (nodeArgs
-        // androidEnv
+    if androidEnv == {} || !builtins.pathExists gradleDepsFile
+    then unavailable "canicode-android-apk" "canicode-android-apk" "an x86_64 Linux Android SDK and a pinned nixpkgs Gradle MITM lockfile (nix/android-gradle-mitm-deps.json with \"!version\": 1) are required"
+    else
+      android.mkExpoAndroidApk (androidSdkArgs
         // {
+          inherit pkgs version src androidSdk gradleDepsFile nodejs;
           pname = "canicode-android-apk";
-          meta.platforms = [system];
-          nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [pkgs.jdk17 pkgs.unzip];
-          buildPhase = ''
-            runHook preBuild
-            export GRADLE_USER_HOME="$TMPDIR/gradle"
-            mkdir -p "$GRADLE_USER_HOME"
-            tar xf ${gradleCache} -C "$GRADLE_USER_HOME"
-            cd apps/mobile
-            EXPO_NO_GIT_STATUS=1 pnpm exec expo prebuild --no-install --platform android
-            cd android
-            ./gradlew --no-daemon --offline :app:assembleRelease
-            runHook postBuild
-          '';
-          installPhase = ''
-            runHook preInstall
-            install -Dm644 app/build/outputs/apk/release/app-release.apk "$out/canicode.apk"
-            runHook postInstall
+          androidDir = "apps/mobile/android";
+          gradleTask = ":app:assembleRelease";
+          apkFileName = "canicode.apk";
+          extraNativeBuildInputs = nodeBuildInputs ++ [pkgs.unzip];
+          extraEnv = {
+            inherit (nodeArgs) APP_VERSION;
+            pnpmDeps = "${pnpmDeps}";
+          };
+          preBuild = ''
+            (
+              cd apps/mobile
+              EXPO_NO_GIT_STATUS=1 pnpm exec expo prebuild --no-install --platform android
+            )
           '';
         });
 

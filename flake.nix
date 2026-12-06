@@ -1,6 +1,6 @@
 {
   description = "Canicode: WireGuard-first coding agent workspace";
-  inputs.harbor.url = "git+https://github.com/caniko/harbor.git?rev=9eff4b99b427fb59ca0937fe53977c6c6a8b17de&submodules=1";
+  inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/canicode-helpers&rev=198818eea03ed3d8817c0534fbc706bdc834ecbd&submodules=1";
 
   outputs = {
     self,
@@ -32,27 +32,19 @@
       };
       node = harbor.lib.javascript.node;
       packageJson = ./package.json;
-      inherit (import ./nix/node.nix {inherit pkgs system node packageJson;}) nodejs pnpm;
+      inherit (import ./nix/node.nix {inherit pkgs node packageJson;}) nodejs pnpm;
       nodeShell = node.mkNodeDevShell {
         inherit pkgs nodejs pnpm packageJson;
         opencodeLsp.enable = false;
       };
-      nativeLibraries =
-        [pkgs.openssl]
-        ++ lib.optionals isLinux (with pkgs; [
-          at-spi2-atk
-          cairo
-          dbus
-          gdk-pixbuf
-          glib
-          glib-networking
-          gtk3
-          libayatana-appindicator
-          librsvg
-          libsoup_3
-          pango
-          webkitgtk_4_1
-        ]);
+      extraTauriLibraries =
+        if isLinux
+        then [pkgs.at-spi2-atk]
+        else [pkgs.openssl];
+      nativeLibraries = rust.mkTauriNativeLibraries {
+        inherit pkgs;
+        extraLibraries = extraTauriLibraries;
+      };
       rustShell =
         (rust.mkDevShells {
           inherit pkgs craneLib cross;
@@ -60,12 +52,12 @@
           opencodeLsp.enable = false;
           enableOsxcrossEnv = false;
         }).default;
-      androidSdk = harbor.lib.android.mkAndroidSdk {
-        inherit pkgs;
+      androidSdkArgs = {
         platformVersions = ["37"];
         buildToolsVersions = ["37.0.0"];
         ndkVersions = ["27.1.12297006"];
       };
+      androidSdk = harbor.lib.android.mkAndroidSdk (androidSdkArgs // {inherit pkgs;});
       # Linux ARM development can use adb; the composed Android build SDK uses x86_64 host tools.
       useAndroidSdk = system == "x86_64-linux";
       androidEnv = lib.optionalAttrs useAndroidSdk {
@@ -85,13 +77,13 @@
         };
       };
       extraChecks = import ./nix/checks.nix {
-        inherit pkgs;
+        inherit pkgs core;
         src = self.outPath;
         packages = {inherit (self.packages.${system}) canicode-native canicode-server;};
       };
     in {
       packages = import ./nix/packages.nix {
-        inherit pkgs system self harbor craneLib cross nativeLibraries androidEnv nodejs pnpm;
+        inherit pkgs system self harbor craneLib cross extraTauriLibraries androidEnv androidSdk androidSdkArgs nodejs pnpm;
       };
       devShells = {
         default = core.devShell.mkShell {
