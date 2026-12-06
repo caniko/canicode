@@ -6,15 +6,19 @@ import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/cli";
+import * as CliError from "effect/cli/CliError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { DEVELOPMENT_ICON_OVERRIDES } from "../../../scripts/lib/brand-assets.ts";
 import { cliAssets } from "../../../scripts/lib/cli-assets.ts";
 import { findEsmImportsOfExternalPackages } from "../../../scripts/lib/cli-executable-imports.ts";
 import { injectLinuxArm64Sea } from "../../../scripts/lib/linux-arm64-sea.ts";
+import { windowsSystemTar } from "../../../scripts/lib/windows-tar.ts";
 import rootPackageJson from "../../../package.json" with { type: "json" };
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { NPM_CLI_PACKAGE, PRODUCT_ID } from "@t3tools/shared/productIdentity";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   ServerCliBootstrapTooLargeError,
@@ -136,9 +140,9 @@ const buildExeCmd = Command.make(
             cwd: serverDir,
             env: {
               ...process.env,
-              T3CODE_PACK_EXE: packMode,
-              T3CODE_CLI_ASSET_DIR: cliAssetDir,
-              T3CODE_PACK_EXE_TARGET: target ?? "",
+              CANICODE_PACK_EXE: packMode,
+              CANICODE_CLI_ASSET_DIR: cliAssetDir,
+              CANICODE_PACK_EXE_TARGET: target ?? "",
             },
             stdout: config.verbose ? "inherit" : "ignore",
             stderr: "inherit",
@@ -186,6 +190,10 @@ const buildExeCmd = Command.make(
   ),
 );
 
+const decodeLauncherManifest = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ name: Schema.Literal(NPM_CLI_PACKAGE) })),
+);
+
 /** Publish after the GitHub release exists; the launcher downloads from it. */
 const publishCmd = Command.make(
   "publish",
@@ -204,16 +212,31 @@ const publishCmd = Command.make(
       const path = yield* Path.Path;
       const fs = yield* FileSystem.FileSystem;
       const packagesDir = path.resolve(config.packagesDir);
-      const launcherTarball = path.join(packagesDir, "t3.tgz");
+      const filename = `${PRODUCT_ID}.tgz`;
+      const launcherTarball = path.join(packagesDir, filename);
       if (!(yield* fs.exists(launcherTarball))) {
         return yield* new ServerCliBuildAssetMissingError({ assetPath: launcherTarball });
       }
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const tar = (yield* HostProcess.Platform) === "win32" ? windowsSystemTar() : "tar";
+      const manifest = yield* spawner.string(
+        ChildProcess.make(tar, ["-xOf", launcherTarball, "package/package.json"]),
+      );
+      yield* decodeLauncherManifest(manifest).pipe(
+        Effect.mapError(
+          (cause) =>
+            new CliError.UserError({
+              cause,
+              userMessage: `${filename} must contain a package.json for ${NPM_CLI_PACKAGE}.`,
+            }),
+        ),
+      );
 
       const args = ["publish", "--access", config.access, "--tag", config.tag];
       if (config.provenance) args.push("--provenance");
       if (config.dryRun) args.push("--dry-run");
       const spawnCommand = yield* resolveSpawnCommand("npm", [...args, launcherTarball]);
-      yield* Effect.log(`[cli] npm ${args.join(" ")} t3.tgz`);
+      yield* Effect.log(`[cli] npm ${args.join(" ")} ${filename}`);
       yield* runCommand(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           cwd: packagesDir,
@@ -223,7 +246,7 @@ const publishCmd = Command.make(
         }),
       );
     }),
-).pipe(Command.withDescription("Publish the t3 launcher to npm."));
+).pipe(Command.withDescription("Publish the @canicode/cli launcher to npm."));
 
 const cli = Command.make("cli").pipe(
   Command.withDescription("T3 server build & publish CLI."),

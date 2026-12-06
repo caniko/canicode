@@ -1,3 +1,5 @@
+import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
+import { ensureProductHome } from "@t3tools/shared/productHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   buildEnvironmentCaptureCommand,
@@ -18,11 +20,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as CliError from "effect/cli/CliError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- the shared login shell probe runs synchronously through execFileSync.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
+import packageJson from "../package.json" with { type: "json" };
 
 function logPathHydrationWarning(message: string, error?: unknown): void {
   process.stderr.write(
@@ -38,7 +42,7 @@ const LOGIN_SHELL_ENV_NAMES = [
   "__MISE_DIFF",
   "FNM_MULTISHELL_PATH",
   "JAVA_HOME",
-  "T3CODE_FEATURE_FLAGS",
+  "CANICODE_FEATURE_FLAGS",
 ] as const;
 const LOGIN_SHELL_TIMEOUT = Duration.seconds(5);
 const SLOW_LOGIN_SHELL_TIMEOUT_MS = 20_000;
@@ -90,9 +94,11 @@ function applyLoginShellEnvironment(
     env.JAVA_HOME = shellEnvironment.JAVA_HOME;
   }
   // A headless server (systemd, launchd) reads no profile, yet flags belong where users export them.
-  if (env.T3CODE_FEATURE_FLAGS === undefined && shellEnvironment.T3CODE_FEATURE_FLAGS) {
-    env.T3CODE_FEATURE_FLAGS = shellEnvironment.T3CODE_FEATURE_FLAGS;
+  if (env.CANICODE_FEATURE_FLAGS === undefined && shellEnvironment.CANICODE_FEATURE_FLAGS) {
+    env.CANICODE_FEATURE_FLAGS = shellEnvironment.CANICODE_FEATURE_FLAGS;
   }
+  if (env.CANICODE_FEATURE_FLAGS === undefined) delete env.T3CODE_FEATURE_FLAGS;
+  else env.T3CODE_FEATURE_FLAGS = env.CANICODE_FEATURE_FLAGS;
 }
 
 function hydratePosixPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): void {
@@ -287,6 +293,8 @@ export const refreshWindowsPath = Effect.fn("refreshWindowsPath")(function* () {
   return true;
 });
 
+const installationHome = resolveChannelIdentity(packageJson.version).homeDirectory;
+
 export const expandHomePath = Effect.fn(function* (input: string) {
   const { join } = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
@@ -299,10 +307,17 @@ export const expandHomePath = Effect.fn(function* (input: string) {
   return input;
 });
 
-export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
+export const resolveBaseDir = Effect.fn("resolveBaseDir")(function* (
+  raw: string | undefined,
+  options: { readonly claim?: boolean; readonly homeDirectory?: string } = {},
+) {
   const { join, resolve } = yield* Path.Path;
-  if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
-  }
-  return resolve(yield* expandHomePath(raw.trim()));
+  const homeDirectory = options.homeDirectory ?? (yield* HostProcess.HomeDirectory);
+  const directory = raw?.trim()
+    ? resolve(yield* expandHomePath(raw.trim()))
+    : join(homeDirectory, installationHome);
+  return yield* Effect.try({
+    try: () => ensureProductHome(directory, { ...options, homeDirectory }),
+    catch: (cause) => new CliError.UserError({ cause }),
+  });
 });

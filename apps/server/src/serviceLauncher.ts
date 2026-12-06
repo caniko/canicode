@@ -7,6 +7,10 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
+import { ensureProductHome, readProductRuntimeMarker } from "@t3tools/shared/productHome";
+import { PRODUCT_RUNTIME_MARKER, isProductRuntimeComplete } from "@t3tools/shared/productIdentity";
+import packageJson from "../package.json" with { type: "json" };
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
@@ -77,7 +81,7 @@ interface ManagedChild {
 const runtimePaths = (baseDir: string, version: string) => {
   const versionDir = NodePath.join(baseDir, "runtime", "versions", version);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
-  const executableName = process.platform === "win32" ? "t3.exe" : "t3";
+  const executableName = process.platform === "win32" ? "canicode.exe" : "canicode";
   return {
     versionDir,
     entryPath: NodePath.join(versionDir, executableName),
@@ -204,7 +208,11 @@ async function serviceUnitFromEnvironment(
   if (unitName.endsWith(".xml")) {
     const localAppData = env.LOCALAPPDATA?.trim();
     if (!localAppData) return undefined;
-    const path = NodePath.win32.join(localAppData, "t3code", unitName);
+    const path = NodePath.win32.join(
+      localAppData,
+      resolveChannelIdentity(packageJson.version).serviceName,
+      unitName,
+    );
     const taskName = serviceTaskName(env.USERDOMAIN ?? "", env.USERNAME ?? "");
     return { path, reload: () => registerServiceTask(path, taskName) };
   }
@@ -257,9 +265,9 @@ async function serviceUnitFromEnvironment(
 // Only the version segment changes, so quoted or escaped paths stay as rendered.
 // The launch agent's PATH names a versions directory without the executable; leave it.
 const SERVICE_UNIT_PROGRAMS = [
-  /^(ExecStart=.*?[\\/]runtime[\\/]versions[\\/])([^\\/\s"]+)([\\/]t3)(?=["\s])/m,
-  /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/]t3<\/string>\s*<string>__service-launcher<\/string>)/,
-  /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/]t3\.exe" "__service-launcher")/,
+  /^(ExecStart=.*?[\\/]runtime[\\/]versions[\\/])([^\\/\s"]+)([\\/]canicode)(?=["\s])/m,
+  /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/]canicode<\/string>\s*<string>__service-launcher<\/string>)/,
+  /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/]canicode\.exe" "__service-launcher")/,
 ] as const;
 
 /**
@@ -334,8 +342,8 @@ async function pathExists(target: string): Promise<boolean> {
 
 const MANAGED_SERVICE_ENV_NAMES = new Set([
   "PATH",
-  "T3CODE_HOME",
-  "T3_BOOT_SERVICE_UNIT",
+  "CANICODE_HOME",
+  "CANICODE_BOOT_SERVICE_UNIT",
   SERVICE_LAUNCHER_CONTEXT_ENV,
 ]);
 
@@ -809,11 +817,17 @@ async function recoverServiceState(
 async function runtimeExists(baseDir: string, version: string): Promise<boolean> {
   const paths = runtimePaths(baseDir, version);
   try {
-    const [entry, sentinel] = await Promise.all([
-      NodeFSP.stat(paths.entryPath),
-      NodeFSP.readFile(paths.sentinelPath, "utf8"),
+    const [entry, sentinel, product] = await Promise.all([
+      NodeFSP.lstat(paths.entryPath),
+      readProductRuntimeMarker(paths.versionDir, ".install-complete"),
+      readProductRuntimeMarker(paths.versionDir, PRODUCT_RUNTIME_MARKER),
     ]);
-    return entry.isFile() && sentinel.trim() === version;
+    return (
+      entry.isFile() &&
+      sentinel !== undefined &&
+      product !== undefined &&
+      isProductRuntimeComplete(sentinel, version, product)
+    );
   } catch {
     return false;
   }
@@ -871,7 +885,8 @@ async function terminateChild(
 }
 
 /** Task Scheduler names are machine-wide, so each Windows account runs its own task. */
-export const serviceTaskName = (domain: string, userName: string) => `t3code-${domain}-${userName}`;
+export const serviceTaskName = (domain: string, userName: string) =>
+  `${resolveChannelIdentity(packageJson.version).serviceName}-${domain}-${userName}`;
 
 export const serviceLauncherLockPath = (baseDir: string) =>
   NodePath.join(baseDir, "runtime", SERVICE_LAUNCHER_LOCK_FILE);
@@ -918,7 +933,7 @@ export async function waitForServiceLauncherExit(
   }
 }
 
-// Mirror acquireServerOwnership: the lock, then a live pre-lock server-runtime.json owner;
+// Mirror acquireServerOwnership: the lock, then a live pre-lock server.json owner;
 // leave other failures for server startup to report.
 export async function stateDirOwned(baseDir: string): Promise<boolean> {
   const stateDir = NodePath.join(baseDir, "userdata");
@@ -930,9 +945,7 @@ export async function stateDirOwned(baseDir: string): Promise<boolean> {
   lock.close();
   let record: unknown;
   try {
-    record = JSON.parse(
-      await NodeFSP.readFile(NodePath.join(stateDir, "server-runtime.json"), "utf8"),
-    );
+    record = JSON.parse(await NodeFSP.readFile(NodePath.join(stateDir, "server.json"), "utf8"));
   } catch {
     return false;
   }
@@ -1654,10 +1667,11 @@ export interface LauncherOptions {
 }
 
 export async function main(options: LauncherOptions = {}): Promise<void> {
-  const baseDir = options.baseDir ?? process.env.T3CODE_HOME;
-  if (baseDir === undefined || baseDir.trim() === "") {
-    throw new Error("T3CODE_HOME is required by the T3 Code service launcher.");
+  const configuredHome = options.baseDir ?? process.env.CANICODE_HOME;
+  if (configuredHome === undefined || configuredHome.trim() === "") {
+    throw new Error("CANICODE_HOME is required by the Canicode service launcher.");
   }
+  const baseDir = ensureProductHome(configuredHome, { claim: true });
   const output =
     options.logFile === undefined ? undefined : NodeFS.openSync(options.logFile, "a", 0o600);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
@@ -1670,7 +1684,7 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     // changes only what the server gets.
     const managerEnvironment = {
       ...process.env,
-      T3CODE_HOME: baseDir,
+      CANICODE_HOME: baseDir,
       ...(options.serviceUnit === undefined ? {} : { [SERVICE_UNIT_ENV]: options.serviceUnit }),
     };
     const environment = await readServiceEnvironment(baseDir, managerEnvironment);

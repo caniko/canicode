@@ -67,11 +67,11 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   const [unitPath, unit] =
     input.platform === "darwin"
       ? [
-          path.join(root, "Library", "LaunchAgents", "com.t3tools.t3code.service.plist"),
+          path.join(root, "Library", "LaunchAgents", "com.canicode.v2.service.plist"),
           renderBootServicePlist(plan, { homeDir: root, environmentPath: "" }),
         ]
       : [
-          path.join(root, ".config", "systemd", "user", "t3code.service"),
+          path.join(root, ".config", "systemd", "user", "canicode-v2.service"),
           renderBootServiceUnit(plan),
         ];
   yield* fs.makeDirectory(path.dirname(unitPath), { recursive: true });
@@ -105,7 +105,7 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
       }),
   });
   const result = yield* Effect.scoped(
-    ServerOwnership.acquireServerOwnership(path.join(t3Home, "userdata", "server-runtime.json")),
+    ServerOwnership.acquireServerOwnership(path.join(t3Home, "userdata", "server.json")),
   ).pipe(
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(HostProcess.Platform, input.platform),
@@ -149,7 +149,7 @@ describe("server ownership", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-race-" });
-      const statePath = path.join(root, "server-runtime.json");
+      const statePath = path.join(root, "server.json");
       const attempts = yield* Effect.all(
         [
           ServerOwnership.acquireServerOwnership(statePath).pipe(Effect.result),
@@ -168,7 +168,7 @@ describe("server ownership", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-" });
-      const statePath = path.join(root, "server-runtime.json");
+      const statePath = path.join(root, "server.json");
       const state = yield* makeState;
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -193,7 +193,7 @@ describe("server ownership", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-legacy-" });
-      const statePath = path.join(root, "server-runtime.json");
+      const statePath = path.join(root, "server.json");
       const state = yield* makeState;
       yield* ServerRuntimeState.persistServerRuntimeState({
         path: statePath,
@@ -226,7 +226,7 @@ describe("server ownership", () => {
               "launchctl print": { code: 113 },
               "launchctl print-disabled": {
                 code: 0,
-                stdout: '"com.t3tools.t3code.service" => false',
+                stdout: '"com.canicode.v2.service" => false',
               },
             },
           },
@@ -306,7 +306,7 @@ describe("server ownership", () => {
               "launchctl print": { code: 113 },
               "launchctl print-disabled": {
                 code: 0,
-                stdout: '"com.t3tools.t3code.service" => disabled',
+                stdout: '"com.canicode.v2.service" => disabled',
               },
             },
           },

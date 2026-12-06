@@ -1,14 +1,15 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
-  cliReleaseIndexPageUrl,
-  cliReleaseChannelOf,
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
+import { ensureProductHome } from "@t3tools/shared/productHome";
+import { productReleaseIndexPageUrl } from "@t3tools/shared/productIdentity";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -97,7 +98,7 @@ const buildAuthenticatedUpdateCommand = (input: {
   readonly allowDowngrade?: boolean;
   readonly assumeYes?: boolean;
 }): string => {
-  const parts = ["t3", "update"];
+  const parts = ["canicode", "update"];
   if (input.requestedVersion !== undefined) {
     parts.push(input.requestedVersion);
   } else if (input.channel !== undefined) {
@@ -118,7 +119,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   const environment = yield* HostProcess.Environment;
   const githubToken = resolveGithubToken(explicitGithubToken, environment);
   for (let page = 1; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
-    const request = HttpClientRequest.get(cliReleaseIndexPageUrl(page)).pipe(
+    const request = HttpClientRequest.get(productReleaseIndexPageUrl(page)).pipe(
       HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
     );
     const authenticatedRequest =
@@ -164,7 +165,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
       reason:
         githubToken === undefined
           ? `No published preview release was found. If it's behind auth, run \`${command}\`.`
-          : "No preview release was found. Make sure your GitHub token has access to pingdotgg/t3code.",
+          : "No preview release was found. Make sure your GitHub token has access to caniko/canicode.",
     });
   }
   return yield* new CliUpdateError({ reason: `No published ${channel} release was found.` });
@@ -204,7 +205,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
   if (
     version === undefined ||
     !isExactServiceVersion(version) ||
-    cliReleaseChannelOf(version) !== channel
+    resolveChannelIdentity(version).channel !== channel
   ) {
     return yield* unreadable;
   }
@@ -276,12 +277,12 @@ export const findWindowsShim = Effect.fn("cli.update.find_windows_shim")(functio
   const path = yield* Path.Path;
   const environment = yield* HostProcess.Environment;
   const candidates = [
-    ...(environment["T3CODE_INSTALL_BIN_DIR"] ? [environment["T3CODE_INSTALL_BIN_DIR"]] : []),
+    ...(environment["CANICODE_INSTALL_BIN_DIR"] ? [environment["CANICODE_INSTALL_BIN_DIR"]] : []),
     ...(environment["PATH"] ?? environment["Path"] ?? "").split(";"),
   ]
     .filter((entry) => entry.trim().length > 0)
     .map((directory) => ({
-      shimPath: path.join(directory, "t3.cmd"),
+      shimPath: path.join(directory, "canicode.cmd"),
       parseTarget: windowsShimTarget,
     }));
   if (versionsDir !== undefined) {
@@ -289,7 +290,7 @@ export const findWindowsShim = Effect.fn("cli.update.find_windows_shim")(functio
       .readFileString(path.join(path.dirname(versionsDir), "launchers"))
       .pipe(Effect.orElseSucceed(() => ""));
     for (const shimPath of recorded.split(/\r?\n/)) {
-      if (path.isAbsolute(shimPath) && path.basename(shimPath).toLowerCase() === "t3.cmd") {
+      if (path.isAbsolute(shimPath) && path.basename(shimPath).toLowerCase() === "canicode.cmd") {
         candidates.push({ shimPath, parseTarget: generatedWindowsShimTarget });
       }
     }
@@ -352,7 +353,7 @@ export const updateCommand = Command.make("update", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel);
+      const config = yield* resolveCliAuthConfig(flags, logLevel, { prepareDirectories: false });
       return yield* runUpdate({
         baseDir: config.baseDir,
         logsDir: config.logsDir,
@@ -397,7 +398,7 @@ const belongsToBootService = Effect.fn("cli.update.belongs_to_boot_service")(fun
   const runner = yield* ProcessRunner.ProcessRunner;
   if (platform === "linux") {
     const cgroup = yield* fs.readFileString(`/proc/${pid}/cgroup`).pipe(Effect.option);
-    return Option.isSome(cgroup) && cgroup.value.includes("/t3code.service");
+    return Option.isSome(cgroup) && cgroup.value.includes("/canicode-v2.service");
   }
   if (platform === "darwin") {
     const parent = yield* runner
@@ -444,17 +445,24 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
   const currentVersion = packageJson.version;
-  const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
-  const refusal = managedUpdateRefusal(
-    policy.document,
-    input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
-  );
+  const { channel: currentChannel } = resolveChannelIdentity(currentVersion);
+  const channel = input.channel ?? currentChannel;
+  const requestedChannel =
+    input.requestedVersion === undefined
+      ? channel
+      : resolveChannelIdentity(input.requestedVersion).channel;
+  const refusal = managedUpdateRefusal(policy.document, requestedChannel);
   if (refusal !== undefined) {
     return yield* new CliUpdateError({ reason: refusal });
   }
   if (input.requestedVersion !== undefined && !isExactServiceVersion(input.requestedVersion)) {
     return yield* new CliUpdateError({
       reason: `'${input.requestedVersion}' is not an exact t3 version.`,
+    });
+  }
+  if (channel !== currentChannel || requestedChannel !== currentChannel) {
+    return yield* new CliUpdateError({
+      reason: `This Canicode installation follows ${currentChannel}. Install ${channel !== currentChannel ? channel : requestedChannel} separately to switch channels.`,
     });
   }
   const retryCommand = buildAuthenticatedUpdateCommand({
@@ -472,31 +480,11 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         ? resolveNewestVersion(channel, githubToken, retryCommand)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
-  const targetChannel = cliReleaseChannelOf(targetVersion);
-
-  const currentChannel = cliReleaseChannelOf(currentVersion);
-  if (targetChannel === "preview" && currentChannel !== "preview") {
-    yield* Console.log(
-      [
-        `t3@${targetVersion} is a preview build.`,
-        "  Preview builds are cut by maintainers from unreleased branches to exercise the release",
-        "  pipeline. They can be broken, receive no fixes, and are never offered as updates; you",
-        `  will have to switch back to ${currentChannel} yourself with \`t3 update --channel ${currentChannel} --allow-downgrade\`.`,
-      ].join("\n"),
-    );
-    if (!(process.stdin.isTTY && process.stdout.isTTY)) {
-      return yield* new CliUpdateError({
-        reason:
-          "Refusing to install a preview build without confirmation. Run this from a terminal to confirm, or pass --channel preview from an interactive shell.",
-      });
-    }
-    const confirmed = yield* Prompt.run(
-      Prompt.Confirm({ message: "Install the preview build anyway?", initial: false }),
-    ).pipe(Effect.catchTags({ QuitError: () => Effect.succeed(false) }));
-    if (!confirmed) {
-      yield* Console.log("Left as is.");
-      return;
-    }
+  const { channel: targetChannel } = resolveChannelIdentity(targetVersion);
+  if (targetChannel !== currentChannel) {
+    return yield* new CliUpdateError({
+      reason: `The update offered a ${targetChannel} build for the ${currentChannel} installation.`,
+    });
   }
 
   const status = yield* service.status;
@@ -573,6 +561,11 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  yield* Effect.try({
+    try: () => ensureProductHome(input.baseDir, { claim: true, homeDirectory }),
+    catch: (cause) => new CliUpdateError({ reason: "Could not claim the Canicode home.", cause }),
+  });
   const releaseBaseUrl =
     mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
   const runtime = yield* ensurePinnedRuntimeInstalled({
@@ -652,7 +645,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       }
       return Effect.fail(
         new CliUpdateError({
-          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to pingdotgg/t3code.`,
+          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to caniko/canicode.`,
         }),
       );
     }),

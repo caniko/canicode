@@ -1,33 +1,36 @@
-{ self }:
-{
+{self}: {
   config,
   lib,
   pkgs,
   ...
-}:
-let
+}: let
   cfg = config.services.canicode;
-in
-{
+  packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+  credentialPath = lib.types.nullOr (lib.types.strMatching "/[^:%\n\r]+");
+in {
   options.services.canicode = {
     enable = lib.mkEnableOption "Canicode (C²) WireGuard-first server";
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.canicode-cli;
+      default = packages.canicode-cli;
+      defaultText = lib.literalExpression "canicode.packages.\${pkgs.stdenv.hostPlatform.system}.canicode-cli";
       description = "Canicode CLI/server package to run.";
     };
 
+    installCli = lib.mkEnableOption "the Canicode CLI in the system profile";
+    installDesktop = lib.mkEnableOption "the Canicode desktop app in the system profile";
+
     wireguard = {
       interface = lib.mkOption {
-        type = lib.types.str;
+        type = lib.types.strMatching "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}";
         default = "wg0";
         description = "WireGuard interface bound by WgEdgeActor alongside 127.0.0.1.";
       };
 
       trustedCidrs = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [ ];
+        default = [];
         example = [
           "10.66.0.0/24"
           "fd42:42:42::/64"
@@ -44,14 +47,14 @@ in
 
     tls = {
       certFile = lib.mkOption {
-        type = lib.types.nullOr lib.types.path;
+        type = credentialPath;
         default = null;
-        description = "Optional PEM certificate path for WireGuard HTTPS (enables browser Web Push/PWA).";
+        description = "Absolute runtime path to a PEM certificate. Requires a native WireGuard/TLS listener, which this service does not yet support.";
       };
       keyFile = lib.mkOption {
-        type = lib.types.nullOr lib.types.path;
+        type = credentialPath;
         default = null;
-        description = "Optional PEM private key path matching certFile.";
+        description = "Absolute runtime path to the PEM private key matching certFile. Do not put it in the Nix store.";
       };
     };
 
@@ -63,14 +66,25 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.tls.certFile == null && cfg.tls.keyFile == null;
+        message = "services.canicode.tls requires the native WireGuard/TLS listener; the current Canicode service does not terminate TLS.";
+      }
+    ];
+
+    environment.systemPackages =
+      lib.optional cfg.installCli cfg.package
+      ++ lib.optional cfg.installDesktop packages.canicode-desktop;
+
     systemd.services.canicode = {
       description = "Canicode (C²) Server (WireGuard-first)";
       after = [
         "network-online.target"
         "wireguard-${cfg.wireguard.interface}.service"
       ];
-      wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
+      wants = ["network-online.target"];
+      wantedBy = ["multi-user.target"];
 
       environment =
         {
@@ -79,26 +93,24 @@ in
           CANICODE_PORT = toString cfg.port;
           DO_NOT_TRACK = "1";
         }
-        // lib.optionalAttrs (cfg.wireguard.trustedCidrs != [ ]) {
+        // lib.optionalAttrs (cfg.wireguard.trustedCidrs != []) {
           CANICODE_WG_CIDRS = lib.concatStringsSep "," cfg.wireguard.trustedCidrs;
-        }
-        // lib.optionalAttrs (cfg.tls.certFile != null && cfg.tls.keyFile != null) {
-          CANICODE_TLS_CERT = toString cfg.tls.certFile;
-          CANICODE_TLS_KEY = toString cfg.tls.keyFile;
         }
         // lib.optionalAttrs cfg.disableProcessMonitor {
           CANICODE_DISABLE_PROCESS_MONITOR = "1";
         };
 
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} serve --wg ${cfg.wireguard.interface}";
+        ExecStart = "${lib.getExe cfg.package} serve --no-startup-pairing";
         DynamicUser = true;
         StateDirectory = "canicode";
         StateDirectoryMode = "0700";
+        UMask = "0077";
         Restart = "on-failure";
+        RestartPreventExitStatus = 78;
         RestartSec = 2;
 
-        # Strict systemd sandboxing while preserving AF_NETLINK for OS WireGuard route inspection
+        # WireGuard interface discovery requires AF_NETLINK.
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";
@@ -106,6 +118,9 @@ in
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
+        ProtectKernelLogs = true;
+        RestrictSUIDSGID = true;
+        CapabilityBoundingSet = "";
         RestrictAddressFamilies = [
           "AF_UNIX"
           "AF_INET"

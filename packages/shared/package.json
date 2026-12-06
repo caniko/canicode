@@ -463,6 +463,18 @@
       "types": "./src/devHome.ts",
       "import": "./src/devHome.ts"
     },
+    "./channelIdentity": {
+      "types": "./src/channelIdentity.ts",
+      "import": "./src/channelIdentity.ts"
+    },
+    "./productHome": {
+      "types": "./src/productHome.ts",
+      "import": "./src/productHome.ts"
+    },
+    "./productIdentity": {
+      "types": "./src/productIdentity.ts",
+      "import": "./src/productIdentity.ts"
+    },
     "./devProxy": {
       "types": "./src/devProxy.ts",
       "import": "./src/devProxy.ts"

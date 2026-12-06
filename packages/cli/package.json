@@ -1,0 +1,41 @@
+{
+  "name": "@canicode/cli",
+  "version": "0.1.13",
+  "description": "Canicode CLI and server launcher",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/caniko/canicode",
+    "directory": "packages/cli"
+  },
+  "bin": {
+    "c2": "./bin/canicode.mjs",
+    "canicode": "./bin/canicode.mjs"
+  },
+  "files": [
+    "bin"
+  ],
+  "type": "module",
+  "imports": {
+    "#channel-identity": "@t3tools/shared/channelIdentity",
+    "#product-home": "@t3tools/shared/productHome",
+    "#product-identity": "@t3tools/shared/productIdentity"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@t3tools/shared": "workspace:*"
+  },
+  "optionalDependencies": {
+    "@canicode/native-darwin-arm64": "0.1.13",
+    "@canicode/native-darwin-x64": "0.1.13",
+    "@canicode/native-linux-arm64": "0.1.13",
+    "@canicode/native-linux-x64": "0.1.13",
+    "@canicode/native-win32-arm64": "0.1.13",
+    "@canicode/native-win32-x64": "0.1.13"
+  },
+  "engines": {
+    "node": ">=20.11"
+  }
+}

@@ -167,7 +167,7 @@ export function makeReplayServerConfig(
       terminalLogsDir,
       anonymousIdPath: path.join(stateDir, "anonymous-id"),
       environmentIdPath: path.join(stateDir, "environment-id"),
-      serverRuntimeStatePath: path.join(stateDir, "server-runtime.json"),
+      serverRuntimeStatePath: path.join(stateDir, "server.json"),
       secretsDir: path.join(stateDir, "secrets"),
     };
   });

@@ -19,9 +19,7 @@ const scenarioServerPid = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runtime = yield* Effect.firstSuccessOf(
-    ["userdata", "dev"].map((dir) =>
-      fs.readFileString(path.join(T3_HOME, dir, "server-runtime.json")),
-    ),
+    ["userdata", "dev"].map((dir) => fs.readFileString(path.join(T3_HOME, dir, "server.json"))),
   );
   const { pid } = yield* decodeRuntime(runtime);
   const cwd = yield* fs.readLink(`/proc/${pid}/cwd`);

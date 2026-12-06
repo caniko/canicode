@@ -20,6 +20,8 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
@@ -38,7 +40,7 @@ import {
   type PersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
-import { ServePortOccupiedError } from "./pair.ts";
+import { attachMatchingServer, ServePortOccupiedError } from "./pair.ts";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { buildPairingAppLink } from "@t3tools/shared/remote";
@@ -108,6 +110,88 @@ const withDescriptorServer = <A, E, R>(
   );
 
 describe("t3 pair", () => {
+  it.effect("attaches only when the running server holds the lock and both versions match", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-attach-" });
+      yield* fs.writeFileString(path.join(base, ".product-identity"), "canicode\n");
+      yield* captureStdout(runCli(["auth", "pairing", "list", "--base-dir", base, "--json"]));
+      const record = path.join(base, "userdata", "server.json");
+      yield* withDescriptorServer(
+        (origin) =>
+          Effect.gen(function* () {
+            const state = yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: new URL("http://127.0.0.1:5733/frontend") },
+              port: Number(new URL(origin).port),
+            });
+            yield* persistServerRuntimeState({
+              path: record,
+              state: { ...state, ownerId: "4ec9f94a-0000-4000-8000-000000000000" },
+            });
+            assert.isFalse(yield* attachMatchingServer(base, true));
+            const owner = yield* ServerOwnership.acquireServerOwnership(record);
+            yield* owner.publish({ ...state, serverVersion: "0.0.0" });
+            assert.isFalse(yield* attachMatchingServer(base, true));
+            yield* owner.publish(state);
+            assert.isTrue(yield* attachMatchingServer(base, true));
+
+            const refused = yield* attachMatchingServer(base, true, "./other-repo").pipe(
+              Effect.flip,
+            );
+            assert.propertyVal(
+              refused,
+              "userMessage",
+              "Canicode is already running. Add the project in the running app, or stop the server before starting Canicode with a project path.",
+            );
+
+            const commands: ReadonlyArray<string>[] = [];
+            const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const spawner = ChildProcessSpawner.make((command) => {
+              if (command._tag !== "StandardCommand" || command.command !== "open") {
+                return realSpawner.spawn(command);
+              }
+              commands.push(command.args.map(String));
+              const exitCode = ChildProcessSpawner.ExitCode(0);
+              return Effect.succeed(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(1),
+                  exitCode: Effect.succeed(exitCode),
+                  exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
+                  isRunning: Effect.succeed(false),
+                  kill: () => Effect.void,
+                  unref: Effect.succeed(Effect.void),
+                  stdin: Sink.drain,
+                  stdout: Stream.empty,
+                  stderr: Stream.empty,
+                  all: Stream.empty,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                }),
+              );
+            });
+            const output = yield* captureStdout(
+              attachMatchingServer(base, false).pipe(
+                Effect.provideService(HostProcess.Platform, "darwin"),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              ),
+            );
+            assert.match(output, /^Pairing URL: http:\/\/127\.0\.0\.1:5733\//);
+            assert.deepEqual(commands, [["http://127.0.0.1:5733"]]);
+          }),
+        "127.0.0.1",
+        { ...testDescriptor, serverVersion: packageJson.version },
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerCliRuntime,
+          ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("publishes an IPv6-only server through Tailscale Serve when pairing", () =>
     withDescriptorServer(
       (origin) =>
@@ -149,8 +233,10 @@ describe("t3 pair", () => {
           );
 
           const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-ipv6-test-"));
+          NodeFS.mkdirSync(baseDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
           yield* persistServerRuntimeState({
-            path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+            path: NodePath.join(baseDir, "userdata", "server.json"),
             state: yield* makePersistedServerRuntimeState({
               config: { host: "::1", devUrl: undefined },
               port: Number(new URL(origin).port),
@@ -236,8 +322,10 @@ describe("t3 pair", () => {
             });
 
             const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-ts-held-"));
+            NodeFS.mkdirSync(baseDir, { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
             yield* persistServerRuntimeState({
-              path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+              path: NodePath.join(baseDir, "userdata", "server.json"),
               state: yield* makePersistedServerRuntimeState({
                 config: { host: "127.0.0.1", devUrl: undefined },
                 port: Number(new URL(origin).port),
@@ -272,7 +360,8 @@ describe("t3 pair", () => {
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-test-"));
         const port = Number(new URL(origin).port);
-        const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+        NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
+        const statePath = NodePath.join(baseDir, "userdata", "server.json");
         yield* persistServerRuntimeState({
           path: statePath,
           state: yield* makePersistedServerRuntimeState({
@@ -334,8 +423,10 @@ describe("t3 pair", () => {
             limits: { clients: ["desktop", "local-browser"] },
           }),
         );
+        NodeFS.mkdirSync(baseDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
         yield* persistServerRuntimeState({
-          path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+          path: NodePath.join(baseDir, "userdata", "server.json"),
           state: yield* makePersistedServerRuntimeState({
             config: { host: "127.0.0.1", devUrl: undefined },
             port: Number(new URL(origin).port),
@@ -369,7 +460,8 @@ describe("t3 pair", () => {
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3 pair pid test-"));
-        const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+        NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
+        const statePath = NodePath.join(baseDir, "userdata", "server.json");
         const state = yield* makePersistedServerRuntimeState({
           config: { host: "127.0.0.1", devUrl: undefined },
           port: Number(new URL(origin).port),
@@ -408,8 +500,10 @@ describe("t3 pair", () => {
           `gitdir: ${NodePath.join(root, "repo", ".git", "worktrees", "worktree")}\n`,
         );
         const sharedHome = NodePath.join(root, "shared");
+        NodeFS.mkdirSync(sharedHome, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(sharedHome, ".product-identity"), "canicode\n");
         yield* persistServerRuntimeState({
-          path: NodePath.join(sharedHome, "userdata", "server-runtime.json"),
+          path: NodePath.join(sharedHome, "userdata", "server.json"),
           state: yield* makePersistedServerRuntimeState({
             config: { host: "127.0.0.1", devUrl: undefined },
             port: Number(new URL(origin).port),
@@ -420,7 +514,7 @@ describe("t3 pair", () => {
           runCli(["pair"]).pipe(
             Effect.provideService(HostProcess.WorkingDirectory, worktree),
             Effect.provide(
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_HOME: sharedHome } })),
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: { CANICODE_HOME: sharedHome } })),
             ),
             Effect.flip,
           ),
@@ -429,7 +523,7 @@ describe("t3 pair", () => {
         assert.include(String(error), "No running T3 Code server found.");
         assert.notInclude(String(error), sharedHome);
         assert.deepEqual(NodeFS.readdirSync(NodePath.join(sharedHome, "userdata")), [
-          "server-runtime.json",
+          "server.json",
         ]);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -444,8 +538,10 @@ describe("t3 pair", () => {
           const baseDir = NodeFS.mkdtempSync(
             NodePath.join(NodeOS.tmpdir(), "t3-pair-protocol-test-"),
           );
+          NodeFS.mkdirSync(baseDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
           yield* persistServerRuntimeState({
-            path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+            path: NodePath.join(baseDir, "userdata", "server.json"),
             state: yield* makePersistedServerRuntimeState({
               config: { host: "127.0.0.1", devUrl: undefined },
               port: Number(new URL(origin).port),
@@ -456,14 +552,12 @@ describe("t3 pair", () => {
             runCli(["pair", "--base-dir", baseDir]).pipe(Effect.exit),
           );
 
-          assert.deepEqual(NodeFS.readdirSync(NodePath.join(baseDir, "userdata")), [
-            "server-runtime.json",
-          ]);
+          assert.deepEqual(NodeFS.readdirSync(NodePath.join(baseDir, "userdata")), ["server.json"]);
           assert.isTrue(Exit.isFailure(exit));
           if (Exit.isFailure(exit)) {
             assert.include(
               String(Cause.squash(exit.cause)),
-              `t3@0.0.45 pair --base-dir ${baseDir}`,
+              `@canicode/cli@0.0.45 pair --base-dir ${baseDir}`,
             );
           }
         }),
@@ -478,8 +572,10 @@ describe("t3 pair", () => {
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-ts-test-"));
+        NodeFS.mkdirSync(baseDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
         yield* persistServerRuntimeState({
-          path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+          path: NodePath.join(baseDir, "userdata", "server.json"),
           state: yield* makePersistedServerRuntimeState({
             config: { host: "127.0.0.1", devUrl: undefined },
             port: Number(new URL(origin).port),
@@ -578,7 +674,8 @@ describe("auth session revoke", () => {
     provideCliTestLayers(
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cli-revoke-test-"));
-        const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+        NodeFS.writeFileSync(NodePath.join(baseDir, ".product-identity"), "canicode\n");
+        const statePath = NodePath.join(baseDir, "userdata", "server.json");
         const issued = JSON.parse(
           yield* captureStdout(
             runCli(["auth", "session", "issue", "--base-dir", baseDir, "--json"]),

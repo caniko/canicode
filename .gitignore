@@ -16,6 +16,7 @@ build/
 release/
 release-mock/
 .t3
+.canicode-dev/
 .idea/
 apps/web/.playwright
 apps/web/playwright-report
@@ -46,6 +47,7 @@ node_modules/
 *.log
 .env*
 !.env.example
+!/.envrc
 
 # pnpm content-addressable store; never belongs in the repo.
 .pnpm-store/

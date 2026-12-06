@@ -125,8 +125,9 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         const baseDir = path.join(root, name);
         const stateDir = path.join(baseDir, "userdata");
         yield* fs.makeDirectory(stateDir, { recursive: true });
+        yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
         yield* fs.writeFileString(
-          path.join(stateDir, "server-runtime.json"),
+          path.join(stateDir, "server.json"),
           yield* encodeUnknownJson({
             version: 1,
             pid,
@@ -162,7 +163,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
   );
 
   const acquireOwnership = (baseDir: string) =>
-    acquireServerOwnership(NodePath.join(baseDir, "userdata", "server-runtime.json")).pipe(
+    acquireServerOwnership(NodePath.join(baseDir, "userdata", "server.json")).pipe(
       Effect.provide(Layer.merge(ProcessRunner.layer, NodeCrypto.layer)),
       Effect.provideService(HostProcess.HomeDirectory, baseDir),
       Effect.provideService(HostProcess.Environment, {}),
@@ -184,6 +185,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-preflight-live-" });
+      yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
       const child = yield* liveProcess;
       assert(child.pid !== undefined);
       const owner = yield* acquireOwnership(baseDir);
@@ -197,7 +199,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const cwd = path.join(baseDir, "project");
       const result = yield* resolveManualWebLaunch(baseDir, cwd);
       assert(Result.isFailure(result));
-      expect(result.failure).toContain("A T3 Code server is already running");
+      expect(result.failure).toContain("A Canicode server is already running");
       expect(result.failure).toContain(`pid ${child.pid}`);
       expect(yield* fs.exists(cwd)).toBe(false);
     }),
@@ -210,12 +212,13 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-preflight-reused-" });
+        yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
         const child = yield* liveProcess;
         assert(child.pid !== undefined);
         // The killed server's lock file stays behind, released.
         yield* Effect.scoped(acquireOwnership(baseDir));
         yield* fs.writeFileString(
-          path.join(baseDir, "userdata", "server-runtime.json"),
+          path.join(baseDir, "userdata", "server.json"),
           yield* encodeUnknownJson({
             version: 1,
             pid: child.pid,
@@ -321,7 +324,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
                 env: {
                   T3CODE_MODE: "web",
                   T3CODE_BOOTSTRAP_FD: String(fd),
-                  T3CODE_HOME: baseDir,
+                  CANICODE_HOME: baseDir,
                   T3CODE_NO_BROWSER: "true",
                   T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
                   T3CODE_LOG_WS_EVENTS: "true",
@@ -518,6 +521,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         });
         const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
         yield* fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true });
+        yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
         yield* fs.writeFileString(
           derivedPaths.settingsPath,
           `${JSON.stringify({ observability: { otlpLogsUrl: "http://settings:4318/v1/logs" } })}\n`,

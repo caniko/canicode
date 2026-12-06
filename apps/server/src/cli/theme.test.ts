@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
+import { ensureProductHome } from "@t3tools/shared/productHome";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -39,7 +40,10 @@ const runCliIn = (cwd: string, args: ReadonlyArray<string>) =>
     (previous) => Effect.sync(() => process.chdir(previous)),
   );
 
-const makeBaseDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-theme-cli-"));
+const makeBaseDir = Effect.acquireRelease(
+  Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "canicode-theme-cli-"))),
+  (baseDir) => Effect.sync(() => NodeFS.rmSync(baseDir, { recursive: true, force: true })),
+).pipe(Effect.map((baseDir) => ensureProductHome(baseDir, { claim: true })));
 
 const settingsPathFor = (baseDir: string) => NodePath.join(baseDir, "userdata", "settings.json");
 
@@ -62,9 +66,23 @@ const writeSettings = (baseDir: string, settings: Record<string, unknown>) => {
 };
 
 describe("t3 theme", () => {
+  it.effect("claims fresh homes for writes but not for discovery", () =>
+    Effect.gen(function* () {
+      const root = yield* makeBaseDir;
+      for (const args of [["set", "ocean"], ["clear"]]) {
+        const home = NodePath.join(root, args[0]!);
+        yield* runCli(["theme", "show", "--base-dir", home]);
+        assert.isFalse(NodeFS.existsSync(home));
+        yield* runCli(["theme", ...args, "--base-dir", home]);
+        assert.equal(ensureProductHome(home), home);
+        assert.equal(readSettings(home).defaultTheme, args[0] === "set" ? "ocean" : undefined);
+      }
+    }),
+  );
+
   it.effect("preserves settings it does not recognise", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       writeSettings(baseDir, {
         enableProviderUpdateChecks: false,
         somethingFromANewerBuild: { nested: true },
@@ -83,7 +101,7 @@ describe("t3 theme", () => {
     "publishes a .$extension theme file under its filename and sets it",
     ({ extension, relativePath }) =>
       Effect.gen(function* () {
-        const baseDir = makeBaseDir();
+        const baseDir = yield* makeBaseDir;
         const themeFile = NodePath.join(baseDir, `nightfall.${extension}`);
         NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
 
@@ -107,7 +125,7 @@ describe("t3 theme", () => {
 
   it.effect("rejects a file that is not a theme and sets nothing", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const themeFile = NodePath.join(baseDir, "junk.json");
       NodeFS.writeFileSync(themeFile, JUNK_THEME_JSON);
 
@@ -123,7 +141,7 @@ describe("t3 theme", () => {
 
   it.effect.skipIf(windowsHost)("restores the previous theme when a re-publish fails to set", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       writeSettings(baseDir, {});
       const userdataDir = NodePath.dirname(settingsPathFor(baseDir));
       const themesDir = NodePath.join(userdataDir, "themes");

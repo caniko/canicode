@@ -59,8 +59,10 @@ it.effect("list includes delegated threads across pages and still leaves out sub
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-list-" });
+    yield* fs.makeDirectory(baseDir, { recursive: true });
+    yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
     yield* persistServerRuntimeState({
-      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      path: path.join(baseDir, "userdata", "server.json"),
       state: yield* makePersistedServerRuntimeState({
         config: { host: "127.0.0.1", devUrl: undefined },
         port: 3_773,
@@ -202,8 +204,10 @@ it.effect(
         },
         { id: ProjectId.make("~/literal-id"), title: "Exact id", workspaceRoot: cwd },
       ];
+      yield* fs.makeDirectory(baseDir, { recursive: true });
+      yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
       yield* persistServerRuntimeState({
-        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        path: path.join(baseDir, "userdata", "server.json"),
         state: yield* makePersistedServerRuntimeState({
           config: { host: "127.0.0.1", devUrl: undefined },
           port: 3_773,
@@ -552,16 +556,33 @@ it.effect("show widens back to the first item when the thread has fewer messages
   }),
 );
 
-const git = Effect.fn("test.git")(function* (cwd: string, args: ReadonlyArray<string>) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const exitCode = yield* spawner.exitCode(ChildProcess.make("git", args, { cwd }));
-  assert.strictEqual(Number(exitCode), 0, `git ${args.join(" ")}`);
-});
-
-const commitAll = (cwd: string) =>
-  Effect.andThen(
-    git(cwd, ["add", "."]),
-    git(cwd, [
+it.live("resolves a path inside a git worktree of the project's repository to that project", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-worktree-" });
+    const config = yield* fileSystem.makeTempFileScoped({ prefix: "t3-thread-gitconfig-" });
+    const git = Effect.fn("test.git")(function* (cwd: string, args: ReadonlyArray<string>) {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const exitCode = yield* spawner.exitCode(
+        ChildProcess.make("git", args, {
+          cwd,
+          env: { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" },
+          extendEnv: true,
+          stderr: "inherit",
+        }),
+      );
+      assert.strictEqual(Number(exitCode), 0, `git ${args.join(" ")}`);
+    });
+    const repo = path.join(root, "sample");
+    const worktree = path.join(root, "worktrees", "sample", "t3-8ff64c24");
+    const feature = path.join(root, "wt", "feature");
+    const featureWorktree = path.join(root, "worktrees", "feature", "t3-1a2b3c4d");
+    yield* fileSystem.makeDirectory(path.join(repo, "pkg"), { recursive: true });
+    yield* fileSystem.writeFileString(path.join(repo, "pkg", "index.ts"), "export {};\n");
+    yield* git(repo, ["init", "--quiet", "-b", "main"]);
+    yield* git(repo, ["add", "."]);
+    yield* git(repo, [
       "-c",
       "user.name=Test",
       "-c",
@@ -570,22 +591,7 @@ const commitAll = (cwd: string) =>
       "--quiet",
       "-m",
       "initial",
-    ]),
-  );
-
-it.live("resolves a path inside a git worktree of the project's repository to that project", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-worktree-" });
-    const repo = path.join(root, "sample");
-    const worktree = path.join(root, "worktrees", "sample", "t3-8ff64c24");
-    const feature = path.join(root, "wt", "feature");
-    const featureWorktree = path.join(root, "worktrees", "feature", "t3-1a2b3c4d");
-    yield* fileSystem.makeDirectory(path.join(repo, "pkg"), { recursive: true });
-    yield* fileSystem.writeFileString(path.join(repo, "pkg", "index.ts"), "export {};\n");
-    yield* git(repo, ["init", "--quiet", "-b", "main"]);
-    yield* commitAll(repo);
+    ]);
     yield* git(repo, ["worktree", "add", "--quiet", "-b", "t3/8ff64c24", worktree]);
     yield* git(repo, ["worktree", "add", "--quiet", "-b", "feature", feature]);
     yield* git(feature, ["worktree", "add", "--quiet", "-b", "t3/1a2b3c4d", featureWorktree]);

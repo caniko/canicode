@@ -21,6 +21,7 @@ import {
   loopbackUrlHostForAddress,
   resolveHeadlessConnectionString,
   resolveLocalOrigin,
+  SuppressStartupPairing,
 } from "./startupAccess.ts";
 
 const ipv4 = (address: string, internal = false): NodeOS.NetworkInterfaceInfo => ({
@@ -136,10 +137,11 @@ describe("closeNonPrivateNetworkConnections", () => {
 });
 
 describe("headlessServeOutput", () => {
-  const output = (serviceManaged: boolean) =>
+  const output = (serviceManaged: boolean, suppressStartupPairing = false) =>
     Effect.gen(function* () {
       let issued = 0;
       const text = yield* headlessServeOutput({ serviceManaged }).pipe(
+        Effect.provideService(SuppressStartupPairing, suppressStartupPairing),
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -174,16 +176,18 @@ describe("headlessServeOutput", () => {
     }),
   );
 
-  it.effect("prints the address and the pair command for the background service", () =>
+  it.effect.each([
+    { description: "for the background service", managed: true, suppress: false },
+    { description: "with --no-startup-pairing", managed: false, suppress: true },
+  ])("prints only the address and pair command $description", ({ managed, suppress }) =>
     Effect.gen(function* () {
-      const { text, issued } = yield* output(true);
+      const { text, issued } = yield* output(managed, suppress);
       expect(issued).toBe(0);
-      expect(text).not.toContain("oken");
       expect(text).toBe(
         [
-          "T3 Code server is ready.",
+          "Canicode server is ready.",
           "Connection string: http://127.0.0.1:3773",
-          "Run `t3 pair` on this machine to connect a device.",
+          "Run `canicode pair` on this machine to connect a device.",
           "",
         ].join("\n"),
       );
