@@ -24,14 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # checkout's immediate credential cleanup fails on the vendored gitlinks without .gitmodules.
-      - name: Drop checkout credentials before dependency scripts
-        run: |
-          { git config --local --name-only --get-regexp '^includeif\..*\.path$|^http\..*\.extraheader$' || true; } |
-            while IFS= read -r key; do
-              git config --local --unset-all "$key"
-            done
-          rm -f "$RUNNER_TEMP"/git-credentials-*.config
+      - uses: ./.github/actions/drop-checkout-credentials
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
