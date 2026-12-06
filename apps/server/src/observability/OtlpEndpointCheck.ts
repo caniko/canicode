@@ -15,6 +15,7 @@ import { OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { selfHostedOtlpUrl } from "./selfHostedOtlp.ts";
 
 const CHECK_TIMEOUT = "5 seconds";
 
@@ -59,6 +60,9 @@ const make = Effect.gen(function* () {
     signal,
     url,
   }: OtlpEndpointCheckInput) {
+    if (!config.otlpEnabled || config.otelEnvironment.disabled) {
+      return { _tag: "Unreachable", timedOut: false } as const;
+    }
     const { url: runningUrl, export: signalExport } = running[signal];
     const saved =
       runningUrl !== undefined && url === runningUrl
@@ -75,7 +79,8 @@ const make = Effect.gen(function* () {
       runningUrl !== undefined &&
       (url === runningUrl ||
         (isSaved ? saved === runningUrl : url === redactConfiguredUrl(runningUrl)));
-    const target = isRunning ? runningUrl : isSaved ? saved : url;
+    const target = selfHostedOtlpUrl(true, isRunning ? runningUrl : isSaved ? saved : url);
+    if (target === undefined) return { _tag: "Unreachable", timedOut: false } as const;
     const headers = isRunning ? signalExport.headers : undefined;
     const body = yield* Effect.gen(function* () {
       const serialization = yield* OtlpSerialization.OtlpSerialization;

@@ -17,6 +17,7 @@ import { isSqlError } from "effect/sql/SqlError";
 
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
+import { runMigrations } from "./Migrations.ts";
 
 export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingError>()(
   "DatabaseMissingError",
@@ -188,6 +189,15 @@ const make = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const currentUri = `${NodeURL.pathToFileURL(databasePath).href}?mode=ro`;
     yield* sql`ATTACH DATABASE ${currentUri} AS current_v2`;
+    const purgedEvidence = yield* sql`
+      SELECT 1 FROM current_v2.sqlite_schema WHERE name = 'purged_legacy_threads' AND type = 'table'
+    `;
+    const wasPurged =
+      purgedEvidence.length === 0
+        ? sql`0`
+        : sql`EXISTS (
+      SELECT 1 FROM current_v2.purged_legacy_threads AS purged WHERE purged.thread_id = legacy.thread_id
+    )`;
     const [counts] = yield* sql<LegacyOnlyRecords>`
       SELECT
         (SELECT COUNT(*) FROM main.projection_projects legacy
@@ -199,7 +209,7 @@ const make = Effect.gen(function* () {
           WHERE legacy.deleted_at IS NULL AND NOT EXISTS (
             SELECT 1 FROM current_v2.orchestration_v2_projection_threads current
             WHERE current.thread_id = legacy.thread_id
-          )) AS threads
+          ) AND NOT ${wasPurged}) AS threads
     `;
     if (!counts) return yield* Effect.die(new Error("Missing result from legacy database counts"));
     return counts;
@@ -242,6 +252,7 @@ const make = Effect.gen(function* () {
       const result = yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* lockExclusively(databasePath);
+        yield* runMigrations();
         const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
         yield* onStep("prune-events");
         const summary = yield* maintenance.pruneEventStore();

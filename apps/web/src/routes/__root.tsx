@@ -60,7 +60,12 @@ import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
 import { useHostedPromptLinkLanding } from "../components/promptLinks/HostedPromptLinkLanding";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { useAtomValue } from "@effect/atom-react";
-import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/server";
+import {
+  primaryBrowserTracingEnabledAtom,
+  primaryServerConfigAtom,
+  primaryServerWelcomeAtom,
+} from "../state/server";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readProject } from "../state/entities";
 
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
@@ -96,10 +101,6 @@ export const Route = createRootRoute({
     }
 
     const authGateState = await resolveInitialServerAuthGateState();
-    if (authGateState.status === "authenticated") {
-      // Idempotent, so every navigation can ask for it.
-      void configureClientTracing();
-    }
     if (
       authGateState.status === "authenticated" &&
       getDesktopSnapShotBridge() &&
@@ -161,6 +162,16 @@ function RootRouteBranch() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { authGateState } = Route.useRouteContext();
   const primaryEnvironmentAuthenticated = authGateState.status === "authenticated";
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const tracesEnabled = useAtomValue(primaryBrowserTracingEnabledAtom);
+  const exportTraces = primaryEnvironmentAuthenticated && tracesEnabled;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes the exporter with the live server configuration
+  useEffect(() => {
+    void configureClientTracing(exportTraces);
+    return () => {
+      void configureClientTracing(false);
+    };
+  }, [exportTraces, primaryEnvironmentId]);
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
   // Once true, stays true: a visit to /welcome means the bootstrap already chose a route.

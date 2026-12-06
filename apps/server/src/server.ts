@@ -74,7 +74,6 @@ import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
-import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as ProviderUsageAnalytics from "./telemetry/ProviderUsageAnalytics.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as ResetCreditCoordinator from "./provider/resetCreditCoordinator.ts";
@@ -139,7 +138,6 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as WebPushNotifier from "./webPush/WebPushNotifier.ts";
-import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -212,6 +210,7 @@ import * as CloudHttp from "./cloud/http.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
+import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ConnectReachability from "./cloud/ConnectReachability.ts";
 import { pendingServiceUpdateExists } from "./cloud/updateHandoff.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
@@ -285,7 +284,13 @@ const HTTP_ROUTER_CONFIG = {
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
 const layerApplicationObservability = EventLoopMonitor.layer.pipe(
-  Layer.provideMerge(Observability.layer),
+  Layer.provideMerge(
+    Layer.unwrap(
+      Effect.map(ServerConfig.ServerConfig, (config) =>
+        config.otlpEnabled ? Observability.layer : Observability.layerNoop,
+      ),
+    ),
+  ),
   Layer.provideMerge(layerResourceAttribution),
 );
 
@@ -385,12 +390,13 @@ const layerRelayClient = Layer.unwrap(
     }
     const policy = yield* ManagedPolicy.ManagedPolicy;
     const layerCloudflared = RelayClient.layerCloudflared({ baseDir: config.baseDir });
-    if (ManagedLimits.allowsConnect(policy)) return layerCloudflared;
-    // The connector only carries T3 Connect, so a policy without Connect never installs one.
-    const refused = Effect.fn("RelayClient.installRefusedByPolicy")(function* () {
+    if (hasCloudPublicConfig && ManagedLimits.allowsConnect(policy)) return layerCloudflared;
+    const refused = Effect.fn("RelayClient.installRefused")(function* () {
       return yield* new RelayClient.RelayClientInstallError({
         reason: "managed_by_policy",
-        message: ManagedLimits.refuseConnect(policy).message,
+        message: hasCloudPublicConfig
+          ? ManagedLimits.refuseConnect(policy).message
+          : "T3 Connect is disabled.",
       });
     });
     return Layer.effect(
@@ -695,7 +701,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   ),
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerTaskFolders),
-  Layer.provide(layerScheduledTaskWebhookOrigin),
+  Layer.provide(hasCloudPublicConfig ? layerScheduledTaskWebhookOrigin : Layer.empty),
   Layer.provide(ProviderUsageAnalytics.layer),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
@@ -772,7 +778,9 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  AgentAwarenessRelay.layer,
+  hasCloudPublicConfig
+    ? AgentAwarenessRelay.layer.pipe(Layer.provide(EnvironmentKeys.layer))
+    : AgentAwarenessRelay.layerNoop,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
@@ -784,7 +792,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   layerThreadPullRequestWorker,
   KeepAwake.layer,
-  DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* PullRequestSyncReactor.PullRequestSyncReactor;
@@ -913,9 +920,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(CodexManagedTokenBroker.layer),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
-  Layer.provideMerge(
-    Layer.mergeAll(AssetSigner.layer, EnvironmentKeys.layer, WorkspacePreviewRevisions.layer),
-  ),
+  Layer.provideMerge(Layer.mergeAll(AssetSigner.layer, WorkspacePreviewRevisions.layer)),
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provideMerge(
     Layer.mergeAll(
@@ -936,8 +941,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(layerResourceDiagnostics),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
-  // Layers memoize by reference, so this is the same policy the settings layer reads.
-  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
+  Layer.provideMerge(AnalyticsService.layerNoop),
   Layer.provideMerge(ExternalLauncher.layer),
   Layer.provideMerge(RemoteOpenTargets.layer),
   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
@@ -1274,6 +1278,10 @@ const layerMakeServer = Layer.unwrap(
           return;
         }
         const cloudLink = yield* CloudLink.CloudLink;
+        if (!hasCloudPublicConfig) {
+          yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
+          return;
+        }
         // CloudLink unlinks on startup when the policy turns Connect off; nothing to restore.
         if (!ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy)) {
           yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
@@ -1498,7 +1506,12 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
-      Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+      Layer.provide(
+        (hasCloudPublicConfig
+          ? CloudLink.layer.pipe(Layer.provide(EnvironmentKeys.layer))
+          : CloudLink.layerDisabled
+        ).pipe(Layer.provideMerge(ConnectReachability.layer)),
+      ),
       Layer.provideMerge(layerRuntimeServices),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.
       Layer.provideMerge(
@@ -1514,9 +1527,7 @@ const layerMakeServer = Layer.unwrap(
         ),
       ),
       Layer.provide(layerActivation),
-      Layer.provideMerge(
-        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
-      ),
+      Layer.provideMerge(RelayTracing.layerNoop),
       Layer.provideMerge(layerHttpServer),
       Layer.provideMerge(CanicodeNativeClient.layer(nativeOptions)),
       Layer.provide(DatabaseMigrationProgress.layer),

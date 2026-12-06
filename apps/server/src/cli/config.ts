@@ -31,6 +31,7 @@ import {
   type WithNativeRuntimeOptions,
 } from "../native/NativeRuntimeConfig.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { selfHostedOtlpUrl } from "../observability/selfHostedOtlp.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
@@ -117,6 +118,29 @@ export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
   Config.withDefault(10),
 );
 
+const LegacyOtlpConfig = Config.all({
+  tracesUrl: Config.String("T3CODE_OTLP_TRACES_URL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  metricsUrl: Config.String("T3CODE_OTLP_METRICS_URL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  logsUrl: Config.String("T3CODE_OTLP_LOGS_URL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  exportIntervalMs: Config.Int("T3CODE_OTLP_EXPORT_INTERVAL_MS").pipe(Config.withDefault(10_000)),
+  headers: Config.schema(OtlpHeadersFromString, "T3CODE_OTLP_HEADERS").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  protocol: Config.schema(OtlpProtocol, "T3CODE_OTLP_PROTOCOL").pipe(
+    Config.withDefault("http/json"),
+  ),
+});
+
 const EnvServerConfig = Config.all({
   logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
   traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
@@ -125,28 +149,10 @@ const EnvServerConfig = Config.all({
   traceMaxBytes: Config.Int("T3CODE_TRACE_MAX_BYTES").pipe(Config.withDefault(10 * 1024 * 1024)),
   traceMaxFiles: traceMaxFilesConfig,
   traceBatchWindowMs: Config.Int("T3CODE_TRACE_BATCH_WINDOW_MS").pipe(Config.withDefault(1_000)),
-  otlpTracesUrl: Config.String("T3CODE_OTLP_TRACES_URL").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  otlpMetricsUrl: Config.String("T3CODE_OTLP_METRICS_URL").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  otlpLogsUrl: Config.String("T3CODE_OTLP_LOGS_URL").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  otlpExportIntervalMs: Config.Int("T3CODE_OTLP_EXPORT_INTERVAL_MS").pipe(
-    Config.withDefault(10_000),
-  ),
-  otlpHeaders: Config.schema(OtlpHeadersFromString, "T3CODE_OTLP_HEADERS").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  otlpProtocol: Config.schema(OtlpProtocol, "T3CODE_OTLP_PROTOCOL").pipe(
-    Config.withDefault("http/json"),
-  ),
+  otlpEnabled: Config.all([
+    Config.String("CANICODE_OTLP_ENABLED").pipe(Config.withDefault("")),
+    Config.String("T3CODE_OTLP_ENABLED").pipe(Config.withDefault("")),
+  ]).pipe(Config.map(([canicode, legacy]) => (canicode || legacy) === "1")),
   mode: Config.schema(ServerConfig.RuntimeMode, "T3CODE_MODE").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -515,39 +521,46 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const logLevel = Option.getOrElse(cliLogLevel, () => env.logLevel);
 
-  const otel = yield* OtelEnvironment.load;
+  const otel = env.otlpEnabled ? yield* OtelEnvironment.load : OtelEnvironment.none;
+  const legacy = env.otlpEnabled ? yield* LegacyOtlpConfig : undefined;
 
   const signalExport: SignalExport = {
-    protocol: env.otlpProtocol,
-    headers: env.otlpHeaders,
-    exportIntervalMs: env.otlpExportIntervalMs,
+    protocol: legacy?.protocol ?? "http/json",
+    headers: legacy?.headers,
+    exportIntervalMs: legacy?.exportIntervalMs ?? 10_000,
   };
-  const traces = OtelEnvironment.resolveSignalEndpoint(
-    otel,
+  const resolveEndpoint = (
+    signal: "traces" | "metrics" | "logs",
+    url: string | undefined,
+    bootstrapUrl: string | undefined,
+    settingsUrl: string | undefined,
+  ) => {
+    if (!env.otlpEnabled) return undefined;
+    const endpoint = OtelEnvironment.resolveSignalEndpoint(
+      otel,
+      signal,
+      { url, export: signalExport },
+      { bootstrapUrl, settingsUrl },
+    );
+    return endpoint && selfHostedOtlpUrl(env.otlpEnabled, endpoint.url) ? endpoint : undefined;
+  };
+  const traces = resolveEndpoint(
     "traces",
-    { url: env.otlpTracesUrl, export: signalExport },
-    {
-      bootstrapUrl: bootstrap?.otlpTracesUrl,
-      settingsUrl: persistedObservabilitySettings.otlpTracesUrl,
-    },
+    legacy?.tracesUrl,
+    bootstrap?.otlpTracesUrl,
+    persistedObservabilitySettings.otlpTracesUrl,
   );
-  const metrics = OtelEnvironment.resolveSignalEndpoint(
-    otel,
+  const metrics = resolveEndpoint(
     "metrics",
-    { url: env.otlpMetricsUrl, export: signalExport },
-    {
-      bootstrapUrl: bootstrap?.otlpMetricsUrl,
-      settingsUrl: persistedObservabilitySettings.otlpMetricsUrl,
-    },
+    legacy?.metricsUrl,
+    bootstrap?.otlpMetricsUrl,
+    persistedObservabilitySettings.otlpMetricsUrl,
   );
-  const logs = OtelEnvironment.resolveSignalEndpoint(
-    otel,
+  const logs = resolveEndpoint(
     "logs",
-    { url: env.otlpLogsUrl, export: signalExport },
-    {
-      bootstrapUrl: bootstrap?.otlpLogsUrl,
-      settingsUrl: persistedObservabilitySettings.otlpLogsUrl,
-    },
+    legacy?.logsUrl,
+    bootstrap?.otlpLogsUrl,
+    persistedObservabilitySettings.otlpLogsUrl,
   );
 
   const config: WithNativeRuntimeOptions = {
@@ -557,6 +570,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     traceBatchWindowMs: env.traceBatchWindowMs,
     traceMaxBytes: env.traceMaxBytes,
     traceMaxFiles: env.traceMaxFiles,
+    otlpEnabled: env.otlpEnabled,
     otlpTracesUrl: traces?.url,
     otlpMetricsUrl: metrics?.url,
     otlpLogsUrl: logs?.url,

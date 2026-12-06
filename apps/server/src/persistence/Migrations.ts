@@ -143,6 +143,7 @@ import Migration0128 from "./Migrations/128_RunRestartContinuationIndex.ts";
 import Migration0129 from "./Migrations/129_PendingSettleScripts.ts";
 import Migration0130 from "./Migrations/130_CleanMessageSearchIndex.ts";
 import Migration0131 from "./Migrations/131_WebPushSubscriptions.ts";
+import Migration0132 from "./Migrations/132_DeletedThreadResources.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -277,6 +278,7 @@ const migrationEntries = [
   [129, "PendingSettleScripts", Migration0129],
   [130, "CleanMessageSearchIndex", Migration0130],
   [WEB_PUSH_MIGRATION_ID, "WebPushSubscriptions", Migration0131],
+  [132, "DeletedThreadResources", Migration0132],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -682,7 +682,10 @@ const makeEventStore = Effect.gen(function* () {
 
   // The OR planner otherwise scans every V2 event instead of seeking the final sequence.
   const latestApplicationSequence = sql<{ readonly sequence: number | null }>`
-    SELECT MAX(sequence) AS sequence
+    SELECT MAX(COALESCE(MAX(sequence), 0), COALESCE((
+      SELECT last_sequence FROM orchestration_v2_projection_metadata
+      WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH}
+    ), 0)) AS sequence
     FROM orchestration_events INDEXED BY idx_orchestration_events_application_high_water
     WHERE aggregate_kind = 'project'
       OR (application_event_version = 2 AND aggregate_kind = 'thread')

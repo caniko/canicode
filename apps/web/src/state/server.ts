@@ -86,6 +86,22 @@ export const primaryServerConfigAtom = Atom.make(
   (get): ServerConfig | null => get(primaryServerStateAtom).config,
 ).pipe(Atom.withLabel("web-primary-server-config"));
 
+export const primaryBrowserTracingEnabledAtom = Atom.make((get): boolean => {
+  const environmentId = get(primaryEnvironmentIdAtom);
+  if (environmentId === null) return false;
+  const connection = AsyncResult.getOrElse(
+    get(environmentCatalog.stateAtom(environmentId)),
+    () => AVAILABLE_CONNECTION_STATE,
+  );
+  if (presentConnectionState(connection).phase !== "connected") return false;
+  const projection = AsyncResult.getOrElse(
+    get(serverEnvironment.configProjection({ environmentId, input: {} })),
+    () => null,
+  );
+  return (
+    projection?.source === "live" && projection.config.observability.otlpTracesEnabled === true
+  );
+}).pipe(Atom.withLabel("web-primary-browser-tracing-enabled"));
 // The config cache can outlive the session and predate an opt-out.
 export const primaryRelayTracingAllowedAtom = Atom.make((get): boolean | null => {
   const environmentId = get(primaryEnvironmentIdAtom);

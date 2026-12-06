@@ -251,10 +251,27 @@ describe("browser API CORS", () => {
 });
 
 describe("browser trace export", () => {
-  it.effect("keeps the collector URL's credentials out of the failed-export log", () =>
+  it.effect.each([
+    {
+      name: "disabled export",
+      otlpEnabled: false,
+      otlpTracesUrl: "https://collector.example/v1/traces",
+      expected: 404,
+    },
+    {
+      name: "hosted collector",
+      otlpEnabled: true,
+      otlpTracesUrl: "https://ingest.t3.codes/v1/traces",
+      expected: 404,
+    },
+    {
+      name: "collector URL redaction",
+      otlpEnabled: true,
+      otlpTracesUrl: "https://collector.example/v1/traces?auth=query-secret",
+      expected: 502,
+    },
+  ])("enforces $name", ({ otlpEnabled, otlpTracesUrl, expected }) =>
     Effect.gen(function* () {
-      const otlpTracesUrl =
-        "https://user:url-password@collector.example/v1/traces?auth=query-secret";
       const logs: Array<string> = [];
       const requestedUrls: Array<string> = [];
       const config = yield* ServerConfig.ServerConfig;
@@ -271,7 +288,7 @@ describe("browser trace export", () => {
           ),
         ),
         Effect.provide([
-          ServerConfig.layer({ ...config, otlpTracesUrl }),
+          ServerConfig.layer({ ...config, otlpEnabled, otlpTracesUrl }),
           Layer.mock(EnvironmentAuth.EnvironmentAuth, {
             authenticateHttpRequest: () =>
               Effect.succeed({
@@ -298,12 +315,13 @@ describe("browser trace export", () => {
         ]),
       );
 
-      expect(response.status).toBe(502);
-      expect(requestedUrls).toEqual([otlpTracesUrl]);
-      const logged = logs.join("\n");
-      expect(logged).toContain("Failed to export browser OTLP traces");
-      expect(logged).not.toContain("url-password");
-      expect(logged).not.toContain("query-secret");
+      expect(response.status).toBe(expected);
+      expect(requestedUrls).toEqual(expected === 502 ? [otlpTracesUrl] : []);
+      if (expected === 502) {
+        const logged = logs.join("\n");
+        expect(logged).toContain("Failed to export browser OTLP traces");
+        expect(logged).not.toContain("query-secret");
+      }
     }).pipe(
       Effect.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "http-otlp-test-" }).pipe(

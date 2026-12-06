@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
+import { runMigrations } from "./Migrations.ts";
 import * as Sqlite from "./Sqlite.ts";
 
 it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))(
@@ -63,6 +64,13 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           projects: 0,
           threads: 0,
         });
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TABLE purged_legacy_threads (thread_id TEXT PRIMARY KEY)`;
+          yield* sql`INSERT INTO purged_legacy_threads VALUES ('legacy-thread')`;
+          yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'legacy-thread'`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+        assert.equal((yield* maintenance.inspect(dbPath)).legacyOnlyRecords?.threads, 0);
 
         const refused = yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -172,10 +180,13 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-compact-" });
         const dbPath = path.join(baseDir, "userdata", "statev2.sqlite");
-        // Opening the database migrates it.
-        yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(dbPath)));
+        yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
+        yield* runMigrations({ toMigrationInclusive: 130 }).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+        );
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
+          yield* sql`PRAGMA journal_mode = WAL`;
           yield* sql`PRAGMA auto_vacuum = NONE`;
           yield* sql`VACUUM`;
           yield* sql`CREATE TABLE retained_data (value TEXT)`;
@@ -241,6 +252,10 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 2 }]);
+          assert.deepEqual(
+            yield* sql`SELECT name FROM sqlite_schema WHERE name = 'purged_legacy_threads'`,
+            [{ name: "purged_legacy_threads" }],
+          );
           assert.deepEqual(yield* sql`SELECT value FROM retained_data`, [{ value: "keep" }]);
           assert.deepEqual(
             yield* sql`

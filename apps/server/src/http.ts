@@ -34,6 +34,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { cast, pipe } from "effect/Function";
 import {
   HttpClient,
@@ -59,6 +60,7 @@ import {
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
+import { selfHostedOtlpUrl } from "./observability/selfHostedOtlp.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
@@ -470,7 +472,10 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const config = yield* ServerConfig.ServerConfig;
-    const otlpTracesUrl = config.otlpTracesUrl;
+    const otlpTracesUrl = selfHostedOtlpUrl(config.otlpEnabled, config.otlpTracesUrl);
+    if (otlpTracesUrl === undefined) {
+      return HttpServerResponse.empty({ status: 404 });
+    }
     const otlpHeaders = config.otlpTracesExport.headers;
     const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;
     const httpClient = yield* HttpClient.HttpClient;
@@ -485,16 +490,13 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
       Effect.catch((cause) => Effect.logWarning("Failed to decode browser OTLP traces", { cause })),
     );
 
-    if (otlpTracesUrl === undefined) {
-      return HttpServerResponse.empty({ status: 204 });
-    }
-
     return yield* httpClient
       .post(otlpTracesUrl, {
         body: serialization.traces(bodyJson),
         headers: otlpHeaders,
       })
       .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.as(HttpServerResponse.empty({ status: 204 })),
         Effect.tapError((cause) =>

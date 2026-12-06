@@ -92,6 +92,22 @@ describe("Web Push migration id collisions", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("adds deleted-thread resources after the Web Push migration", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 131 });
+      yield* sql`
+        INSERT INTO web_push_subscriptions (endpoint, session_id, p256dh, auth, created_at)
+        VALUES ('https://push.example/a', 'session-1', 'p', 'a', '2026-10-01T00:00:00.000Z')
+      `;
+
+      assert.deepStrictEqual(yield* runMigrations(), [[132, "DeletedThreadResources"]]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.strictEqual((yield* sql`SELECT endpoint FROM web_push_subscriptions`).length, 1);
+      assert.deepStrictEqual(yield* sql`SELECT thread_id FROM deleted_thread_worktrees`, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("upgrades an upstream-only database", () =>
     Effect.gen(function* () {
       yield* runMigrations({ toMigrationInclusive: 73 });

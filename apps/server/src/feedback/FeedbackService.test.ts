@@ -156,6 +156,11 @@ const harness = Effect.gen(function* () {
   const threads = Layer.unwrap(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json
+      ) VALUES (${threadId}, 'project', 'Feedback thread', 'codex', 'full-access', 'default',
+        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '{}')`;
       for (const run of runs) {
         yield* sql`INSERT INTO orchestration_v2_projection_runs ${sql.insert({
           run_id: run.id,
@@ -852,4 +857,25 @@ it.effect("Send refuses while Off and closes the card; When I ask and Automatic 
       expect(yield* Ref.get(events)).toHaveLength(1);
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect(
+  "cannot store a stale feedback answer after deletion but still accepts CLI feedback",
+  () =>
+    Effect.gen(function* () {
+      const { cards, events, layer } = yield* harness;
+      yield* Effect.gen(function* () {
+        const card = yield* show(cards, requested);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+        SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE thread_id = ${threadId}`;
+        expect((yield* Effect.flip(answer(card, "send", true))).reason).toBe("record_failed");
+        expect(yield* listFeedbackReports).toEqual([]);
+        expect(yield* Ref.get(events)).toEqual([]);
+
+        const feedback = yield* Feedback.FeedbackService;
+        yield* feedback.submit(input, { source: "cli" });
+        expect(yield* listFeedbackReports).toMatchObject([{ threadId: null }]);
+      }).pipe(Effect.provide(layer));
+    }),
 );

@@ -19,6 +19,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
+import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
@@ -243,7 +244,8 @@ export const make = Effect.gen(function* () {
       storageCleanup: true,
       storageCleanupRun: true,
       databaseStorage: true,
-      otlpEndpointCheck: true,
+      otlpEndpointCheck:
+        serverConfig.otlpEnabled === true && !serverConfig.otelEnvironment.disabled,
       secretSourceCheck: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
@@ -342,10 +344,12 @@ export const make = Effect.gen(function* () {
       Effect.as(read),
     );
   }).pipe(Effect.uninterruptible);
-  const agentActivityPublishing = startRead.pipe(
-    Effect.flatMap((read) => Deferred.await(read).pipe(Effect.timeoutOption("1 second"))),
-    Effect.map(Option.getOrElse(() => lastAgentActivityPublishing)),
-  );
+  const agentActivityPublishing = hasCloudPublicConfig
+    ? startRead.pipe(
+        Effect.flatMap((read) => Deferred.await(read).pipe(Effect.timeoutOption("1 second"))),
+        Effect.map(Option.getOrElse(() => lastAgentActivityPublishing)),
+      )
+    : Effect.succeed(false);
 
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),

@@ -176,7 +176,10 @@ import {
   toShellApplicationEvent,
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
-import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/ProjectionStore.ts";
+import {
+  ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+  ProjectionStoreThreadNotFoundError,
+} from "./orchestration-v2/ProjectionStore.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -1107,6 +1110,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         : Stream.empty;
 
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+      const isMissing = Schema.is(ProjectionStoreThreadNotFoundError);
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1122,6 +1126,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             new OrchestrationV2GetThreadProjectionError({
               threadId: input.threadId,
               message: `Failed to load orchestration V2 thread ${input.threadId}`,
+              ...(input.afterSequence !== undefined && isMissing(cause.cause)
+                ? { missing: true as const }
+                : {}),
               cause,
             }),
         ),
@@ -1173,6 +1180,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       );
       // An idle thread's cursor sits at its own high-water: nothing was missed, so replay nothing.
       if (
+        highWater === 0 ||
         input.afterSequence > highWater ||
         (input.afterSequence < highWater && input.afterSequence < prunedThrough)
       ) {
@@ -2255,7 +2263,7 @@ export const layerWsRpc = (
           ...discovery,
           observability: {
             logsDirectoryPath: config.logsDir,
-            localTracingEnabled: true,
+            localTracingEnabled: config.otlpEnabled === true,
             ...(config.otlpTracesUrl !== undefined
               ? {
                   otlpTracesUrl: HttpObservability.redactConfiguredUrl(config.otlpTracesUrl),

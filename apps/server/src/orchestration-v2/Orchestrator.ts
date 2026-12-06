@@ -2105,27 +2105,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
-   * Deleting a thread also takes its side chats and the subagents working for it, nested ones too.
-   * Found by lineage, not the parent's subagent records, which a provider can report after the
-   * child. Parents come before their children.
+   * Plan the same descendant closure that hard purge uses, including task-only children.
+   * Parents come before children when taking the dispatch locks.
    */
   const liveDeletionCascadeIds = Effect.fn("Orchestrator.liveDeletionCascadeIds")(function* (
     threadId: ThreadId,
   ) {
-    const sideChatIds = yield* liveSideChatIds(threadId);
-    const nested = yield* projectionStore
+    return yield* projectionStore
       .listLiveNestedThreads(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-    const visited = new Set([threadId, ...sideChatIds]);
-    const queue = [threadId, ...sideChatIds];
-    for (let index = 0; index < queue.length; index += 1) {
-      for (const child of nested) {
-        if (child.parentThreadId !== queue[index] || visited.has(child.threadId)) continue;
-        visited.add(child.threadId);
-        queue.push(child.threadId);
-      }
-    }
-    return queue.slice(1);
   });
 
   const getProjectionWithPendingEvents =
@@ -17090,6 +17078,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "thread.delete": {
         const now = yield* DateTime.now;
+        const deletingThreadIds = [command.threadId, ...cascadeIds];
         const planDeletion = Effect.fn("Orchestrator.planDeletion")(function* (
           deletion: typeof command,
         ) {
@@ -17112,7 +17101,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               command: deletion,
               projection,
               attachmentIds: yield* projectionStore
-                .getThreadAttachmentIds(deletion.threadId)
+                .getThreadAttachmentIds(deletion.threadId, { deletingThreadIds })
                 .pipe(mapDispatchError(command)),
               now,
               idAllocator,
@@ -17146,17 +17135,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return {
           events: plans.flatMap((plan) => plan.events),
           effects: plans.flatMap((plan) => plan.effects),
-          // A continuation would hold off the purge, and a late title would bring text back.
-          // A start still opening its session would attach it after the detach above ran.
-          cancelUnsettledEffects: {
-            effectTypes: [
-              "provider-runtime.continue",
-              "thread-title.generate",
-              "provider-turn.start",
-              "provider-turn.restart",
-            ],
-            reason: "Thread deleted.",
-          },
         };
       }
       case "thread.archive":
@@ -17631,6 +17609,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    if (command.type === "thread.title.regeneration.complete") {
+      const thread = yield* findThread(command.threadId);
+      if (thread === null || thread.deletedAt !== null) {
+        return { sequence: 0, storedEvents: [], replayed: true };
+      }
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -17939,6 +17924,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    // A new pending transfer can retain source files; it must not race deletion's file plan.
+    if (command.type === "thread.merge_back")
+      return yield* threadDispatch.withDeletionLock(dispatch);
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(

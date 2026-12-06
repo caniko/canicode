@@ -390,8 +390,14 @@ const deleteThread = (thread: OrchestrationV2AppThread, now: DateTime.Utc) =>
 
 const contentRowCount = (threadId: ThreadId) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    Effect.forEach(ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES, (table) =>
-      sql<{ readonly count: number }>`
+    Effect.forEach(
+      [
+        "orchestration_v2_projection_threads",
+        "orchestration_v2_projection_messages",
+        "orchestration_v2_projection_turn_items",
+      ],
+      (table) =>
+        sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM ${sql(table)} WHERE thread_id = ${threadId}
         `.pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     ),
@@ -406,7 +412,7 @@ const searchMatches = (text: string) =>
     `,
   ).pipe(Effect.map((rows) => rows[0]?.count ?? 0));
 
-it.effect("a deleted thread keeps only its tombstone", () =>
+it.effect("a deleted thread leaves neither a stream nor a projection", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -423,33 +429,36 @@ it.effect("a deleted thread keeps only its tombstone", () =>
 
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
-    assert.deepEqual(yield* remainingEventIds(deleted.id), [
-      "event:purge:thread:purge-deleted",
-      "event:purge:thread:purge-deleted:deleted",
-    ]);
-    const tombstone = yield* Effect.flatMap(
-      SqlClient.SqlClient,
-      (sql) => sql<{ readonly deleted_at: string | null; readonly title: string }>`
-        SELECT deleted_at, title FROM orchestration_v2_projection_threads
-        WHERE thread_id = ${deleted.id}
-      `,
-    );
-    assert.isNotNull(tombstone[0]?.deleted_at ?? null);
-    assert.equal(tombstone[0]?.title, ProjectionMaintenance.DELETED_THREAD_TITLE);
-    const leaked = yield* Effect.flatMap(
-      SqlClient.SqlClient,
-      (sql) => sql<{ readonly count: number }>`
-        SELECT
-          (SELECT COUNT(*) FROM orchestration_events
-            WHERE stream_id = ${deleted.id} AND payload_json LIKE ${`%${deleted.title}%`})
-          + (SELECT COUNT(*) FROM orchestration_v2_projection_threads
-            WHERE thread_id = ${deleted.id} AND payload_json LIKE ${`%${deleted.title}%`})
-          AS count
-      `,
-    );
-    assert.equal(leaked[0]?.count, 0);
+    assert.deepEqual(yield* remainingEventIds(deleted.id), []);
     assert.deepEqual(yield* projections.getThreadProjection(live.id), liveProjection);
     assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a hard delete advances replay without aging unrelated recent events", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const sink = yield* EventSink.EventSinkV2;
+    const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const live = makeThread(ThreadId.make("thread:recent-live"), now);
+    const deleted = makeThread(ThreadId.make("thread:recent-deleted"), now);
+    yield* writeThread(live, now);
+    yield* maintenance.pruneEventStore();
+    yield* TestClock.adjust("1 day");
+    const recent = yield* DateTime.now;
+    const recentItem = itemEvent(live.id, recent, itemSpecs[0], 1, "event:recent:revision");
+    yield* sink.write({
+      events: [recentItem, itemEvent(live.id, recent, itemSpecs[0], 2, "event:recent:head")],
+    });
+    yield* writeThread(deleted, recent);
+    yield* deleteThread(deleted, recent);
+    yield* maintenance.purgeDeletedThread(deleted.id);
+    const floor = yield* events.prunedThroughSequence;
+    assert.isAbove(floor, 0);
+    yield* maintenance.pruneEventStore();
+    assert.equal(yield* events.prunedThroughSequence, floor);
+    assert.include(yield* remainingEventIds(live.id), recentItem.id);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -488,7 +497,7 @@ it.effect("the maintenance pass purges threads deleted before purging existed", 
         events: [{ ...threadCreated(renamed, now), id: EventId.make("event:purge:renamed") }],
       }),
     );
-    yield* deleteThread({ ...renamed, title: ProjectionMaintenance.DELETED_THREAD_TITLE }, now);
+    yield* deleteThread({ ...renamed, title: "Deleted thread" }, now);
     yield* writeThread(deleted, now);
     yield* deleteThread(deleted, now);
     // A late transcript import leaves a content event as the stream head.
@@ -519,10 +528,7 @@ it.effect("the maintenance pass purges threads deleted before purging existed", 
     const stream = yield* EventStore.EventStoreV2.pipe(
       Effect.flatMap((store) => store.read({ threadId: deleted.id }).pipe(Stream.runCollect)),
     );
-    assert.deepEqual(
-      Array.from(stream, (stored) => stored.event.type),
-      ["thread.created", "thread.deleted", "thread.deleted"],
-    );
+    assert.deepEqual(Array.from(stream), []);
     const leaked = yield* sql<{ readonly count: number }>`
       SELECT COUNT(*) AS count FROM orchestration_events
       WHERE stream_id = ${deleted.id}
@@ -538,7 +544,7 @@ it.effect("the maintenance pass purges threads deleted before purging existed", 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("an interrupted purge leaves a stream that still decodes", () =>
+it.effect("an interrupted purge rolls back every deletion", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const eventStore = yield* EventStore.EventStoreV2;
@@ -550,9 +556,10 @@ it.effect("an interrupted purge leaves a stream that still decodes", () =>
     yield* deleteThread(thread, now);
     // A late update borrows the anchor's prompt and becomes the stream head.
     yield* sink.write({ events: subagentEvents(thread.id, now, 0, "borrower") });
+    const before = yield* remainingEventIds(thread.id);
 
     const failAfterEvents: Statement.Transformer = (statement) =>
-      statement.compile()[0].includes("DELETE FROM orchestration_v2_effect_outbox")
+      statement.compile()[0].includes('DELETE FROM "orchestration_v2_effect_outbox"')
         ? Effect.die("interrupted")
         : Effect.succeed(statement);
     const exit = yield* maintenance
@@ -561,6 +568,11 @@ it.effect("an interrupted purge leaves a stream that still decodes", () =>
     assert.isTrue(exit._tag === "Failure");
 
     const stream = yield* eventStore.read({ threadId: thread.id }).pipe(Stream.runCollect);
-    assert.equal(Array.from(stream).at(-1)?.event.type, "thread.deleted");
+    assert.deepEqual(
+      Array.from(stream, ({ event }) => event.id),
+      before,
+    );
+    yield* maintenance.purgeDeletedThread(thread.id);
+    assert.deepEqual(yield* remainingEventIds(thread.id), []);
   }).pipe(Effect.provide(layerTest)),
 );

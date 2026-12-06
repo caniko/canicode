@@ -221,7 +221,7 @@ it.effect("mints a T3 Connect credential under the host's device approval settin
       }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
       yield* mintCredential({ proof });
       assert.deepEqual(connectCredentialRequests, [
-        { proofKeyThumbprint: "client-jkt", requireApproval: false },
+        { proofKeyThumbprint: "client-jkt", requireApproval: true },
       ]);
       const markers = [...stored.keys()].filter((name) => !before.has(name)).toSorted();
       assert.lengthOf(markers, 2);
@@ -293,4 +293,16 @@ it.effect("unlinks on startup and refuses to link when the policy turns Connect 
       ),
     );
   }),
+);
+
+it.effect("starts without a signing key and refuses to link when Cloud Connect is disabled", () =>
+  Effect.gen(function* () {
+    const link = yield* CloudLink.CloudLink;
+    const state = yield* link.linkState();
+    assert.isFalse(state.linked);
+    assert.isFalse(state.publishAgentActivity);
+    assert.isFalse(yield* link.startManagedTunnelIfOriginConfirmed("http://127.0.0.1:3773"));
+    const error = yield* link.applyRelayConfig({} as never).pipe(Effect.flip);
+    assert.equal(error.message, "T3 Connect is disabled.");
+  }).pipe(Effect.provide(CloudLink.layerDisabled)),
 );

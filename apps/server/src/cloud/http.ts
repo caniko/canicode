@@ -20,6 +20,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
+import { hasCloudPublicConfig } from "./publicConfig.ts";
 import type { RelayRequestError } from "./relayResponse.ts";
 import { traceRelayRequest } from "./traceRelayRequest.ts";
 
@@ -135,6 +136,7 @@ export const layer = HttpApiBuilder.group(
           const state = yield* toHttpError(cloudLink.linkState());
           // Linking also writes relay preferences, so configure alone cannot finish it.
           const linkableHere =
+            hasCloudPublicConfig &&
             principal.scopes.has(AuthRelayConfigureScope) &&
             principal.scopes.has(AuthRelayWriteScope);
           return { ...state, linkableHere };

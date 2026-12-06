@@ -218,21 +218,23 @@ describe("link proof over a non-loopback transport", () => {
       }).pipe(Effect.provide(NodeCrypto.layerSignature)),
   );
 
-  it.effect("offers Turn on to any session allowed to configure the relay", () =>
-    Effect.gen(function* () {
-      const { post, exchange, linkableHere } = yield* linkProofClient;
-      const desktop = yield* exchange(DESKTOP_BOOTSTRAP_TOKEN);
-      const pair = (scopes: ReadonlyArray<string>) =>
-        post("/api/auth/pairing-token", { scopes }, { authorization: `Bearer ${desktop}` }).pipe(
-          Effect.flatMap(responseJson),
-          Effect.flatMap((paired) => exchange((paired as { credential: string }).credential)),
-        );
-      expect(yield* linkableHere(desktop)).toBe(true);
-      const remote = yield* pair(["relay:read", "relay:write", "relay:configure"]);
-      expect(yield* linkableHere(remote)).toBe(true);
-      expect(yield* linkableHere(yield* pair(["relay:read", "relay:write"]))).toBe(false);
-      expect(yield* linkableHere(yield* pair(["relay:read", "relay:configure"]))).toBe(false);
-    }),
+  it.effect(
+    "does not offer relay linking even to sessions with relay configuration permission",
+    () =>
+      Effect.gen(function* () {
+        const { post, exchange, linkableHere } = yield* linkProofClient;
+        const desktop = yield* exchange(DESKTOP_BOOTSTRAP_TOKEN);
+        const pair = (scopes: ReadonlyArray<string>) =>
+          post("/api/auth/pairing-token", { scopes }, { authorization: `Bearer ${desktop}` }).pipe(
+            Effect.flatMap(responseJson),
+            Effect.flatMap((paired) => exchange((paired as { credential: string }).credential)),
+          );
+        expect(yield* linkableHere(desktop)).toBe(false);
+        const remote = yield* pair(["relay:read", "relay:write", "relay:configure"]);
+        expect(yield* linkableHere(remote)).toBe(false);
+        expect(yield* linkableHere(yield* pair(["relay:read", "relay:write"]))).toBe(false);
+        expect(yield* linkableHere(yield* pair(["relay:read", "relay:configure"]))).toBe(false);
+      }),
   );
 
   it.effect("requires relay configuration permission even for desktop bootstrap", () =>
