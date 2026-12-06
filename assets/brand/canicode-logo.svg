@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none" role="img" aria-label="Canicode C squared logo">
+  <defs>
+    <linearGradient id="bg-surface" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111822" />
+      <stop offset="100%" stop-color="#0B0F14" />
+    </linearGradient>
+    <linearGradient id="accent-cyan" x1="640" y1="190" x2="860" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg-surface)" stroke="#1E293B" stroke-width="16" />
+
+  
+  <path d="M 584 336 H 348 A 120 120 0 0 0 228 456 V 664 A 120 120 0 0 0 348 784 H 584" stroke="#F8FAFC" stroke-width="108" stroke-linecap="butt" stroke-linejoin="round" />
+
+  
+  <path d="M 668 292 A 76 70 0 0 1 820 292 C 820 342 770 366 672 426 V 448 H 830" stroke="url(#accent-cyan)" stroke-width="62" stroke-linecap="butt" stroke-linejoin="round" />
+</svg>
