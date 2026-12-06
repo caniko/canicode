@@ -33,6 +33,7 @@ import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { peerHttpClient } from "../../native/PeerHttp.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -331,7 +332,7 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    const response = yield* httpClient
+    const response = yield* peerHttpClient(httpClient, resolved)
       .execute(
         HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
           HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),

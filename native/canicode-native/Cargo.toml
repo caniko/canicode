@@ -1,0 +1,59 @@
+[package]
+name = "canicode-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+aho-corasick = "1"
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+gix = { version = "0.85", default-features = false, features = ["status", "sha1", "sha256"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ignore = "0.4"
+ipnet = { version = "2", features = ["serde"] }
+libp2p = { version = "0.57.0", default-features = false, features = ["tokio", "quic", "request-response", "macros"] }
+notify = "8"
+piying = { git = "https://github.com/caniko/piying-rs", rev = "23ceb0d7b1338c4926083071c14e77bc65fcca6c", default-features = false, features = ["macros", "tracing", "rkyv", "rkyv-codec", "remote"] }
+portable-pty = "0.9"
+qrcode = { version = "0.14", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+regex = "1"
+rkyv = "0.8"
+rusqlite = { version = "0.39", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+sysinfo = "0.39.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
+url = "2"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["signal", "net", "process", "user"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+socket2 = { version = "0.6", features = ["all"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+netlink-packet-core = "0.8"
+netlink-packet-route = "0.28"
+netlink-sys = "0.8"
+uuid = { version = "1", features = ["v4"] }
+wireguard-uapi = "3.0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["process"] }

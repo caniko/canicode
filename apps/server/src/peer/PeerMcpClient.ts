@@ -19,6 +19,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { peerHttpClient } from "../native/PeerHttp.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
@@ -158,12 +159,16 @@ const make = Effect.gen(function* () {
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
-  const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
-    httpClient.execute(
-      HttpClientRequest.post(`${url}/mcp`).pipe(
+  const post = (
+    route: PeerLinks.ResolvedPeerLink,
+    body: unknown,
+    headers: Record<string, string>,
+  ) =>
+    peerHttpClient(httpClient, route).execute(
+      HttpClientRequest.post(`${route.url}/mcp`).pipe(
         HttpClientRequest.setHeaders({
           accept: "application/json, text/event-stream",
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${route.token}`,
           ...headers,
         }),
         HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
@@ -191,12 +196,11 @@ const make = Effect.gen(function* () {
 
   const openSession = Effect.fn("PeerMcpClient.openSession")(
     function* (
-      { link, url, token }: PeerLinks.ResolvedPeerLink,
+      resolved: PeerLinks.ResolvedPeerLink,
       limitHeader: Record<string, string>,
     ) {
       const initialized = yield* post(
-        url,
-        token,
+        resolved,
         {
           jsonrpc: "2.0",
           id: 0,
@@ -223,10 +227,9 @@ const make = Effect.gen(function* () {
               : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
-      yield* recordLinkExpiry(link, initialized.headers);
+      yield* recordLinkExpiry(resolved.link, initialized.headers);
       const notified = yield* post(
-        url,
-        token,
+        resolved,
         { jsonrpc: "2.0", method: "notifications/initialized" },
         { ...limitHeader, "mcp-session-id": sessionId, "mcp-protocol-version": PROTOCOL_VERSION },
       );
@@ -269,8 +272,7 @@ const make = Effect.gen(function* () {
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
-          resolved.url,
-          resolved.token,
+          resolved,
           {
             jsonrpc: "2.0",
             id: 1,

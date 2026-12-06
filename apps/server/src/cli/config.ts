@@ -24,15 +24,19 @@ import { Argument, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { readBootstrapEnvelope } from "../bootstrap.ts";
-import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  nativeRuntimeOptions,
+  parseCidrs,
+  type WithNativeRuntimeOptions,
+} from "../native/NativeRuntimeConfig.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 
 const modeFlag = Flag.Literals("mode", ServerConfig.RuntimeMode.literals).pipe(
-  Flag.withDescription("Runtime mode. `desktop` keeps loopback defaults unless overridden."),
+  Flag.withDescription("Runtime mode. The server binds to loopback unless explicitly exposed."),
   Flag.optional,
 );
 const portFlag = Flag.Int("port").pipe(
@@ -41,7 +45,7 @@ const portFlag = Flag.Int("port").pipe(
   Flag.optional,
 );
 const hostFlag = Flag.String("host").pipe(
-  Flag.withDescription("Host/interface to bind (for example 127.0.0.1, 0.0.0.0, or a Tailnet IP)."),
+  Flag.withDescription("Host/interface to bind. Binding all interfaces also requires --lan."),
   Flag.optional,
 );
 export const baseDirFlag = Flag.String("base-dir").pipe(
@@ -78,9 +82,7 @@ const logWebSocketEventsFlag = Flag.Boolean("log-websocket-events").pipe(
   Flag.optional,
 );
 const tailscaleServeFlag = Flag.Boolean("tailscale-serve").pipe(
-  Flag.withDescription(
-    "Configure Tailscale Serve to expose this backend over HTTPS on the Tailnet.",
-  ),
+  Flag.withDescription("Advanced: expose this backend over HTTPS with Tailscale Serve."),
   Flag.optional,
 );
 const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
@@ -92,6 +94,18 @@ const lanFlag = Flag.Boolean("lan").pipe(
   Flag.withDescription(
     "Accept connections from your local network and tailnet, not only this machine (equivalent to T3CODE_LAN).",
   ),
+  Flag.optional,
+);
+const wgFlag = Flag.String("wg").pipe(
+  Flag.withDescription("WireGuard interface for peer route verification."),
+  Flag.optional,
+);
+const wgCidrFlag = Flag.String("wg-cidr").pipe(
+  Flag.withDescription("Restrict WireGuard peer routes to this CIDR (repeatable)."),
+  Flag.atLeast(0),
+);
+const cloudflareAccessFlag = Flag.Boolean("cloudflare-access").pipe(
+  Flag.withDescription("Advanced: allow managed Cloudflare tunnels for T3 Connect."),
   Flag.optional,
 );
 
@@ -175,6 +189,16 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  wgInterface: Config.String("CANICODE_WG_INTERFACE").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  wgCidrs: Config.String("CANICODE_WG_CIDRS").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  tlsCert: Config.String("CANICODE_TLS_CERT").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  tlsKey: Config.String("CANICODE_TLS_KEY").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  disableProcessMonitor: Config.Boolean("CANICODE_DISABLE_PROCESS_MONITOR").pipe(
+    Config.withDefault(false),
+  ),
+  cloudflareAccess: Config.Boolean("CANICODE_ENABLE_CLOUDFLARE_ACCESS").pipe(
+    Config.withDefault(false),
+  ),
 });
 
 const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
@@ -211,6 +235,9 @@ export interface CliServerFlags {
   readonly tailscaleServeEnabled: Option.Option<boolean>;
   readonly tailscaleServePort: Option.Option<number>;
   readonly lan: Option.Option<boolean>;
+  readonly wgInterface?: Option.Option<string>;
+  readonly wgCidrs?: ReadonlyArray<string>;
+  readonly cloudflareAccess?: Option.Option<boolean>;
 }
 
 export interface CliAuthLocationFlags {
@@ -246,6 +273,9 @@ export const sharedServerCommandFlags = {
   tailscaleServeEnabled: tailscaleServeFlag,
   tailscaleServePort: tailscaleServePortFlag,
   lan: lanFlag,
+  wgInterface: wgFlag,
+  wgCidrs: wgCidrFlag,
+  cloudflareAccess: cloudflareAccessFlag,
 } as const;
 
 const resolveOptionPrecedence = <Value>(
@@ -438,28 +468,34 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     Option.fromUndefinedOr(bootstrap?.host),
   ).pipe(
     Option.map((host) => {
-      if (isWildcardHost(host)) return normalizeHostname(host);
+      const normalized = normalizeHostname(host.trim());
+      const authority = normalized.includes(":") ? `[${normalized}]` : normalized;
+      const address = URL.parse(`http://${authority}`)?.hostname;
+      if (isWildcardHost(address)) return normalizeHostname(address!);
       // `localhost` resolves to either loopback family, and another OS account can hold this
       // port on the other one. Bind and announce one address so pairing URLs reach this server.
-      return normalizeHostname(host) === "localhost" ? "127.0.0.1" : host;
+      return normalized === "localhost" ? "127.0.0.1" : host.trim();
     }),
   );
-  // Private networks only, so clients learn a LAN address and prefer it over
-  // T3 Connect. `t3 service install` writes T3CODE_LAN=false for a new
-  // service; one installed before T3CODE_LAN existed keeps listening.
-  const lan = resolveOptionPrecedence(normalizedFlags.lan, Option.fromUndefinedOr(env.lan));
+  const lan = Option.getOrUndefined(normalizedFlags.lan) ?? env.lan ?? false;
+  const requestedHost = Option.getOrUndefined(explicitHost);
+  if ((isWildcardHost(requestedHost) || requestedHost === "") && !lan) {
+    return yield* new CliError.UserError({
+      cause: "Binding all interfaces requires --lan (or T3CODE_LAN=true).",
+    });
+  }
   const privateNetworkOnly =
-    Option.isNone(explicitHost) &&
-    mode === "web" &&
-    (Option.isSome(lan)
-      ? lan.value
-      : yield* resolveServiceLauncherMode().pipe(
-          Effect.map((launcher) => launcher.managed),
-          Effect.orElseSucceed(() => false),
-        ));
-  const host = Option.getOrElse(explicitHost, () =>
-    privateNetworkOnly ? "0.0.0.0" : mode === "desktop" ? "127.0.0.1" : undefined,
-  );
+    lan && (requestedHost === undefined || requestedHost === "" || isWildcardHost(requestedHost));
+  const host = requestedHost || (privateNetworkOnly ? "0.0.0.0" : "127.0.0.1");
+  const wgInterface = Option.getOrUndefined(flags.wgInterface ?? Option.none()) ?? env.wgInterface;
+  const wgCidrs = flags.wgCidrs ?? [];
+  const tlsCert = env.tlsCert?.trim() || undefined;
+  const tlsKey = env.tlsKey?.trim() || undefined;
+  if ((tlsCert === undefined) !== (tlsKey === undefined)) {
+    return yield* new CliError.UserError({
+      cause: "Set both CANICODE_TLS_CERT and CANICODE_TLS_KEY to configure WireGuard edge TLS.",
+    });
+  }
   const port = yield* Option.match(
     resolveOptionPrecedence(
       normalizedFlags.port,
@@ -513,7 +549,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     },
   );
 
-  const config: ServerConfig.ServerConfig["Service"] = {
+  const config: WithNativeRuntimeOptions = {
     logLevel,
     traceMinLevel: env.traceMinLevel,
     traceTimingEnabled: env.traceTimingEnabled,
@@ -561,6 +597,17 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    [nativeRuntimeOptions]: {
+      wgInterface: wgInterface?.trim() || undefined,
+      allowedCidrs:
+        wgCidrs.length > 0
+          ? wgCidrs.flatMap((cidr) => parseCidrs(cidr) ?? [])
+          : parseCidrs(env.wgCidrs),
+      tls: tlsCert && tlsKey ? { cert: path.resolve(tlsCert), key: path.resolve(tlsKey) } : undefined,
+      disableProcessMonitor: env.disableProcessMonitor,
+      cloudflareAccess:
+        Option.getOrUndefined(flags.cloudflareAccess ?? Option.none()) ?? env.cloudflareAccess,
+    },
   };
 
   return config;

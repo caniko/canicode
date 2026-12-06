@@ -1,0 +1,357 @@
+use anyhow::{Context, Result, bail, ensure};
+use http_body_util::Full;
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    net::{Ipv4Addr, SocketAddrV4},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::TcpListener,
+    sync::oneshot,
+    time::{Instant, sleep_until, timeout_at},
+};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+const TTL: Duration = Duration::from_secs(600);
+const MAX_STATE: usize = 512;
+const MAX_URL: usize = 16_384;
+
+#[derive(Clone, Default)]
+pub(crate) struct Flows(Arc<Mutex<HashMap<String, CancellationToken>>>);
+
+pub(crate) struct Flow {
+    listener: TcpListener,
+    pub(crate) redirect: Url,
+    id: String,
+    state: String,
+    deadline: Instant,
+    cancel: CancellationToken,
+    flows: Flows,
+}
+
+impl Flows {
+    pub(crate) async fn start(
+        &self,
+        id: String,
+        state: String,
+        port: u16,
+        path: &str,
+    ) -> Result<Flow> {
+        state_bytes(&state).context("Invalid OAuth state")?;
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+            .await
+            .context("Could not bind the OAuth callback on loopback")?;
+        let redirect = Url::parse(&format!(
+            "http://127.0.0.1:{}{path}",
+            listener.local_addr()?.port()
+        ))?;
+        ensure!(
+            redirect.path() == path && redirect.query().is_none() && redirect.fragment().is_none(),
+            "Invalid OAuth callback path"
+        );
+        let cancel = CancellationToken::new();
+        {
+            let mut active = self
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("OAuth state unavailable"))?;
+            ensure!(
+                !active.contains_key(&id) && active.len() < 16,
+                "Sign-in already open or too many active sign-ins"
+            );
+            active.insert(id.clone(), cancel.clone());
+        }
+        Ok(Flow {
+            listener,
+            redirect,
+            id,
+            state,
+            deadline: Instant::now() + TTL,
+            cancel,
+            flows: self.clone(),
+        })
+    }
+
+    pub(crate) fn cancel(&self, id: &str) {
+        if let Ok(active) = self.0.lock()
+            && let Some(cancel) = active.get(id)
+        {
+            cancel.cancel();
+        }
+    }
+}
+
+impl Drop for Flow {
+    fn drop(&mut self) {
+        // A fork can briefly hold a copy of the socket before exec closes its descriptors.
+        #[cfg(target_os = "linux")]
+        let _ = rustix::net::shutdown(&self.listener, rustix::net::Shutdown::Both);
+        if let Ok(mut active) = self.flows.0.lock() {
+            active.remove(&self.id);
+        }
+    }
+}
+
+impl Flow {
+    pub(crate) async fn receive(self) -> Result<Url> {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => bail!("Sign-in cancelled"),
+            result = self.listen() => result,
+            () = sleep_until(self.deadline) => bail!("Sign-in expired"),
+        }
+    }
+
+    async fn listen(&self) -> Result<Url> {
+        loop {
+            let (stream, _) = self.listener.accept().await?;
+            let (send, mut received) = oneshot::channel();
+            let send = Mutex::new(Some(send));
+            let service = service_fn(|request: Request<Incoming>| {
+                let (status, body) = if Instant::now() >= self.deadline {
+                    (StatusCode::GONE, "This sign-in has expired.")
+                } else if let Some(callback) = callback_url(&self.redirect, &self.state, &request) {
+                    if let Ok(mut send) = send.lock()
+                        && let Some(send) = send.take()
+                    {
+                        let _ = send.send(callback);
+                    }
+                    (
+                        StatusCode::OK,
+                        "Sign-in response received. Return to Canicode and close this tab.",
+                    )
+                } else {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "This response does not belong to the active sign-in.",
+                    )
+                };
+                let mut response = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
+                *response.status_mut() = status;
+                for (name, value) in [
+                    ("cache-control", "no-store"),
+                    ("referrer-policy", "no-referrer"),
+                    (
+                        "content-security-policy",
+                        "default-src 'none'; frame-ancestors 'none'",
+                    ),
+                    ("content-type", "text/plain; charset=utf-8"),
+                    ("x-content-type-options", "nosniff"),
+                ] {
+                    response
+                        .headers_mut()
+                        .insert(name, hyper::header::HeaderValue::from_static(value));
+                }
+                std::future::ready(Ok::<_, Infallible>(response))
+            });
+            let connection = http1::Builder::new()
+                .keep_alive(false)
+                .max_buf_size(MAX_URL + 4096)
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(3))
+                .serve_connection(TokioIo::new(stream), service);
+            let _ = timeout_at(
+                self.deadline.min(Instant::now() + Duration::from_secs(4)),
+                connection,
+            )
+            .await;
+            if let Ok(url) = received.try_recv() {
+                return Ok(url);
+            }
+        }
+    }
+}
+
+fn state_bytes(state: &str) -> Option<([u8; MAX_STATE], [u8; 2])> {
+    if !(16..=MAX_STATE).contains(&state.len()) || !state.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let mut padded = [0; MAX_STATE];
+    padded[..state.len()].copy_from_slice(state.as_bytes());
+    Some((padded, (state.len() as u16).to_ne_bytes()))
+}
+
+fn exact_state(expected: &str, actual: &str) -> bool {
+    let Some((expected_bytes, expected_len)) = state_bytes(expected) else {
+        return false;
+    };
+    let Some((actual_bytes, actual_len)) = state_bytes(actual) else {
+        return false;
+    };
+    bool::from(expected_bytes.ct_eq(&actual_bytes) & expected_len.ct_eq(&actual_len))
+}
+
+fn single<'a>(url: &'a Url, name: &str) -> Option<std::borrow::Cow<'a, str>> {
+    let mut values = url
+        .query_pairs()
+        .filter_map(|(key, value)| (key == name).then_some(value));
+    values
+        .next()
+        .filter(|value| !value.is_empty() && values.next().is_none())
+}
+
+fn callback_url(redirect: &Url, expected: &str, request: &Request<Incoming>) -> Option<Url> {
+    let uri = request.uri();
+    if request.method() != Method::GET
+        || uri.scheme().is_some()
+        || uri.authority().is_some()
+        || uri.path() != redirect.path()
+        || uri.query()?.len() > MAX_URL
+    {
+        return None;
+    }
+    let mut url = redirect.clone();
+    url.set_query(uri.query());
+    if !exact_state(expected, &single(&url, "state")?) {
+        return None;
+    }
+    let present = |name| url.query_pairs().any(|(key, _)| key == name);
+    if (single(&url, "code").is_some() && !present("error"))
+        || (single(&url, "error").is_some() && !present("code"))
+    {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+pub(crate) struct ProviderRequest {
+    pub(crate) authorize: Url,
+    pub(crate) port: u16,
+    pub(crate) state: String,
+}
+
+impl ProviderRequest {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        fn valid_id(s: &str) -> bool {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        }
+        let invalid = "Invalid ChatGPT sign-in request";
+        ensure!(raw.len() <= MAX_URL, "{invalid}");
+        let authorize = Url::parse(raw).map_err(|_| anyhow::anyhow!("{invalid}"))?;
+        ensure!(
+            authorize.scheme() == "https"
+                && authorize.host_str() == Some("auth.openai.com")
+                && authorize.port().is_none()
+                && authorize.path() == "/api/accounts/authorize"
+                && authorize.username().is_empty()
+                && authorize.password().is_none()
+                && authorize.fragment().is_none(),
+            "{invalid}"
+        );
+        let state = single(&authorize, "state")
+            .filter(|s| (16..=128).contains(&s.len()) && valid_id(s))
+            .context(invalid)?
+            .into_owned();
+        let redirect = single(&authorize, "redirect_uri").context(invalid)?;
+        let port = redirect
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|s| s.strip_suffix("/auth/callback"))
+            .filter(|s| !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse().ok())
+            .context(invalid)?;
+        ensure!(
+            single(&authorize, "response_type").as_deref() == Some("code")
+                && single(&authorize, "code_challenge_method").as_deref() == Some("S256")
+                && single(&authorize, "code_challenge")
+                    .is_some_and(|s| s.len() == 43 && valid_id(&s))
+                && single(&authorize, "client_id").is_some_and(|s| s == "dynamic_agent_client"
+                    || s.strip_prefix("oaiapp_").is_some_and(valid_id)),
+            "{invalid}"
+        );
+        Ok(Self {
+            authorize,
+            port,
+            state,
+        })
+    }
+
+    pub(crate) fn id(&self) -> String {
+        format!("provider:{}", self.state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATE: &str = "expected-callback-state";
+
+    #[tokio::test]
+    async fn rejects_invalid_states_and_stops_after_the_valid_callback() -> Result<()> {
+        let flows = Flows::default();
+        let flow = flows
+            .start("test".into(), STATE.into(), 0, "/callback")
+            .await?;
+        let redirect = flow.redirect.clone();
+        let task = tokio::spawn(flow.receive());
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        for query in [
+            "code=good",
+            "state=incorrect-callback-state&code=good",
+            "state=expected-callback-state&state=expected-callback-state&code=good",
+            "state=expected-callback-state&code=good&error=",
+        ] {
+            let mut invalid = redirect.clone();
+            invalid.set_query(Some(query));
+            assert_eq!(
+                client.get(invalid).send().await?.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let callback = format!("{redirect}?state={STATE}&code=good");
+        assert_eq!(client.get(&callback).send().await?.status(), StatusCode::OK);
+        assert_eq!(task.await??.as_str(), callback);
+        assert!(client.get(callback).send().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expires_and_closes_loopback_socket_at_ten_minutes() -> Result<()> {
+        let flow = Flows::default()
+            .start("test".into(), STATE.into(), 0, "/callback")
+            .await?;
+        let address = flow.listener.local_addr()?;
+        let task = tokio::spawn(flow.receive());
+        tokio::time::advance(TTL - Duration::from_secs(1)).await;
+        assert!(!task.is_finished());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            task.await?.expect_err("expired").to_string(),
+            "Sign-in expired"
+        );
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_releases_listener_and_flow_id() -> Result<()> {
+        let flows = Flows::default();
+        let flow = flows
+            .start("test".into(), STATE.into(), 0, "/callback")
+            .await?;
+        let port = flow.listener.local_addr()?.port();
+        flows.cancel("test");
+        assert_eq!(
+            flow.receive().await.expect_err("cancelled").to_string(),
+            "Sign-in cancelled"
+        );
+        let _replacement = flows
+            .start("test".into(), STATE.into(), port, "/callback")
+            .await?;
+        Ok(())
+    }
+}
