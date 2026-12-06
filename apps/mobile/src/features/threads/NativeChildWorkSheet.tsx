@@ -80,7 +80,7 @@ function NativeChild(props: { readonly child: OrchestrationV2NativeChildWork }) 
   const gt = useGT();
   const { child } = props;
   return (
-    <View className="gap-2">
+    <View className="gap-2 rounded-xl border border-border px-3 py-3">
       <Text className="font-t3-bold text-sm text-foreground">{child.role || gt`Subagent`}</Text>
       <Text selectable className="font-sans text-sm text-foreground-secondary">
         {child.prompt}
@@ -96,26 +96,41 @@ function NativeChild(props: { readonly child: OrchestrationV2NativeChildWork }) 
         </Text>
       ) : (
         <View className="gap-2 border-l border-border ps-3">
-          {child.steps.map((step) => (
-            <View key={step.index} className="gap-1">
-              <Text className="font-t3-bold text-xs text-foreground-secondary">
-                {stepLabel(step.type)}
-                {step.status !== null && step.status !== "DONE"
-                  ? ` · ${stepLabel(step.status)}`
-                  : ""}
-              </Text>
-              {step.toolCalls.length === 0 ? null : (
-                <Text selectable className="font-mono text-xs text-foreground">
-                  {step.toolCalls.map((call) => `${call.name} ${call.input}`).join("\n")}
+          {child.steps.map((step) => {
+            const status = step.status?.trim().toUpperCase();
+            return (
+              <View key={step.index} className="gap-1">
+                <Text className="font-t3-bold text-xs text-foreground-secondary">
+                  {stepLabel(step.type)}
+                  {status && status !== "DONE" ? " · " : ""}
+                  {status === "FAILED" || status === "ERROR" ? (
+                    <Text className="text-danger-foreground">
+                      <T>Failed</T>
+                    </Text>
+                  ) : status === "ABORTED" ||
+                    status === "INTERRUPTED" ||
+                    status === "CANCELED" ||
+                    status === "CANCELLED" ? (
+                    <Text className="text-foreground-muted">
+                      <T>Interrupted</T>
+                    </Text>
+                  ) : status && status !== "DONE" ? (
+                    stepLabel(status)
+                  ) : null}
                 </Text>
-              )}
-              {step.text === null ? null : (
-                <Text selectable className="font-mono text-xs text-foreground">
-                  {step.text}
-                </Text>
-              )}
-            </View>
-          ))}
+                {step.toolCalls.length === 0 ? null : (
+                  <Text selectable className="font-mono text-xs text-foreground">
+                    {step.toolCalls.map((call) => `${call.name} ${call.input}`).join("\n")}
+                  </Text>
+                )}
+                {step.text === null ? null : (
+                  <Text selectable className="font-mono text-xs text-foreground">
+                    {step.text}
+                  </Text>
+                )}
+              </View>
+            );
+          })}
         </View>
       )}
     </View>

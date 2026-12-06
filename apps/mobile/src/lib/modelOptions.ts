@@ -453,6 +453,7 @@ function computeModelOptions(
 
     const providerLabel = providerDisplayLabel(provider);
     const providerBadge = providerBadgeFor(provider.instanceId);
+    const providerIconUrl = provider.iconDataUrl ?? provider.iconUrl;
     const updateRequired = provider.updateRequiredModels?.length
       ? {
           driver: provider.driver,
@@ -483,7 +484,7 @@ function computeModelOptions(
         ...(provider.supportedRuntimeModes === undefined
           ? {}
           : { supportedRuntimeModes: provider.supportedRuntimeModes }),
-        ...(provider.iconUrl ? { providerIconUrl: provider.iconUrl } : {}),
+        ...(providerIconUrl ? { providerIconUrl } : {}),
         isHidden: !model.isCustom && hiddenModels.has(model.slug),
         canHide: !model.isCustom,
         isDefault: model.isDefault === true,

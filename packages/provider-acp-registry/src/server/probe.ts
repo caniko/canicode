@@ -61,10 +61,10 @@ const MODEL_DISCOVERY_BATCH_TIMEOUT = "30 seconds";
 const MODEL_DISCOVERY_BATCH_SIZE = 24;
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const boundedText = (value: string, maximumLength: number): string =>
+export const boundedText = (value: string, maximumLength: number): string =>
   value.trim().slice(0, maximumLength);
 
-const boundedOpaqueValue = (value: string, maximumLength: number): string | undefined =>
+export const boundedOpaqueValue = (value: string, maximumLength: number): string | undefined =>
   value.length > 0 && value === value.trim() && value.length <= maximumLength ? value : undefined;
 
 const boundedNonBlankPath = (value: string, maximumLength: number): string | undefined =>
@@ -304,8 +304,10 @@ function acpRegistryAdvertisesModelCatalog(
   );
 }
 
+/** `$` always marks a skill; `extraSkillPrefixes` adds agent-specific ones such as `skill:`. */
 export function normalizeAcpRegistryCommands(
   commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
+  extraSkillPrefixes: ReadonlyArray<string> = [],
 ): AcpRegistryAvailableCommands {
   const seen = new Set<string>();
   const slashCommands: Array<ServerProviderSlashCommand> = [];
@@ -318,8 +320,11 @@ export function normalizeAcpRegistryCommands(
     seen.add(key);
     const description = boundedText(command.description, MAX_DESCRIPTION_LENGTH);
     const hint = command.input ? boundedText(command.input.hint, MAX_DESCRIPTION_LENGTH) : "";
-    if (name.startsWith("$")) {
-      const skillName = boundedOpaqueValue(name.slice(1), MAX_ID_LENGTH);
+    const skillPrefix = name.startsWith("$")
+      ? "$"
+      : extraSkillPrefixes.find((prefix) => name.startsWith(prefix));
+    if (skillPrefix !== undefined) {
+      const skillName = boundedOpaqueValue(name.slice(skillPrefix.length), MAX_ID_LENGTH);
       if (skillName === undefined) continue;
       skills.push({
         name: skillName,
@@ -342,7 +347,7 @@ export function normalizeAcpRegistryCommands(
 export function acpRegistryProbeResult(
   instanceId: ProviderInstanceId,
   started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
-  icon: string | null = null,
+  agent?: Pick<AcpRegistrySupport.AcpRegistryAgent, "icon" | "iconDataUrl">,
   spawn?: AcpRegistryAuthSpawnContext,
   liveConfiguration?: AcpRegistryLiveConfiguration,
 ): AcpRegistryProbeResult {
@@ -356,7 +361,8 @@ export function acpRegistryProbeResult(
   return AcpRegistryProbeResult.make({
     instanceId,
     ready: true,
-    icon,
+    icon: agent?.icon ?? null,
+    ...(agent?.iconDataUrl === undefined ? {} : { iconDataUrl: agent.iconDataUrl }),
     ...(started.initializeResult.agentInfo?.version?.trim()
       ? { agentVersion: boundedText(started.initializeResult.agentInfo.version, MAX_ID_LENGTH) }
       : {}),
@@ -413,10 +419,12 @@ export interface AcpRegistryConfigurationProbeInput {
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
+  /** Agent-specific prefixes that mark a slash command as a skill. */
+  readonly skillPrefixes?: ReadonlyArray<string>;
   readonly modelDiscovery?: AcpRegistryModelDiscovery;
 }
 
-type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput;
+export type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput;
 
 export interface AcpRegistryConfigurationProbeResult {
   readonly probe: AcpRegistryProbeResult;
@@ -628,10 +636,10 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       yield* runtime.handleSessionUpdate((notification) => {
         const update = notification.update;
         if (update.sessionUpdate === "available_commands_update") {
-          return Ref.set(commandsRef, normalizeAcpRegistryCommands(update.availableCommands)).pipe(
-            Effect.andThen(Deferred.succeed(commandsAdvertised, undefined)),
-            Effect.asVoid,
-          );
+          return Ref.set(
+            commandsRef,
+            normalizeAcpRegistryCommands(update.availableCommands, input.skillPrefixes),
+          ).pipe(Effect.andThen(Deferred.succeed(commandsAdvertised, undefined)), Effect.asVoid);
         }
         if (update.sessionUpdate === "config_option_update") {
           const hasAdvertisedModels = acpRegistryAdvertisesModelCatalog(update.configOptions);
@@ -712,7 +720,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
         probe: acpRegistryProbeResult(
           input.instanceId,
           session.started,
-          session.resolved.agent?.icon ?? null,
+          session.resolved.agent,
           {
             command: session.resolved.spawn.command,
             args: session.resolved.spawn.args,
@@ -745,7 +753,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
 const MANAGEMENT_TIMEOUT = Duration.seconds(60);
 
 export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.makeManagementRuntime")(
-  function* (input: AcpRegistryManagementInput) {
+  function* (input: AcpRegistryManagementInput & { readonly resumeSessionId?: string }) {
     const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const random = yield* SecureRandom.SecureRandom;
@@ -759,6 +767,9 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
       AcpSessionRuntime.layer({
         spawn: resolved.spawn,
         cwd: input.cwd,
+        ...(input.resumeSessionId
+          ? { resumeSessionId: input.resumeSessionId, resumeMethod: "resume" as const }
+          : {}),
         clientCapabilities: {
           auth: { terminal: false },
           elicitation: { url: {} },
@@ -812,13 +823,16 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
   },
 );
 
-function managementFailure(
+export function managementFailure(
   operation:
     | "list"
     | "delete"
     | "providers_list"
     | "providers_set"
     | "providers_disable"
+    | "projects_list"
+    | "extensions_list"
+    | "extensions_toggle"
     | "logout",
   error: EffectAcpErrors.AcpError | AcpRegistryOperationError,
 ): AcpRegistryOperationError {
@@ -845,6 +859,20 @@ function managementFailure(
         cause: error,
       });
     }
+    if (operation === "projects_list") {
+      return new AcpRegistryOperationError({
+        reason: "projects_unsupported",
+        message: "The ACP agent does not advertise project listing.",
+        cause: error,
+      });
+    }
+    if (operation.startsWith("extensions_")) {
+      return new AcpRegistryOperationError({
+        reason: "extensions_unsupported",
+        message: "The ACP agent does not advertise extension management.",
+        cause: error,
+      });
+    }
     return new AcpRegistryOperationError({
       reason: "logout_unsupported",
       message: "The ACP agent does not advertise logout.",
@@ -863,11 +891,69 @@ function managementFailure(
               reason: "provider_configuration_failed" as const,
               message: "Could not update the ACP provider configuration.",
             }
-          : undefined;
+          : operation === "projects_list"
+            ? { reason: "projects_list_failed" as const, message: "Could not list ACP projects." }
+            : operation === "extensions_list"
+              ? {
+                  reason: "extensions_list_failed" as const,
+                  message: "Could not list ACP extensions.",
+                }
+              : operation === "extensions_toggle"
+                ? {
+                    reason: "extension_toggle_failed" as const,
+                    message: "Could not update the ACP extension source.",
+                  }
+                : undefined;
   return failure === undefined
     ? classified
     : new AcpRegistryOperationError({ ...failure, cause: error });
 }
+
+/** Strips the Nerd Font / private-use icon prefix some agents put before session titles. */
+export const stripLeadingPrivateUse = (value: string): string => value.replace(/^[\p{Co}\s]+/u, "");
+
+export interface AcpRegistryRawSession {
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly additionalDirectories?: ReadonlyArray<string> | null | undefined;
+  readonly title?: string | null | undefined;
+  readonly updatedAt?: string | null | undefined;
+  readonly _meta?: { readonly [key: string]: unknown } | null | undefined;
+}
+
+export const normalizeAcpRegistrySession = (session: AcpRegistryRawSession) => {
+  const sessionId = boundedOpaqueValue(session.sessionId, 1_024);
+  const cwd = boundedNonBlankPath(session.cwd, 4_096);
+  if (sessionId === undefined || cwd === undefined) return undefined;
+  const rawMessageCount = (session._meta as { readonly messageCount?: unknown } | undefined | null)
+    ?.messageCount;
+  const messageCount =
+    typeof rawMessageCount === "number" &&
+    Number.isSafeInteger(rawMessageCount) &&
+    rawMessageCount >= 0
+      ? rawMessageCount
+      : undefined;
+  return {
+    sessionId,
+    cwd,
+    additionalDirectories: (session.additionalDirectories ?? [])
+      .flatMap((directory) => {
+        const normalized = boundedNonBlankPath(directory, 4_096);
+        return normalized === undefined ? [] : [normalized];
+      })
+      .slice(0, 32),
+    title:
+      session.title === undefined || session.title === null
+        ? null
+        : boundedText(stripLeadingPrivateUse(session.title), 1_024) || null,
+    updatedAt:
+      session.updatedAt === undefined || session.updatedAt === null
+        ? null
+        : boundedText(session.updatedAt, 128) || null,
+    importedThreadId: null,
+    ...(messageCount === undefined ? {} : { messageCount }),
+  };
+};
 
 export const listAcpRegistrySessions = Effect.fn("AcpRegistryProbe.listSessions")(
   function* (input: AcpRegistryManagementInput & { readonly cursor?: string }) {
@@ -882,30 +968,8 @@ export const listAcpRegistrySessions = Effect.fn("AcpRegistryProbe.listSessions"
       });
     }
     const sessions = listed.sessions.flatMap((session) => {
-      const sessionId = boundedOpaqueValue(session.sessionId, 1_024);
-      const cwd = boundedNonBlankPath(session.cwd, 4_096);
-      if (sessionId === undefined || cwd === undefined) return [];
-      return [
-        {
-          sessionId,
-          cwd,
-          additionalDirectories: (session.additionalDirectories ?? [])
-            .flatMap((directory) => {
-              const path = boundedNonBlankPath(directory, 4_096);
-              return path === undefined ? [] : [path];
-            })
-            .slice(0, 32),
-          title:
-            session.title === undefined || session.title === null
-              ? null
-              : boundedText(session.title, 1_024) || null,
-          updatedAt:
-            session.updatedAt === undefined || session.updatedAt === null
-              ? null
-              : boundedText(session.updatedAt, 128) || null,
-          importedThreadId: null,
-        },
-      ];
+      const normalized = normalizeAcpRegistrySession(session);
+      return normalized === undefined ? [] : [normalized];
     });
     // ACP marks a later page by the presence of `nextCursor`, so an empty one still continues.
     const nextCursor = listed.nextCursor ?? null;

@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as EventStore from "./EventStore.ts";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
@@ -41,9 +42,11 @@ import { OrchestrationEffectRequestV2 } from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import { pendingStoppedDelegatedTasks } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -1270,9 +1273,15 @@ it.effect("thread.stop marks a turn it cannot interrupt so a late agent watch is
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)(
-  "a native child Stop only settles a confirmed %s outcome and preserves its owner and sibling",
-  (providerState) =>
+it.effect.each([
+  ["missing session", CLAUDE_PROVIDER],
+  ["completed", CLAUDE_PROVIDER],
+  ["failed", CLAUDE_PROVIDER],
+  ["cancelled", CLAUDE_PROVIDER],
+  ["cancelled", ProviderDriverKind.make("ohmypi")],
+] as const)(
+  "a native child Stop only settles a confirmed %s outcome and preserves its owner and sibling (%s)",
+  ([providerState, driver]) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1284,16 +1293,14 @@ it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)
       const before = yield* orchestrator.getThreadProjection(threadId);
       const run = before.runs[0]!;
       const now = yield* DateTime.now;
+      const ownerInstance = ProviderInstanceId.make(driver);
+      const nativeTaskId = `${driver}-selected`;
       const subagent = {
         ...before.subagents[0]!,
         origin: "provider_native" as const,
-        driver: CLAUDE_PROVIDER,
-        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-        nativeTaskRef: {
-          driver: CLAUDE_PROVIDER,
-          nativeId: "claude-task",
-          strength: "strong" as const,
-        },
+        driver,
+        providerInstanceId: ownerInstance,
+        nativeTaskRef: { driver, nativeId: nativeTaskId, strength: "strong" as const },
         status: "running" as const,
         startedAt: now,
       };
@@ -1310,6 +1317,7 @@ it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)
         ...subagent,
         id: NodeId.make("node:native-stop-sibling"),
         childThreadId: null,
+        nativeTaskRef: { ...subagent.nativeTaskRef, nativeId: `${driver}-sibling` },
       };
       yield* projections.apply({
         id: EventId.make("event:native-child-stop:sibling"),
@@ -1378,8 +1386,8 @@ it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)
         occurredAt: now,
         payload: {
           ...providerThread,
-          driver: CLAUDE_PROVIDER,
-          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          driver,
+          providerInstanceId: ownerInstance,
           providerSessionId: ProviderSessionId.make("session:native-child-stop"),
         },
       });
@@ -1434,13 +1442,14 @@ it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)
       SELECT payload_json FROM orchestration_v2_effect_outbox WHERE command_id = ${commandId}
     `;
       assert.equal(effects.length, 1);
-      assert.deepEqual(JSON.parse(effects[0]!.payload_json), {
+      const effect = {
         type: "provider-turn.interrupt",
-        providerSessionId: "session:native-child-stop",
+        providerSessionId: ProviderSessionId.make("session:native-child-stop"),
         providerThreadId: providerThread.id,
         providerTurnId,
-        subagent: { id: subagent.id, nativeTaskId: "claude-task" },
-      });
+        subagent: { id: subagent.id, nativeTaskId },
+      };
+      assert.deepEqual(JSON.parse(effects[0]!.payload_json), effect);
       assert.equal(
         (yield* orchestrator.getThreadProjection(threadId)).subagents[0]?.status,
         "running",
@@ -1461,13 +1470,56 @@ it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         yield* worker.drain();
       } else {
+        const stopped: string[] = [];
+        const runtime: Pick<
+          ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          "stopSubagent" | "interruptTurn"
+        > = {
+          stopSubagent: ({ nativeTaskId }) =>
+            Effect.sync(() => {
+              stopped.push(nativeTaskId);
+              return confirmedOutcome;
+            }),
+          interruptTurn: () => Effect.die("Stop must not interrupt the parent"),
+        };
+        const outcome =
+          driver === CLAUDE_PROVIDER
+            ? confirmedOutcome
+            : yield* Effect.gen(function* () {
+                const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+                return yield* control.interrupt({ ...effect, threadId });
+              }).pipe(
+                Effect.provide(
+                  ProviderTurnControlService.layer.pipe(
+                    Layer.provide(
+                      Layer.mergeAll(
+                        Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
+                        Layer.mock(EventSink.EventSinkV2)({}),
+                        Layer.mock(McpAppModelContext.McpAppModelContext)({}),
+                        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+                          get: (sessionId) =>
+                            Effect.succeed(
+                              sessionId === effect.providerSessionId
+                                ? Option.some(
+                                    runtime as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+                                  )
+                                : Option.none(),
+                            ),
+                        }),
+                      ),
+                    ),
+                    Layer.fresh,
+                  ),
+                ),
+              );
+        if (driver !== CLAUDE_PROVIDER) assert.deepEqual(stopped, [nativeTaskId]);
         yield* orchestrator.dispatch({
           type: "thread.background-work.settle",
           commandId: CommandId.make("repair-native-child"),
           threadId,
           providerThreadId: providerThread.id,
           providerTurnId,
-          subagent: { id: subagent.id, stoppedAt: now, outcome: confirmedOutcome! },
+          subagent: { id: subagent.id, stoppedAt: now, outcome: outcome! },
         });
       }
       const settled = yield* orchestrator.getThreadProjection(threadId);

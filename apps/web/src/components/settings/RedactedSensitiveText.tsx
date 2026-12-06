@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -33,7 +34,9 @@ export function RedactedSensitiveText(props: {
   readonly className?: string;
 }) {
   const [visibility, setVisibility] = useState<"hidden" | "hiding" | "revealed">("hidden");
-  const revealed = visibility === "revealed";
+  const alwaysReveal = useClientSettings((settings) => settings.revealAccountEmails);
+  const clickRevealed = visibility === "revealed";
+  const revealed = alwaysReveal || clickRevealed;
   const value = props.value?.trim();
   const redacted = value ? redactedPlaceholder(value) : "";
 
@@ -50,7 +53,7 @@ export function RedactedSensitiveText(props: {
             props.className,
           )}
           onClick={(event) => {
-            if (!revealed) return setVisibility("revealed");
+            if (!clickRevealed) return setVisibility("revealed");
             const button = event.currentTarget;
             flushSync(() => setVisibility("hiding"));
             const finishHiding = () =>
@@ -67,7 +70,7 @@ export function RedactedSensitiveText(props: {
           }}
           aria-label={props.ariaLabel}
         >
-          {visibility === "hidden" ? redacted : value}
+          {!revealed && visibility === "hidden" ? redacted : value}
         </button>
       }
       label={revealed ? props.hideTooltip : props.revealTooltip}

@@ -30,6 +30,7 @@ import {
 import { claudeSkillInvocation } from "@t3tools/shared/toolActivity";
 import { msg, T, useGT, useMessages, Var, select, part } from "gt-react";
 import { memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useFullTranscript } from "~/hooks/useFullTranscript";
 import {
   workEntryDisplayIndicatesToolFailure,
   workEntrySignalsSevereFailure,
@@ -263,7 +264,7 @@ export function ThreadReadLabel({
 }
 
 const toolCallExpandedBodyClassName =
-  "max-h-64 cursor-text overflow-auto whitespace-pre-wrap break-words font-mono text-secondary-label text-(length:--font-size-code,var(--text-2xs)) leading-relaxed select-text";
+  "cursor-text whitespace-pre-wrap break-words font-mono text-secondary-label text-(length:--font-size-code,var(--text-2xs)) leading-relaxed select-text";
 
 const stopRowToggle = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
@@ -377,12 +378,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
   const groupView = use(WorkGroupViewCtx);
+  const fullTranscript = useFullTranscript();
   const expandedEntries =
     groupView?.state.expandedEntries ?? ctx.workGroupViewState.expandedEntries;
-  const [expanded, setExpanded] = useState(() => expandedEntries.has(workEntry.id));
+  const [localExpanded, setExpanded] = useState(() => expandedEntries.has(workEntry.id));
+  const expanded = fullTranscript || localExpanded;
   const syncLayout = useSyncLayout();
   const toggleExpanded = () => {
-    const next = !expanded;
+    if (fullTranscript) return;
+    const next = !localExpanded;
     if (groupView) groupView.onToggleEntry();
     else if (groupAnchorKey !== undefined) ctx.onToggleWorkEntry(groupAnchorKey);
     if (next) expandedEntries.add(workEntry.id);
@@ -594,7 +598,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           )
       : null;
   const plainBody = expandedBody ? (
-    <pre className={toolCallExpandedBodyClassName}>{expandedBody}</pre>
+    <pre
+      className={cn(
+        toolCallExpandedBodyClassName,
+        fullTranscript ? "overflow-x-auto" : "max-h-64 overflow-auto",
+      )}
+    >
+      {expandedBody}
+    </pre>
   ) : null;
   const showsPlainToolOutput =
     plainOutput !== undefined &&

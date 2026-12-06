@@ -8,6 +8,9 @@ import {
   NOTIFICATION_MODE_LABELS,
   unlockNotificationAudio,
 } from "../../threadNotifications";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { disableWebPush, enableWebPush, webPushSupport } from "../../webPush";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -27,7 +30,7 @@ export function NotificationSettings() {
       {...searchableSetting("thread-notifications")}
       description={
         permissionMessage ??
-        gt`System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.`
+        gt`System alerts when a thread finishes, fails, or needs input or approval. Applies to this device. Background alerts are available when your browser and environment support them.`
       }
       control={
         <Select
@@ -44,6 +47,12 @@ export function NotificationSettings() {
             setPermissionMessage(null);
             if (hasNotificationSound(value)) unlockNotificationAudio();
             if (hasDesktopNotifications(value)) {
+              if (webPushSupport() === "ios-browser-tab") {
+                setPermissionMessage(
+                  gt`On iPhone and iPad, add Canicode to your Home Screen (Share → Add to Home Screen), open it from there, then turn notifications on.`,
+                );
+                return;
+              }
               if (typeof Notification === "undefined" || !window.isSecureContext) {
                 setPermissionMessage(
                   gt`Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.`,
@@ -65,6 +74,19 @@ export function NotificationSettings() {
                 );
                 return;
               }
+              const primaryEnvironmentId = appAtomRegistry.get(primaryEnvironmentIdAtom);
+              if (primaryEnvironmentId !== null && webPushSupport() === "supported") {
+                setRequesting(true);
+                const pushError = await enableWebPush(primaryEnvironmentId);
+                setRequesting(false);
+                if (pushError !== null) {
+                  setPermissionMessage(
+                    gt`Notifications work while Canicode is open. Background notifications could not be enabled: ${{ error: pushError }}`,
+                  );
+                }
+              }
+            } else {
+              void disableWebPush(appAtomRegistry.get(primaryEnvironmentIdAtom));
             }
             updateSettings({ notificationMode: value });
           }}

@@ -33,6 +33,7 @@ import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRunt
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { useFullTranscript } from "~/hooks/useFullTranscript";
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
@@ -452,6 +453,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
 }: MessagesTimelineProps) {
+  const fullTranscript = useFullTranscript();
   const gt = useGT();
   const canvas = use(ChatCanvasTimelineContext);
   const previewEndInset = canvas?.previewEndInset;
@@ -714,6 +716,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
+    fullTranscript,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -1456,7 +1459,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               data={rows}
               extraData={listExtraData}
               keyExtractor={keyExtractor}
-              getItemType={getItemType}
+              getItemType={(row) => getItemType(row, fullTranscript)}
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
@@ -1659,8 +1662,8 @@ function keyExtractor(item: MessagesTimelineRow) {
 
 // LegendList estimates unmeasured rows from their type's average. Long messages of equal length
 // can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
-function getItemType(item: MessagesTimelineRow) {
-  if (item.kind !== "message") return item.kind;
+function getItemType(item: MessagesTimelineRow, fullTranscript: boolean) {
+  if (item.kind !== "message") return fullTranscript ? `${item.kind}:full` : item.kind;
   const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
   return lengthBucket < 2
     ? `message:${item.message.role}:${lengthBucket}`

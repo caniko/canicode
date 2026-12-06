@@ -31,7 +31,9 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
+import { useAcpNativeSessionCommands } from "../../hooks/useAcpNativeSessions";
 import { SettingsRow } from "./settingsLayout";
+import { AcpExtensionSourcesSection } from "./AcpExtensionSourcesSection";
 
 interface AcpSessionProject {
   readonly id: ProjectId;
@@ -162,12 +164,7 @@ function InstanceSessionManagement(
     setSavingProviderId(null);
     setProviderDrafts({});
   }
-  const listSessions = useAtomCommand(serverEnvironment.listAcpRegistrySessions, {
-    reportFailure: false,
-  });
-  const importSession = useAtomCommand(serverEnvironment.importAcpRegistrySession, {
-    reportFailure: false,
-  });
+  const { listSessions, importSession } = useAcpNativeSessionCommands(props.environmentId);
   const deleteSession = useAtomCommand(serverEnvironment.deleteAcpRegistrySession, {
     reportFailure: false,
   });
@@ -189,6 +186,7 @@ function InstanceSessionManagement(
     props.provider.auth.canLogout === true && !props.provider.setup?.canAuthenticate;
   const canDelete = props.provider.nativeSessions?.canDelete === true;
   const canConfigureProviders = props.provider.configurableProviders === true;
+  const canManageExtensions = props.provider.manageableExtensions === true;
   const projectOperationPending =
     loading ||
     importingSessionId !== null ||
@@ -196,7 +194,7 @@ function InstanceSessionManagement(
     loadingProviders ||
     savingProviderId !== null;
 
-  if (!canList && !canLogout && !canConfigureProviders) return null;
+  if (!canList && !canLogout && !canConfigureProviders && !canManageExtensions) return null;
 
   const loadSessions = async (cursor?: string) => {
     const generation = projectGeneration.current;
@@ -207,12 +205,9 @@ function InstanceSessionManagement(
     ownershipDuringList.current = ownershipUpdates;
     setLoading(true);
     const result = await listSessions({
-      environmentId: props.environmentId,
-      input: {
-        instanceId: props.instanceId,
-        projectId,
-        ...(cursor === undefined ? {} : { cursor }),
-      },
+      instanceId: props.instanceId,
+      projectId,
+      ...(cursor === undefined ? {} : { cursor }),
     });
     if (generation !== projectGeneration.current) return;
     deletionsDuringList.current = null;
@@ -254,14 +249,11 @@ function InstanceSessionManagement(
       return;
     setImportingSessionId(session.sessionId);
     const result = await importSession({
-      environmentId: props.environmentId,
-      input: {
-        instanceId: props.instanceId,
-        projectId,
-        sessionId: session.sessionId,
-        title: session.title,
-        updatedAt: session.updatedAt,
-      },
+      instanceId: props.instanceId,
+      projectId,
+      sessionId: session.sessionId,
+      title: session.title,
+      updatedAt: session.updatedAt,
     });
     if (generation !== projectGeneration.current) return;
     setImportingSessionId(null);
@@ -515,6 +507,9 @@ function InstanceSessionManagement(
                       </p>
                       <code className="block truncate text-3xs text-muted-foreground">
                         {session.sessionId}
+                        {session.messageCount === undefined
+                          ? ""
+                          : ` · ${session.messageCount} ${session.messageCount === 1 ? "message" : "messages"}`}
                       </code>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
@@ -738,6 +733,14 @@ function InstanceSessionManagement(
             </div>
           ) : null}
         </div>
+      ) : null}
+      {canManageExtensions ? (
+        <AcpExtensionSourcesSection
+          key={projectId ?? "no-project"}
+          environmentId={props.environmentId}
+          instanceId={props.instanceId}
+          projectId={projectId}
+        />
       ) : null}
     </div>
   );

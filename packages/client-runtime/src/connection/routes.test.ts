@@ -25,7 +25,11 @@ import {
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
-function direct(id: string, httpBaseUrl: string): ConnectionRoute {
+function direct(
+  id: string,
+  httpBaseUrl: string,
+  network?: BearerConnectionProfile["network"],
+): ConnectionRoute {
   return {
     target: new BearerConnectionTarget({
       environmentId: ENVIRONMENT_ID,
@@ -39,6 +43,7 @@ function direct(id: string, httpBaseUrl: string): ConnectionRoute {
         label: "Desk",
         httpBaseUrl,
         wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
+        ...(network === undefined ? {} : { network }),
       }),
     ),
   };
@@ -92,6 +97,29 @@ describe("connection routes", () => {
   it("puts a newly paired route ahead of saved routes of the same kind", () => {
     const pasted = direct("lan-2", "http://192.168.1.11:3773/");
     expect(upsertRoute([LAN, TAILNET], pasted)).toEqual([pasted, LAN, TAILNET]);
+  });
+
+  it.each([
+    ["http://100.64.0.1:3773/", undefined],
+    ["http://100.127.255.254:3773/", undefined],
+    ["https://[fd00::7]/", undefined],
+    ["https://desk.wg./", undefined],
+    ["https://desk.example.test/", "wireguard"],
+    ["http://10.83.0.2:3773/", "vpn"],
+  ] as const)("tries saved VPN %s before LAN without promoting the relay", (url, network) => {
+    const vpn = direct("vpn", url, network);
+    const entry = entryWithRoutes({ ...LAN, enabled: true }, [LAN, RELAY, vpn]);
+    expect(usableRoutes(entry)).toEqual([vpn, LAN, RELAY]);
+    expect(insertRoute([LAN, RELAY], vpn)).toEqual([vpn, LAN, RELAY]);
+  });
+
+  it("does not mistake adjacent carrier ranges or relay for a direct VPN", () => {
+    const ordinary = [
+      direct("below", "http://100.63.255.254:3773/"),
+      direct("above", "http://100.128.0.1:3773/"),
+    ];
+    const entry = entryWithRoutes({ ...LAN, enabled: true }, [LAN, RELAY, ...ordinary]);
+    expect(usableRoutes(entry)).toEqual([LAN, RELAY, ...ordinary]);
   });
 });
 

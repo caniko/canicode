@@ -2,7 +2,9 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
+  IsoDateTime,
   NonBlankString,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -18,6 +20,17 @@ const AcpRegistryAgentId = TrimmedNonEmptyString.check(
 
 const ACP_REGISTRY_CDN_HOSTNAME = "cdn.agentclientprotocol.com";
 const ACP_REGISTRY_AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+// Local registry overlays inline their icon; 512 KiB of SVG base64-encodes to ~700k characters.
+export const ACP_REGISTRY_ICON_MAX_LENGTH = 700_000;
+const SVG_DATA_URL_PATTERN = /^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}$/;
+export const AcpRegistryIconDataUrl = Schema.optionalKey(
+  Schema.NullOr(
+    Schema.String.check(
+      Schema.isMaxLength(ACP_REGISTRY_ICON_MAX_LENGTH),
+      Schema.isPattern(SVG_DATA_URL_PATTERN),
+    ),
+  ),
+);
 
 export function officialAcpRegistryIconUrlForAgentId(
   agentId: string | null | undefined,
@@ -26,6 +39,12 @@ export function officialAcpRegistryIconUrlForAgentId(
     return null;
   }
   return `https://${ACP_REGISTRY_CDN_HOSTNAME}/registry/v1/latest/${agentId}.svg`;
+}
+
+export function normalizeAcpRegistryIconDataUrl(icon: string | null | undefined): string | null {
+  return icon && icon.length <= ACP_REGISTRY_ICON_MAX_LENGTH && SVG_DATA_URL_PATTERN.test(icon)
+    ? icon
+    : null;
 }
 
 export function resolveOfficialAcpRegistryIconUrl(icon: string | null | undefined): string | null {
@@ -76,6 +95,7 @@ export const AcpRegistrySearchAgent = Schema.Struct({
   website: Schema.NullOr(AcpRegistryUrl),
   repository: Schema.NullOr(AcpRegistryUrl),
   icon: Schema.NullOr(AcpRegistryUrl),
+  iconDataUrl: AcpRegistryIconDataUrl,
   distribution: AcpRegistryDistribution,
   integrity: AcpRegistryIntegrity,
 });
@@ -156,6 +176,8 @@ export const AcpRegistrySession = Schema.Struct({
   title: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1_024))),
   updatedAt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
   importedThreadId: Schema.NullOr(ThreadId),
+  messageCount: Schema.optionalKey(NonNegativeInt),
+  projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
   /** The imported thread still lacks the session's history, so importing again copies it. */
   nativeHistoryPending: Schema.optionalKey(Schema.Boolean),
 });
@@ -174,6 +196,12 @@ export const AcpRegistryListSessionsInput = Schema.Struct({
   cursor: Schema.optionalKey(AcpRegistrySessionCursor),
 });
 export type AcpRegistryListSessionsInput = typeof AcpRegistryListSessionsInput.Type;
+
+export const AcpRegistryListAllSessionsInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  cursor: Schema.optionalKey(AcpRegistrySessionCursor),
+});
+export type AcpRegistryListAllSessionsInput = typeof AcpRegistryListAllSessionsInput.Type;
 
 export const AcpRegistryListSessionsResult = Schema.Struct({
   sessions: Schema.Array(AcpRegistrySession).check(Schema.isMaxLength(256)),
@@ -261,6 +289,60 @@ export type AcpRegistrySetProviderInput = typeof AcpRegistrySetProviderInput.Typ
 export const AcpRegistrySetProviderResult = Schema.Struct({ configured: Schema.Literal(true) });
 export type AcpRegistrySetProviderResult = typeof AcpRegistrySetProviderResult.Type;
 
+export const AcpRegistryNativeProject = Schema.Struct({
+  cwd: AcpRegistrySessionPath,
+  sessionCount: NonNegativeInt,
+  lastActivityAt: Schema.NullOr(IsoDateTime),
+  lastTitle: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1_024))),
+});
+export type AcpRegistryNativeProject = typeof AcpRegistryNativeProject.Type;
+
+export const AcpRegistryListProjectsInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+});
+export type AcpRegistryListProjectsInput = typeof AcpRegistryListProjectsInput.Type;
+
+export const AcpRegistryListProjectsResult = Schema.Struct({
+  projects: Schema.Array(AcpRegistryNativeProject).check(Schema.isMaxLength(200)),
+});
+export type AcpRegistryListProjectsResult = typeof AcpRegistryListProjectsResult.Type;
+
+export const AcpRegistryExtension = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  kind: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  displayName: Schema.String.check(Schema.isMaxLength(256)),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_024))),
+  sourceProvider: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  sourceName: Schema.String.check(Schema.isMaxLength(256)),
+  sourceLevel: Schema.Literals(["user", "project", "native"]),
+  state: Schema.Literals(["active", "disabled", "shadowed"]),
+  disabledReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  shadowedBy: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+});
+export type AcpRegistryExtension = typeof AcpRegistryExtension.Type;
+
+export const AcpRegistryListExtensionsInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  projectId: ProjectId,
+});
+export type AcpRegistryListExtensionsInput = typeof AcpRegistryListExtensionsInput.Type;
+
+export const AcpRegistryListExtensionsResult = Schema.Struct({
+  extensions: Schema.Array(AcpRegistryExtension).check(Schema.isMaxLength(500)),
+});
+export type AcpRegistryListExtensionsResult = typeof AcpRegistryListExtensionsResult.Type;
+
+export const AcpRegistrySetExtensionSourceInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  projectId: ProjectId,
+  providerId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  enabled: Schema.Boolean,
+});
+export type AcpRegistrySetExtensionSourceInput = typeof AcpRegistrySetExtensionSourceInput.Type;
+
+export const AcpRegistrySetExtensionSourceResult = Schema.Struct({ enabled: Schema.Boolean });
+export type AcpRegistrySetExtensionSourceResult = typeof AcpRegistrySetExtensionSourceResult.Type;
+
 export const AcpRegistryDisableProviderInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   projectId: ProjectId,
@@ -281,6 +363,141 @@ export const AcpRegistryLogoutResult = Schema.Struct({
 });
 export type AcpRegistryLogoutResult = typeof AcpRegistryLogoutResult.Type;
 
+const OmpLoginProviderId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+);
+const OmpLoginFlowId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
+/**
+ * How a sign-in reaches the user. `device_code` finishes on approval from any device;
+ * `localhost_redirect` returns to `localhost:<port>` on the browser's machine; `app_redirect` to
+ * an installed app; `browser_poll` needs no redirect. Absent: an API key, or not recorded.
+ */
+export const OmpLoginProviderFlow = Schema.Literals([
+  "device_code",
+  "localhost_redirect",
+  "app_redirect",
+  "browser_poll",
+]);
+export type OmpLoginProviderFlow = typeof OmpLoginProviderFlow.Type;
+
+/** One credential Oh My Pi stores for a provider; a provider can hold several. */
+export const OmpLoginAccount = Schema.Struct({
+  // Oh My Pi's id for the stored credential, unique across providers.
+  credentialId: NonNegativeInt,
+  email: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(320))),
+  // What Oh My Pi calls the account when it has no email, or the plan or org beside one.
+  label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  type: Schema.String.check(Schema.isMaxLength(32)),
+  // The credential Oh My Pi uses first for this provider.
+  active: Schema.Boolean,
+});
+export type OmpLoginAccount = typeof OmpLoginAccount.Type;
+
+export const OmpLoginProvider = Schema.Struct({
+  providerId: OmpLoginProviderId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  authenticated: Schema.Boolean,
+  flow: Schema.optionalKey(OmpLoginProviderFlow),
+  // Another way to sign in to the same service: this entry's `providerId` is a variant of the
+  // service `variantOf` names, so clients offer one service with several ways in.
+  variantOf: Schema.optionalKey(OmpLoginProviderId),
+  // The stored credentials of a signed-in provider. Variants can list the same credential.
+  accounts: Schema.optionalKey(Schema.Array(OmpLoginAccount).check(Schema.isMaxLength(64))),
+});
+export type OmpLoginProvider = typeof OmpLoginProvider.Type;
+
+export const OmpLoginListProvidersInput = Schema.Struct({ instanceId: ProviderInstanceId });
+export type OmpLoginListProvidersInput = typeof OmpLoginListProvidersInput.Type;
+
+export const OmpLoginListProvidersResult = Schema.Struct({
+  providers: Schema.Array(OmpLoginProvider).check(Schema.isMaxLength(128)),
+});
+export type OmpLoginListProvidersResult = typeof OmpLoginListProvidersResult.Type;
+
+export const OmpLoginPrompt = Schema.Struct({
+  id: OmpLoginFlowId,
+  message: Schema.String.check(Schema.isMaxLength(1_024)),
+  // Masked by clients: API keys and tokens.
+  secret: Schema.Boolean,
+});
+export type OmpLoginPrompt = typeof OmpLoginPrompt.Type;
+
+export const OmpLoginFlowKind = Schema.Literals(["oauth", "device_code", "api_key"]);
+export type OmpLoginFlowKind = typeof OmpLoginFlowKind.Type;
+
+export const OmpLoginState = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  phase: Schema.Literals(["idle", "starting", "waiting", "succeeded", "failed", "cancelled"]),
+  flowId: Schema.NullOr(OmpLoginFlowId),
+  providerId: Schema.NullOr(OmpLoginProviderId),
+  // What the flow asks of the user. `oauth` opens `authorizationUrl` and may take a pasted
+  // redirect URL or code; `device_code` shows `userCode` beside the URL; `api_key` takes a pasted
+  // key and `authorizationUrl` is only the provider's dashboard.
+  kind: Schema.NullOr(OmpLoginFlowKind),
+  authorizationUrl: Schema.NullOr(Schema.String.check(Schema.isMaxLength(16_384))),
+  userCode: Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  instructions: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_048))),
+  progress: Schema.NullOr(Schema.String.check(Schema.isMaxLength(512))),
+  prompt: Schema.NullOr(OmpLoginPrompt),
+  message: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1_024))),
+});
+export type OmpLoginState = typeof OmpLoginState.Type;
+
+export const OmpLoginStartInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  providerId: OmpLoginProviderId,
+});
+export type OmpLoginStartInput = typeof OmpLoginStartInput.Type;
+
+export const OmpLoginRespondInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  flowId: OmpLoginFlowId,
+  promptId: OmpLoginFlowId,
+  // Write-only: pasted codes, redirect URLs and API keys never appear in state.
+  value: Schema.String.check(Schema.isMaxLength(16_384)),
+});
+export type OmpLoginRespondInput = typeof OmpLoginRespondInput.Type;
+
+export const OmpLoginCancelInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  flowId: OmpLoginFlowId,
+});
+export type OmpLoginCancelInput = typeof OmpLoginCancelInput.Type;
+
+export const OmpLoginSubscribeInput = Schema.Struct({ instanceId: ProviderInstanceId });
+export type OmpLoginSubscribeInput = typeof OmpLoginSubscribeInput.Type;
+
+export const OmpLoginSignOutInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  providerId: OmpLoginProviderId,
+  // One account to remove; absent removes every account of the provider.
+  credentialId: Schema.optionalKey(NonNegativeInt),
+});
+export type OmpLoginSignOutInput = typeof OmpLoginSignOutInput.Type;
+
+export const OmpLoginSignOutResult = Schema.Struct({
+  removed: NonNegativeInt,
+  // Auth that still applies after sign-out, such as an environment variable.
+  remainingSource: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+});
+export type OmpLoginSignOutResult = typeof OmpLoginSignOutResult.Type;
+
+export const OmpLoginImportCredentialsInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  // Write-only: the output of `omp auth export` on the user's computer, API keys and OAuth
+  // refresh tokens included. Passed to `omp auth import -`; never stored, logged or traced.
+  credentials: Schema.String.check(Schema.isMaxLength(1_000_000)),
+});
+export type OmpLoginImportCredentialsInput = typeof OmpLoginImportCredentialsInput.Type;
+
+export const OmpLoginImportCredentialsResult = Schema.Struct({
+  imported: NonNegativeInt,
+  providerIds: Schema.Array(OmpLoginProviderId).check(Schema.isMaxLength(128)),
+});
+export type OmpLoginImportCredentialsResult = typeof OmpLoginImportCredentialsResult.Type;
+
 export const AcpRegistryProbeModel = Schema.Struct({
   id: AcpRegistryProbeText,
   name: AcpRegistryProbeText,
@@ -295,6 +512,7 @@ export const AcpRegistryProbeResult = Schema.Struct({
   // `ready` requires a disposable ACP session/new probe, not passive auth detection.
   ready: Schema.Literal(true),
   icon: Schema.NullOr(AcpRegistryUrl),
+  iconDataUrl: AcpRegistryIconDataUrl,
   agentVersion: Schema.optionalKey(AcpRegistryProbeText),
   authMethods: Schema.Array(AcpRegistryProbeAuthMethod).check(Schema.isMaxLength(32)),
   models: Schema.Array(AcpRegistryProbeModel).check(Schema.isMaxLength(256)),
@@ -351,6 +569,20 @@ export const AcpRegistryOperationErrorReason = Schema.Literals([
   "provider_configuration_failed",
   "unsupported_distribution",
   "unsupported_platform",
+  "projects_unsupported",
+  "projects_list_failed",
+  "extensions_unsupported",
+  "extensions_list_failed",
+  "extension_toggle_failed",
+  "login_unsupported",
+  "login_list_failed",
+  "login_failed",
+  "login_stale_flow",
+  "login_sign_out_failed",
+  "login_import_failed",
+  "mcp_unsupported",
+  "mcp_failed",
+  "mcp_auth_stale_flow",
 ]);
 export type AcpRegistryOperationErrorReason = typeof AcpRegistryOperationErrorReason.Type;
 

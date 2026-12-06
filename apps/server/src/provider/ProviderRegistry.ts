@@ -234,6 +234,16 @@ const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean =>
     );
   }
 
+  if (provider.driver === ProviderDriverKind.make("ohmypi")) {
+    // Signing out empties omp's model list, so an unauthenticated answer is as authoritative as a
+    // completed discovery; the pending and failed-discovery snapshots must keep cached models.
+    return !(
+      provider.installed &&
+      (provider.auth.status === "unauthenticated" ||
+        (provider.status === "ready" && provider.nativeSessions !== undefined))
+    );
+  }
+
   if (provider.driver === ProviderDriverKind.make("kiro")) {
     // Kiro is ready once `whoami` confirms the account, even when `--list-models` failed and
     // the snapshot fell back to the built-in list.

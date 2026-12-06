@@ -20,7 +20,11 @@ import { ReadOnlyComposerBar } from "./ReadOnlyComposerBar.tsx";
  * threads, showing model/status, an optional "Work" inspector sheet, and "Open parent".
  */
 export function ProviderSubagentBar(props: {
-  readonly provider: { readonly driver: string; readonly iconUrl?: string | undefined } | null;
+  readonly provider: {
+    readonly driver: string;
+    readonly iconUrl?: string | undefined;
+    readonly iconDataUrl?: string | null | undefined;
+  } | null;
   readonly modelLabel: string;
   readonly effortLabel: string | null;
   readonly status: ProviderSubagentStatus | null;
@@ -42,7 +46,7 @@ export function ProviderSubagentBar(props: {
           {props.provider ? (
             <ProviderIcon
               driver={props.provider.driver}
-              iconUrl={props.provider.iconUrl}
+              iconUrl={props.provider.iconDataUrl ?? props.provider.iconUrl}
               size={16}
             />
           ) : null}

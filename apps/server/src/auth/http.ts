@@ -36,6 +36,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import * as CloudflareAccess from "./CloudflareAccess.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -289,6 +290,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const cloudflareAccess = yield* Effect.serviceOption(CloudflareAccess.CloudflareAccess);
 
     return handlers
       .handle(
@@ -316,6 +318,31 @@ export const layer = HttpApiBuilder.group(
                 result.expiresAt,
               );
               yield* appendCredentialResponseHeaders;
+            }
+            // Behind Cloudflare Access, the verified Access identity replaces pairing.
+            if (
+              credential === undefined &&
+              !result.authenticated &&
+              Option.isSome(cloudflareAccess)
+            ) {
+              const identity = yield* cloudflareAccess.value.identify(request);
+              if (Option.isSome(identity)) {
+                const issued = yield* serverAuth.createTrustedBrowserSession({
+                  subject: "cloudflare-access",
+                  requestMetadata: {
+                    ...deriveAuthClientMetadata({ request }),
+                    label: `Cloudflare Access (${identity.value.email})`,
+                  },
+                });
+                yield* appendSessionCookie(
+                  request,
+                  sessions.cookieName,
+                  issued.sessionToken,
+                  issued.response.expiresAt,
+                );
+                yield* appendCredentialResponseHeaders;
+                return { ...issued.response, auth: result.auth };
+              }
             }
             return result;
           },

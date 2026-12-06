@@ -10,6 +10,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import {
+  deriveThreadAgentHub,
   deriveThreadTurnSubagents,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
@@ -263,6 +264,18 @@ describe("resolveSubagentStopTarget", () => {
     });
   });
 
+  it("only offers native Stop for another provider when its environment advertises it", () => {
+    const driver = ProviderDriverKind.make("ohmypi");
+    const omp = { ...native, driver, nativeTaskRef: { ...native.nativeTaskRef, driver } };
+    expect(resolveSubagentStopTarget(omp)).toBeNull();
+    expect(resolveSubagentStopTarget(omp, true)).toEqual({
+      kind: "subagent",
+      input: { threadId: omp.threadId, subagentId: omp.id },
+    });
+    expect(resolveSubagentStopTarget(omp, false)).toBeNull();
+    expect(resolveSubagentStopTarget({ ...omp, nativeTaskRef: null }, true)).toBeNull();
+  });
+
   it("hides native Stop when the task cannot be identified or stopped", () => {
     expect(resolveSubagentStopTarget({ ...native, nativeTaskRef: null })).toBeNull();
     expect(
@@ -300,5 +313,54 @@ describe("resolveSubagentStopTarget", () => {
         nativeTaskRef: { ...native.nativeTaskRef, nativeId: "" },
       }),
     ).toBeNull();
+  });
+});
+
+describe("deriveThreadAgentHub", () => {
+  it("orders live and settled agents across turns, preserving individual outcomes and usage", () => {
+    const activeRunId = RunId.make("run-2");
+    const hub = deriveThreadAgentHub({
+      runs: [run("run-0", "rolled_back"), finishedRun, run(activeRunId, "running")],
+      subagents: [
+        subagent({ id: "rolled-back", runId: RunId.make("run-0"), usage: { tokens: 10_000 } }),
+        subagent({
+          id: "older-turn",
+          status: "completed",
+          completedAt: at("2026-06-20T00:00:03.000Z"),
+          usage: { tokens: 250 },
+        }),
+        subagent({
+          id: "failed",
+          runId: activeRunId,
+          status: "failed",
+          completedAt: at("2026-06-20T00:00:08.000Z"),
+        }),
+        subagent({
+          id: "interrupted",
+          runId: activeRunId,
+          status: "interrupted",
+          completedAt: at("2026-06-20T00:00:05.000Z"),
+        }),
+        subagent({
+          id: "late-live",
+          runId: activeRunId,
+          startedAt: at("2026-06-20T00:00:06.000Z"),
+          usage: { tokens: 1_000, costUsd: 0.5, toolCount: 3 },
+        }),
+        subagent({
+          id: "early-live",
+          status: "waiting",
+          startedAt: at("2026-06-20T00:00:02.000Z"),
+        }),
+      ],
+    });
+
+    expect(hub?.live.map((entry) => entry.id)).toEqual(["early-live", "late-live"]);
+    expect(hub?.settled.map(({ id, status }) => [id, status])).toEqual([
+      ["failed", "failed"],
+      ["interrupted", "interrupted"],
+      ["older-turn", "completed"],
+    ]);
+    expect(hub?.totals).toEqual({ tokens: 1_250, costUsd: 0.5, toolCount: 3 });
   });
 });

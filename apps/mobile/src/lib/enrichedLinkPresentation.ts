@@ -126,6 +126,7 @@ export function buildEnrichedModelReferences(
     readonly driver: string;
     readonly displayName?: string | undefined;
     readonly iconUrl?: string | undefined;
+    readonly iconDataUrl?: string | null | undefined;
     readonly models: ReadonlyArray<{
       readonly slug: string;
       readonly name: string;
@@ -158,7 +159,7 @@ export function buildEnrichedModelReferences(
           label,
           providerLabel: qualifier || provider.displayName || provider.instanceId,
           driver: provider.driver,
-          iconUrl: provider.iconUrl,
+          iconUrl: provider.iconDataUrl ?? provider.iconUrl,
         };
       }),
   );

@@ -1335,6 +1335,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* Preserve the theme’s blue focus accent in native form controls. */
+:root[data-theme-id="ocean-blue"] {
+  accent-color: var(--ring);
+}
+
 /* Modified files get a muted blue so added and deleted files lead. Built from the info token,
    which themes do not override, so it stays blue in every theme. */
 :root {

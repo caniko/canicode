@@ -7,6 +7,12 @@ import {
   withI18nMessage,
 } from "../errors/translatable.ts";
 import {
+  DEFAULT_CLIENT_SETTINGS,
+  isSyncedClientSettingKey,
+  type ClientSettings,
+  type ClientSettingsPatch,
+  type ClientSettingsSyncSnapshot,
+  type SyncedClientSettingsPatch,
   type DesktopUpdateChannel,
   type EnvironmentId,
   type ProviderInstanceId,
@@ -594,6 +600,80 @@ function sameCacheValue(previous: unknown, next: unknown, ignoreCheckStamps = fa
         ),
     ) && Object.keys(after).every((key) => Object.hasOwn(before, key) || after[key] === undefined)
   );
+}
+export function pickSyncedClientPatch(patch: ClientSettingsPatch): SyncedClientSettingsPatch {
+  const synced = Object.entries(patch).filter(
+    ([key, value]) => value !== undefined && isSyncedClientSettingKey(key),
+  );
+  return Object.fromEntries(synced) as SyncedClientSettingsPatch;
+}
+
+export function diffSyncedClientSettings(
+  current: ClientSettings,
+  next: ClientSettings,
+): SyncedClientSettingsPatch {
+  return Object.fromEntries(
+    Object.entries(next).filter(
+      ([key, value]) =>
+        value !== undefined &&
+        isSyncedClientSettingKey(key) &&
+        !sameCacheValue(current[key as keyof ClientSettings], value),
+    ),
+  ) as SyncedClientSettingsPatch;
+}
+
+export type ClientSettingsSyncStep =
+  | { readonly kind: "none" }
+  | { readonly kind: "seed"; readonly patch: SyncedClientSettingsPatch }
+  | { readonly kind: "apply"; readonly settings: ClientSettings };
+
+export function reconcileClientSettings(input: {
+  readonly local: ClientSettings;
+  readonly server: ClientSettingsSyncSnapshot;
+  readonly pending: SyncedClientSettingsPatch;
+}): ClientSettingsSyncStep {
+  if (!input.server.seeded) {
+    const patch = diffSyncedClientSettings(DEFAULT_CLIENT_SETTINGS, input.local);
+    return Object.keys(patch).length === 0 ? { kind: "none" } : { kind: "seed", patch };
+  }
+  const settings = {
+    ...input.local,
+    ...pickSyncedClientPatch(input.server.settings),
+    ...pickSyncedClientPatch(input.pending),
+  };
+  return sameCacheValue(input.local, settings) ? { kind: "none" } : { kind: "apply", settings };
+}
+
+/** Keeps the latest local value visible until all queued writes to that key have answered. */
+export class PendingClientSettingsWrites {
+  private readonly entries = new Map<string, { value: unknown; inFlight: number }>();
+
+  begin(patch: SyncedClientSettingsPatch): void {
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined || !isSyncedClientSettingKey(key)) continue;
+      this.entries.set(key, { value, inFlight: (this.entries.get(key)?.inFlight ?? 0) + 1 });
+    }
+  }
+
+  settle(patch: SyncedClientSettingsPatch): void {
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      const entry = this.entries.get(key);
+      if (entry === undefined) continue;
+      if (entry.inFlight === 1) this.entries.delete(key);
+      else entry.inFlight -= 1;
+    }
+  }
+
+  snapshot(): SyncedClientSettingsPatch {
+    return Object.fromEntries(
+      Array.from(this.entries, ([key, { value }]) => [key, value]),
+    ) as SyncedClientSettingsPatch;
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
 }
 
 const CHECK_STAMP_SAVE_INTERVAL_MS = 5 * 60_000;
@@ -1642,6 +1722,33 @@ export function createServerEnvironmentAtoms<R, E>(
   });
 
   return {
+    clientSettingsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:client-settings:live",
+      tag: WS_METHODS.clientSettingsSubscribe,
+    }),
+    updateClientSettings: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:client-settings:update",
+      tag: WS_METHODS.clientSettingsUpdate,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.clientSettingsUpdate, {
+          ...input,
+          patch: pickSyncedClientPatch(input.patch),
+        }),
+    }),
+    getWebPushPublicKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:web-push:public-key",
+      tag: WS_METHODS.webPushGetPublicKey,
+    }),
+    subscribeWebPush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:web-push:subscribe",
+      tag: WS_METHODS.webPushSubscribe,
+    }),
+    unsubscribeWebPush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:web-push:unsubscribe",
+      tag: WS_METHODS.webPushUnsubscribe,
+    }),
     configValueAtom,
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
@@ -2093,6 +2200,15 @@ export function createServerEnvironmentAtoms<R, E>(
           `${environmentId}:${input.instanceId}:${input.projectId}:${input.cursor ?? "first"}`,
       },
     }),
+    listAllAcpRegistrySessions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:acp-registry:list-all-sessions",
+      tag: WS_METHODS.serverListAllAcpRegistrySessions,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.instanceId, input.cursor]),
+      },
+    }),
     importAcpRegistrySession: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:acp-registry:import-session",
       tag: WS_METHODS.serverImportAcpRegistrySession,
@@ -2120,6 +2236,27 @@ export function createServerEnvironmentAtoms<R, E>(
           `${environmentId}:${input.instanceId}:${input.projectId}`,
       },
     }),
+    listAcpRegistryProjects: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:acp-registry:list-projects",
+      tag: WS_METHODS.serverListAcpRegistryProjects,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
+      },
+    }),
+    listAcpRegistryExtensions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:acp-registry:list-extensions",
+      tag: WS_METHODS.serverListAcpRegistryExtensions,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          `${environmentId}:${input.instanceId}:${input.projectId}`,
+      },
+    }),
+    setAcpRegistryExtensionSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:acp-registry:set-extension-source",
+      tag: WS_METHODS.serverSetAcpRegistryExtensionSource,
+    }),
     setAcpRegistryProvider: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:acp-registry:set-provider",
       tag: WS_METHODS.serverSetAcpRegistryProvider,
@@ -2145,6 +2282,98 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
       },
+    }),
+    ompLoginState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:omp-login:state",
+      tag: WS_METHODS.ompLoginSubscribe,
+      idleTtlMs: 0,
+    }),
+    listOmpLoginProviders: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-login:list-providers",
+      tag: WS_METHODS.ompLoginListProviders,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
+      },
+    }),
+    startOmpLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-login:start",
+      tag: WS_METHODS.ompLoginStart,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
+      },
+    }),
+    respondOmpLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-login:respond",
+      tag: WS_METHODS.ompLoginRespond,
+    }),
+    cancelOmpLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-login:cancel",
+      tag: WS_METHODS.ompLoginCancel,
+    }),
+    signOutOmpLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-login:sign-out",
+      tag: WS_METHODS.ompLoginSignOut,
+    }),
+    importOmpLoginCredentials: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-login:import-credentials",
+      tag: WS_METHODS.ompLoginImportCredentials,
+    }),
+    ompMcpAuthState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:omp-mcp:auth-state",
+      tag: WS_METHODS.ompMcpAuthSubscribe,
+      idleTtlMs: 0,
+    }),
+    listOmpMcp: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:list",
+      tag: WS_METHODS.ompMcpList,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          `${environmentId}:${input.instanceId}:${input.projectId ?? ""}`,
+      },
+    }),
+    addOmpMcpServer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:add-server",
+      tag: WS_METHODS.ompMcpAddServer,
+    }),
+    removeOmpMcpServer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:remove-server",
+      tag: WS_METHODS.ompMcpRemoveServer,
+    }),
+    setOmpMcpServerEnabled: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:set-server-enabled",
+      tag: WS_METHODS.ompMcpSetServerEnabled,
+    }),
+    testOmpMcpServer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:test-server",
+      tag: WS_METHODS.ompMcpTestServer,
+    }),
+    inspectOmpMcp: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:inspect",
+      tag: WS_METHODS.ompMcpInspect,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          `${environmentId}:${input.instanceId}:${input.projectId ?? ""}`,
+      },
+    }),
+    startOmpMcpAuth: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:auth-start",
+      tag: WS_METHODS.ompMcpAuthStart,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
+      },
+    }),
+    completeOmpMcpAuth: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:auth-callback",
+      tag: WS_METHODS.ompMcpAuthCallback,
+    }),
+    cancelOmpMcpAuth: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:omp-mcp:auth-cancel",
+      tag: WS_METHODS.ompMcpAuthCancel,
     }),
     signalProcess: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:signal-process",

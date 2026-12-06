@@ -10,6 +10,7 @@ export type ThreadActionMenuId =
   | "filter-by-project"
   | "turn-into-project"
   | "project-settings"
+  | "resume-session"
   | "pin"
   | "unpin"
   | "settle"
@@ -39,6 +40,7 @@ export type DraftActionMenuId =
   | "copy-path"
   | "copy-branch"
   | "project-settings"
+  | "resume-session"
   | "discard";
 
 export function buildDraftActionMenuItems(
@@ -46,6 +48,7 @@ export function buildDraftActionMenuItems(
     readonly hasPath: boolean;
     readonly hasBranch: boolean;
     readonly hasProject: boolean;
+    readonly canResumeSession?: boolean;
   },
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<DraftActionMenuId>> {
@@ -84,6 +87,9 @@ export function buildDraftActionMenuItems(
             icon: "settings",
           },
         ]
+      : []),
+    ...(options.hasProject && options.canResumeSession
+      ? [{ id: "resume-session" as const, label: resolve(msg("Resume session…")), icon: "history" }]
       : []),
     {
       id: "discard",
@@ -132,6 +138,7 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  readonly canResumeSession?: boolean;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -140,6 +147,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "find",
     "new-thread-on-branch",
     "project-settings",
+    "resume-session",
     "mark-unread",
     "share-guest",
     "copy",
@@ -346,6 +354,9 @@ export function buildThreadActionMenuItems(
       ],
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
+    ...(state.canResumeSession
+      ? [{ id: "resume-session" as const, label: resolve(msg("Resume session…")), icon: "history" }]
+      : []),
     {
       id: "archive",
       label: resolve(msg("Archive thread")),

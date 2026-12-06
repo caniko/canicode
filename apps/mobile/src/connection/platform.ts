@@ -79,35 +79,16 @@ const layerConnectivity = Connectivity.layer({
   ),
 });
 
-/** Wake connections on network path changes; online/offline misses Wi-Fi-to-cellular moves. */
-const networkPathChanges = Stream.callback<"network-changed">((queue) =>
+const networkPathWakeups = Stream.callback<"application-active-probe">((queue) =>
   Effect.acquireRelease(
-    Effect.sync(() => {
-      let active = true;
-      let previous: Network.NetworkStateType | undefined;
-      const record = (state: Network.NetworkState) => {
-        const type = state.isConnected === true ? state.type : undefined;
-        if (previous !== undefined && type !== undefined && type !== previous) {
-          Queue.offerUnsafe(queue, "network-changed");
-        }
-        previous = type ?? previous;
-      };
-      // Seed the current type: the listener reports only changes and would miss the first move.
-      void Network.getNetworkStateAsync()
-        .then((state) => {
-          if (active && previous === undefined && state.isConnected === true) {
-            previous = state.type;
-          }
-        })
-        .catch(() => undefined);
-      const subscription = Network.addNetworkStateListener(record);
-      return {
-        remove: () => {
-          active = false;
-          subscription.remove();
-        },
-      };
-    }),
+    Effect.sync(() =>
+      Network.addNetworkStateListener((state) => {
+        if (state.isConnected !== true) return;
+        // A VPN can keep the same reported type across an underlying transport change.
+        // Let the supervisor race a fresh socket against the probe, as on mobile resume.
+        Queue.offerUnsafe(queue, "application-active-probe");
+      }),
+    ),
     (subscription) => Effect.sync(() => subscription.remove()),
   ).pipe(Effect.asVoid),
 );
@@ -138,7 +119,7 @@ const layerWakeups = Wakeups.layer({
       managedRelayAccountChanges(appAtomRegistry).pipe(
         Stream.map(() => "credentials-changed" as const),
       ),
-      networkPathChanges,
+      networkPathWakeups,
     ],
     { concurrency: "unbounded" },
   ),
@@ -186,9 +167,6 @@ const layerCapabilities = Layer.effectContext(
           bearerToken: Effect.succeedNone,
         }),
       ),
-      Context.add(ClientCapabilities.AnalyticsDevice, {
-        id: storage.loadOrCreateAnalyticsDeviceId.pipe(Effect.option),
-      }),
       Context.add(
         ClientCapabilities.RelayDeviceIdentity,
         ClientCapabilities.RelayDeviceIdentity.of({

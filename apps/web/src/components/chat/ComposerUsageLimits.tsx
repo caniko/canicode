@@ -13,6 +13,14 @@ import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { LimitWindows, ResetCredits } from "../usage/UsageLimits";
 import { ComposerBanner } from "./ComposerBanner";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+import { isPinnableAccount, sessionPinCommandText } from "@t3tools/client-runtime/sessionPin";
+
+export interface UsageLimitsPin {
+  /** Upstream provider of the thread's current model; only its accounts can be pinned. */
+  readonly upstream: string | null;
+  readonly disabled: boolean;
+  readonly onPin: (commandText: string) => void;
+}
 
 function accountLabel(account: UsageLimitsReport["accounts"][number]): string {
   if (!account.instanceId) return account.label;
@@ -52,6 +60,7 @@ export function usageLimitsBannerItem(
   report: UsageLimitsReport,
   environmentId: EnvironmentId,
   onDismiss: () => void,
+  pin?: UsageLimitsPin,
   resolve: MessageResolver = m,
 ): ComposerBannerStackItem {
   const [first] = report.accounts;
@@ -77,7 +86,7 @@ export function usageLimitsBannerItem(
     description: summary,
     dismissLabel: resolve(msg("Dismiss usage limits")),
     onDismiss,
-    children: <UsageLimitsBannerBody report={report} environmentId={environmentId} />,
+    children: <UsageLimitsBannerBody report={report} environmentId={environmentId} pin={pin} />,
   };
 }
 
@@ -132,9 +141,11 @@ export function modelFallbackBannerItem(
 function UsageLimitsBannerBody({
   report,
   environmentId,
+  pin,
 }: {
   readonly report: UsageLimitsReport;
   readonly environmentId: EnvironmentId;
+  readonly pin: UsageLimitsPin | undefined;
 }) {
   const messages = useMessages();
   const now = Date.parse(report.createdAt);
@@ -165,6 +176,17 @@ function UsageLimitsBannerBody({
                   now={now}
                 />
               )}
+              {pin && isPinnableAccount(account, pin.upstream) ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="self-start"
+                  disabled={pin.disabled}
+                  onClick={() => pin.onPin(sessionPinCommandText(account))}
+                >
+                  <T>Pin to thread</T>
+                </Button>
+              ) : null}
               {externalUsage ? (
                 <Button
                   size="sm"

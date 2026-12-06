@@ -45,7 +45,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  Bot,
+  BotIcon,
   CircleDotIcon,
   Smartphone,
   ChevronDown,
@@ -635,6 +635,8 @@ function surfaceTitle(
       );
     case "pull-request":
       return `#${surface.number}`;
+    case "agent-hub":
+      return resolve(msg("Agent Hub"));
     case "pull-requests":
       return resolve(msg("Linked items"));
     case "issue":
@@ -735,6 +737,8 @@ function SurfaceIcon({
           seed={pullRequestStatusSeed}
         />
       );
+    case "agent-hub":
+      return <BotIcon className="size-3 shrink-0" />;
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
     case "issue":
@@ -780,7 +784,7 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
     props.environmentId === null ? null : scopeThreadRef(props.environmentId, props.threadId),
   );
   const state = sideChatTabState(shell);
-  const Icon = shell !== null && shell.lineage.sideChat !== true ? Bot : MessagesSquare;
+  const Icon = shell !== null && shell.lineage.sideChat !== true ? BotIcon : MessagesSquare;
   return (
     <>
       <Icon className="size-3 shrink-0" />

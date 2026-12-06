@@ -49,6 +49,7 @@
     "@t3tools/provider-fx": "workspace:*",
     "@t3tools/provider-kiro": "workspace:*",
     "@t3tools/provider-muse": "workspace:*",
+    "@t3tools/provider-ohmypi": "workspace:*",
     "@t3tools/provider-opencode": "workspace:*",
     "@t3tools/provider-pi": "workspace:*",
     "@t3tools/source-control-azure-devops": "workspace:*",
@@ -77,6 +78,7 @@
     "tldts": "catalog:",
     "transcribe-cpp": "0.4.1",
     "undici": "catalog:",
+    "web-push": "3.6.7",
     "yaml": "catalog:",
     "yauzl": "^3.4.0",
     "zod": "^4.6.5"
@@ -98,6 +100,7 @@
     "@t3tools/web": "workspace:*",
     "@types/node": "catalog:",
     "@types/proper-lockfile": "^4.1.4",
+    "@types/web-push": "3.6.4",
     "@types/yauzl": "^3.4.0",
     "effect-acp": "workspace:*",
     "effect-codex-app-server": "workspace:*",

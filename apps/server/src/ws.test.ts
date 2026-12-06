@@ -152,6 +152,7 @@ import * as SourceControlRepositoryService from "./sourceControl/SourceControlRe
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
+import * as WebPushNotifier from "./webPush/WebPushNotifier.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -175,6 +176,7 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as ClientSettings from "./clientSettings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
@@ -889,6 +891,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
   Layer.mock(StorageCleanup.StorageCleanup)({}),
   Layer.mock(DatabaseStorage.DatabaseStorage)({}),
+  Layer.mock(WebPushNotifier.WebPushNotifier)({}),
   Layer.mock(TerminalManager.TerminalManager)({}),
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
   Layer.mock(ThreadManagement.ThreadManagementService)({}),
@@ -908,6 +911,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
 
 const layerConfigSources = Layer.mergeAll(
   Keybindings.layer,
+  ClientSettings.layer,
   AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   WorkspacePreviewRevisions.layer,
   ServerSettings.layer.pipe(
@@ -2647,6 +2651,16 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
         withSessionMutation: (effect) => effect,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
+        findThreadIdsByNativeThread: (input) =>
+          projections.findThreadIdsByNativeThread(input).pipe(
+            Effect.mapError(
+              (cause) =>
+                new Orchestrator.OrchestratorProjectionError({
+                  threadId: ThreadId.make("native-thread-lookup"),
+                  cause,
+                }),
+            ),
+          ),
         getThreadShell: (threadId) =>
           projections
             .getThreadShell(threadId)
@@ -2685,6 +2699,16 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
           ),
         ),
       ),
+    );
+
+    // The automatic settings migration keeps existing native sessions discoverable.
+    assert.deepEqual(
+      yield* projections.findThreadIdsByNativeThread({
+        driver: ProviderDriverKind.make("ohmypi"),
+        providerInstanceId: acpInstanceId,
+        nativeIds: ["owned-session"],
+      }),
+      [{ nativeId: "owned-session", threadId: owned }],
     );
 
     const listed = yield* client[WS_METHODS.serverListAcpRegistrySessions]({
@@ -2896,6 +2920,9 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     ServerSettings.layerTest({}, options.managedPolicy),
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      findThreadIdsByNativeThread: () => Effect.succeed([]),
+    }),
     Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
       prepare: ({ agentId }) =>
         Effect.sync(() => calls.push(`prepare:${agentId}`)).pipe(

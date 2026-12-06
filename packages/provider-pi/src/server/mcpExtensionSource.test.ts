@@ -19,8 +19,10 @@ type CommandHandler = (args: string) => Promise<void>;
 
 interface SkillCommand {
   readonly name: string;
+  readonly description?: string;
   readonly source: string;
-  readonly sourceInfo: { readonly path: string };
+  readonly sourceInfo?: { readonly path: unknown };
+  readonly path?: unknown;
 }
 
 type InputHook = (
@@ -711,7 +713,7 @@ async function loadInputHook(commands: ReadonlyArray<SkillCommand>) {
 }
 
 describe("Pi skill references", () => {
-  it("loads every selected skill once while preserving inline prose, whitespace, and images", async () => {
+  it("loads Pi and omp skills once while preserving inline prose, whitespace, and images", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-mentions-"));
     try {
       const alpha = NodePath.join(directory, "alpha.md");
@@ -719,8 +721,9 @@ describe("Pi skill references", () => {
       await NodeFSP.writeFile(alpha, "ALPHA_INSTRUCTIONS");
       await NodeFSP.writeFile(beta, "BETA_INSTRUCTIONS");
       const hook = await loadInputHook([
-        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
-        { name: "skill:beta", source: "skill", sourceInfo: { path: beta } },
+        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha }, path: "/unused" },
+        { name: "skill:beta", description: "Beta skill", source: "skill", path: beta },
+        { name: "skill:gamma", source: "skill", sourceInfo: { path: "" }, path: beta },
       ]);
       const text =
         "Please use the $alpha philosophy, then $beta and $alpha\n```ts\n  const x = 1;\n```";
@@ -732,20 +735,30 @@ describe("Pi skill references", () => {
       assert.equal(result?.text.split("BETA_INSTRUCTIONS").length, 2);
       assert.include(result?.text ?? "", `References are relative to ${directory}.`);
       assert.strictEqual(result?.images, images);
+
+      const nativeText = "/skill:alpha use $alpha, then $alpha and $gamma";
+      const native = await hook({ text: nativeText, images }, { ui: { notify: assert.fail } });
+      assert.isTrue(native?.text.startsWith(nativeText + "\n\n"));
+      assert.notInclude(native?.text ?? "", "ALPHA_INSTRUCTIONS");
+      assert.include(native?.text ?? "", "BETA_INSTRUCTIONS");
+      assert.strictEqual(native?.images, images);
     } finally {
       await NodeFSP.rm(directory, { recursive: true });
     }
   });
 
-  it("leaves unknown references and native skill commands for Pi", async () => {
+  it("leaves references without a usable path and native skill commands untouched", async () => {
     const hook = await loadInputHook([
       { name: "skill:alpha", source: "skill", sourceInfo: { path: "/unused" } },
+      { name: "skill:no-path", source: "skill" },
+      { name: "skill:invalid-path", source: "skill", sourceInfo: { path: 42 }, path: "" },
     ]);
     for (const text of [
       "Explain $HOME",
       "/skill:alpha use $alpha",
       "Hello",
       "$missing",
+      "Use $no-path and $invalid-path",
       "Use $alpha, then continue",
       "Use ($alpha)",
     ]) {

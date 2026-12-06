@@ -70,6 +70,8 @@ import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
 import { UsageAccessReads } from "../usage/UsageAccessReads";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
+import { OmpMcpSettingsRow } from "./OmpMcpDialog";
+import { OmpModelLoginSection } from "./OmpModelLoginSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
@@ -1058,9 +1060,10 @@ export function ProviderInstanceCard({
           : (readConfigString(instance.config, "agentId") ?? undefined)
       }
       acpRegistryIconUrl={
-        readConfigString(instance.config, "source") === "local"
-          ? undefined
-          : (readConfigString(instance.config, "registryIconUrl") ?? undefined)
+        liveProvider?.iconDataUrl ??
+        liveProvider?.iconUrl ??
+        readConfigString(instance.config, "registryIconUrl") ??
+        undefined
       }
       showBadge={Boolean(accentColor)}
       className="size-5"
@@ -1463,6 +1466,39 @@ export function ProviderInstanceCard({
         ) : null}
       </SettingsSection>
 
+      {environmentId !== undefined && liveProvider?.modelProviderLogin === true ? (
+        <div
+          inert={readOnly}
+          aria-disabled={readOnly || undefined}
+          className={readOnly ? "opacity-50 select-none" : undefined}
+        >
+          <FoldedSettingsSection
+            // Remount on a sign-out so the panel opens when there is nothing to use yet.
+            key={`${instanceId}:${liveProvider.auth.status === "unauthenticated"}`}
+            id={`provider-instance-${instanceId}-sign-in`}
+            title={
+              liveProvider.auth.status === "unauthenticated" ? gt`Sign in` : gt`Model providers`
+            }
+            headerPlacement="outside"
+            defaultOpen={liveProvider.auth.status === "unauthenticated"}
+          >
+            <OmpModelLoginSection
+              environmentId={environmentId}
+              instanceId={instanceId}
+              readOnly={readOnly}
+            />
+          </FoldedSettingsSection>
+        </div>
+      ) : null}
+      {environmentId !== undefined && liveProvider?.mcpManagement === true ? (
+        <OmpMcpSettingsRow
+          environmentId={environmentId}
+          instanceId={instanceId}
+          projects={acpProjects}
+          readOnly={readOnly}
+        />
+      ) : null}
+
       {setup || environmentFields.length > 0 ? (
         <SettingsSection title={gt`Setup`}>
           {setup}
@@ -1546,7 +1582,8 @@ export function ProviderInstanceCard({
           />
         </div>
       </SettingsSection>
-      {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (
+      {environmentId !== undefined &&
+      (liveProvider?.driver === "acpRegistry" || liveProvider?.driver === "ohmypi") ? (
         <AcpSessionManagementSection
           environmentId={environmentId}
           instanceId={instanceId}

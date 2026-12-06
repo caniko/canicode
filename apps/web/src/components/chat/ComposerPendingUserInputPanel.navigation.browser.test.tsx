@@ -23,6 +23,7 @@ import { threadContextReference } from "../../lib/composerContextRecords";
 import { formatInlineContextReference } from "../../lib/composerContextReferences";
 import { questionAttachmentDraftId } from "../../questionAttachments";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { usePendingThreadRequests, usePendingUserInputDraft } from "./usePendingThreadRequests";
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -325,4 +326,30 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
     images: [expect.objectContaining({ id: "shade", previewUrl: "blob:shade" })],
     threadContexts: [reference],
   });
+});
+it("advances after a single-select pick but waits for an explicit submit on the last question", async () => {
+  const onAdvance = vi.fn();
+  const panel = (questionIndex: number) => (
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[prompt]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={questionIndex}
+      onToggleOption={() => {}}
+      onAdvance={onAdvance}
+      onDismiss={() => {}}
+    />
+  );
+  await using screen = await render(panel(0));
+  using _timers = fakeTimers();
+  await screen.getByRole("button", { name: /Incremental/ }).click();
+  await act(() => vi.advanceTimersByTime(250));
+  expect(onAdvance).toHaveBeenCalledTimes(1);
+
+  await screen.rerender(panel(prompt.questions.length - 1));
+  await screen.getByRole("button", { name: /Incremental/ }).click();
+  await act(() => vi.advanceTimersByTime(250));
+  expect(onAdvance).toHaveBeenCalledTimes(1);
 });

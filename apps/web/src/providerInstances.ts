@@ -93,14 +93,13 @@ export function deriveProviderInstanceEntries(
     const driverKind = snapshot.driver;
     const defaultId = defaultInstanceIdForDriver(driverKind);
     const isDefault = instanceId === defaultId;
+    const iconUrl = snapshot.iconDataUrl ?? snapshot.iconUrl;
     return {
       instanceId,
       driverKind,
       displayName: resolveProviderInstanceDisplayName(snapshot),
       accentColor: normalizeProviderAccentColor(snapshot.accentColor),
-      ...(driverKind === "acpRegistry" && snapshot.iconUrl
-        ? { acpRegistryIconUrl: snapshot.iconUrl }
-        : {}),
+      ...(driverKind === "acpRegistry" && iconUrl ? { acpRegistryIconUrl: iconUrl } : {}),
       continuationGroupKey: snapshot.continuation?.groupKey,
       enabled: snapshot.enabled,
       installed: snapshot.installed,
@@ -174,7 +173,7 @@ function applyProviderInstanceBranding(
     return { ...entry, acpRegistryAgentId: undefined, acpRegistryIconUrl: undefined };
   }
   const agentId = config?.agentId;
-  const iconUrl = config?.registryIconUrl;
+  const iconUrl = entry.snapshot.iconDataUrl ?? config?.registryIconUrl;
   return {
     ...entry,
     ...(typeof agentId === "string" && agentId.trim()

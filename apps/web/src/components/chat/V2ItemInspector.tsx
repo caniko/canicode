@@ -26,6 +26,8 @@ import { useOpenLink } from "../../browser/useOpenLink";
 import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useRenderedAppearance } from "../../hooks/useTheme";
+import { useFullTranscript } from "../../hooks/useFullTranscript";
+import { useNearViewport } from "../../hooks/useNearViewport";
 import { cn } from "../../lib/utils";
 import { useDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
@@ -107,6 +109,7 @@ function StructuredValue({
   readonly language?: "typescript" | "html" | "json";
   readonly inline?: boolean;
 }) {
+  const fullTranscript = useFullTranscript();
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   if (!text) return null;
   const syntax = language ?? (highlightJson && isJsonToolText(text) ? "json" : undefined);
@@ -115,7 +118,13 @@ function StructuredValue({
   return (
     <Tag
       className={
-        inline ? undefined : cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)
+        inline
+          ? undefined
+          : cn(
+              "text-muted-foreground",
+              fullTranscript ? "overflow-x-auto" : "max-h-80 overflow-auto",
+              monoClassName,
+            )
       }
     >
       {syntax ? (
@@ -226,10 +235,12 @@ export function FetchedToolOutput(props: {
   readonly source?: TurnItemSource | undefined;
   readonly showsViewedImage?: boolean;
 }) {
+  const { ref, near } = useNearViewport(useFullTranscript());
   const { item, output } = useFetchedTurnItem(
     props.projectedItem,
     props.environmentId,
     props.source,
+    !near,
   );
   const excerpt =
     props.fileRead && !props.showsViewedImage && output.images.length === 0
@@ -246,7 +257,7 @@ export function FetchedToolOutput(props: {
   return (
     <>
       {showFallback ? props.fallbackBody : null}
-      <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
+      <div ref={ref} className={cn("mt-1.5 space-y-1.5", monoClassName)}>
         <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
         <ToolOutput
           {...output}
@@ -350,11 +361,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       ? environmentStreamsOutput
       : props.source.commandOutput !== undefined) &&
     props.projectedItem.item.type === "command_execution";
+  const { ref, near } = useNearViewport(useFullTranscript());
   const fetched = useFetchedTurnItem(
     props.projectedItem,
     props.environmentId,
     props.source,
-    streamsOutput,
+    streamsOutput || !near,
   );
   const item = fetched.item;
   const filePaths =
@@ -364,7 +376,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
   const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
   return (
-    <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
+    <div ref={ref} className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
       {item.type === "reasoning" && item.text ? (
         <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
           <ChatMarkdown
@@ -387,12 +399,16 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           onImageExpand={props.onImageExpand}
           outputSlot={
             streamsOutput ? (
-              <CommandOutputPanel
-                environmentId={props.environmentId}
-                threadId={props.projectedItem.sourceThreadId}
-                itemId={props.projectedItem.sourceItemId}
-                source={props.source?.commandOutput}
-              />
+              near ? (
+                <CommandOutputPanel
+                  environmentId={props.environmentId}
+                  threadId={props.projectedItem.sourceThreadId}
+                  itemId={props.projectedItem.sourceItemId}
+                  source={props.source?.commandOutput}
+                />
+              ) : (
+                <div className="min-h-6" />
+              )
             ) : undefined
           }
         />

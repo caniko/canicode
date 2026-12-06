@@ -3,9 +3,11 @@ import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
-import { CircleAlertIcon } from "lucide-react";
+import { CircleAlertIcon, ClipboardListIcon, HammerIcon } from "lucide-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { ComposerLoopControl } from "./ComposerLoopControl";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-import { ComposerControl } from "./ComposerControl";
+import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
@@ -61,6 +63,8 @@ export function ComposerControlsBar(props: {
   defaultRuntimeMode: RuntimeMode | undefined;
   compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
+  planModeActive: boolean;
+  onTogglePlanMode: (() => void) | undefined;
   composerControlsCollapsed: boolean;
   composerControlsHidden: boolean;
   restingHiddenBlockCount: number;
@@ -105,6 +109,8 @@ export function ComposerControlsBar(props: {
     defaultRuntimeMode,
     compatibleRuntimeModeOptions,
     handleRuntimeModeChange,
+    planModeActive,
+    onTogglePlanMode,
     composerControlsCollapsed,
     composerControlsHidden,
     restingHiddenBlockCount: measuredHiddenBlockCount,
@@ -142,6 +148,8 @@ export function ComposerControlsBar(props: {
     pickerOwnsModeShortcut,
   } = resolveComposerControlsOwnership({
     matchesDefault: accessMatchesDefault || props.permissionsShownInStrip,
+    hasLoop: true,
+    hasPlan: onTogglePlanMode !== undefined,
     collapsed: composerControlsCollapsed,
     measuredHiddenBlockCount,
   });
@@ -165,24 +173,61 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
-  const restingBlockDefs = showModeBlock
-    ? [
-        {
-          id: "mode",
-          content: (
-            <ComposerFooterModeControls
-              runtimeMode={compatibleRuntimeMode}
-              runtimeModeOptions={compatibleRuntimeModeOptions}
-              size={controlSize}
-              hidden={composerControlsHidden || restingHiddenBlockCount > 0}
-              accessDisplay={accessDisplay}
-              emphasized={!accessMatchesDefault}
-              onRuntimeModeChange={handleRuntimeModeChange}
-            />
-          ),
-        },
-      ]
-    : [];
+  const loopThreadKey = scopedThreadKey(routeThreadRef);
+  const restingBlockDefs = [
+    ...(showModeBlock
+      ? [
+          {
+            id: "mode",
+            content: (
+              <ComposerFooterModeControls
+                runtimeMode={compatibleRuntimeMode}
+                runtimeModeOptions={compatibleRuntimeModeOptions}
+                size={controlSize}
+                hidden={composerControlsHidden || hiddenRestingBlockIds.includes("mode")}
+                accessDisplay={accessDisplay}
+                emphasized={!accessMatchesDefault}
+                onRuntimeModeChange={handleRuntimeModeChange}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(onTogglePlanMode
+      ? [
+          {
+            id: "plan",
+            content: (
+              <ComposerControl
+                size={controlSize}
+                aria-pressed={planModeActive}
+                aria-label={gt`Plan mode`}
+                title={planModeActive ? gt`Switch to Build mode` : gt`Switch to Plan mode`}
+                onClick={onTogglePlanMode}
+              >
+                <ComposerControlIcon
+                  icon={planModeActive ? ClipboardListIcon : HammerIcon}
+                  size={controlSize}
+                />
+                <span data-composer-control-label className="sr-only sm:not-sr-only">
+                  {planModeActive ? gt`Plan` : gt`Build`}
+                </span>
+              </ComposerControl>
+            ),
+          },
+        ]
+      : []),
+    {
+      id: "loop",
+      content: (
+        <ComposerLoopControl
+          threadKey={loopThreadKey}
+          size={controlSize}
+          hidden={composerControlsHidden || restingHiddenBlockCount > 0}
+        />
+      ),
+    },
+  ];
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
   const composerModelPicker = (
     <ComposerModelPicker
@@ -304,6 +349,9 @@ export function ComposerControlsBar(props: {
             runtimeModeOptions={compatibleRuntimeModeOptions}
             size={controlSize}
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
+            loopThreadKey={hiddenRestingBlockIds.includes("loop") ? loopThreadKey : undefined}
+            planModeActive={planModeActive}
+            onTogglePlanMode={hiddenRestingBlockIds.includes("plan") ? onTogglePlanMode : undefined}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
             onRuntimeModeChange={handleRuntimeModeChange}

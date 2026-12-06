@@ -26,7 +26,7 @@ import {
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 const version = "1.2.3";
-const archiveName = `t3-${version}-linux-x64.tar.gz`;
+const archiveName = `canicode-${version}-linux-x64.tar.gz`;
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const archiveHex = (bytes: Uint8Array) =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
@@ -100,6 +100,49 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       assert.deepEqual(commands, ["tar"]);
       assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
       assert.isFalse(yield* fs.exists(path.join(paths.versionDir, "t3-runtime-archive")));
+    }),
+  );
+
+  it.effect("selects the published Canicode arm64 zip and the Windows runtime entry", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      const windowsArchive = `canicode-${version}-windows-arm64.zip`;
+      const requests: string[] = [];
+      const digest = yield* archiveHex(archiveBytes);
+      const runtime = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "win32",
+        arch: "arm64",
+        httpClient: releaseHttpClient(`${digest}  ${windowsArchive}\n`, requests),
+        runner: ProcessRunner.ProcessRunner.of({
+          run: ({ args }) =>
+            Effect.gen(function* () {
+              const stagingDir = args[args.indexOf("-C") + 1]!;
+              yield* fs.writeFileString(path.join(stagingDir, "t3.exe"), "MZ").pipe(Effect.orDie);
+              return {
+                stdout: "",
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(0),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        }),
+        validate: () => Effect.void,
+      });
+      assert.equal(runtime.entryPath, path.join(runtime.versionDir, "t3.exe"));
+      assert.deepEqual(requests, [
+        `https://github.com/caniko/canicode/releases/download/v${version}/SHA256SUMS`,
+        `https://github.com/caniko/canicode/releases/download/v${version}/${windowsArchive}`,
+      ]);
     }),
   );
 

@@ -33,7 +33,8 @@ const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 
 describe("ACP Registry probe", () => {
   it("returns advertised auth methods and de-duplicated models", () => {
-    const result = acpRegistryProbeResult(instanceId, {
+    const iconDataUrl = `data:image/svg+xml;base64,${"AAAA".repeat(513)}`;
+    const started = {
       sessionId: "probe-session",
       initializeResult: {
         protocolVersion: 1,
@@ -86,12 +87,14 @@ describe("ACP Registry probe", () => {
         ],
       },
       modelConfigId: "model",
-    } satisfies AcpSessionRuntime.AcpSessionRuntimeStartResult);
+    } satisfies AcpSessionRuntime.AcpSessionRuntimeStartResult;
+    const result = acpRegistryProbeResult(instanceId, started, { iconDataUrl });
 
     expect(result).toEqual({
       instanceId,
       ready: true,
       icon: null,
+      iconDataUrl,
       authMethods: [
         { id: "chatgpt", name: "ChatGPT", description: null, type: "agent" },
         {

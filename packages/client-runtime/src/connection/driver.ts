@@ -22,6 +22,7 @@ import * as ConnectionResolver from "./resolver.ts";
 import {
   connectionRouteId,
   connectionRoutes,
+  isSavedVpnRoute,
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
@@ -144,7 +145,8 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   const stillSilent: typeof silent = [];
   for (const [index, route] of routes.entries()) {
     const checked = Fiber.join(checks[index]!);
-    const check = yield* headStart === undefined
+    // Let a configured VPN finish the bounded identity check before dialing LAN.
+    const check = yield* headStart === undefined || isSavedVpnRoute(route)
       ? checked
       : Effect.raceFirst(checked, Fiber.join(headStart).pipe(Effect.as<RouteCheck>("silent")));
     if (check === "silent") {

@@ -150,6 +150,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useMemo,
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
@@ -182,6 +183,7 @@ import {
   deriveActiveWorkStartedAt,
   deriveCanInterruptRunningThread,
   findLatestTaskList,
+  findLatestTodoList,
   findRevertCheckpoint,
   isLatestRunSettled,
   type TimelineEntry,
@@ -386,6 +388,8 @@ import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEn
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
+import { ThreadWorkPanelsDock } from "./chat/ThreadWorkPanels";
+import { threadUsagePin } from "@t3tools/client-runtime/sessionPin";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { resolveThreadSyncPhase } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -431,7 +435,13 @@ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
-import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
+import {
+  branchMismatchBannerItem,
+  extensionStatusBannerItem,
+  loopNowItem,
+} from "./chat/ThreadActivityBanners";
+import { useLoopMode } from "./chat/useLoopMode";
+import { useLoopModeStore } from "./chat/loopModeStore";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
@@ -576,7 +586,10 @@ export default function ChatView(props: ChatViewProps) {
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
-  const routeThreadRef = scopeThreadRef(environmentId, threadId);
+  const routeThreadRef = useMemo(
+    () => scopeThreadRef(environmentId, threadId),
+    [environmentId, threadId],
+  );
   const routeThreadKey = scopedThreadKey(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -773,6 +786,10 @@ export default function ChatView(props: ChatViewProps) {
   const composerHasNonPromptContent = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+  });
+  const composerHasUserContent = useComposerDraftStore((store) => {
+    const draft = store.getComposerDraft(composerDraftTarget);
+    return draft ? composerDraftHasUserContent(draft) : false;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
@@ -1282,10 +1299,10 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelOpen = rightPanelState.isOpen;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
-  const rightPanelPresenceValue = {
-    activeSurface: activeRightPanelSurface,
-    surfaces: rightPanelState.surfaces,
-  };
+  const rightPanelPresenceValue = useMemo(
+    () => ({ activeSurface: activeRightPanelSurface, surfaces: rightPanelState.surfaces }),
+    [activeRightPanelSurface, rightPanelState.surfaces],
+  );
   const rightPanelPresence = usePanelPresence(
     rightPanelOpen && activeThreadRef !== null,
     rightPanelPresenceValue,
@@ -1638,6 +1655,11 @@ export default function ChatView(props: ChatViewProps) {
   const onHeldRequestIdsChange = useStableCallback((requestIds: ReadonlySet<string>) => {
     setHeldApprovalRequestIds((current) => (shallow(current, requestIds) ? current : requestIds));
   });
+  const threadTodoList = findLatestTodoList(
+    serverProjection,
+    activeLatestRun?.runId ?? null,
+    latestRunSettled,
+  );
   // Answering an approval or question on any client resumes quota spending, so include it in the key.
   const usageLimitsKey =
     activeProviderInstanceId === null || (isServerThread && activeThread === undefined)
@@ -1648,23 +1670,6 @@ export default function ChatView(props: ChatViewProps) {
           activeThread?.latestRun?.runId ?? "",
           activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? "",
         ].join(":");
-  const {
-    banner: usageLimitsBanner,
-    offered: providerOffersUsageLimits,
-    open: openUsageLimits,
-    clearFor: clearUsageLimitsFor,
-  } = useUsageLimitsPanel({
-    environmentId,
-    threadKey: routeThreadKey,
-    panelKey: usageLimitsKey,
-    providerInstanceId: activeProviderInstanceId,
-    model: activeUsageModel,
-    providerDriver: activeProviderStatus?.driver ?? null,
-    providers: providerStatuses,
-    sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
-  });
-  // Updating a queued message saves `/usage-limits` as its text.
-  const usageLimitsOffered = providerOffersUsageLimits && !queuedRunEdit.isEditing;
   const {
     beginLocalDispatch,
     resetLocalDispatch,
@@ -1729,6 +1734,39 @@ export default function ChatView(props: ChatViewProps) {
     isCompacting,
     runlessWorkStartedAt,
   });
+  // omp reads `/session pin` only as a turn's prompt, so mid-run it waits for the next turn
+  // instead of being steered in as plain text, like omp's own CLI.
+  const sendPinCommand = useStableCallback((text: string) => {
+    const composer = composerRef.current;
+    const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    if (!composer || queuedRunEdit.isEditing || (draft && composerDraftHasUserContent(draft))) {
+      return;
+    }
+    promptRef.current = text;
+    setComposerDraftPrompt(composerDraftTarget, text);
+    composer.submit(isWorking ? "queue" : undefined);
+  });
+  const {
+    banner: usageLimitsBanner,
+    offered: providerOffersUsageLimits,
+    sessionPinOffered,
+    open: openUsageLimits,
+    clearFor: clearUsageLimitsFor,
+  } = useUsageLimitsPanel({
+    environmentId,
+    threadKey: routeThreadKey,
+    panelKey: usageLimitsKey,
+    providerInstanceId: activeProviderInstanceId,
+    model: activeUsageModel,
+    providerDriver: activeProviderStatus?.driver ?? null,
+    providers: providerStatuses,
+    sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
+    modelSlug: activeUsageModel,
+    pinDisabled: composerHasUserContent || queuedRunEdit.isEditing,
+    sendPinCommand,
+  });
+  // Updating a queued message saves `/usage-limits` as its text.
+  const usageLimitsOffered = providerOffersUsageLimits && !queuedRunEdit.isEditing;
   const activeContextWindow = deriveLatestContextWindowSnapshot(
     serverVisibleTurnItems ?? [],
     activeThreadLiveTokenUsage,
@@ -1808,13 +1846,17 @@ export default function ChatView(props: ChatViewProps) {
     blobPreviews: optimisticBlobPreviews,
     setOptimisticUserMessages: setHeldOptimisticUserMessages,
   });
-  const anchoredTimelineMessages = feedbackSubmissions.flatMap((submission) =>
-    submission.status === "interrupted"
-      ? []
-      : [
-          { ...codexFeedbackMessage(submission, "user", messages), runId: null },
-          { ...codexFeedbackMessage(submission, "assistant", messages), runId: null },
-        ],
+  const anchoredTimelineMessages = useMemo(
+    () =>
+      feedbackSubmissions.flatMap((submission) =>
+        submission.status === "interrupted"
+          ? []
+          : [
+              { ...codexFeedbackMessage(submission, "user", messages), runId: null },
+              { ...codexFeedbackMessage(submission, "assistant", messages), runId: null },
+            ],
+      ),
+    [feedbackSubmissions, messages],
   );
   const timelineEntriesInput = {
     optimisticMessages: optimisticUserMessages,
@@ -1831,7 +1873,10 @@ export default function ChatView(props: ChatViewProps) {
   // The structure has no assistant or reasoning text, so those rows stay out of
   // ChatView's own entries (anchoring, rewind, prompt history); ThreadTimeline
   // renders every row from the live turn items.
-  const serverTimelineRows = serverVisibleTurnItems.filter(isCompleteTurnItemRow);
+  const serverTimelineRows = useMemo(
+    () => serverVisibleTurnItems.filter(isCompleteTurnItemRow),
+    [serverVisibleTurnItems],
+  );
   const hasStreamedTimelineRows =
     isServerThread && serverTimelineRows.length !== serverVisibleTurnItems.length;
   const serverTimelineEntries = useIncrementalTimelineEntries(activeThreadKey, {
@@ -1856,6 +1901,12 @@ export default function ChatView(props: ChatViewProps) {
   const timelineMessages = timelineEntries.flatMap((entry) =>
     entry.kind === "message" ? [entry.message] : [],
   );
+  const usagePin = threadUsagePin({
+    model: activeUsageModel,
+    providerThread: activeProviderThread,
+    messages: timelineMessages,
+    runs: serverProjection?.runs ?? EMPTY_RUNS,
+  });
   const timelineEmpty = timelineEntries.length === 0 && !hasStreamedTimelineRows;
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
@@ -2142,6 +2193,7 @@ export default function ChatView(props: ChatViewProps) {
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
+    useLoopModeStore.getState().disarm(routeThreadKey);
     const result = await interruptThreadTurn({
       environmentId,
       input: { threadId: activeThread.id },
@@ -3343,6 +3395,7 @@ export default function ChatView(props: ChatViewProps) {
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
+    sessionPinOffered,
     openUsageLimits,
     clearUsageLimitsFor,
     needsLoadBalancing,
@@ -3375,7 +3428,30 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    latestRunId: activeLatestRun?.runId ?? null,
   });
+  const { loop, stopLoop } = useLoopMode({
+    environmentId,
+    routeThreadKey,
+    activeThread,
+    isServerThread,
+    latestRun: activeLatestRun,
+    hasPendingRequest: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+    isSendBusy,
+    isConnecting: phase === "connecting",
+    composerRef,
+    beginLocalDispatch,
+    resetLocalDispatch,
+    runtimeMode,
+    localCheckoutBranchMismatch,
+    setOptimisticUserMessages,
+    setThreadError,
+    anchorNewTurn,
+    persistThreadSettingsForNextTurn,
+  });
+  const loopNow = loop
+    ? loopNowItem({ threadKey: routeThreadKey, loop, onStop: stopLoop }, messages)
+    : null;
 
   const onWorktreeSetupWorkLocally = () => {
     if (!worktreeSetup || worktreeSetup.phase !== "running" || !draftId) {
@@ -3550,7 +3626,8 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
-  const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
+  const hasThreadNow =
+    attentionNow !== null || workNow !== null || goalNow !== null || loopNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -3596,7 +3673,13 @@ export default function ChatView(props: ChatViewProps) {
             />
           </div>
         )}
-        <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
+        <ThreadNow
+          key={routeThreadKey}
+          attention={attentionNow}
+          work={workNow}
+          goal={goalNow}
+          loop={loopNow}
+        />
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
@@ -3744,10 +3827,19 @@ export default function ChatView(props: ChatViewProps) {
     keybindings,
     "rightPanel.toggleMaximized",
   );
+  const openAgentHub = useStableCallback(() => {
+    useRightPanelStore.getState().open(routeThreadRef, "agent-hub");
+  });
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      showFullTranscriptControl
+      onOpenAgentHub={isServerThread ? openAgentHub : undefined}
+      fullTranscriptShortcutLabel={shortcutLabelForCommand(
+        keybindings,
+        "chat.fullTranscript.toggle",
+      )}
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
@@ -4169,6 +4261,15 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                workPanels={
+                                  isServerThread ? (
+                                    <ThreadWorkPanelsDock
+                                      threadRef={routeThreadRef}
+                                      todoList={threadTodoList}
+                                      onOpenSubagent={onOpenRelatedThreadStable}
+                                    />
+                                  ) : null
+                                }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
@@ -4456,6 +4557,10 @@ export default function ChatView(props: ChatViewProps) {
                     providers: providerStatuses,
                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
                     contextWindow: activeContextWindow,
+                    upstreamProvider: usagePin.upstream,
+                    pin: usagePin.pin,
+                    pinDisabled: composerHasUserContent || queuedRunEdit.isEditing,
+                    onPinAccount: sendPinCommand,
                   }}
                   taskList={detailsTaskList}
                 />

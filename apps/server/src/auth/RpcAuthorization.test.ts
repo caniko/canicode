@@ -54,6 +54,30 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("keeps Oh My Pi model sign-in, which replaces credentials every session uses, behind providers:manage", () => {
+    for (const method of [
+      WS_METHODS.ompLoginListProviders,
+      WS_METHODS.ompLoginStart,
+      WS_METHODS.ompLoginRespond,
+      WS_METHODS.ompLoginCancel,
+      WS_METHODS.ompLoginSignOut,
+      WS_METHODS.ompLoginImportCredentials,
+      WS_METHODS.ompLoginSubscribe,
+      WS_METHODS.ompMcpList,
+      WS_METHODS.ompMcpAddServer,
+      WS_METHODS.ompMcpRemoveServer,
+      WS_METHODS.ompMcpSetServerEnabled,
+      WS_METHODS.ompMcpTestServer,
+      WS_METHODS.ompMcpInspect,
+      WS_METHODS.ompMcpAuthStart,
+      WS_METHODS.ompMcpAuthCallback,
+      WS_METHODS.ompMcpAuthCancel,
+      WS_METHODS.ompMcpAuthSubscribe,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthProvidersManageScope);
+    }
+  });
+
   it("lets only a session that operates threads approve sending a feedback report", () => {
     // Guest links have no RPC session, and read-only sessions lack this scope.
     expect(requiredScopeForRpcMethod(WS_METHODS.agentFeedbackAnswerRequest)).toBe(

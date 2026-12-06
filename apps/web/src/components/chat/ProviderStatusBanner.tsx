@@ -95,8 +95,18 @@ export function useProviderStatusBannerDismissed(bannerKey: string | null): bool
 export function hasProviderSetup(status: ServerProvider): boolean {
   return (
     status.driver === "antigravity" ||
+    status.modelProviderLogin === true ||
     status.setup?.canAuthenticate === true ||
     status.setup?.canInstall === true
+  );
+}
+
+/** An installed provider that signs in to model providers rather than to one account. */
+export function canSignInToModelProvider(status: ServerProvider): boolean {
+  return (
+    status.modelProviderLogin === true &&
+    status.installed &&
+    status.auth.status === "unauthenticated"
   );
 }
 
@@ -120,6 +130,8 @@ export function getProviderStatusMessage(
     );
   }
   if (status.auth.status === "unauthenticated") {
+    if (canSignInToModelProvider(status))
+      return resolve(msg("Sign in to a model provider to use its models."));
     if (hasProviderSetup(status)) {
       return status.driver === "antigravity"
         ? resolve(msg("Open provider setup to sign in with Google."))
@@ -138,11 +150,13 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   environmentId,
   onDismiss,
   onOpenProviderSetup,
+  onSignInToModelProvider,
   status,
 }: {
   environmentId: EnvironmentId;
   onDismiss: () => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
+  onSignInToModelProvider?: (instanceId: ProviderInstanceId) => void;
   status: ServerProvider | null;
 }) {
   const gt = useGT();
@@ -204,7 +218,11 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
               {message}
             </SharedTooltipTrigger>
             <div className="flex flex-wrap items-center justify-end gap-3">
-              {onOpenProviderSetup && hasProviderSetup(status) ? (
+              {onSignInToModelProvider && canSignInToModelProvider(status) ? (
+                <InlineButton onClick={() => onSignInToModelProvider(status.instanceId)}>
+                  <T>Sign in to a model provider</T>
+                </InlineButton>
+              ) : onOpenProviderSetup && hasProviderSetup(status) ? (
                 <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
                   <T>Open provider setup</T>
                 </InlineButton>

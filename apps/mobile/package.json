@@ -5,17 +5,17 @@
   "main": "index.ts",
   "scripts": {
     "dev": "expo start",
-    "dev:client": "APP_VARIANT=development expo start --dev-client --scheme t3code-dev --lan",
-    "dev:client:reset": "APP_VARIANT=development expo start --dev-client --scheme t3code-dev --clear --lan",
-    "dev:client:preview-env": "eas env:exec preview 'EXPO_NO_DOTENV=1 APP_VARIANT=development expo start --dev-client --scheme t3code-dev --lan --port 0'",
-    "dev:client:preview": "eas env:exec preview 'EXPO_NO_DOTENV=1 APP_VARIANT=preview expo start --dev-client --scheme t3code-preview --lan'",
+    "dev:client": "APP_VARIANT=development expo start --dev-client --scheme canicode --lan",
+    "dev:client:reset": "APP_VARIANT=development expo start --dev-client --scheme canicode --clear --lan",
+    "dev:client:preview-env": "eas env:exec preview 'EXPO_NO_DOTENV=1 APP_VARIANT=development expo start --dev-client --scheme canicode --lan --port 0'",
+    "dev:client:preview": "eas env:exec preview 'EXPO_NO_DOTENV=1 APP_VARIANT=preview expo start --dev-client --scheme canicode --lan'",
     "i18n:generate": "gt generate",
     "i18n:translate": "gt translate",
     "start": "expo start",
     "start:dev": "APP_VARIANT=development expo start",
     "start:preview": "APP_VARIANT=preview expo start",
     "start:prod": "APP_VARIANT=production expo start",
-    "showcase": "APP_VARIANT=production EXPO_PUBLIC_SHOWCASE=1 expo start --dev-client --scheme t3code",
+    "showcase": "APP_VARIANT=production EXPO_PUBLIC_SHOWCASE=1 expo start --dev-client --scheme canicode",
     "screenshots": "node ../../scripts/mobile-showcase.ts",
     "android": "EXPO_NO_GIT_STATUS=1 expo prebuild --clean --platform android && expo run:android",
     "android:dev": "APP_VARIANT=development EXPO_NO_GIT_STATUS=1 expo prebuild --clean --platform android && REACT_NATIVE_PACKAGER_HOSTNAME=localhost expo run:android",
@@ -48,7 +48,6 @@
     "generate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/generate-uniwind-themes.mts",
     "generate:highlights": "node scripts/generate-highlights.mts",
     "generate:nitro": "cd modules/t3-highlights && nitrogen",
-    "eas-build-on-success": "node scripts/upload-sourcemaps.mts build",
     "test": "vp test run --project unit --project react",
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
@@ -175,6 +174,11 @@
       ]
     },
     "autolinking": {
+      "exclude": [
+        "expo-observe",
+        "expo-app-metrics",
+        "@clerk/expo-native-components"
+      ],
       "buildFromSource": [
         "@expo/ui",
         "expo-ui",

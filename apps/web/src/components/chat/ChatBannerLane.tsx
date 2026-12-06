@@ -5,7 +5,8 @@ import type {
   ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
-import type { Dispatch, SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
+import { OmpModelLoginDialog } from "../settings/OmpModelLoginDialog";
 import {
   dismissProviderStatusBannerForSession,
   ProviderStatusBanner,
@@ -30,6 +31,7 @@ export function ChatBannerLane(props: {
   setThreadErrorBannerDismissTick: Dispatch<SetStateAction<number>>;
 }) {
   const {
+    environmentId,
     providerStatus,
     providerStatusDismissalKey,
     onOpenProviderSetup,
@@ -41,6 +43,7 @@ export function ChatBannerLane(props: {
     setThreadError,
     setThreadErrorBannerDismissTick,
   } = props;
+  const [signInInstanceId, setSignInInstanceId] = useState<ProviderInstanceId | null>(null);
   return (
     <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
       <ProviderStatusBanner
@@ -48,7 +51,18 @@ export function ChatBannerLane(props: {
         status={providerStatus}
         onDismiss={() => dismissProviderStatusBannerForSession(providerStatusDismissalKey)}
         onOpenProviderSetup={onOpenProviderSetup}
+        onSignInToModelProvider={setSignInInstanceId}
       />
+      {signInInstanceId !== null ? (
+        <OmpModelLoginDialog
+          environmentId={environmentId}
+          instanceId={signInInstanceId}
+          open
+          onOpenChange={(open) => {
+            if (!open) setSignInInstanceId(null);
+          }}
+        />
+      ) : null}
       <ThreadErrorBanner
         error={threadError}
         errorClass={threadErrorClass}

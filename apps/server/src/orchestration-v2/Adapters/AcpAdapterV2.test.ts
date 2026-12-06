@@ -9,6 +9,11 @@ import {
 import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
 import { AcpRegistryCatalog } from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import {
+  extractOmpSubagentUpdate,
+  makeOmpSubagentTranscriptReader,
+} from "@t3tools/provider-ohmypi/testing";
+import { makeOmpAsyncBatchReconciler } from "./OmpAsyncBatch.ts";
+import {
   decodeAcpReplayTranscript,
   makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
@@ -489,9 +494,19 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly cancelled?: Deferred.Deferred<void>;
   readonly followAgentWorkState?: boolean;
   readonly sessionScope?: Scope.Scope;
+  readonly subagents?: Pick<
+    AcpAdapterV2Flavor,
+    | "extractSubagentUpdate"
+    | "subagentUpdatesIncludeInput"
+    | "subagentsOutlivePrompt"
+    | "readChildAgentTranscript"
+  >;
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const natives: Array<AcpSessionRuntime.AcpSessionRuntime["Service"]> = [];
+  let projectUpdate:
+    | Parameters<NonNullable<AcpAdapterV2Flavor["registerExtensions"]>>[0]["applySessionUpdate"]
+    | undefined;
   const instanceId = ProviderInstanceId.make("acp-prompt-inactivity");
   const adapter = yield* makeAcpAdapterV2({
     instanceId,
@@ -499,6 +514,15 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
       driver: ACP_TEST_DRIVER,
       capabilities: AcpProviderCapabilitiesV2,
       promptInactivityTimeout: "15 minutes",
+      ...input.subagents,
+      ...(input.subagents === undefined
+        ? {}
+        : {
+            registerExtensions: ({ applySessionUpdate }) =>
+              Effect.sync(() => {
+                projectUpdate = applySessionUpdate;
+              }),
+          }),
       ...(input.watchPromptOutcome === undefined
         ? {}
         : { watchPromptOutcome: input.watchPromptOutcome }),
@@ -567,7 +591,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
         Effect.catchCause(() => Effect.succeed(false)),
       ),
     emitUpdate: (notification: EffectAcpSchema.SessionNotification) =>
-      natives.at(-1)!.request("_test/emit-update", notification),
+      projectUpdate?.(notification) ?? natives.at(-1)!.request("_test/emit-update", notification),
     terminals: (count: number) =>
       runtime.events.pipe(
         Stream.filter((event) => event.type === "turn.terminal"),
@@ -7626,6 +7650,421 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["next-run wait", "detached async-result", "next-run merge failure"] as const)(
+    "reconciles an OMP child under its original run (%s)",
+    (settlement) =>
+      Effect.gen(function* () {
+        const mergeFailure = settlement === "next-run merge failure";
+        const finishFirst = yield* Deferred.make<void>();
+        const finishSecond = yield* Deferred.make<void>();
+        let prompts = 0;
+        const harness = yield* makePromptInactivityHarness({
+          environment: () => ({}),
+          subagents: {
+            extractSubagentUpdate: extractOmpSubagentUpdate,
+            subagentUpdatesIncludeInput: true,
+            subagentsOutlivePrompt: true,
+            readChildAgentTranscript: ({ agentId, fromByte }) =>
+              Effect.succeed(
+                agentId === "native-B" && fromByte === 0
+                  ? {
+                      nextByte: 1,
+                      entries: [
+                        { type: "assistant", nativeId: "native-B:reply", text: "Transcript B" },
+                      ],
+                    }
+                  : { nextByte: fromByte, entries: [] },
+              ),
+          },
+          wrapPrompt: (prompt) => (payload, options) => {
+            prompts += 1;
+            if (prompts === 3) return Effect.succeed({ stopReason: "refusal" });
+            return Deferred.await(prompts === 1 ? finishFirst : finishSecond).pipe(
+              Effect.andThen(prompt(payload, options)),
+            );
+          },
+        });
+        const batches = makeOmpAsyncBatchReconciler();
+        const sessionId = harness.providerThread.nativeThreadRef?.nativeId;
+        if (sessionId == null) return yield* Effect.die("Missing ACP session ID");
+        const send = Effect.fnUntraced(function* (
+          update:
+            | EffectAcpSchema.SessionNotification["update"]
+            | { readonly sessionUpdate: "async-result"; readonly content: string },
+        ) {
+          const { replacement, settlements } = batches.reconcile(sessionId, { ...update });
+          for (const settlement of settlements) {
+            yield* harness.emitUpdate(settlement.params as EffectAcpSchema.SessionNotification);
+          }
+          if (update.sessionUpdate === "async-result") return;
+          yield* harness.emitUpdate({
+            sessionId,
+            update: (replacement ?? update) as EffectAcpSchema.SessionNotification["update"],
+          });
+        });
+        const collectThrough = (
+          predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean,
+        ) =>
+          harness.runtime.events.pipe(
+            Stream.takeUntil(predicate),
+            Stream.runCollect,
+            Effect.timeoutOrElse({
+              duration: "3 seconds",
+              orElse: () => Effect.die("Missing OMP child event"),
+            }),
+            TestClock.withLive,
+          );
+        yield* harness.startTurn(1);
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "batch",
+          name: "task",
+          title: "Two children",
+          status: "pending",
+          rawInput: { tasks: [{ task: "A" }, { task: "B" }] },
+        });
+        const completedBeforeAck = mergeFailure
+          ? yield* Effect.gen(function* () {
+              yield* send({
+                sessionUpdate: "tool_call_update",
+                toolCallId: "batch",
+                status: "in_progress",
+                rawOutput: {
+                  details: { progress: [{ index: 1, id: "native-B", status: "completed" }] },
+                },
+              });
+              const event = (yield* collectThrough(
+                (event) =>
+                  event.type === "subagent.updated" &&
+                  event.subagent.prompt === "B" &&
+                  event.subagent.status === "completed",
+              )).at(-1);
+              if (event?.type !== "subagent.updated")
+                return yield* Effect.die("Missing completed B");
+              return event.subagent;
+            })
+          : undefined;
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "batch",
+          status: "completed",
+          rawOutput: {
+            details: {
+              async: { state: "running", jobId: "job" },
+              progress: [{ id: "A", status: "completed" }],
+              results: [{ id: "A", output: "Inline A" }],
+            },
+          },
+        });
+        if (!mergeFailure) {
+          yield* send({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "batch",
+            status: "completed",
+          });
+        }
+        const a = (yield* collectThrough(
+          (event) => event.type === "subagent.updated" && event.subagent.result === "Inline A",
+        )).at(-1);
+        if (a?.type !== "subagent.updated") return yield* Effect.die("Missing inline A");
+        assert.equal(a.subagent.status, "completed");
+        const originalRun = a.subagent.runId;
+        yield* Deferred.succeed(finishFirst, undefined);
+        const firstEvents = yield* collectThrough((event) => event.type === "turn.terminal");
+        const first = firstEvents.at(-1);
+        if (first?.type !== "turn.terminal") return yield* Effect.die("Missing run 1 terminal");
+        if (completedBeforeAck !== undefined) {
+          for (const event of firstEvents) {
+            if (event.type === "subagent.updated" && event.subagent.id === completedBeforeAck.id) {
+              assert.equal(event.subagent.status, "completed");
+              assert.deepEqual(event.subagent.completedAt, completedBeforeAck.completedAt);
+            }
+          }
+        }
+        assert.equal(first?.status, "completed");
+
+        const content = mergeFailure
+          ? '<task-result id="native-B" agent="task" status="merge failed"><output>Merge rejected</output></task-result>'
+          : '<task-result id="job" agent="task" status="completed"><output>Result B</output></task-result>';
+        if (settlement !== "detached async-result") {
+          yield* harness.startTurn(2);
+          yield* send({
+            sessionUpdate: "tool_call",
+            toolCallId: "wait",
+            name: "wait",
+            title: "Wait for B",
+            status: "completed",
+            rawOutput: { content },
+          });
+        } else {
+          yield* send({ sessionUpdate: "async-result", content });
+        }
+
+        const settled = yield* collectThrough((event) => event.type === "subagent.updated");
+        const b = settled.at(-1);
+        if (b?.type !== "subagent.updated") return yield* Effect.die("Missing reconciled B");
+        assert.notEqual(b.subagent.id, a.subagent.id);
+        assert.equal(b.subagent.prompt, "B");
+        assert.equal(b.subagent.runId, originalRun);
+        if (completedBeforeAck !== undefined) {
+          assert.equal(b.subagent.id, completedBeforeAck.id);
+          assert.equal(b.subagent.status, "failed");
+          assert.equal(b.subagent.result, "Merge rejected");
+          yield* Deferred.succeed(finishSecond, undefined);
+          assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+          return;
+        }
+        assert.equal(b.subagent.status, "completed");
+        assert.equal(b.subagent.result, "Result B");
+
+        const childThreadId = b.subagent.childThreadId;
+        const messages = new Map<MessageId, string>();
+        const items = new Map<OrchestrationV2TurnItem["id"], string>();
+        const applyChildReplies = (
+          events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+        ) => {
+          for (const event of events) {
+            if (
+              event.type === "message.updated" &&
+              event.message.threadId === childThreadId &&
+              event.message.role === "assistant"
+            ) {
+              messages.set(event.message.id, event.message.text);
+            } else if (
+              event.type === "turn_item.updated" &&
+              event.turnItem.threadId === childThreadId &&
+              event.turnItem.type === "assistant_message"
+            ) {
+              items.set(event.turnItem.id, event.turnItem.text);
+            }
+          }
+        };
+        applyChildReplies(settled);
+        assert.deepEqual([...messages.values()], ["Result B"]);
+        assert.deepEqual([...items.values()], ["Result B"]);
+        if (settlement === "detached async-result") {
+          yield* harness.emitUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "batch",
+              status: "completed",
+              rawInput: { tasks: [{ task: "A" }, { task: "B" }] },
+              rawOutput: { details: { results: [{ index: 1, output: "Corrected B" }] } },
+            },
+          });
+          applyChildReplies(
+            yield* collectThrough(
+              (event) =>
+                event.type === "subagent.updated" &&
+                event.subagent.id === b.subagent.id &&
+                event.subagent.result === "Corrected B",
+            ),
+          );
+          assert.deepEqual([...messages.values()], ["Corrected B"]);
+          assert.deepEqual([...items.values()], ["Corrected B"]);
+          return;
+        }
+
+        yield* Deferred.succeed(finishSecond, undefined);
+        const [second] = yield* harness.terminals(1);
+        assert.equal(second?.status, "completed");
+        assert.notEqual(second?.providerTurnId, first?.providerTurnId);
+
+        yield* harness.startTurn(3);
+        const [refused] = yield* harness.terminals(1);
+        assert.equal(refused?.status, "failed");
+        assert.equal(refused?.threadDisposition, "reusable");
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "batch",
+          status: "in_progress",
+          rawOutput: { details: { progress: [{ index: 1, id: "native-B", status: "running" }] } },
+        });
+        applyChildReplies(
+          yield* collectThrough(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.threadId === childThreadId &&
+              event.turnItem.type === "assistant_message" &&
+              event.turnItem.text === "Transcript B",
+          ),
+        );
+        assert.deepEqual([...messages.values()], ["Transcript B"]);
+        assert.deepEqual([...items.values()], ["Transcript B"]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["late reply", "no reply", "empty correction"] as const)(
+    "corrects only the provisional OMP reply after the bounded drain (%s)",
+    (outcome) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const agentDir = yield* fileSystem.makeTempDirectoryScoped();
+        const read = makeOmpSubagentTranscriptReader({ fileSystem, path, agentDir });
+        const reads: string[] = [];
+        let readWriterFile = true;
+        const line = JSON.stringify({
+          type: "message",
+          id: "final-line",
+          message: { role: "assistant", content: [{ type: "text", text: "Late child reply" }] },
+        });
+        const finish = yield* Deferred.make<void>();
+        const harness = yield* makePromptInactivityHarness({
+          environment: () => ({}),
+          subagents: {
+            extractSubagentUpdate: extractOmpSubagentUpdate,
+            subagentsOutlivePrompt: true,
+            readChildAgentTranscript: (input) =>
+              Effect.suspend(() => {
+                reads.push(input.agentId);
+                if (!readWriterFile || input.agentId !== "Writer") {
+                  return Effect.succeed({ nextByte: input.fromByte, entries: [] });
+                }
+                readWriterFile = false;
+                return read(input);
+              }),
+          },
+          wrapPrompt: (prompt) => (payload, options) =>
+            Deferred.await(finish).pipe(Effect.andThen(prompt(payload, options))),
+        });
+        const sessionId = harness.providerThread.nativeThreadRef?.nativeId;
+        if (sessionId == null) return yield* Effect.die("Missing ACP session ID");
+        const dir = path.join(
+          agentDir,
+          "sessions",
+          "-repo",
+          `2026-01-01T00-00-00-000Z_${sessionId}`,
+        );
+        yield* fileSystem.makeDirectory(dir, { recursive: true });
+        const transcript = path.join(dir, "Writer.jsonl");
+        yield* fileSystem.writeFileString(transcript, line.slice(0, -1));
+        yield* harness.startTurn(1);
+        const roster = (id: string) => ({
+          toolCallId: "writer",
+          status: "completed" as const,
+          rawInput: { task: "Write a reply", solutionSpace: "one reply" },
+          rawOutput: {
+            details: {
+              progress: [{ id, status: "completed", awaitingReconciliation: true }],
+              results: [{ id, output: "Finished" }],
+            },
+          },
+        });
+        yield* harness.emitUpdate({
+          sessionId,
+          update: {
+            ...roster("Writer"),
+            sessionUpdate: "tool_call",
+            name: "task",
+            title: "Writer",
+          },
+        });
+        const collectThrough = (
+          predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean,
+        ) =>
+          harness.runtime.events.pipe(
+            Stream.takeUntil(predicate),
+            Stream.runCollect,
+            Effect.timeoutOrElse({
+              duration: "3 seconds",
+              orElse: () => Effect.die("Missing Writer event"),
+            }),
+            TestClock.withLive,
+          );
+        const throughCompletedWriter = collectThrough(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+        );
+        const initial = yield* throughCompletedWriter;
+        const settled = initial.at(-1);
+        if (settled?.type !== "subagent.updated")
+          return yield* Effect.die("Missing completed Writer");
+        const pending = harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread);
+        assert.isTrue(yield* pending);
+        const isChildAssistant = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          event.type === "message.updated" &&
+          event.message.role === "assistant" &&
+          event.message.threadId === settled.subagent.childThreadId;
+        assert.isFalse(initial.some(isChildAssistant));
+        const late = yield* Effect.gen(function* () {
+          if (outcome !== "late reply") return [];
+          yield* fileSystem.writeFileString(transcript, line.slice(-1), { flag: "a" });
+          readWriterFile = true;
+          yield* TestClock.adjust("500 millis");
+          return yield* collectThrough(isChildAssistant);
+        });
+        yield* TestClock.adjust("31 seconds");
+        const drained = yield* throughCompletedWriter;
+        const messages = [...late, ...drained].flatMap((event) =>
+          event.type === "message.updated" && isChildAssistant(event) ? [event.message] : [],
+        );
+        assert.deepEqual(
+          messages.map(({ text }) => text),
+          [outcome === "late reply" ? "Late child reply" : "Finished"],
+        );
+
+        const beforeRepeat = reads.length;
+        yield* harness.emitUpdate({
+          sessionId,
+          update: { ...roster("Writer"), sessionUpdate: "tool_call_update" },
+        });
+        assert.isFalse(yield* pending);
+        assert.lengthOf(reads, beforeRepeat);
+
+        yield* harness.emitUpdate({
+          sessionId,
+          update: { ...roster("NewWriter"), sessionUpdate: "tool_call_update" },
+        });
+        assert.deepEqual(reads.slice(beforeRepeat), ["NewWriter"]);
+        yield* TestClock.adjust("31 seconds");
+        const reattached = (yield* throughCompletedWriter).at(-1);
+        if (reattached?.type !== "subagent.updated")
+          return yield* Effect.die("Missing Writer drain completion");
+        assert.deepEqual(reattached.subagent.completedAt, settled.subagent.completedAt);
+        yield* Deferred.succeed(finish, undefined);
+        yield* harness.terminals(1);
+
+        const output = outcome === "empty correction" ? {} : { output: "Merge rejected" };
+        yield* harness.emitUpdate({
+          sessionId,
+          update: {
+            ...roster("NewWriter"),
+            sessionUpdate: "tool_call_update",
+            status: "failed",
+            rawOutput: { details: { results: [{ id: "NewWriter", exitCode: 1, ...output }] } },
+          },
+        });
+        const correction = yield* collectThrough(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.id === settled.subagent.id &&
+            event.subagent.status === "failed",
+        );
+        const correctedReplies = correction.flatMap((event) =>
+          event.type === "message.updated" && isChildAssistant(event)
+            ? [{ id: event.message.id, text: event.message.text }]
+            : [],
+        );
+        assert.deepEqual(
+          correctedReplies,
+          outcome === "late reply" ? [] : [{ id: messages[0]!.id, text: output.output ?? "" }],
+        );
+        const correctedItems = correction.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.threadId === settled.subagent.childThreadId &&
+          event.turnItem.type === "assistant_message"
+            ? [event.turnItem.text]
+            : [],
+        );
+        assert.deepEqual(
+          correctedItems,
+          correctedReplies.map(({ text }) => text),
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("projects completed-root carryover eagerly and drain cannot resurrect it", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -7637,7 +8076,8 @@ describe("AcpAdapterV2", () => {
         [];
       const instanceId = ProviderInstanceId.make("acp-test");
       const childSessionId = "019f44a6-4820-7402-925d-bc862ee711dd";
-      let subagentPhase: "spawn" | "complete" = "spawn";
+      let subagentPhase: "spawn" | "hydrate" | "complete" = "spawn";
+      const stopped: string[] = [];
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const adapter = yield* makeAcpAdapterV2({
@@ -7646,6 +8086,18 @@ describe("AcpAdapterV2", () => {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
           enablePostSettleContinuation: true,
+          readChildAgentTranscript: ({ fromByte }) =>
+            Effect.succeed({
+              nextByte: 1,
+              entries:
+                fromByte === 0
+                  ? [{ type: "reasoning", nativeId: "late-thought", text: "Late transcript" }]
+                  : [],
+            }),
+          stopSubagent: ({ agentIds }) =>
+            Effect.sync(() => {
+              stopped.push(...agentIds);
+            }),
           extractSubagentUpdate: (toolCall) =>
             toolCall.toolCallId !== "tool-call-generic-1"
               ? undefined
@@ -7659,15 +8111,28 @@ describe("AcpAdapterV2", () => {
                     childSessionId,
                     result: null,
                   }
-                : {
-                    nativeTaskId: "task-generic-1",
-                    prompt: "",
-                    title: null,
-                    model: null,
-                    status: "completed",
-                    childSessionId,
-                    result: "SUB_DONE",
-                  },
+                : subagentPhase === "hydrate"
+                  ? {
+                      nativeTaskId: "task-generic-1",
+                      prompt: "",
+                      title: null,
+                      model: null,
+                      status: "running",
+                      childSessionId,
+                      result: null,
+                      usage: { tokens: 42 },
+                      transcriptAgentIds: ["real-agent"],
+                    }
+                  : {
+                      nativeTaskId: "task-generic-1",
+                      prompt: "",
+                      title: null,
+                      model: null,
+                      status: "completed",
+                      childSessionId,
+                      result: "SUB_DONE",
+                      usage: { tokens: 84 },
+                    },
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
@@ -7722,9 +8187,8 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
       const now = yield* DateTime.now;
-      yield* runtime.startTurn(
-        makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now }),
-      );
+      const firstTurn = makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now });
+      yield* runtime.startTurn(firstTurn);
       yield* Stream.fromQueue(protocolEvents).pipe(
         Stream.filter(
           (event) =>
@@ -7782,6 +8246,34 @@ describe("AcpAdapterV2", () => {
         },
       });
 
+      subagentPhase = "hydrate";
+      yield* sessionUpdateHandler!({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tool-call-generic-1",
+          status: "in_progress",
+        },
+      });
+      let sawTranscript = false;
+      while (true) {
+        const event = yield* Queue.take(events);
+        if (event.type === "turn_item.updated" && event.turnItem.type === "reasoning") {
+          sawTranscript ||= event.turnItem.text === "Late transcript";
+        }
+        if (event.type === "subagent.updated") {
+          assert.equal(event.subagent.runId, firstTurn.runId);
+          assert.deepEqual(event.subagent.usage, { tokens: 42 });
+        }
+        if (event.type === "turn_item.updated" && event.turnItem.type === "subagent") {
+          assert.isTrue(sawTranscript);
+          assert.equal(event.turnItem.runId, firstTurn.runId);
+          break;
+        }
+      }
+      yield* runtime.stopSubagent!({ providerThread, nativeTaskId: "task-generic-1" });
+      assert.deepEqual(stopped, ["real-agent"]);
+
       subagentPhase = "complete";
       yield* sessionUpdateHandler!({
         sessionId: childSessionId,
@@ -7802,6 +8294,10 @@ describe("AcpAdapterV2", () => {
       let polled = yield* Queue.poll(events);
       while (Option.isSome(polled)) {
         const event = polled.value;
+        if (event.type === "subagent.updated" && event.subagent.status === "completed") {
+          assert.equal(event.subagent.runId, firstTurn.runId);
+          assert.deepEqual(event.subagent.usage, { tokens: 84 });
+        }
         if (event.type === "turn_item.updated" && event.turnItem.type === "subagent") {
           if (event.turnItem.status === "completed") eagerCompletedUpdates += 1;
           if (event.turnItem.status === "running") eagerRunningUpdates += 1;

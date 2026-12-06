@@ -383,7 +383,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     queuedEdit === null &&
     selectedProviderStatus !== null &&
     hasProviderUsageLimits(
-      selectedProviderStatus.driver,
+      selectedProviderStatus,
       props.serverConfig?.providers ?? [],
       props.serverConfig?.usageLimitSources ?? [],
     );

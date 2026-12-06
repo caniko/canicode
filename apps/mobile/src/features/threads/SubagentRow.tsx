@@ -36,6 +36,7 @@ type SubagentRowSubagent = Pick<
   | "progress"
   | "result"
   | "remoteChild"
+  | "usage"
 >;
 
 export function SubagentRow(props: {
@@ -95,6 +96,9 @@ export function SubagentRow(props: {
           ) : null}
         </View>
         <SubagentMetadata environmentId={props.environmentId} subagent={props.subagent} />
+        {presentation.usage === null ? null : (
+          <Text className="text-xs tabular-nums text-foreground-muted">{presentation.usage}</Text>
+        )}
         {detail ? (
           <Text
             numberOfLines={3}
@@ -168,7 +172,7 @@ function SubagentMetadata(props: {
       {showBadge ? (
         <ProviderInstanceIcon
           provider={provider.driver}
-          iconUrl={provider.iconUrl}
+          iconUrl={provider.iconDataUrl ?? provider.iconUrl}
           size={12}
           displayName={resolveProviderInstanceDisplayName(provider)}
           accentColor={provider.accentColor}
@@ -177,7 +181,12 @@ function SubagentMetadata(props: {
       ) : driver === undefined ? (
         <SymbolView name="robot" size={11} tintColorClassName="accent-icon-muted" />
       ) : (
-        <ProviderIcon provider={driver} iconUrl={provider?.iconUrl} size={12} />
+        <ProviderIcon
+          provider={driver}
+          iconUrl={provider?.iconUrl}
+          iconDataUrl={provider?.iconDataUrl}
+          size={12}
+        />
       )}
       <Text className="min-w-0 shrink text-xs text-foreground-muted" numberOfLines={1}>
         {provider ? `${resolveProviderInstanceDisplayName(provider)} · ` : ""}

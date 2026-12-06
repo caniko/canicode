@@ -176,6 +176,8 @@ import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openResumeSessionDialog } from "./resumeSessionDialogState";
+import { readEnvironmentSupportsSessionResume } from "../hooks/useAcpNativeSessions";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
@@ -2778,6 +2780,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               hasPath: Boolean(workspacePath),
               hasBranch: Boolean(session.branch),
               hasProject: projectGroup != null,
+              canResumeSession: readEnvironmentSupportsSessionResume(session.environmentId),
             }),
             position,
             source,
@@ -2785,6 +2788,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure") return;
         switch (clicked.value) {
+          case "resume-session":
+            openResumeSessionDialog(scopeProjectRef(session.environmentId, session.projectId));
+            return;
           case "project-settings":
             if (projectGroup)
               openProjectSettings(projectGroup, {
@@ -2896,6 +2902,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 threadCanStartHandoff(thread.handoff) &&
                 readCanMoveThreads(threadRef.environmentId),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              canResumeSession: readEnvironmentSupportsSessionResume(thread.environmentId),
               canRename: !fromSearch,
               supports: {
                 settlement: configLoaded,
@@ -2938,6 +2945,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   : [threadProjectGroup.projectKey],
               );
             }
+            return;
+          case "resume-session":
+            openResumeSessionDialog(scopeProjectRef(thread.environmentId, thread.projectId));
             return;
           case "project-settings":
             if (threadProjectGroup)

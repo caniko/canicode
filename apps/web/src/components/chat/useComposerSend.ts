@@ -21,6 +21,7 @@ import {
   makeThreadErrorSetter,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { isSessionPinCommand } from "@t3tools/client-runtime/sessionPin";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
@@ -120,6 +121,8 @@ import {
   multipleModelSendBlock,
   referencedThreadContexts,
 } from "./composerSend.logic";
+import { parseLoopSlashCommand } from "./loopMode.logic";
+import { applyLoopSlashCommand, useLoopModeStore } from "./loopModeStore";
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
 import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -269,6 +272,7 @@ interface ComposerSendInput {
   readonly resumeCompactionTokens: number | null;
   readonly usageLimitsKey: string | null;
   readonly usageLimitsOffered: boolean;
+  readonly sessionPinOffered: boolean;
   readonly openUsageLimits: UsageLimitsPanel["open"];
   readonly clearUsageLimitsFor: UsageLimitsPanel["clearFor"];
   readonly needsLoadBalancing: boolean;
@@ -311,6 +315,7 @@ interface ComposerSendInput {
     runtimeMode: RuntimeMode;
     interactionMode: ProviderInteractionMode;
   }) => Promise<AtomCommandResult<void, unknown>>;
+  readonly latestRunId: string | null;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
 }
@@ -368,6 +373,7 @@ export function useComposerSend(input: ComposerSendInput) {
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
+    sessionPinOffered,
     openUsageLimits,
     clearUsageLimitsFor,
     needsLoadBalancing,
@@ -396,6 +402,7 @@ export function useComposerSend(input: ComposerSendInput) {
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
+    latestRunId,
     linkCheckoutPullRequest,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
@@ -459,15 +466,17 @@ export function useComposerSend(input: ComposerSendInput) {
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
+    const usageLimitsCommand = isUsageLimitsCommand(promptAtSend);
+    const sessionPinCommand = sessionPinOffered && isSessionPinCommand(promptAtSend);
     if (
       usageLimitsOffered &&
       usageLimitsKey !== null &&
       !directAnnotation &&
       !draftHasNonPromptContent(composerDraftTarget) &&
       countPreparingComposerImages(composerTargetKey(composerDraftTarget)) === 0 &&
-      isUsageLimitsCommand(promptAtSend)
+      (usageLimitsCommand || sessionPinCommand)
     ) {
-      if (openUsageLimits()) {
+      if (openUsageLimits({ pinnableOnly: sessionPinCommand })) {
         setComposerDraftPrompt(composerDraftTarget, "");
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = "";
@@ -827,6 +836,7 @@ export function useComposerSend(input: ComposerSendInput) {
       selectedPromptEffort: ctxSelectedPromptEffort,
       selectedModelSelection: ctxSelectedModelSelection,
     } = sendCtx;
+    const interactionMode = sendCtx.interactionMode ?? DEFAULT_INTERACTION_MODE;
     const { images: composerImages, previewAnnotations: composerPreviewAnnotations } =
       mergeDirectPreviewAnnotation({
         images: sendContextImages,
@@ -974,6 +984,14 @@ export function useComposerSend(input: ComposerSendInput) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
       }
+      return;
+    }
+    const loopCommand = composerHoldsOnlyText ? parseLoopSlashCommand(trimmed) : null;
+    if (loopCommand && multipleModelSelections === null) {
+      applyLoopSlashCommand(routeThreadKey, loopCommand);
+      promptRef.current = "";
+      clearComposerDraftContent(composerDraftTarget);
+      composerRef.current?.resetCursorState();
       return;
     }
     // Read once: an arm made while this send is in flight belongs to the next message.
@@ -1473,6 +1491,28 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
+    const loopCaptured =
+      messageTextForSend.trim() !== "" &&
+      useLoopModeStore.getState().capture(
+        routeThreadKey,
+        {
+          text: messageTextForSend,
+          context: buildMessageContext({
+            terminalContexts: composerTerminalContextsSnapshot,
+            reviewComments: composerReviewCommentsSnapshot,
+            previewAnnotations: composerPreviewAnnotationsSnapshot,
+            threadContexts: composerThreadContextsSnapshot,
+          }),
+        },
+        // A steering message joins the running run, so that run is the loop's first.
+        phase === "running" && dispatchMode === "steer" ? null : latestRunId,
+      );
+    if (loopCaptured && composerAttachmentsSnapshot.length > 0) {
+      toastManager.add({
+        type: "info",
+        title: m(msg("Loop repeats the message without its attachments")),
+      });
+    }
     const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
     if (!shouldQueueBehindActiveRun) {
       anchorNewTurn(
@@ -1547,7 +1587,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode,
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;
@@ -1601,7 +1641,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       title,
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
+                      interactionMode,
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
@@ -1651,7 +1691,7 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
@@ -1745,6 +1785,7 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     if (failure !== null) {
+      if (loopCaptured) useLoopModeStore.getState().disarm(routeThreadKey);
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
         restoreFailedDraftThread(

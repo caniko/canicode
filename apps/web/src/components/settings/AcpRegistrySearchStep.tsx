@@ -307,7 +307,7 @@ function AcpRegistryAgentRow({
             driverKind={ProviderDriverKind.make("acpRegistry")}
             displayName={agent.name}
             acpRegistryAgentId={agent.id}
-            acpRegistryIconUrl={agent.icon ?? undefined}
+            acpRegistryIconUrl={agent.iconDataUrl ?? agent.icon ?? undefined}
             iconClassName="size-6 rounded-md text-muted-foreground"
           />
           <h4 className="min-w-0 truncate text-sm font-medium text-foreground">{agent.name}</h4>

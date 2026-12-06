@@ -275,6 +275,15 @@ describe("tool image output parsing", () => {
 });
 
 describe("tool text output formatting", () => {
+  it("shows multiline tool output rather than the Oh My Pi and Pi details envelope", () => {
+    const text = "1:# Read me\n2:\n3:File contents";
+    const output = {
+      content: [{ type: "text", text }],
+      details: { truncated: false, path: "README.md" },
+    };
+    expect(turnItemOutputText(toolItem(output))).toBe(text);
+  });
+
   it("shows a Claude MCP result's JSON text once when the envelope includes metadata", () => {
     const payload = { projects: [{ id: "project-1", title: "Example" }], nextCursor: 20 };
     const output = {

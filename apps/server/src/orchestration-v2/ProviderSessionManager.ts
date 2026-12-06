@@ -69,6 +69,7 @@ import {
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
+import { supportsPersistedProviderDriver } from "../legacyOmpInstances.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -3624,7 +3625,8 @@ export const layerWithOptions = (
         },
         driver: ProviderDriverKind,
       ) =>
-        input.expectedDriver !== undefined && input.expectedDriver !== driver
+        input.expectedDriver !== undefined &&
+        !supportsPersistedProviderDriver(driver, input.expectedDriver)
           ? new ProviderSessionOpenError({
               instanceId: input.instanceId,
               providerSessionId: input.providerSessionId,

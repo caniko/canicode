@@ -1,4 +1,6 @@
 import {
+  DEFAULT_CLIENT_SETTINGS,
+  type ClientSettingsSyncSnapshot,
   EnvironmentId,
   ServerSelfUpdateError,
   ProviderInstanceId,
@@ -42,6 +44,10 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
   createServerEnvironmentAtoms,
+  diffSyncedClientSettings,
+  PendingClientSettingsWrites,
+  pickSyncedClientPatch,
+  reconcileClientSettings,
   type FetchedMachineCatalog,
   makeEnvironmentServerWelcomeState,
   makeEnvironmentServerConfigState,
@@ -60,6 +66,49 @@ import {
 } from "./server.ts";
 import { errorDisplayMessage, errorI18nMessage } from "../errors/translatable.ts";
 import { runAtomCommand } from "./runtime.ts";
+
+describe("client settings sync", () => {
+  const server = {
+    seeded: true,
+    settings: { ...DEFAULT_CLIENT_SETTINGS, fullTranscript: true, fontSizeInterface: 19 },
+  } satisfies ClientSettingsSyncSnapshot & { settings: typeof DEFAULT_CLIENT_SETTINGS };
+
+  it("neither seeds defaults or device-local preferences nor applies an unseeded snapshot", () => {
+    const local = { ...DEFAULT_CLIENT_SETTINGS, fontSizeInterface: 15 };
+    const unseeded = { ...server, seeded: false };
+    expect(reconcileClientSettings({ local, server: unseeded, pending: {} })).toEqual({
+      kind: "none",
+    });
+    expect(
+      reconcileClientSettings({
+        local: { ...local, fullTranscript: !DEFAULT_CLIENT_SETTINGS.fullTranscript },
+        server: unseeded,
+        pending: {},
+      }),
+    ).toEqual({ kind: "seed", patch: { fullTranscript: !DEFAULT_CLIENT_SETTINGS.fullTranscript } });
+  });
+
+  it("protects device-local settings in both directions and keeps pending writes over remote echoes", () => {
+    const local = { ...DEFAULT_CLIENT_SETTINGS, fullTranscript: false, fontSizeInterface: 15 };
+    expect(pickSyncedClientPatch({ fullTranscript: false, fontSizeInterface: 15 })).toEqual({
+      fullTranscript: false,
+    });
+    expect(diffSyncedClientSettings(local, { ...local, fontSizeInterface: 17 })).toEqual({});
+
+    const pending = new PendingClientSettingsWrites();
+    pending.begin({ fullTranscript: true });
+    pending.begin({ fullTranscript: false });
+    pending.settle({ fullTranscript: true });
+    expect(reconcileClientSettings({ local, server, pending: pending.snapshot() })).toEqual({
+      kind: "none",
+    });
+    pending.settle({ fullTranscript: false });
+    expect(reconcileClientSettings({ local, server, pending: pending.snapshot() })).toEqual({
+      kind: "apply",
+      settings: { ...local, fullTranscript: true },
+    });
+  });
+});
 
 const CONFIG = {
   availableEditors: [],
