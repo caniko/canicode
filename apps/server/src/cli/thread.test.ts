@@ -510,6 +510,68 @@ it.effect("tags and untags existing threads by id without starting a run", () =>
   ),
 );
 
+it.effect("moves an idle thread by project id, project path, or to No project", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-move-" });
+    const cwd = yield* fs.realPath(root);
+    const projectId = ProjectId.make("move-destination");
+    const scratch = { threadId, projectId: "scratch", cwd: "/scratch/thread-1" };
+    const project = { threadId, projectId, cwd };
+    const call = vi.fn((name: string, args: Record<string, unknown>) => {
+      if (name === "t3_project_list") {
+        return Effect.succeed({
+          structuredContent: {
+            projects: [{ id: projectId, title: "Destination", workspaceRoot: cwd }],
+            nextCursor: null,
+          },
+        });
+      }
+      if (name === "t3_thread_move" && args.threadId === threadId) {
+        if (args.projectId === projectId && args.scratch === undefined) {
+          return Effect.succeed({ structuredContent: project });
+        }
+        if (args.scratch === true && args.projectId === undefined) {
+          return Effect.succeed({ structuredContent: scratch });
+        }
+      }
+      return Effect.die(`Unexpected tool call: ${name}`);
+    });
+    using session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(Effect.succeed({ call }));
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    for (const target of [[], [projectId, "--no-project"]]) {
+      const error = yield* run(["move", threadId, ...target]).pipe(Effect.flip);
+      assert.equal(error._tag, "ThreadUsageError");
+      assert.include(error.message, "Pass either <project> or --no-project.");
+    }
+    assert.lengthOf(session.mock.calls, 0);
+
+    yield* run(["move", threadId, projectId]);
+    yield* run(["move", threadId, cwd, "--json"]);
+    yield* run(["move", threadId, "--no-project", "--json"]);
+    const logs = yield* TestConsole.logLines;
+    assert.deepEqual(logs, [
+      `Moved ${threadId} to ${projectId} (${cwd}).`,
+      JSON.stringify(project),
+      JSON.stringify(scratch),
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: { T3_MCP_URL: "http://localhost:3378/mcp", T3_MCP_BEARER_TOKEN: "thread-token" },
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
 it.effect("stop reports a stop request separately from an idle thread", () =>
   Effect.gen(function* () {
     const queued = { threadId, runId, status: "interrupt_requested" };

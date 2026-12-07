@@ -7,6 +7,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import * as ThreadWorkspaceService from "../../../project/ThreadWorkspaceService.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -175,6 +176,31 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
         return yield* service.update(scope, input);
+      }),
+  ),
+  t3_thread_move: McpToolAccess.writesThreads(
+    (input) => [input.threadId],
+    ({ threadId, projectId, scratch }) =>
+      Effect.gen(function* () {
+        if (projectId === undefined ? scratch !== true : scratch === true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Pass either projectId or scratch: true.",
+          });
+        }
+        const service = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const moved = yield* service
+          .moveWorkspace({
+            threadId,
+            target: projectId === undefined ? { type: "scratch" } : { type: "project", projectId },
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+            ),
+          );
+        return { threadId, ...moved };
       }),
   ),
   t3_thread_send: McpToolAccess.afterForwarding(

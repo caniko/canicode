@@ -35,6 +35,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -133,7 +134,12 @@ const layerTools = Layer.mergeAll(
       list: () => Effect.succeed([]),
     }),
   ),
-  Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+  Layer.provide(
+    Layer.merge(
+      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    ),
+  ),
   Layer.provide(
     Layer.mock(ProjectService.ProjectService)({
       getById: (id) =>
@@ -389,6 +395,7 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       for (const [name, args] of [
         ["t3_thread_send", { message: "From the laptop." }],
         ["t3_thread_interrupt", {}],
+        ["t3_thread_move", { scratch: true }],
       ] as const) {
         const result = yield* call(laptop, name, {
           ...args,

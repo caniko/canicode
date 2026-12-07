@@ -32,6 +32,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -251,7 +252,17 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
       ),
       Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-      Layer.provide(boxProjects(seen)),
+      Layer.provide(
+        Layer.merge(
+          boxProjects(seen),
+          Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({
+            moveWorkspace: ({ target }) =>
+              target.type === "project" && target.projectId === boxProject
+                ? Effect.succeed({ projectId: target.projectId, cwd: "/box/t3code" })
+                : Effect.die("Unexpected workspace destination"),
+          }),
+        ),
+      ),
       Layer.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-box-" }).pipe(
           Layer.provide(NodeServices.layer),
@@ -309,6 +320,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
     Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
+    Layer.provide(Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({})),
     Layer.provide(
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
     ),
@@ -444,6 +456,17 @@ it.effect("an agent here works on a linked environment's threads within its own 
       expect(threads.structuredContent).toMatchObject({
         projectId: boxProject,
         threads: [{ threadId: boxThread, runtimeMode: "auto" }],
+      });
+
+      const moved = yield* a.call("thread:laptop-full", "t3_thread_move", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        projectId: boxProject,
+      });
+      expect(moved.structuredContent).toEqual({
+        threadId: boxThread,
+        projectId: boxProject,
+        cwd: "/box/t3code",
       });
 
       // A full-access agent here is held to the link's `auto` there, which

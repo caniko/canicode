@@ -782,6 +782,21 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
+export const OrchestratorMcpThreadMoveInput = Schema.Struct({
+  threadId: ThreadId,
+  projectId: Schema.optional(ProjectId),
+  scratch: Schema.optional(Schema.Boolean),
+  environmentId: OrchestratorMcpEnvironmentTarget,
+});
+export type OrchestratorMcpThreadMoveInput = typeof OrchestratorMcpThreadMoveInput.Type;
+
+export const OrchestratorMcpThreadMoveResult = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  cwd: Schema.String,
+});
+export type OrchestratorMcpThreadMoveResult = typeof OrchestratorMcpThreadMoveResult.Type;
+
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,

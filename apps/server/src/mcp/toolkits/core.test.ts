@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   NodeId,
   OrchestratorMcpThreadReadResult,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -47,7 +48,9 @@ import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../../project/ThreadWorkspaceService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
@@ -66,6 +69,9 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+);
+const layerOrchestratorToolkitWithoutWorkspace = layerOrchestratorToolkit.pipe(
+  Layer.provide(Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({})),
 );
 
 const declaredFailure = (result: McpSchema.CallToolResult) => {
@@ -729,7 +735,7 @@ it.effect("hides act-as-caller tools from a client caller", () =>
     expect(error.message).toContain("Tool 'delegate_task' not found");
   }).pipe(
     Effect.provide(
-      layerOrchestratorToolkit.pipe(
+      layerOrchestratorToolkitWithoutWorkspace.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
@@ -889,6 +895,7 @@ it.effect(
         ["t3_pending_request", { action: "respond", requestId, answers: { choice: "yes" } }],
         ["t3_thread_update", { action: "regenerate_title" }],
         ["t3_thread_update", { action: "rename", title: "Replacement" }],
+        ["t3_thread_move", { scratch: true }],
       ] as const) {
         expect(
           declaredFailure(yield* call(name, { ...args, threadId: ordinary.id })),
@@ -913,7 +920,7 @@ it.effect(
       ).toEqual({ sequence: 1 });
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(layerThreadToolkit, layerOrchestratorToolkit).pipe(
+        Layer.mergeAll(layerThreadToolkit, layerOrchestratorToolkitWithoutWorkspace).pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(scopedThreads),
@@ -937,6 +944,127 @@ it.effect(
     );
   },
 );
+
+it.effect("only moves an authorized idle thread to exactly one destination", () => {
+  const idle = {
+    ...McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null }),
+    status: "idle" as const,
+  };
+  const busyId = ThreadId.make("busy-thread");
+  const paperclipId = ThreadId.make("paperclip-thread");
+  const primary = idle.modelSelection;
+  const projectId = ProjectId.make("destination");
+  const scratchId = ProjectId.make("scratch");
+  const projectCwd = "/workspace/destination";
+  const scratchCwd = "/scratch/mcp-core-thread";
+  const layerThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: (id) =>
+      Effect.succeed({
+        ...idle,
+        id,
+        ...(id === paperclipId
+          ? {
+              paperclipPolicy: {
+                rootThreadId: paperclipId,
+                projectId: idle.projectId,
+                projectUpdatedAt: "test-revision",
+                workspaceRoot: "/checkout",
+                primary,
+              },
+            }
+          : {}),
+      }),
+    getThreadRecords: (id) =>
+      Effect.succeed(McpToolAccessTestkit.idleThreadProjection({ ...idle, id })),
+    getWorkspaceMoveBlocker: ({ thread }) =>
+      Effect.succeed(thread.id === busyId ? "unfinished-work" : null),
+    dispatch: (command) =>
+      command.type === "thread.workspace.move" && command.threadId === threadId
+        ? Effect.succeed({ sequence: 1, storedEvents: [] })
+        : Effect.die("A refused move must not dispatch"),
+  });
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (args: Record<string, unknown>, access = clientScope("full-access")) =>
+      server
+        .callTool({ name: "t3_thread_move", arguments: { threadId, ...args } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, access),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    for (const args of [{}, { scratch: false }, { projectId, scratch: true }]) {
+      expect(declaredFailure(yield* call(args))).toMatchObject({
+        code: "invalid_request",
+        message: "Pass either projectId or scratch: true.",
+      });
+    }
+    expect(declaredFailure(yield* call({ projectId }, clientScope("read-only")))).toMatchObject({
+      code: "capability_denied",
+    });
+    expect(declaredFailure(yield* call({ threadId: busyId, projectId }))).toMatchObject({
+      message: "Finish or stop the thread's current work before moving it.",
+    });
+    expect(declaredFailure(yield* call({ threadId: paperclipId, scratch: true }))).toMatchObject({
+      message: "Paperclip threads cannot move outside their admitted checkout.",
+    });
+    expect((yield* call({ projectId, scratch: false })).structuredContent).toEqual({
+      threadId,
+      projectId,
+      cwd: projectCwd,
+    });
+    expect((yield* call({ scratch: true })).structuredContent).toEqual({
+      threadId,
+      projectId: scratchId,
+      cwd: scratchCwd,
+    });
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(ThreadWorkspaceService.layer),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/workspace",
+            ensureScratchProject: Effect.succeed({ projectId: scratchId }),
+            isScratchProject: (id) => Effect.succeed(id === scratchId),
+            folderForThread: () => Effect.succeedSome(scratchCwd),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeedSome({
+                id,
+                title: id,
+                workspaceRoot: id === scratchId ? "/scratch" : projectCwd,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+                deletedAt: null,
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+            moveThreadTasks: () => Effect.void,
+          }),
+        ),
+        Layer.provide(layerThreads),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+        Layer.provide(HandoffTestkit.layerUnused),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  );
+});
 
 it.effect("a caller cannot rewrite a scheduled task that runs above its own modes", () =>
   Effect.gen(function* () {
@@ -969,7 +1097,7 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
   }).pipe(
     Effect.provide(
-      layerOrchestratorToolkit.pipe(
+      layerOrchestratorToolkitWithoutWorkspace.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
@@ -1053,7 +1181,7 @@ it.effect.each(["t3_thread_interrupt", "t3_workflow_stop"])(
       expect(declaredFailure(result)).toMatchObject({ code: "runtime_mode_escalation_denied" });
     }).pipe(
       Effect.provide(
-        layerOrchestratorToolkit.pipe(
+        layerOrchestratorToolkitWithoutWorkspace.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(
@@ -1122,7 +1250,7 @@ it.effect(
       expect(declaredFailure(missing)).toMatchObject({ code: "task_not_found" });
     }).pipe(
       Effect.provide(
-        layerOrchestratorToolkit.pipe(
+        layerOrchestratorToolkitWithoutWorkspace.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(
@@ -1226,7 +1354,7 @@ it.effect("discovers workflow stop targets and requires orchestration capability
     expect(stopped).toEqual([{ threadId: "workflow-parent", subagentId: "workflow-coordinator" }]);
   }).pipe(
     Effect.provide(
-      layerOrchestratorToolkit.pipe(
+      layerOrchestratorToolkitWithoutWorkspace.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(

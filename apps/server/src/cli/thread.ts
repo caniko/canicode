@@ -4,6 +4,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadMoveResult,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
@@ -1375,8 +1376,52 @@ const threadTagCommand = Command.make("tag", {
   ),
 );
 
+const threadMoveCommand = Command.make("move", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  project: Argument.String("project").pipe(
+    Argument.withDescription("Destination project id or path."),
+    Argument.optional,
+  ),
+  noProject: Flag.Boolean("no-project").pipe(
+    Flag.withDescription("Move to No project instead."),
+    Flag.withDefault(false),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Move an idle thread to another project or No project."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      const project = Option.getOrUndefined(flags.project);
+      if ((project !== undefined) === flags.noProject) {
+        return yield* new ThreadUsageError({ detail: "Pass either <project> or --no-project." });
+      }
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.move")(function* (tools) {
+          const target =
+            project === undefined
+              ? { scratch: true }
+              : { projectId: (yield* resolveProject(tools, project)).id };
+          const moved = yield* tools.call(
+            "t3_thread_move",
+            { threadId, ...target },
+            OrchestratorMcpThreadMoveResult,
+          );
+          yield* flags.json
+            ? printJson(moved)
+            : Console.log(`Moved ${moved.threadId} to ${moved.projectId} (${moved.cwd}).`);
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
-  Command.withDescription("Start, message, stop, tag, and read threads on the running server."),
+  Command.withDescription(
+    "Start, message, stop, tag, move, and read threads on the running server.",
+  ),
   Command.withSubcommands([
     threadListCommand,
     threadStartCommand,
@@ -1384,5 +1429,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadStopCommand,
     threadShowCommand,
     threadTagCommand,
+    threadMoveCommand,
   ]),
 );
