@@ -619,7 +619,7 @@ const make = Effect.gen(function* () {
     claim: FleetixActiveClaim,
     options: { readonly confirmedStopped: boolean },
   ) {
-    if (!enabled) return true;
+    if (!enabled) return false;
     return yield* releaseClaim(claim, options.confirmedStopped);
   });
 

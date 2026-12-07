@@ -726,6 +726,22 @@ const make = Effect.gen(function* () {
           .getThreadRecords(parentThreadId, ["runs", "subagents"])
           .pipe(Effect.orElseSucceed(() => undefined));
         const isThere = (task: OrchestrationV2Subagent) => matchesTarget(task, sent.threadId);
+        // Check first if this messageId was already recorded (e.g. post-restart replay of a
+        // replacement `delivery: "restarted"` send whose runId is now tracked on that task).
+        const commandId = CommandId.make(
+          `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
+        );
+        const derivedTaskId = IdAllocator.derive.delegatedTaskNode({ commandId });
+        const existingByCommand = parent?.subagents.find((task) => task.id === derivedTaskId);
+        if (existingByCommand !== undefined) {
+          return {
+            sent,
+            taskId: existingByCommand.id,
+            isReplay: true,
+            existingClaimId: existingByCommand.remoteChild?.fleetixClaim?.id,
+            startsDistinctRun: true,
+          };
+        }
         // A provider without in-place restart stops the turn and queues a distinct replacement
         // run while still reporting `delivery: "restarted"`. Track it whenever sent.runId is new.
         const reusesTrackedRun =
@@ -767,10 +783,6 @@ const make = Effect.gen(function* () {
             startsDistinctRun: true,
           };
         }
-        // The message id there is the send's, so a retry that reached the same send records once.
-        const commandId = CommandId.make(
-          `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
-        );
         const recorded = yield* threads
           .dispatch({
             type: "delegated_task.remote.request",
@@ -972,7 +984,20 @@ const make = Effect.gen(function* () {
               ).pipe(
                 Effect.repeat({ while: (state) => state !== "terminal" }),
                 Effect.as(true),
-                Effect.catchIf(isFinal, () => Effect.succeed(false)),
+                Effect.catchTags({
+                  OrchestratorMcpFailure: Effect.fn("RemoteDelegation.watchRunFailed")(function* (
+                    error,
+                  ) {
+                    if (isFinal(error)) return false;
+                    if (error.code === "invalid_request") {
+                      const link = yield* links
+                        .get(environmentId)
+                        .pipe(Effect.orElseSucceed(() => Option.some(undefined)));
+                      if (Option.isNone(link)) return false;
+                    }
+                    return yield* error;
+                  }),
+                }),
                 Effect.retry(followRetry),
                 Effect.orElseSucceed(() => false),
               );
@@ -986,6 +1011,11 @@ const make = Effect.gen(function* () {
           };
           const recordedOutcome = yield* recordFollowUp(sent, handle).pipe(Effect.exit);
           if (Exit.isFailure(recordedOutcome)) {
+            // Clear the in-memory retry cache immediately so a same-key retry can re-attempt
+            // recording instead of awaiting this cached failure while the watcher runs.
+            if (followUpKey !== undefined && admittedFollowUps.get(followUpKey) === pendingResult) {
+              admittedFollowUps.delete(followUpKey);
+            }
             const startedOnPeer =
               sent.delivery === "started" ||
               sent.delivery === "queued" ||
@@ -1163,11 +1193,12 @@ const make = Effect.gen(function* () {
           if (status === "queued" || status === undefined) {
             return interruptRunOnly();
           }
-          // Preserve run scope across live handoff and restart for cancelled runs: once terminal,
-          // do not escalate to a whole-thread Stop.
-          if (isTerminal(status)) {
+          // Only a cancelled run (e.g. a queued follow-up already transitioned by queued-run.cancel)
+          // is guaranteed to have no running delegated children or restart continuation; other
+          // terminal statuses (completed/failed) may still have child work and need whole-thread Stop.
+          if (status === "cancelled") {
             return Effect.succeed({
-              status: status as OrchestratorMcpThreadInterruptResult["status"],
+              status: "cancelled" as const,
               queuedOnly: true,
             });
           }
@@ -1430,6 +1461,14 @@ const make = Effect.gen(function* () {
           });
           if (state !== "terminal") return "continue" as FollowStep;
         }
+        if (hasManagedClaim && remote.fleetixClaim !== undefined) {
+          // Require Hub release acknowledgement before persisting stoppedThere=true so a failed
+          // release keeps the task open for retry/restart recovery instead of dropping silently.
+          const acknowledged = yield* fleetix.releasePersistedClaim(remote.fleetixClaim, {
+            confirmedStopped: true,
+          });
+          if (!acknowledged) return "continue" as FollowStep;
+        }
         yield* complete(
           parentThreadId,
           taskId,
@@ -1631,9 +1670,17 @@ const make = Effect.gen(function* () {
 
       if (task.result !== null) {
         // Best effort: the result stands whether or not the stop gets there.
-        yield* stopThere(there, remote, key, reason).pipe(
-          Effect.flatMap((stopStatus) =>
-            releaseAfterStop(stopStatus, false).pipe(
+        // Preserve run-scoped stopTaskThere on retries of an already-cancelled task so a queued-run
+        // cancel retry does not escalate into a whole-thread Stop with a different receipt operation.
+        const stopEffect =
+          task.status === "cancelled"
+            ? stopTaskThere(there, remote, key, reason)
+            : stopThere(there, remote, key, reason).pipe(
+                Effect.map((status) => ({ status, queuedOnly: false })),
+              );
+        yield* stopEffect.pipe(
+          Effect.flatMap(({ status: stopStatus, queuedOnly }) =>
+            releaseAfterStop(stopStatus, queuedOnly).pipe(
               Effect.flatMap((confirmed) =>
                 confirmed
                   ? complete(
@@ -1734,6 +1781,9 @@ const make = Effect.gen(function* () {
           open,
           ({ parentThreadId, taskId }) =>
             Effect.gen(function* () {
+              // Skip tasks already owned by a live follower (e.g. when a retried startup scan
+              // completes after a new task started) so we never resume & release a duplicate scope.
+              if (following.has(taskId)) return;
               const savedClaim = fleetixEnabled
                 ? yield* readTask(parentThreadId, taskId).pipe(
                     Effect.map(({ task }) => task?.remoteChild?.fleetixClaim),
@@ -1749,12 +1799,14 @@ const make = Effect.gen(function* () {
                     Effect.retry(followRetry),
                   )
                 : undefined;
+              if (following.has(taskId)) return;
               if (fleetix === undefined || savedClaim === undefined) {
                 yield* followOne(parentThreadId, taskId);
                 return;
               }
               yield* Effect.uninterruptibleMask((restore) =>
                 Effect.gen(function* () {
+                  if (following.has(taskId)) return;
                   const claimScope = yield* Scope.fork(followers);
                   const close = (exit: Exit.Exit<unknown, unknown>) =>
                     Scope.close(claimScope, exit);
@@ -1771,6 +1823,11 @@ const make = Effect.gen(function* () {
                     yield* followOne(parentThreadId, taskId).pipe(
                       Effect.forkIn(followers, { startImmediately: true }),
                     );
+                    return;
+                  }
+                  if (following.has(taskId)) {
+                    handle.detach();
+                    yield* close(Exit.void);
                     return;
                   }
                   yield* Effect.gen(function* () {
