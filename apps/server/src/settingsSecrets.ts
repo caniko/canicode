@@ -3,7 +3,6 @@ import {
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
-  EasDeviceHostConfig,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerSettings,
@@ -26,6 +25,7 @@ import {
   sourceControlHostSecretName,
   writeSecretFieldValues,
 } from "./sourceControl/sourceControlHostSecrets.ts";
+import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
@@ -41,7 +41,6 @@ const providerSecretFields = new Map([
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
-const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
@@ -180,12 +179,20 @@ function mapSecretFieldGroups(
   );
 
   const sourceControlHosts = Object.fromEntries(
-    Object.entries(settings.sourceControlHosts).map(([kind, fields]) => [
-      kind,
-      mapFields(fields, SOURCE_CONTROL_HOST_SECRET_FIELDS.get(kind) ?? [], (field, serverHost) =>
-        sourceControlHostSecretName({ kind, field, serverHost }),
-      ),
-    ]),
+    Object.entries(settings.sourceControlHosts).flatMap(([kind, fields]) =>
+      sourceControlDefinitions.find(kind) === undefined
+        ? []
+        : [
+            [
+              kind,
+              mapFields(
+                fields,
+                SOURCE_CONTROL_HOST_SECRET_FIELDS.get(kind) ?? [],
+                (field, serverHost) => sourceControlHostSecretName({ kind, field, serverHost }),
+              ),
+            ],
+          ],
+    ),
   ) as ServerSettings["sourceControlHosts"];
 
   const usageLimitSources = Object.fromEntries(
@@ -216,18 +223,6 @@ function mapSecretFieldGroups(
     ]),
   ) as ServerSettings["textGenerators"];
 
-  const easDeviceHosts = settings.easDeviceHosts.map(
-    (host) =>
-      mapFields(
-        host,
-        easDeviceHostSecretFields,
-        (field, serverHost) =>
-          `device-host-${encode(host.id)}-${encode(field)}` +
-          (serverHost === null ? "" : `-${encode(serverHost)}`),
-      ) as EasDeviceHostConfig,
-  );
-
-  // Its own prefix: an Expo and a Simlock host may share an id.
   const simlockDeviceHosts = settings.simlockDeviceHosts.map(
     (host) =>
       mapFields(
@@ -250,7 +245,6 @@ function mapSecretFieldGroups(
     sourceControlHosts,
     usageLimitSources,
     textGenerators,
-    easDeviceHosts,
     simlockDeviceHosts,
   };
 }

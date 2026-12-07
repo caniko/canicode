@@ -35,9 +35,7 @@ function agentDeviceQuickStart(
   device: DeviceSummary,
   targetArgs = agentDeviceTargetArgs(device),
   command = "agent-device",
-  host?:
-    | { readonly kind: "eas" }
-    | { readonly kind: "simlock"; readonly installDirectory?: string },
+  host?: { readonly kind: "simlock"; readonly installDirectory?: string },
 ): string {
   const executable = shellWord(command);
   const target = targetArgs.map(shellWord).join(" ");
@@ -54,11 +52,9 @@ function agentDeviceQuickStart(
         ]
           .filter(Boolean)
           .join(" ")
-      : host?.kind === "eas"
-        ? "This is an Expo Simulators session in the cloud. It bills the Expo account per minute until it stops, so call device_close with shutdown: true when you are done. It starts with no apps installed: install-from-source <url> installs a build from a URL (iOS needs a .tar.gz containing a .app), and install uploads one from this machine."
-        : device.platform === "ios"
-          ? "First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
-          : "The Android snapshot helper installs itself on first use.";
+      : device.platform === "ios"
+        ? "First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
+        : "The Android snapshot helper installs itself on first use.";
   return [
     `The user is watching ${device.name} (${device.version}) in the Device panel.`,
     target === ""
@@ -379,9 +375,7 @@ const handlers = {
                   kind: "simlock",
                   ...(agent.installDirectory ? { installDirectory: agent.installDirectory } : {}),
                 }
-              : hostKind === "eas"
-                ? { kind: "eas" }
-                : undefined,
+              : undefined,
           ),
         ].join("\n"),
       };

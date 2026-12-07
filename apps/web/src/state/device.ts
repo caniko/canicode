@@ -159,17 +159,6 @@ export const NO_DEVICE_PROBE_ATOM = Atom.make(AsyncResult.initial<void, never>()
   Atom.withLabel("device-host-probe:none"),
 );
 
-/**
- * The Expo account an Expo host editor shows as it opens, for the saved
- * credential. Each open checks again; edits and manual checks use the command.
- */
-export const deviceEasAccountCheck = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:device:eas-account-check",
-  tag: WS_METHODS.deviceEasAccount,
-  staleTimeMs: 0,
-  idleTtlMs: 0,
-});
-
 /** Who a Simlock token is, checked as the host editor's URL and token fields change. */
 export const deviceSimlockIdentityCheck = createEnvironmentRpcQueryAtomFamily(
   connectionAtomRuntime,

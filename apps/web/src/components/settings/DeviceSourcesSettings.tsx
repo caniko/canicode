@@ -11,7 +11,6 @@ import {
   type DevicePlatform,
   type DevicePlatformAvailability,
   type DeviceServiceState,
-  type EasDeviceHostConfig,
   type EnvironmentId,
   type ServerSettingsPatch,
   type SimlockDeviceHostConfig,
@@ -38,12 +37,6 @@ import {
   groupDeviceHosts,
   type DeviceHostGroup,
 } from "./deviceHostsSettings.logic";
-import { EasDeviceHostEditor } from "./EasDeviceHostEditor";
-import {
-  easSessionLimits,
-  newEasDeviceHost,
-  updateEasDeviceHosts,
-} from "./easDeviceHostsSettings.logic";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsSection } from "./settingsLayout";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
@@ -93,8 +86,7 @@ interface SourceRow {
   readonly description: ReactNode;
   readonly environments: ReadonlyArray<SourceEnvironment>;
   /**
-   * One machine or account every environment reaches the same way (an SSH host, Expo, a Simlock
-   * pool), so its platforms are the same for all of them. Local simulators differ per machine.
+   * SSH and Simlock sources offer the same platforms to every connected environment.
    */
   readonly shared: boolean;
   readonly actions?: ReactNode;
@@ -107,13 +99,6 @@ type Editing =
       readonly original: SshDeviceHostConfig | null;
       /** Limits the save to these environments, for a host that differs between them. */
       readonly only?: ReadonlySet<EnvironmentId>;
-    }
-  | {
-      readonly kind: "eas";
-      readonly host: EasDeviceHostConfig;
-      readonly isNew: boolean;
-      /** Where the editor checks the Expo account: an environment that holds the host. */
-      readonly environmentId: EnvironmentId;
     }
   | { readonly kind: "simlock"; readonly host: SimlockDeviceHostConfig; readonly isNew: boolean };
 
@@ -158,10 +143,7 @@ const hostPlatforms = (state: DeviceServiceState | undefined, hostId: string) =>
  * Every device source the selected environments can open, one row each. A source configured on
  * several environments is one row; how it stands on each lives in the row's breakdown.
  */
-export function DeviceSourcesSettings(props: {
-  readonly supportsEas: boolean;
-  readonly supportsSimlock: boolean;
-}) {
+export function DeviceSourcesSettings(props: { readonly supportsSimlock: boolean }) {
   const gt = useGT();
   const m = useMessages();
   const { scope, environments, connectedEnvironments, environment: primary } = useSettingsScope();
@@ -266,29 +248,6 @@ export function DeviceSourcesSettings(props: {
             : String(error),
       });
     }
-  };
-
-  const saveEas = async (
-    host: EasDeviceHostConfig,
-    remove: boolean,
-    previous?: EasDeviceHostConfig,
-  ) => {
-    const keepToken = previous !== undefined && host.accessToken === previous.accessToken;
-    const saved = await write(
-      members.map((member) => ({
-        environmentId: member.environmentId,
-        patch: {
-          easDeviceHosts: updateEasDeviceHosts(
-            member.settings?.easDeviceHosts ?? [],
-            host,
-            remove,
-            keepToken,
-          ),
-        },
-      })),
-      remove ? gt`Expo host not removed everywhere` : gt`Expo host not saved everywhere`,
-    );
-    if (saved) setEditing(null);
   };
 
   const simlockEnvironments = members.map((member) => ({
@@ -488,50 +447,6 @@ export function DeviceSourcesSettings(props: {
     });
   }
 
-  if (props.supportsEas) {
-    const easHosts = new Map<string, EasDeviceHostConfig>();
-    for (const member of members)
-      for (const host of member.settings?.easDeviceHosts ?? [])
-        if (!easHosts.has(host.id)) easHosts.set(host.id, host);
-    for (const host of easHosts.values()) {
-      const holders = members.filter((member) =>
-        (member.settings?.easDeviceHosts ?? []).some((candidate) => candidate.id === host.id),
-      );
-      const [firstHolder] = holders;
-      if (!firstHolder) continue;
-      const checkOn = (
-        holders.find((member) => member.environmentId === primary?.environmentId) ?? firstHolder
-      ).environmentId;
-      rows.push({
-        key: `eas:${host.id}`,
-        shared: true,
-        title: host.label,
-        kind: "Expo",
-        description: easSessionLimits(host, m),
-        environments: active.map((member) => {
-          const added = (member.settings?.easDeviceHosts ?? []).some(
-            (candidate) => candidate.id === host.id,
-          );
-          return {
-            environmentId: member.environmentId,
-            label: member.label,
-            added,
-            ...(added
-              ? {
-                  status: hostStatus(member.state, host.id, m),
-                  platforms: hostPlatforms(member.state, host.id),
-                }
-              : {}),
-          };
-        }),
-        actions: rowActions(
-          () => setEditing({ kind: "eas", host, isNew: false, environmentId: checkOn }),
-          () => void saveEas(host, true),
-        ),
-      });
-    }
-  }
-
   if (props.supportsSimlock && simlockEnabled) {
     const simlockHosts = new Map<string, SimlockDeviceHostConfig>();
     for (const environment of simlockEnvironments)
@@ -585,21 +500,6 @@ export function DeviceSourcesSettings(props: {
         >
           <T>Machine over SSH</T>
         </MenuItem>
-        {props.supportsEas ? (
-          <MenuItem
-            onClick={() =>
-              primary &&
-              setEditing({
-                kind: "eas",
-                host: newEasDeviceHost(randomUUID()),
-                isNew: true,
-                environmentId: primary.environmentId,
-              })
-            }
-          >
-            <T>Expo Simulators</T>
-          </MenuItem>
-        ) : null}
         {props.supportsSimlock && simlockEnabled ? (
           <MenuItem
             onClick={() =>
@@ -626,16 +526,6 @@ export function DeviceSourcesSettings(props: {
           targets={targets}
           busy={busy}
           onSave={(host) => void saveSsh(host, false, editing.original ?? host, editing.only)}
-          onClose={() => setEditing(null)}
-        />
-      ) : editing?.kind === "eas" ? (
-        <EasDeviceHostEditor
-          key={editing.host.id}
-          environmentId={editing.environmentId}
-          host={editing.host}
-          isNew={editing.isNew}
-          busy={busy}
-          onSave={(host) => void saveEas(host, false, editing.isNew ? undefined : editing.host)}
           onClose={() => setEditing(null)}
         />
       ) : editing?.kind === "simlock" ? (

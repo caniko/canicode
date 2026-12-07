@@ -39,8 +39,6 @@ const PROVIDERS = [
   fakeSourceControlProvider("github", { resolveLink: linkSubject("github") }),
   fakeSourceControlProvider("gitlab", { resolveLink: linkSubject("gitlab") }),
   fakeSourceControlProvider("forgejo"),
-  fakeSourceControlProvider("bitbucket"),
-  fakeSourceControlProvider("azure-devops"),
 ];
 
 /** A host CLI that claims every server it is signed in to, as `glab` does. */
@@ -211,12 +209,12 @@ it.effect.each([["github.com:team/project.git", "github"]] as const)(
 it.effect("falls back to a non-origin remote when origin is not configured", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry({
-      remotes: [{ name: "upstream", url: "https://dev.azure.com/acme/project/_git/repo" }],
+      remotes: [{ name: "upstream", url: "https://gitlab.com/acme/project/repo.git" }],
     });
 
     const provider = yield* registry.resolve({ cwd: "/repo" });
 
-    assert.strictEqual(provider.kind, "azure-devops");
+    assert.strictEqual(provider.kind, "gitlab");
   }),
 );
 
@@ -417,8 +415,8 @@ it.effect("answers discovery without waiting on a hosting API that stalls", () =
         claimingCli("gitlab"),
         {
           type: "api",
-          kind: kind("bitbucket"),
-          label: "Bitbucket",
+          kind: kind("forgejo"),
+          label: "Forgejo",
           installHint: "unused",
           probeAuth: Effect.never,
         },
@@ -427,9 +425,9 @@ it.effect("answers discovery without waiting on a hosting API that stalls", () =
     const discovering = yield* registry.discover.pipe(Effect.forkChild);
     yield* TestClock.adjust("3 seconds");
     const items = yield* Fiber.join(discovering);
-    const bitbucket = items.find((item) => item.kind === "bitbucket");
-    assert.strictEqual(bitbucket?.status, "available");
-    assert.strictEqual(bitbucket?.auth.status, "unknown");
+    const forgejo = items.find((item) => item.kind === "forgejo");
+    assert.strictEqual(forgejo?.status, "available");
+    assert.strictEqual(forgejo?.auth.status, "unknown");
     assert.strictEqual(items.find((item) => item.kind === "gitlab")?.status, "available");
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
 );

@@ -168,29 +168,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Zainstaluj narzędzia wiersza poleceń Azure (",
-    [
-      "cli"
-    ],
-    "), a następnie włącz obsługę Azure DevOps poleceniem ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Dodaj token Bitbucketa w Ustawienia → Kontrola wersji i zgłoszenia.",
-  "6af062189346cfa1": [
-    "Zainstaluj CLI Origin poleceniem ",
-    [
-      "install"
-    ],
-    ", a następnie wykonaj ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Zainstaluj ",
     [
@@ -217,36 +194,6 @@
       "gtLogin"
     ],
     " dla każdego serwera Forgejo lub Gitea."
-  ],
-  "b7670144df114730": [
-    "Zainstaluj CLI GitCafe poleceniem ",
-    [
-      "install"
-    ],
-    ", a następnie wykonaj ",
-    [
-      "login"
-    ],
-    ", zapisz token w Ustawieniach albo ustaw ",
-    [
-      "variable"
-    ],
-    " na serwerze."
-  ],
-  "95195e5e89d4070e": [
-    "Zainstaluj CLI TanStack Source poleceniem ",
-    [
-      "install"
-    ],
-    ", a następnie wykonaj ",
-    [
-      "login"
-    ],
-    ", zapisz token w Ustawieniach albo ustaw ",
-    [
-      "variable"
-    ],
-    " na serwerze."
   ],
   "a279312cbf1d834e": "Oczekiwanie w pierwotnym wątku",
   "ba8d5d38bac36bdf": "Wysłano",
@@ -25887,6 +25834,7 @@
   "fdf333d770d205eb": "Nie udało się sforkować tej odpowiedzi.",
   "9c6f5ea8d239c0b5": "Fork został utworzony, ale jego dane wątku nie dotarły do tego klienta. Połącz się ponownie i spróbuj otworzyć go z paska bocznego.",
   "073385b60f0e5c2c": "Limity użycia są niedostępne dla tego dostawcy",
+  "5f22769ea6e0ca23": "Klienci mobilni",
   "4640f697bfdc6447": "zatwierdzenia",
   "cba84391fe8c5d31": "prośby o odpowiedź",
   "ff97ee611373f57a": "uzupełnienia",
@@ -25922,7 +25870,6 @@
   "d00ce5f6ca7e5cb0": "Powiadomienia push",
   "6c0a71b163b635a6": "Live Activities",
   "acde508d4b005bc8": "Wczytywanie klientów mobilnych",
-  "5f22769ea6e0ca23": "Klienci mobilni",
   "e3fdf96d0915cc82": "Urządzenia mobilne, które otrzymują powiadomienia z Twoich środowisk.",
   "fe4e834cd36123fe": "Brak klientów mobilnych",
   "3260726e13a6882b": "Zainstaluj T3 Code na telefonie i zaloguj się do T3 Connect, aby otrzymywać powiadomienia push i Live Activities.",
@@ -25958,73 +25905,6 @@
     "."
   ],
   "3bd17825c03a079e": "Usuń z tego urządzenia",
-  "16a86ee8ddca9ea4": [
-    "Powiąż płatne konto T3 Chat, aby mieć więcej tuneli T3 Connect: do ",
-    [
-      "pro"
-    ],
-    " z Pro, ",
-    [
-      "premier"
-    ],
-    " z Premier."
-  ],
-  "b585750ca136f35d": "Niepowiązane",
-  "9a17753b519411c1": "Powiązanie potwierdzisz na t3.chat.",
-  "1cfb37b6d2f91c9e": "Odwiązywanie…",
-  "924e0352121dc0b3": "Odwiąż",
-  "e544353b2d8a5979": "Otwieranie…",
-  "7a4db055ee56bc24": "Powiąż T3 Chat",
-  "047c980f665d118c": [
-    "Premier · do ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " tuneli"
-  ],
-  "4b8588ed7561704f": [
-    "Pro · do ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " tuneli.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Ulepsz w T3 Chat"
-    },
-    " ",
-    "do Premier za ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Ulepsz w T3 Chat"
-    },
-    " ",
-    "po więcej tuneli"
-  ],
-  "c62b030942233a2e": "Nie udało się wczytać powiązania T3 Chat",
-  "2b1386a3500f4e07": "Ten serwer T3 Connect nie obsługuje powiązania z T3 Chat.",
-  "ac298836b1483a1a": [
-    "Potwierdź na",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    ", a potem wybierz Odśwież."
-  ],
   "cf09d31e268af127": "Ponów T3 Connect",
   "6fa695d3a822bb9e": "Zaloguj się do T3 Connect",
   "e6c774f715d65012": "Data powiązania niedostępna",
@@ -26060,13 +25940,10 @@
     "” zostanie usunięte z tego konta."
   ],
   "f5dfd8cd69fc27fd": "Dostęp T3 Connect zostanie cofnięty, każdy zarządzany tunel zostanie usunięty, a miejsce hosta stanie się dostępne. Lokalne połączenia na Twoich urządzeniach nie zostaną zmienione.",
-  "7364ee75aca1673d": "Ulepsz w T3 Chat",
   "aba7671e39196e96": "Nie udało się wczytać środowisk T3 Connect",
   "6e9c36110fff2893": "Wczytywanie środowisk…",
   "9a436356fa2081b5": "Brak środowisk T3 Connect",
   "a781423e2493c002": "Powiąż środowisko z jego lokalnych Ustawień, aby było dostępne przez T3 Connect.",
-  "48beca36dbecf6fa": "Nie udało się rozpocząć powiązania",
-  "242daa80a976a113": "Nie udało się odwiązać T3 Chat",
   "afae21a9147c094f": "Trasa T3 Connect dodana",
   "3012aa4f77a3c1cb": "Środowisko dodane",
   "156c6b6e6375a621": [
@@ -26154,35 +26031,6 @@
     " lokalnie."
   ],
   "f042fc0f38af7e57": "Pobierz i zainstaluj",
-  "07aba5247a9f1d38": [
-    "Powiąż T3 Chat Pro, aby mieć do ",
-    [
-      "pro"
-    ],
-    " tuneli, albo Premier, aby mieć do ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7904c3b668421c07": [
-    "Ulepsz do T3 Chat Pro, aby mieć do ",
-    [
-      "pro"
-    ],
-    " tuneli, albo do Premier, aby mieć do ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7fec460e56c58317": [
-    "Ulepsz do T3 Chat Premier, aby mieć do ",
-    [
-      "premier"
-    ],
-    " tuneli."
-  ],
   "72ed38b42795f9db": [
     [
       "used"
@@ -26194,12 +26042,9 @@
     " tuneli w użyciu"
   ],
   "40dbbd6107c419b3": "Tunele T3 Connect w użyciu",
-  "be7772d0ebb06b2d": "Przejdź na Tailscale albo zdobądź więcej tuneli, powiązując swoją subskrypcję T3 Chat (przepraszamy!)",
-  "a774184c3c531c9b": "Przejdź na Tailscale albo zdobądź więcej tuneli, ulepszając swoją subskrypcję T3 Chat (przepraszamy!)",
-  "a9a310f1ecb28055": "Przejdź na Tailscale albo wyrejestruj środowisko, z którego już nie korzystasz (przepraszamy!)",
-  "2e8204f5adb9ab51": "Powiąż T3 Chat",
   "15d0b952ce2b6cf7": "Zarządzaj tunelami",
-  "2851d4a61427a90d": "Skończyły Ci się tunele (kosztują nas pieniądze).",
+  "4be3be2da566ca58": "Osiągnięto limit tuneli",
+  "368a1646122ce373": "Przełącz się na Tailscale lub wyrejestruj nieużywane środowisko.",
   "923433741e1c10a2": "Połączono",
   "55deb73d09aefc3a": "Oczekiwanie na zatwierdzenie…",
   "54749e4dbf685fcb": "Ponowne łączenie…",
@@ -26429,18 +26274,6 @@
   ],
   "dabb89229d3981c7": "Xcode jest zainstalowany, ale brak dostępnego symulatora iOS. Zainstaluj środowisko uruchomieniowe w Xcode Settings → Components.",
   "18d65196ac0dc972": "Pakiet Android SDK jest zainstalowany, ale nie znaleziono żadnego urządzenia z Androidem. Podłącz telefon z włączonym debugowaniem USB albo utwórz urządzenie wirtualne w Android Studio → Device Manager.",
-  "728bf6edd6312270": [
-    [
-      "host"
-    ],
-    " uruchamia symulatory iOS w chmurze za pomocą Expo Simulators."
-  ],
-  "3ed7fdcf0e3fb353": [
-    [
-      "host"
-    ],
-    " uruchamia emulatory Android w chmurze za pomocą Expo Simulators."
-  ],
   "dce85eef4a49db6c": [
     "Xcode i symulator iOS są dostępne na hoście ",
     [
@@ -33887,8 +33720,6 @@
   "0917ba52475693ba": "Host urządzenia nie został usunięty wszędzie",
   "d5e5bfb6d22434ec": "Host urządzenia nie został zapisany wszędzie",
   "05e7a14f18a2bd72": "Host urządzenia nie został zapisany",
-  "59b2ca74daa522a1": "Host Expo nie został usunięty wszędzie",
-  "a99a4d9b381db58c": "Host Expo nie został zapisany wszędzie",
   "45a0bc211c695e67": "Host Simlock nie został zapisany wszędzie",
   "45d907abe3f0b2b6": "Host Simlock nie został usunięty wszędzie",
   "bbc8c49a486ca959": [
@@ -34008,7 +33839,6 @@
   "66d57dda38bd60f6": "Nie skonfigurowano na tym komputerze.",
   "f5b66c481aa3e4df": "Edytuj",
   "3b20ef0670ae4b0b": "Komputer przez SSH",
-  "121ccffacb6b8c6d": "Symulatory Expo",
   "130b55a1410a8030": "Pula Simlock (alfa)",
   "1936a63ac805b25d": "API schowka jest niedostępne podczas kopiowania Trace ID.",
   "03820481d442c134": "Nie udało się skopiować Trace ID do schowka.",
@@ -34201,50 +34031,6 @@
   "90bdd3b254b5264a": "Span",
   "6b3e8bc1f3ded083": "Wiadomość",
   "e638ba944fde98c2": "Trace",
-  "b7081d2139dc9690": [
-    "Zalogowano jako ",
-    [
-      "account"
-    ],
-    " z tokenem dostępu zapisanym tutaj."
-  ],
-  "093313bf5d058a1a": [
-    "Zalogowano jako ",
-    [
-      "account"
-    ],
-    " z EXPO_TOKEN na serwerze."
-  ],
-  "3c13e8661fe5ee4c": [
-    "Zalogowano jako ",
-    [
-      "account"
-    ],
-    " z loginem eas serwera."
-  ],
-  "5f6aaaac8ca19fe2": "Podaj poprawną referencję sekretu.",
-  "3b5d8e9f36218fc6": "Minuty bezczynności muszą być mniejsze niż minuty sesji.",
-  "3ef6796d2484c64f": "Nadaj hostowi etykietę i limity w pokazanych zakresach.",
-  "8b85290a208e569e": "Dodaj host Expo",
-  "0af5347acc9ee0af": "Edytuj host Expo",
-  "35a8914ed3a5e295": "Token dostępu Expo",
-  "e2308f51e089a1a7": "Opcjonalne",
-  "10836f7feddfb797": "Wyczyść token dostępu",
-  "5b82a3d7ae2b8358": "Sprawdzanie konta Expo…",
-  "fdebafe2d78433fd": "Sprawdź konto Expo przed wyborem projektu.",
-  "ec3eb511c34cda27": "Projekt Expo",
-  "1baa22111971cf0c": "Z projektu wątku",
-  "7dbd8301a6cf363b": "Sesje jednocześnie",
-  "77ec4337a4da955d": "Minuty sesji",
-  "e51c447fc7c634c6": "Minuty bezczynności",
-  "b9ff041d93ad97fa": "Serwer środowiska loguje się do Expo i uruchamia sesje. Bez tokena tutaj używa EXPO_TOKEN, a potem swojego loginu eas.",
-  "49c88c3463114ac9": "Token dostępu Expo",
-  "4fa923fdbe2e528a": "Sprawdź konto",
-  "8d048506cc1c0046": "Projekt Expo",
-  "4edb4b5da168c9b7": "Z projektu wątku",
-  "a0115a6c72e4a254": "Sesje obciążają konto Expo projektu. Opcja „Z projektu wątku” czyta extra.eas.projectId z konfiguracji aplikacji projektu.",
-  "0e195fc3051aab63": "Expo Simulators wymaga płatnego konta Expo. Sesja trwa do 115 minut i zatrzymuje się wcześniej, gdy jest bezczynna przez minuty bezczynności, więc minuty bezczynności muszą być mniejsze niż minuty sesji.",
-  "51871067d54921fa": "Zapisanie restartuje tego hosta i zatrzymuje jego działające sesje.",
   "36e52cafc2686202": "Połącz się z tym środowiskiem, aby zmienić jego ikonę.",
   "3668294eefc55e68": "Twoja sesja w tym środowisku nie może zmieniać jego ustawień.",
   "9296fad97c2a6585": "wykryte",
@@ -35220,71 +35006,6 @@
   ],
   "e913ae62f3907911": "Zostaniesz wylogowany z jego stron. Karty przeglądarki serwerowej otwarte w tym profilu zamykają się teraz.",
   "7a4464dfc6c856e5": "Wyczyść dane",
-  "a7c420e54506ca34": "Trackery zgłoszeń",
-  "6098c24bf1ab71d1": "Nie udało się wczytać trackerów zgłoszeń",
-  "81166a3a6d78cf1e": [
-    "Najpierw wpisz ",
-    [
-      "field"
-    ],
-    "."
-  ],
-  "0d38cd39d91bbb34": [
-    "Przełącz szczegóły: ",
-    [
-      "tracker"
-    ]
-  ],
-  "97b38194c60f3fc7": [
-    "Odłącz ",
-    [
-      "tracker"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Wybierz jeden lub więcej ",
-    [
-      "scope"
-    ],
-    " ",
-    [
-      "tracker"
-    ],
-    " dla każdego projektu. Ich zgłoszenia wyświetlają się obok zgłoszeń samego repozytorium, a agenci zakładają nowe zgłoszenia w pierwszym z nich, chyba że zostaną poproszeni o inny."
-  ],
-  "15c195c21d74e854": [
-    [
-      "scope"
-    ],
-    " ",
-    [
-      "tracker"
-    ],
-    " dla ",
-    [
-      "project"
-    ]
-  ],
-  "08cbda46f4044edb": "Niepowiązany",
-  "de1ce76602af2a2d": "Inne konto",
-  "27bc969b35a90c51": [
-    "Połącz drugi obszar roboczy lub użytkownika ",
-    [
-      "tracker"
-    ],
-    "."
-  ],
-  "88800e359e197493": [
-    "Dla nowego konta ",
-    [
-      "tracker"
-    ],
-    "."
-  ],
-  "a2d95d39d3398bda": "Poświadczenie odrzucone",
-  "9eae463720500113": "Przechowywane na serwerze.",
-  "b6e27ab2537ef874": "Utwórz jeden",
-  "6d8e4ebc889bace9": "Dodaj konto",
   "efcff280a5c896b4": "Wyczyść wszystkie warunki",
   "f9acaf4dcbd2ad74": "Usuń warunek",
   "5e4f65d543e41b85": "Usuń grupę i jej warunki",
@@ -36462,6 +36183,7 @@
   "4183273d0da2e369": "Search model providers",
   "0ba211aee61c2133": "Search all providers",
   "334f545e31230af8": "Other ways to sign in",
+  "6d8e4ebc889bace9": "Dodaj konto",
   "78a1a02732fc74e8": "Wyloguj się",
   "617f7d6e5092f46d": "Oh My Pi uses the account you sign in to for its models. Credentials stay on this environment.",
   "3c59058a2d5236ad": [
@@ -37171,7 +36893,6 @@
   "a1ec7bc698dcd42b": "Adres URL serwera",
   "2f6d5cdc3188d0ea": "Hasło serwera",
   "68ef4fc97532f710": "Token dostępu",
-  "2d451f6a5f3aa80f": "Adres e-mail konta Atlassian",
   "c70da95957fbc4d7": "Token API",
   "1d089571ab447acf": "Token",
   "e38cfe6e90541f57": "Ścieżka do pliku binarnego Codex używanego przez tę instancję.",
@@ -37196,10 +36917,6 @@
   "85ed7d87f9d82e97": "Przechowywane osobno na hoście.",
   "05100e67460b0231": "Ścieżka do pliku binarnego agenta kodującego Pi.",
   "0cd1d572e8d4d0de": "Dodatkowe argumenty CLI przekazywane do pi --mode rpc przy starcie sesji.",
-  "5de5b5e2925cbf52": "Ograniczony do jednego repozytorium, projektu lub workspace. Utwórz go w ustawieniach Bitbucket tego elementu.",
-  "9e5b039959e38eb3": "Z tokenem API zamiast tokenu dostępu.",
-  "cdeb60d92a16086a": "Dociera do każdego repozytorium, do którego ma dostęp Twoje konto Atlassian. Nadaj mu dostęp do odczytu i zapisu repozytoriów oraz pull requestów, a także read:user:bitbucket i read:workspace:bitbucket.",
-  "733db4a56e82c7a4": "Token git.cafe, używany przed CAFE_TOKEN i logowaniem cafe, dzięki czemu GitCafe działa bez zalogowanego CLI.",
   "cac6fd72a138de86": "np. --chrome",
   "517b443f80c8d58e": "np. 300000",
   "f3d4fabbd2a83a79": "Opcjonalne",
@@ -37918,7 +37635,6 @@
   "a7f525695195f5b3": "Zmień nazwę…",
   "579a261154e2db62": "Skopiuj adres URL MCP",
   "4a1e6124e121d54f": "Skopiuj Trace ID",
-  "8693499e957364d1": "Uzyskaj więcej tuneli",
   "903d91cbbe864b52": "Brak zapisanych zdalnych środowisk",
   "b7ea7dfbb8ca647c": "Nd",
   "eaa3e59bdbab5a0c": "Pn",
@@ -38247,28 +37963,6 @@
   "a64cd4ce499fb678": "Włączone",
   "a8fad08ceff4e04f": "Wyłączone zadania pozostają zapisane, ale się nie uruchamiają.",
   "defe064067aaf23a": "Zapisany sekret, wprowadź nową wartość, aby go zastąpić",
-  "7b421fa00833aeca": "Podaj nazwę.",
-  "ee817488b5716bc0": "Podaj konto 1Password.",
-  "75302d75e5939d6a": "Dostawca sekretów o tej nazwie już istnieje.",
-  "96f46fc6fb6f61f4": [
-    "Edytuj ",
-    [
-      "label"
-    ]
-  ],
-  "a6163bffd6001d73": "Dodaj dostawcę 1Password",
-  "bb3d45845cb2f870": "Osobiste",
-  "bfea440b9c1f4c9d": "Zapisz zmiany",
-  "8fce5b783b71ed3f": [
-    "Zmienne dostawcy w ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " mogą odczytywać z niej wartości po nazwie. Wartości są odczytywane za pomocą CLI op na tym serwerze przy uruchamianiu dostawcy."
-  ],
-  "daf8daec701f0863": "Konto",
-  "c3d6c8494c7d4b8f": "Skrót konta, adres logowania bez https:// lub identyfikator pokazywany przez op account list.",
   "455cb08bf8dff9c6": "Wartość",
   "d80eb0fbe8db13df": [
     "Źródło ",
@@ -38308,6 +38002,7 @@
       "label"
     ]
   ],
+  "5f6aaaac8ca19fe2": "Podaj poprawną referencję sekretu.",
   "5207923ffaa3ba45": [
     "Głos · ",
     [
@@ -38315,8 +38010,7 @@
     ]
   ],
   "f4c41486b4a774b1": "Nie skonfigurowano żadnych dostawców sekretów.",
-  "64f4418aeb64d5dc": "Dodaj konto 1Password, a następnie wybierz je jako źródło zmiennej dostawcy.",
-  "89f807b5e63060fe": "Przełącz widoczność konta",
+  "90bf5fc49710d4db": "Brak dostępnych zewnętrznych dostawców sekretów.",
   "c65abbd37077ac5b": [
     "Nieobsługiwany dostawca (",
     [
@@ -39492,6 +39186,7 @@
     " albo wyłącz hosta."
   ],
   "9e8b725de0072098": "Zalogowano jako",
+  "daf8daec701f0863": "Konto",
   "ecb9684abcb07322": [
     "Aktywne konto ",
     {
@@ -40561,6 +40256,7 @@
     ],
     "”"
   ],
+  "bfea440b9c1f4c9d": "Zapisz zmiany",
   "741da9176f6828c5": "Dodaj jasną paletę",
   "4ab1ca1cbcc0fcf8": "Dodaj ciemną paletę",
   "f2ba1c687d850d82": "Nazwa motywu",
@@ -40845,6 +40541,12 @@
   ],
   "8dbf2dcb39fe9180": [
     "Duplikuj ",
+    [
+      "label"
+    ]
+  ],
+  "96f46fc6fb6f61f4": [
+    "Edytuj ",
     [
       "label"
     ]
@@ -41613,49 +41315,6 @@
     "\" jest używany dwukrotnie."
   ],
   "5f56e603cfa1d39e": "Wiele hostów pasuje do tego celu SSH. Wybierz środowisko, aby edytować jego hosty.",
-  "95718a00df63ac3d": "Symulatory Expo",
-  "7d2a93d7aab29b08": [
-    "Do ",
-    [
-      "sessions",
-      "plural",
-      {
-        "few": [
-          [
-            "sessions"
-          ],
-          " sesje"
-        ],
-        "many": [
-          [
-            "sessions"
-          ],
-          " sesji"
-        ],
-        "one": [
-          [
-            "sessions"
-          ],
-          " sesja"
-        ],
-        "other": [
-          [
-            "sessions"
-          ],
-          " sesji"
-        ]
-      }
-    ],
-    " naraz, każda zatrzymana po ",
-    [
-      "maxMinutes"
-    ],
-    " min lub ",
-    [
-      "idleMinutes"
-    ],
-    " min bezczynności"
-  ],
   "d0e96f3fe761fab8": "Niestandardowy punkt końcowy API",
   "8666717172688da8": "Sprawdzanie statusu dostawcy",
   "e855a298a345f695": "Oczekiwanie, aż serwer zgłosi szczegóły instalacji i uwierzytelnienia.",
@@ -42033,7 +41692,6 @@
   "c20dc0afc7217fec": "automatyczny pull domyślna gałąź bieżący checkout fast forward upstream",
   "28245cf117e2dba3": "Domyślna metoda scalania",
   "05687ad16a38bd2d": "pull request scalenie squash rebase ostatnio wybrane",
-  "8741aa00df2aae1a": "linear jira zgłoszenia tracker zespół klucz api połącz powiąż projekt",
   "c3b53d05717c10dd": "Kontrola wersji",
   "21eb8942d936fa12": "Interwał git fetch",
   "ae890328c0aa7f00": "automatyczne zdalne gałąź odświeżanie w tle poświadczenia bezpieczeństwo klucze sekundy wyłączone",
@@ -44346,6 +44004,7 @@
     " na model"
   ],
   "c36548f319d7bfff": "nowy model",
+  "e2308f51e089a1a7": "Opcjonalne",
   "734122215c56149a": [
     "Cena ",
     [

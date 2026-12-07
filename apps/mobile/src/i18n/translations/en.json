@@ -4591,7 +4591,6 @@
   "fe315230bfb476ef": "Transcription models",
   "5dcbe777fa8e5518": "Cloud providers",
   "0fbd3d602ac34d33": "Provider",
-  "24c9086f53cbbcf3": "Issue tracker",
   "7fb67bd2033ffe8f": "Scheduled task",
   "91f39260b17d267c": "License notice",
   "7ab6ee084822c3f4": [
@@ -4603,7 +4602,6 @@
   "4167f1bf8f061fad": "The settings could not be saved.",
   "3de25d9875977472": "Source control providers",
   "fafcf022ae34940d": "Scan again",
-  "a7c420e54506ca34": "Issue trackers",
   "229280e12ae9023f": "Connect this environment to change its settings.",
   "bf8f51da569244c6": "Sign in",
   "f3c2b23c360a24a1": "A far higher API rate limit than a personal token or CLI login.",
@@ -4698,46 +4696,6 @@
   "21ee7467133d7804": "Entered. Save to keep it",
   "0fa47bab705b125d": "Saved. Enter a new value to replace it",
   "20a26851a7d52523": "Remove",
-  "de1ce76602af2a2d": "Another account",
-  "27bc969b35a90c51": [
-    "Connect a second ",
-    [
-      "tracker"
-    ],
-    " workspace or user."
-  ],
-  "4a2528bddfc4b083": "The request failed.",
-  "cae1855877242c2a": "Replacing…",
-  "2972f2817ea47c52": "Connecting…",
-  "eeb8a7b783677172": "Replace",
-  "ff4857d648aecb3d": "Connect",
-  "dfee3fb99d0ae924": "Create one",
-  "c692c133fd042255": "Disconnect",
-  "08cbda46f4044edb": "Not bound",
-  "15c195c21d74e854": [
-    [
-      "tracker"
-    ],
-    " ",
-    [
-      "scope"
-    ],
-    " for ",
-    [
-      "project"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Pick one or more ",
-    [
-      "tracker"
-    ],
-    " ",
-    [
-      "scope"
-    ],
-    "s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another."
-  ],
   "e6c774f715d65012": "Link date unavailable",
   "94faa9bf76c95da8": [
     "Linked ",
@@ -7344,29 +7302,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Install the Azure command-line tools (",
-    [
-      "cli"
-    ],
-    "), then enable Azure DevOps support with ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Add a Bitbucket token in Settings → Source control & issues.",
-  "6af062189346cfa1": [
-    "Install the Origin CLI with ",
-    [
-      "install"
-    ],
-    ", then run ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Install ",
     [
@@ -7393,36 +7328,6 @@
       "gtLogin"
     ],
     " for each Forgejo or Gitea server."
-  ],
-  "b7670144df114730": [
-    "Install the GitCafe CLI with ",
-    [
-      "install"
-    ],
-    ", then run ",
-    [
-      "login"
-    ],
-    ", save a token in Settings, or set ",
-    [
-      "variable"
-    ],
-    " on the server."
-  ],
-  "95195e5e89d4070e": [
-    "Install the TanStack Source CLI with ",
-    [
-      "install"
-    ],
-    ", then run ",
-    [
-      "login"
-    ],
-    ", save a token in Settings, or set ",
-    [
-      "variable"
-    ],
-    " on the server."
   ],
   "a279312cbf1d834e": "Waiting in the original thread",
   "ba8d5d38bac36bdf": "Sent",
@@ -23045,12 +22950,6 @@
       "size"
     ],
     " GiB"
-  ],
-  "288deff2475e5b17": [
-    "Issue trackers · ",
-    [
-      "environment"
-    ]
   ],
   "3c6e7b02cb4c62de": "Prompt",
   "640ef61ba6165793": [

@@ -4570,7 +4570,6 @@
   "fe315230bfb476ef": "Transkriptionsmodelle",
   "5dcbe777fa8e5518": "Cloud-Anbieter",
   "0fbd3d602ac34d33": "Anbieter",
-  "24c9086f53cbbcf3": "Issue-Tracker",
   "7fb67bd2033ffe8f": "Geplante Aufgabe",
   "91f39260b17d267c": "Lizenzhinweis",
   "7ab6ee084822c3f4": [
@@ -4582,7 +4581,6 @@
   "4167f1bf8f061fad": "Die Einstellungen konnten nicht gespeichert werden.",
   "3de25d9875977472": "Versionskontrollanbieter",
   "fafcf022ae34940d": "Erneut scannen",
-  "a7c420e54506ca34": "Issue-Tracker",
   "229280e12ae9023f": "Verbinde diese Umgebung, um ihre Einstellungen zu ändern.",
   "bf8f51da569244c6": "Anmelden",
   "f3c2b23c360a24a1": "Ein deutlich höheres API-Ratenlimit als ein persönliches Token oder ein CLI-Login.",
@@ -4677,46 +4675,6 @@
   "21ee7467133d7804": "Eingegeben. Speichere, um es zu behalten",
   "0fa47bab705b125d": "Gespeichert. Gib einen neuen Wert ein, um ihn zu ersetzen",
   "20a26851a7d52523": "Entfernen",
-  "de1ce76602af2a2d": "Weiteres Konto",
-  "27bc969b35a90c51": [
-    "Verbinde einen zweiten ",
-    [
-      "tracker"
-    ],
-    "-Workspace oder -Nutzer."
-  ],
-  "4a2528bddfc4b083": "Die Anfrage ist fehlgeschlagen.",
-  "cae1855877242c2a": "Wird ersetzt…",
-  "2972f2817ea47c52": "Wird verbunden…",
-  "eeb8a7b783677172": "Ersetzen",
-  "ff4857d648aecb3d": "Verbinden",
-  "dfee3fb99d0ae924": "Erstellen",
-  "c692c133fd042255": "Trennen",
-  "08cbda46f4044edb": "Nicht zugeordnet",
-  "15c195c21d74e854": [
-    [
-      "tracker"
-    ],
-    " ",
-    [
-      "scope"
-    ],
-    " für ",
-    [
-      "project"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Wähle für jedes Projekt ein oder mehrere ",
-    [
-      "scope"
-    ],
-    "s in ",
-    [
-      "tracker"
-    ],
-    ". Ihre Issues erscheinen neben denen des Repositorys, und Agenten legen neue Issues im ersten an, sofern kein anderes verlangt wird."
-  ],
   "e6c774f715d65012": "Verknüpfungsdatum nicht verfügbar",
   "94faa9bf76c95da8": [
     "Verknüpft ",
@@ -7335,29 +7293,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Installiere die Azure-Kommandozeilentools (",
-    [
-      "cli"
-    ],
-    ") und aktiviere dann die Azure-DevOps-Unterstützung mit ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Füge unter Einstellungen → Versionskontrolle & Issues ein Bitbucket-Token hinzu.",
-  "6af062189346cfa1": [
-    "Installiere die Origin CLI mit ",
-    [
-      "install"
-    ],
-    " und führe dann ",
-    [
-      "login"
-    ],
-    " aus."
-  ],
   "795d518c8f085157": [
     "Installiere ",
     [
@@ -7384,36 +7319,6 @@
       "gtLogin"
     ],
     " für jeden Forgejo- oder Gitea-Server aus."
-  ],
-  "b7670144df114730": [
-    "Installiere die GitCafe CLI mit ",
-    [
-      "install"
-    ],
-    " und führe dann ",
-    [
-      "login"
-    ],
-    " aus, speichere ein Token in den Einstellungen oder setze ",
-    [
-      "variable"
-    ],
-    " auf dem Server."
-  ],
-  "95195e5e89d4070e": [
-    "Installiere die TanStack Source CLI mit ",
-    [
-      "install"
-    ],
-    " und führe dann ",
-    [
-      "login"
-    ],
-    " aus, speichere ein Token in den Einstellungen oder setze ",
-    [
-      "variable"
-    ],
-    " auf dem Server."
   ],
   "a279312cbf1d834e": "Wartet im ursprünglichen Thread",
   "ba8d5d38bac36bdf": "Gesendet",
@@ -22992,12 +22897,6 @@
       "size"
     ],
     " GiB"
-  ],
-  "288deff2475e5b17": [
-    "Issue-Tracker · ",
-    [
-      "environment"
-    ]
   ],
   "3c6e7b02cb4c62de": "Prompt",
   "640ef61ba6165793": [

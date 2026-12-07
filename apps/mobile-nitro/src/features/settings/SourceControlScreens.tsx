@@ -1,15 +1,5 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { isSourceControlProviderOffered } from "@t3tools/client-runtime/operations/projects";
-import {
-  boundIssueTrackerScopes,
-  hasIssueTrackerTeams,
-  issueTrackerBindInput,
-  issueTrackerBindingFor,
-  issueTrackerBindings,
-  issueTrackerConnectFailure,
-  issueTrackerScopeOptions,
-  issueTrackerSummary,
-} from "@t3tools/client-runtime/state/issue-trackers";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   readHostCredentialSettings,
@@ -25,9 +15,6 @@ import {
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
-  type IssueTrackerConnection,
-  type IssueTrackerConnectionList,
-  type ProjectId,
   type SourceControlSignInPrompt,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -44,13 +31,12 @@ import type { SettingsRoutes } from "../../routes.ts";
 import { commandError, formatQueryError } from "../../state/forge.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { issueTrackerEnvironment, sourceControlEnvironment } from "../../state/sourceControl.ts";
-import { environmentProjects } from "../../state/threads.ts";
+import { sourceControlEnvironment } from "../../state/sourceControl.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { chooseOption, promptSecret, showAlert } from "../../ui/uikit.ts";
+import { promptSecret, showAlert } from "../../ui/uikit.ts";
 import { Note, SettingsPage, Switch, TextBlock } from "./controls.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
 import { sourceControlMarks } from "./sourceControlIcons/index.ts";
@@ -78,7 +64,7 @@ const hasSecret = (value: unknown) =>
 
 const MARK_SIZE = 18;
 
-/** A host's or tracker's mark from scripts/source-control-icons.ts, else `fallback`. */
+/** A forge mark from scripts/source-control-icons.ts, else the fallback. */
 function Mark(props: { readonly mark: string; readonly fallback: string }) {
   const theme = useTheme();
   const mark = sourceControlMarks[props.mark];
@@ -251,23 +237,12 @@ function ActionLine(props: {
   );
 }
 
-/**
- * Every hosting integration the environment knows: whether it works there, whether the project
- * pickers offer it, and its credentials where the app can set them. Then its issue trackers.
- */
+/** The hosting integrations on this environment and their settings. */
 export function SourceControlSections(props: {
   readonly target: SettingsTarget;
   readonly canWrite: boolean;
 }) {
-  // One page block, so it spaces its own sections like SettingsPage does.
-  return (
-    <View layout={{ gap: 28 }}>
-      <EnvironmentProviders target={props.target} canWrite={props.canWrite} />
-      {props.target.serverConfig.environment.capabilities.issues === true ? (
-        <EnvironmentTrackers target={props.target} />
-      ) : null}
-    </View>
-  );
+  return <EnvironmentProviders target={props.target} canWrite={props.canWrite} />;
 }
 
 function EnvironmentProviders(props: {
@@ -338,48 +313,6 @@ function EnvironmentProviders(props: {
       </GroupedSection>
       {failure === null ? null : <Note tone="danger">{failure}</Note>}
     </>
-  );
-}
-
-function EnvironmentTrackers(props: { readonly target: SettingsTarget }) {
-  const navigation = useNavigation<Navigation>();
-  const m = useMessages();
-  const { environmentId } = props.target;
-  const query = useQuery(issueTrackerEnvironment.connections({ environmentId, input: {} }));
-  const trackers = (query.data?.trackers ?? []).flatMap((tracker) => [
-    tracker,
-    ...(query.data?.accounts ?? []).filter((account) => account.tracker === tracker.tracker),
-  ]);
-  if (trackers.length === 0) {
-    return query.error ? (
-      <GroupedSection title={m(msg("Issue trackers"))} footer={query.error}>
-        <ActionLine icon="arrow.clockwise" title={m(msg("Try again"))} onPress={query.refresh} />
-      </GroupedSection>
-    ) : null;
-  }
-  return (
-    <GroupedSection title={m(msg("Issue trackers"))}>
-      {trackers.map((tracker) => (
-        <IntegrationRow
-          key={`${tracker.tracker}-${tracker.accountId ?? ""}`}
-          icon={<Mark mark={`tracker-${tracker.tracker}`} fallback="circle.dashed" />}
-          label={
-            tracker.workspace
-              ? `${tracker.displayName} · ${tracker.workspace}`
-              : tracker.displayName
-          }
-          description={issueTrackerSummary(tracker, issueTrackerBindings(query.data), m)}
-          ready={tracker.connected && tracker.account !== null}
-          onPress={() =>
-            navigation.push("IssueTracker", {
-              environmentId,
-              tracker: tracker.tracker,
-              ...(tracker.accountId === undefined ? {} : { accountId: tracker.accountId }),
-            })
-          }
-        />
-      ))}
-    </GroupedSection>
   );
 }
 
@@ -809,277 +742,5 @@ function SourceControlHostFieldsForm(props: {
       </GroupedSection>
       {failure ? <Note tone="danger">{failure}</Note> : null}
     </>
-  );
-}
-
-export function IssueTrackerScreen() {
-  const params = useRoute().params as SettingsRoutes["IssueTracker"];
-  const m = useMessages();
-  const { environmentId } = params;
-  const { environment, canWrite } = useDetailEnvironment(environmentId);
-  const query = useQuery(issueTrackerEnvironment.connections({ environmentId, input: {} }));
-  const canEdit = useAtomValue(issueTrackerEnvironment.connect.permissionAtom(environmentId));
-  const tracker = [...(query.data?.trackers ?? []), ...(query.data?.accounts ?? [])].find(
-    (entry) => entry.tracker === params.tracker && entry.accountId === params.accountId,
-  );
-  const disabled = !canWrite || !canEdit;
-  if (!environment || !tracker) {
-    return (
-      <SettingsPage>
-        <Unavailable />
-      </SettingsPage>
-    );
-  }
-  const bindings = issueTrackerBindings(query.data);
-  const usable = tracker.connected && tracker.account !== null;
-  const canAddAccount =
-    params.accountId === undefined &&
-    (tracker.connected ||
-      (query.data?.accounts ?? []).some((account) => account.tracker === tracker.tracker)) &&
-    environment.serverConfig.environment.capabilities.issueTrackerAccounts === true;
-  return (
-    <SettingsPage>
-      <Note>{issueTrackerSummary(tracker, bindings, m)}</Note>
-      <IssueTrackerCredentialForm
-        title={tracker.credential.label}
-        environmentId={environmentId}
-        tracker={tracker}
-        disabled={disabled}
-      />
-      {usable && hasIssueTrackerTeams(tracker, bindings) ? (
-        <IssueTrackerProjectsSection
-          environmentId={environmentId}
-          tracker={tracker}
-          bindings={bindings}
-          refreshing={query.isPending}
-          refreshFailed={query.error !== null}
-          disabled={disabled}
-        />
-      ) : null}
-      {canAddAccount ? (
-        <IssueTrackerCredentialForm
-          title={m(msg("Another account"))}
-          footer={m(msg`Connect a second ${{ tracker: tracker.displayName }} workspace or user.`)}
-          environmentId={environmentId}
-          tracker={tracker}
-          disabled={disabled}
-          addAccount
-        />
-      ) : null}
-    </SettingsPage>
-  );
-}
-
-/** The credential for one tracker, with what replaces, removes or creates it. */
-function IssueTrackerCredentialForm(props: {
-  readonly title: string;
-  readonly footer?: string;
-  readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
-  readonly disabled: boolean;
-  /** Saves the credential as a new account instead of replacing this one's. */
-  readonly addAccount?: boolean;
-}) {
-  const m = useMessages();
-  const { environmentId, tracker } = props;
-  const fields = tracker.credential.fields ?? [];
-  const initialDrafts = props.addAccount ? {} : (tracker.fields ?? {});
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>(initialDrafts);
-  const [generation, setGeneration] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  const complete = fields.every((field) => drafts[field.key]?.trim());
-  const submit = async (token: string | null) => {
-    if (token !== null && !complete) return;
-    setBusy(true);
-    setFailure(null);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      issueTrackerEnvironment.connect,
-      {
-        environmentId,
-        input: {
-          tracker: tracker.tracker,
-          token,
-          ...(props.addAccount ? { addAccount: true } : { accountId: tracker.accountId }),
-          ...(token === null || fields.length === 0
-            ? {}
-            : {
-                fields: Object.fromEntries(
-                  fields.map((field) => [field.key, drafts[field.key]!.trim()]),
-                ),
-              }),
-        },
-      },
-      { reportFailure: false },
-    );
-    setBusy(false);
-    if (!AsyncResult.isFailure(result)) {
-      if (props.addAccount) {
-        setDrafts({});
-        setGeneration((value) => value + 1);
-      }
-      return;
-    }
-    const error = squashAtomCommandFailure(result);
-    setFailure(issueTrackerConnectFailure(error) ?? mNow(msg("The request failed.")));
-  };
-  const helpUrl = tracker.credential.helpUrl;
-  const locked = props.disabled || busy;
-  const replacing = tracker.connected && !props.addAccount;
-  return (
-    <>
-      <GroupedSection title={props.title} {...(props.footer ? { footer: props.footer } : {})}>
-        {fields.map((field) => (
-          <LabeledField
-            key={`${field.key}-${generation}`}
-            label={field.label}
-            placeholder={field.placeholder ?? field.label}
-            defaultValue={initialDrafts[field.key] ?? ""}
-            onChange={(value) => setDrafts({ ...drafts, [field.key]: value })}
-          />
-        ))}
-        <SecretRow
-          title={
-            busy
-              ? replacing
-                ? m(msg("Replacing…"))
-                : m(msg("Connecting…"))
-              : replacing
-                ? m(msg({ context: "verb, replaces a saved credential" })`Replace`)
-                : m(msg({ context: "verb, connects an issue tracker" })`Connect`)
-          }
-          {...(replacing ? { subtitle: m(msg("Saved. Enter a new value to replace it")) } : {})}
-          promptTitle={tracker.credential.label}
-          placeholder={tracker.credential.label}
-          confirmText={
-            replacing
-              ? m(msg({ context: "verb, replaces a saved credential" })`Replace`)
-              : m(msg({ context: "verb, connects an issue tracker" })`Connect`)
-          }
-          disabled={locked || !complete}
-          onEntered={(token) => void submit(token)}
-        />
-        {helpUrl ? (
-          <ActionLine
-            icon="arrow.up.right"
-            title={m(msg("Create one"))}
-            onPress={() => openUrl(helpUrl)}
-          />
-        ) : null}
-        {replacing ? (
-          <ActionLine
-            icon="xmark.circle"
-            title={m(msg("Disconnect"))}
-            destructive
-            disabled={locked}
-            onPress={() => void submit(null)}
-          />
-        ) : null}
-      </GroupedSection>
-      {failure ? <Note tone="danger">{failure}</Note> : null}
-    </>
-  );
-}
-
-const UNBOUND = "";
-
-/** One row per project of the environment: which of the tracker's scopes it reads, if any. */
-function IssueTrackerProjectsSection(props: {
-  readonly environmentId: EnvironmentId;
-  readonly tracker: IssueTrackerConnection;
-  readonly bindings: IssueTrackerConnectionList["bindings"];
-  readonly refreshing: boolean;
-  readonly refreshFailed: boolean;
-  readonly disabled: boolean;
-}) {
-  const theme = useTheme();
-  const m = useMessages();
-  const { environmentId, tracker } = props;
-  const projects = useAtomValue(environmentProjects.projectsAtom).filter(
-    (project) => project.environmentId === environmentId,
-  );
-  const [picks, setPicks] = useState<Partial<Record<ProjectId, ReadonlyArray<string>>>>({});
-  const [saving, setSaving] = useState(false);
-  const held = Object.values(picks).some((scopes) => scopes !== undefined);
-  if (held && !saving && !props.refreshing && !props.refreshFailed) setPicks({});
-  const busy = saving || (held && props.refreshing);
-  const bound = (projectId: ProjectId) =>
-    picks[projectId] ?? boundIssueTrackerScopes(tracker, props.bindings[projectId]);
-  const change = async (projectId: ProjectId, scopes: ReadonlyArray<string>) => {
-    if (props.disabled || busy) return;
-    const binding = issueTrackerBindingFor(tracker, bound(projectId), scopes);
-    const before = picks[projectId];
-    setSaving(true);
-    setPicks((current) => ({
-      ...current,
-      [projectId]: boundIssueTrackerScopes(tracker, binding ?? undefined),
-    }));
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      issueTrackerEnvironment.bindProject,
-      { environmentId, input: issueTrackerBindInput(projectId, tracker, binding) },
-      { label: `bind project to ${tracker.displayName}` },
-    );
-    if (result._tag !== "Success") setPicks((current) => ({ ...current, [projectId]: before }));
-    setSaving(false);
-  };
-  const locked = props.disabled || busy;
-  const rows = projects.map((project) => {
-    // A project bound to another tracker or account keeps that binding; this row shows it unbound.
-    const value = bound(project.id);
-    const options = [
-      { key: UNBOUND, title: m(msg("Not bound")), selected: value.length === 0 },
-      ...issueTrackerScopeOptions(tracker, value)
-        .filter((scope) => scope.addable)
-        .map((scope) => ({
-          key: scope.key,
-          title: `${scope.name} (${scope.key})`,
-          selected: value.includes(scope.key),
-        })),
-    ];
-    const pick = () =>
-      void chooseOption(
-        m(
-          msg`${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }} for ${{ project: project.title }}`,
-        ),
-        options,
-      ).then((index) => {
-        const key = options[index]?.key;
-        if (key === undefined) return;
-        void change(
-          project.id,
-          key === UNBOUND
-            ? []
-            : value.includes(key)
-              ? value.filter((scope) => scope !== key)
-              : [...value, key],
-        );
-      });
-    return (
-      <GroupedRow
-        key={project.id}
-        icon="folder"
-        title={project.title}
-        detail={
-          value.length === 0
-            ? m(msg("Not bound"))
-            : value
-                .map((key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key)
-                .join(", ")
-        }
-        {...(locked ? { tint: theme.tertiary } : { onPress: pick, chevron: true })}
-      />
-    );
-  });
-  return (
-    <GroupedSection
-      title={m(msg("Projects"))}
-      footer={m(
-        msg`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`,
-      )}
-    >
-      {rows}
-    </GroupedSection>
   );
 }

@@ -4591,7 +4591,6 @@
   "fe315230bfb476ef": "Modèles de transcription",
   "5dcbe777fa8e5518": "Fournisseurs cloud",
   "0fbd3d602ac34d33": "Fournisseur",
-  "24c9086f53cbbcf3": "Gestionnaire de tickets",
   "7fb67bd2033ffe8f": "Tâche planifiée",
   "91f39260b17d267c": "Mention de licence",
   "7ab6ee084822c3f4": [
@@ -4603,7 +4602,6 @@
   "4167f1bf8f061fad": "Les paramètres n’ont pas pu être enregistrés.",
   "3de25d9875977472": "Fournisseurs de gestion de versions",
   "fafcf022ae34940d": "Relancer l’analyse",
-  "a7c420e54506ca34": "Gestionnaires de tickets",
   "229280e12ae9023f": "Connectez cet environnement pour modifier ses paramètres.",
   "bf8f51da569244c6": "Connexion",
   "f3c2b23c360a24a1": "Une limite de débit de l’API bien plus élevée qu’avec un jeton personnel ou une connexion CLI.",
@@ -4698,46 +4696,6 @@
   "21ee7467133d7804": "Saisi. Enregistrez pour le conserver",
   "0fa47bab705b125d": "Enregistré. Saisissez une nouvelle valeur pour la remplacer",
   "20a26851a7d52523": "Supprimer",
-  "de1ce76602af2a2d": "Autre compte",
-  "27bc969b35a90c51": [
-    "Connectez un second espace de travail ou utilisateur ",
-    [
-      "tracker"
-    ],
-    "."
-  ],
-  "4a2528bddfc4b083": "La requête a échoué.",
-  "cae1855877242c2a": "Remplacement…",
-  "2972f2817ea47c52": "Connexion…",
-  "eeb8a7b783677172": "Remplacer",
-  "ff4857d648aecb3d": "Connecter",
-  "dfee3fb99d0ae924": "En créer un",
-  "c692c133fd042255": "Déconnecter",
-  "08cbda46f4044edb": "Non lié",
-  "15c195c21d74e854": [
-    [
-      "scope"
-    ],
-    " ",
-    [
-      "tracker"
-    ],
-    " pour ",
-    [
-      "project"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Choisissez un ou plusieurs ",
-    [
-      "scope"
-    ],
-    "s ",
-    [
-      "tracker"
-    ],
-    " pour chaque projet. Leurs tickets s'affichent à côté de ceux du dépôt, et les agents créent les nouveaux tickets dans le premier, sauf si vous leur indiquez une autre destination."
-  ],
   "e6c774f715d65012": "Date d’association indisponible",
   "94faa9bf76c95da8": [
     "Associé le ",
@@ -7362,29 +7320,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Installez les outils en ligne de commande Azure (",
-    [
-      "cli"
-    ],
-    "), puis activez la prise en charge d’Azure DevOps avec ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Ajoutez un jeton Bitbucket dans Paramètres → Gestion de versions et tickets.",
-  "6af062189346cfa1": [
-    "Installez la CLI Origin avec ",
-    [
-      "install"
-    ],
-    ", puis exécutez ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Installez ",
     [
@@ -7411,36 +7346,6 @@
       "gtLogin"
     ],
     " pour chaque serveur Forgejo ou Gitea."
-  ],
-  "b7670144df114730": [
-    "Installez la CLI GitCafe avec ",
-    [
-      "install"
-    ],
-    ", puis exécutez ",
-    [
-      "login"
-    ],
-    ", enregistrez un jeton dans Paramètres ou définissez ",
-    [
-      "variable"
-    ],
-    " sur le serveur."
-  ],
-  "95195e5e89d4070e": [
-    "Installez la CLI TanStack Source avec ",
-    [
-      "install"
-    ],
-    ", puis exécutez ",
-    [
-      "login"
-    ],
-    ", enregistrez un jeton dans Paramètres ou définissez ",
-    [
-      "variable"
-    ],
-    " sur le serveur."
   ],
   "a279312cbf1d834e": "En attente dans le fil d'origine",
   "ba8d5d38bac36bdf": "Envoyé",
@@ -22947,12 +22852,6 @@
       "size"
     ],
     " Gio"
-  ],
-  "288deff2475e5b17": [
-    "Gestionnaires de tickets · ",
-    [
-      "environment"
-    ]
   ],
   "3c6e7b02cb4c62de": "Prompt",
   "640ef61ba6165793": [

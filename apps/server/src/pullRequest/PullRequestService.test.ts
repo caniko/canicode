@@ -1354,7 +1354,7 @@ it.effect("routes a hosted reference to another repository through a project on 
   }),
 );
 
-it.effect("routes Azure reads and writes through the requested organization's checkout", () =>
+it.effect("routes GitLab reads and writes through the requested group's checkout", () =>
   Effect.gen(function* () {
     const seen: string[] = [];
     const service = yield* makeService({
@@ -1363,13 +1363,13 @@ it.effect("routes Azure reads and writes through the requested organization's ch
           id: organization,
           title: organization,
           workspaceRoot: `/${organization}`,
-          repository: `${organization}/project/_git/web`,
-          provider: SourceControlProviderKind.make("azure-devops"),
-          host: "dev.azure.com",
+          repository: `${organization}/project/web`,
+          provider: SourceControlProviderKind.make("gitlab"),
+          host: "gitlab.com",
         }),
       ),
       providers: [
-        fakePullRequestProvider(SourceControlProviderKind.make("azure-devops"), {
+        fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
           ...keyedByCanonicalKey,
           getChangeRequestSummary: (input) =>
             Effect.sync(() => {
@@ -1385,13 +1385,17 @@ it.effect("routes Azure reads and writes through the requested organization's ch
     });
     const reference = {
       projectId: "org-a" as ProjectId,
-      host: "dev.azure.com",
-      repository: "org-b/project/_git/web",
+      host: "gitlab.com",
+      repository: "org-b/project/web",
       number: 7,
     };
     yield* service.summary(reference, { recoverTransientFailure: false });
     yield* service.runAction({ ...reference, action: "merge" });
-    assert.deepStrictEqual(seen, ["read /org-b web", "write /org-b web", "read /org-b web"]);
+    assert.deepStrictEqual(seen, [
+      "read /org-b org-b/project/web",
+      "write /org-b org-b/project/web",
+      "read /org-b org-b/project/web",
+    ]);
   }),
 );
 

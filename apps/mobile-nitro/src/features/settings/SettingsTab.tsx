@@ -38,7 +38,7 @@ import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./Schedule
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
-import { IssueTrackerScreen, SourceControlProviderScreen } from "./SourceControlScreens.tsx";
+import { SourceControlProviderScreen } from "./SourceControlScreens.tsx";
 import { ThreadRowsScreen } from "./ThreadRowsScreen.tsx";
 import { CloudVoiceScreen, VoiceModelsScreen, VoiceScreen } from "./VoiceScreens.tsx";
 
@@ -72,7 +72,6 @@ const StandardVoiceModelsScreen = standardSettings(VoiceModelsScreen);
 const StandardCloudVoiceScreen = standardSettings(CloudVoiceScreen);
 const StandardProvidersScreen = standardSettings(ProvidersScreen);
 const StandardSourceControlProviderScreen = standardSettings(SourceControlProviderScreen);
-const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardProjectsScreen = standardSettings(ProjectsScreen);
@@ -198,11 +197,6 @@ export function SettingsTab() {
             sourceControlClients.find(route.params.kind)?.label ??
             m(msg({ context: "settings page of one source control provider" })`Provider`),
         })}
-      />
-      <SettingsStack.Screen
-        name="IssueTracker"
-        component={StandardIssueTrackerScreen}
-        options={{ title: m(msg("Issue tracker")) }}
       />
       <SettingsStack.Screen
         name="ScheduledTasks"

@@ -880,10 +880,7 @@ function DeviceIntegrationSettings() {
           agentAccessEnabled={settings.enableAgentDeviceAccess}
         />
       </SettingsSection>
-      <DeviceSourcesSettings
-        supportsEas={state.supportsEasHosts === true}
-        supportsSimlock={state.supportsSimlockHosts === true}
-      />
+      <DeviceSourcesSettings supportsSimlock={state.supportsSimlockHosts === true} />
     </>
   );
 }

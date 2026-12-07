@@ -162,29 +162,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Install the Azure command-line tools (",
-    [
-      "cli"
-    ],
-    "), then enable Azure DevOps support with ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Add a Bitbucket token in Settings → Source control & issues.",
-  "6af062189346cfa1": [
-    "Install the Origin CLI with ",
-    [
-      "install"
-    ],
-    ", then run ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Install ",
     [
@@ -211,36 +188,6 @@
       "gtLogin"
     ],
     " for each Forgejo or Gitea server."
-  ],
-  "b7670144df114730": [
-    "Install the GitCafe CLI with ",
-    [
-      "install"
-    ],
-    ", then run ",
-    [
-      "login"
-    ],
-    ", save a token in Settings, or set ",
-    [
-      "variable"
-    ],
-    " on the server."
-  ],
-  "95195e5e89d4070e": [
-    "Install the TanStack Source CLI with ",
-    [
-      "install"
-    ],
-    ", then run ",
-    [
-      "login"
-    ],
-    ", save a token in Settings, or set ",
-    [
-      "variable"
-    ],
-    " on the server."
   ],
   "a279312cbf1d834e": "Waiting in the original thread",
   "ba8d5d38bac36bdf": "Sent",
@@ -20862,6 +20809,7 @@
   "fdf333d770d205eb": "Failed to fork this response.",
   "9c6f5ea8d239c0b5": "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.",
   "073385b60f0e5c2c": "Usage limits are unavailable for this provider",
+  "5f22769ea6e0ca23": "Mobile clients",
   "4640f697bfdc6447": "approvals",
   "cba84391fe8c5d31": "input requests",
   "ff97ee611373f57a": "completions",
@@ -20897,7 +20845,6 @@
   "d00ce5f6ca7e5cb0": "Push notifications",
   "6c0a71b163b635a6": "Live Activities",
   "acde508d4b005bc8": "Loading mobile clients",
-  "5f22769ea6e0ca23": "Mobile clients",
   "e3fdf96d0915cc82": "Mobile devices that get notifications from your environments.",
   "fe4e834cd36123fe": "No mobile clients",
   "3260726e13a6882b": "Install T3 Code on your phone and sign in to T3 Connect to get push notifications and Live Activities.",
@@ -20933,73 +20880,6 @@
     "."
   ],
   "3bd17825c03a079e": "Remove from this device",
-  "16a86ee8ddca9ea4": [
-    "Link a paid T3 Chat account for more T3 Connect tunnels: up to ",
-    [
-      "pro"
-    ],
-    " with Pro, ",
-    [
-      "premier"
-    ],
-    " with Premier."
-  ],
-  "b585750ca136f35d": "Not linked",
-  "9a17753b519411c1": "You confirm the link on t3.chat.",
-  "1cfb37b6d2f91c9e": "Unlinking…",
-  "924e0352121dc0b3": "Unlink",
-  "e544353b2d8a5979": "Opening…",
-  "7a4db055ee56bc24": "Link T3 Chat",
-  "047c980f665d118c": [
-    "Premier · up to ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " tunnels"
-  ],
-  "4b8588ed7561704f": [
-    "Pro · up to ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " tunnels.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Upgrade on T3 Chat"
-    },
-    " ",
-    "to Premier for ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Upgrade on T3 Chat"
-    },
-    " ",
-    "for more tunnels"
-  ],
-  "c62b030942233a2e": "Could not load T3 Chat link",
-  "2b1386a3500f4e07": "This T3 Connect server does not support T3 Chat linking.",
-  "ac298836b1483a1a": [
-    "Confirm on",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    ", then select Refresh."
-  ],
   "cf09d31e268af127": "Retry T3 Connect",
   "6fa695d3a822bb9e": "Sign in to T3 Connect",
   "e6c774f715d65012": "Link date unavailable",
@@ -21035,13 +20915,10 @@
     "” will be removed from this account."
   ],
   "f5dfd8cd69fc27fd": "T3 Connect access will be revoked, any managed tunnel will be removed, and a host space will become available. Local connections on your devices are not changed.",
-  "7364ee75aca1673d": "Upgrade on T3 Chat",
   "aba7671e39196e96": "Could not load T3 Connect environments",
   "6e9c36110fff2893": "Loading environments…",
   "9a436356fa2081b5": "No T3 Connect environments",
   "a781423e2493c002": "Link an environment from its local Settings to make it available through T3 Connect.",
-  "48beca36dbecf6fa": "Could not start linking",
-  "242daa80a976a113": "Could not unlink T3 Chat",
   "afae21a9147c094f": "T3 Connect route added",
   "3012aa4f77a3c1cb": "Environment added",
   "156c6b6e6375a621": [
@@ -21129,35 +21006,6 @@
     " locally."
   ],
   "f042fc0f38af7e57": "Download and install",
-  "07aba5247a9f1d38": [
-    "Link T3 Chat Pro for up to ",
-    [
-      "pro"
-    ],
-    " tunnels, or Premier for up to ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7904c3b668421c07": [
-    "Upgrade to T3 Chat Pro for up to ",
-    [
-      "pro"
-    ],
-    " tunnels, or Premier for up to ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7fec460e56c58317": [
-    "Upgrade to T3 Chat Premier for up to ",
-    [
-      "premier"
-    ],
-    " tunnels."
-  ],
   "72ed38b42795f9db": [
     [
       "used"
@@ -21169,12 +21017,9 @@
     " tunnels in use"
   ],
   "40dbbd6107c419b3": "T3 Connect tunnels in use",
-  "be7772d0ebb06b2d": "Switch to Tailscale or get more tunnels by linking your T3 Chat sub (sorry!)",
-  "a774184c3c531c9b": "Switch to Tailscale or get more tunnels by upgrading your T3 Chat sub (sorry!)",
-  "a9a310f1ecb28055": "Switch to Tailscale or deregister an environment you no longer use (sorry!)",
-  "2e8204f5adb9ab51": "Link T3 Chat",
   "15d0b952ce2b6cf7": "Manage tunnels",
-  "2851d4a61427a90d": "You're out of tunnels (they cost us money).",
+  "4be3be2da566ca58": "Tunnel limit reached",
+  "368a1646122ce373": "Switch to Tailscale or deregister an environment you no longer use.",
   "923433741e1c10a2": "Connected",
   "55deb73d09aefc3a": "Waiting for approval…",
   "54749e4dbf685fcb": "Reconnecting…",
@@ -21401,18 +21246,6 @@
   ],
   "dabb89229d3981c7": "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.",
   "18d65196ac0dc972": "The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.",
-  "728bf6edd6312270": [
-    [
-      "host"
-    ],
-    " starts iOS Simulators in the cloud with Expo Simulators."
-  ],
-  "3ed7fdcf0e3fb353": [
-    [
-      "host"
-    ],
-    " starts Android emulators in the cloud with Expo Simulators."
-  ],
   "dce85eef4a49db6c": [
     "Xcode and iOS Simulator are available on ",
     [
@@ -27906,8 +27739,6 @@
   "0917ba52475693ba": "Device host not removed everywhere",
   "d5e5bfb6d22434ec": "Device host not saved everywhere",
   "05e7a14f18a2bd72": "Device host not saved",
-  "59b2ca74daa522a1": "Expo host not removed everywhere",
-  "a99a4d9b381db58c": "Expo host not saved everywhere",
   "45a0bc211c695e67": "Simlock host not saved everywhere",
   "45d907abe3f0b2b6": "Simlock host not removed everywhere",
   "bbc8c49a486ca959": [
@@ -27999,7 +27830,6 @@
   "66d57dda38bd60f6": "Not set up on this machine.",
   "f5b66c481aa3e4df": "Edit",
   "3b20ef0670ae4b0b": "Machine over SSH",
-  "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock pool (alpha)",
   "1936a63ac805b25d": "Clipboard API is unavailable while copying trace ID.",
   "03820481d442c134": "Failed to copy trace ID to the clipboard.",
@@ -28192,50 +28022,6 @@
   "90bdd3b254b5264a": "Span",
   "6b3e8bc1f3ded083": "Message",
   "e638ba944fde98c2": "Trace",
-  "b7081d2139dc9690": [
-    "Signed in as ",
-    [
-      "account"
-    ],
-    " with the access token saved here."
-  ],
-  "093313bf5d058a1a": [
-    "Signed in as ",
-    [
-      "account"
-    ],
-    " with EXPO_TOKEN on the server."
-  ],
-  "3c13e8661fe5ee4c": [
-    "Signed in as ",
-    [
-      "account"
-    ],
-    " with the server's eas login."
-  ],
-  "5f6aaaac8ca19fe2": "Enter a valid secret reference.",
-  "3b5d8e9f36218fc6": "Idle minutes must be smaller than session minutes.",
-  "3ef6796d2484c64f": "Give the host a label and limits within the ranges shown.",
-  "8b85290a208e569e": "Add Expo host",
-  "0af5347acc9ee0af": "Edit Expo host",
-  "35a8914ed3a5e295": "Expo access token",
-  "e2308f51e089a1a7": "Optional",
-  "10836f7feddfb797": "Clear access token",
-  "5b82a3d7ae2b8358": "Checking the Expo account…",
-  "fdebafe2d78433fd": "Check the Expo account before choosing a project.",
-  "ec3eb511c34cda27": "Expo project",
-  "1baa22111971cf0c": "From the thread's project",
-  "7dbd8301a6cf363b": "Sessions at once",
-  "77ec4337a4da955d": "Session minutes",
-  "e51c447fc7c634c6": "Idle minutes",
-  "b9ff041d93ad97fa": "The environment's server signs in to Expo and starts the sessions. Without a token here it uses EXPO_TOKEN, then its eas login.",
-  "49c88c3463114ac9": "Expo access token",
-  "4fa923fdbe2e528a": "Check account",
-  "8d048506cc1c0046": "Expo project",
-  "4edb4b5da168c9b7": "From the thread's project",
-  "a0115a6c72e4a254": "Sessions bill the project's Expo account. \"From the thread's project\" reads extra.eas.projectId from the project's app config.",
-  "0e195fc3051aab63": "Expo Simulators needs a paid Expo account. A session runs for up to 115 minutes and stops early when it is idle for the idle minutes, so idle minutes must be less than session minutes.",
-  "51871067d54921fa": "Saving restarts this host and stops its running sessions.",
   "36e52cafc2686202": "Connect to this environment to change its icon.",
   "3668294eefc55e68": "Your session on this environment cannot change its settings.",
   "9296fad97c2a6585": "detected",
@@ -29054,72 +28840,6 @@
   ],
   "e913ae62f3907911": "You are signed out of its sites. Server browser tabs open in this profile close now.",
   "7a4464dfc6c856e5": "Clear data",
-  "a7c420e54506ca34": "Issue trackers",
-  "6098c24bf1ab71d1": "Could not load issue trackers",
-  "81166a3a6d78cf1e": [
-    "Enter the ",
-    [
-      "field"
-    ],
-    " first."
-  ],
-  "0d38cd39d91bbb34": [
-    "Toggle ",
-    [
-      "tracker"
-    ],
-    " details"
-  ],
-  "97b38194c60f3fc7": [
-    "Disconnect ",
-    [
-      "tracker"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Pick one or more ",
-    [
-      "tracker"
-    ],
-    " ",
-    [
-      "scope"
-    ],
-    "s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another."
-  ],
-  "15c195c21d74e854": [
-    [
-      "tracker"
-    ],
-    " ",
-    [
-      "scope"
-    ],
-    " for ",
-    [
-      "project"
-    ]
-  ],
-  "08cbda46f4044edb": "Not bound",
-  "de1ce76602af2a2d": "Another account",
-  "27bc969b35a90c51": [
-    "Connect a second ",
-    [
-      "tracker"
-    ],
-    " workspace or user."
-  ],
-  "88800e359e197493": [
-    "For the new ",
-    [
-      "tracker"
-    ],
-    " account."
-  ],
-  "a2d95d39d3398bda": "Credential rejected",
-  "9eae463720500113": "Stored on the server.",
-  "b6e27ab2537ef874": "Create one",
-  "6d8e4ebc889bace9": "Add account",
   "efcff280a5c896b4": "Clear all conditions",
   "f9acaf4dcbd2ad74": "Remove condition",
   "5e4f65d543e41b85": "Remove group and its conditions",
@@ -30253,6 +29973,7 @@
   "4183273d0da2e369": "Search model providers",
   "0ba211aee61c2133": "Search all providers",
   "334f545e31230af8": "Other ways to sign in",
+  "6d8e4ebc889bace9": "Add account",
   "78a1a02732fc74e8": "Sign out",
   "617f7d6e5092f46d": "Oh My Pi uses the account you sign in to for its models. Credentials stay on this environment.",
   "3c59058a2d5236ad": [
@@ -30930,7 +30651,6 @@
   "a1ec7bc698dcd42b": "Server URL",
   "2f6d5cdc3188d0ea": "Server password",
   "68ef4fc97532f710": "Access token",
-  "2d451f6a5f3aa80f": "Atlassian account email",
   "c70da95957fbc4d7": "API token",
   "1d089571ab447acf": "Token",
   "e38cfe6e90541f57": "Path to the Codex binary used by this instance.",
@@ -30955,10 +30675,6 @@
   "85ed7d87f9d82e97": "Stored separately on the host.",
   "05100e67460b0231": "Path to the Pi coding agent binary.",
   "0cd1d572e8d4d0de": "Additional CLI arguments passed to pi --mode rpc on session start.",
-  "5de5b5e2925cbf52": "Scoped to one repository, project, or workspace. Create it in that item's Bitbucket settings.",
-  "9e5b039959e38eb3": "With an API token instead of an access token.",
-  "cdeb60d92a16086a": "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket.",
-  "733db4a56e82c7a4": "A git.cafe token, used before CAFE_TOKEN and the cafe login, so GitCafe works without the CLI signed in.",
   "cac6fd72a138de86": "e.g. --chrome",
   "517b443f80c8d58e": "e.g. 300000",
   "f3d4fabbd2a83a79": "Optional",
@@ -31615,7 +31331,6 @@
   "a7f525695195f5b3": "Rename…",
   "579a261154e2db62": "Copy MCP URL",
   "4a1e6124e121d54f": "Copy trace ID",
-  "8693499e957364d1": "Get more tunnels",
   "903d91cbbe864b52": "No saved remote environments",
   "b7ea7dfbb8ca647c": "Su",
   "eaa3e59bdbab5a0c": "Mo",
@@ -31933,28 +31648,6 @@
   "a64cd4ce499fb678": "Enabled",
   "a8fad08ceff4e04f": "Disabled tasks stay saved but do not run.",
   "defe064067aaf23a": "Stored secret, enter a new value to replace",
-  "7b421fa00833aeca": "Enter a name.",
-  "ee817488b5716bc0": "Enter the 1Password account.",
-  "75302d75e5939d6a": "A secret provider with this name exists.",
-  "96f46fc6fb6f61f4": [
-    "Edit ",
-    [
-      "label"
-    ]
-  ],
-  "a6163bffd6001d73": "Add a 1Password provider",
-  "bb3d45845cb2f870": "Personal",
-  "bfea440b9c1f4c9d": "Save changes",
-  "8fce5b783b71ed3f": [
-    "Provider variables on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " can read values from it by name. Values are read with the op CLI on that server when a provider starts."
-  ],
-  "daf8daec701f0863": "Account",
-  "c3d6c8494c7d4b8f": "The account shorthand, sign-in address without https://, or ID that op account list shows.",
   "455cb08bf8dff9c6": "Value",
   "d80eb0fbe8db13df": [
     [
@@ -31994,6 +31687,7 @@
       "label"
     ]
   ],
+  "5f6aaaac8ca19fe2": "Enter a valid secret reference.",
   "5207923ffaa3ba45": [
     "Voice · ",
     [
@@ -32001,8 +31695,7 @@
     ]
   ],
   "f4c41486b4a774b1": "No secret providers configured.",
-  "64f4418aeb64d5dc": "Add a 1Password account, then pick it as the source of a provider variable.",
-  "89f807b5e63060fe": "Toggle account visibility",
+  "90bf5fc49710d4db": "No external secret providers are available.",
   "c65abbd37077ac5b": [
     "Unsupported provider (",
     [
@@ -33120,6 +32813,7 @@
     " host uses, or turn a host off."
   ],
   "9e8b725de0072098": "Signed in as",
+  "daf8daec701f0863": "Account",
   "ecb9684abcb07322": [
     "Active ",
     {
@@ -34100,6 +33794,7 @@
     ],
     "”"
   ],
+  "bfea440b9c1f4c9d": "Save changes",
   "741da9176f6828c5": "Add light palette",
   "4ab1ca1cbcc0fcf8": "Add dark palette",
   "f2ba1c687d850d82": "Theme name",
@@ -34360,6 +34055,12 @@
   ],
   "8dbf2dcb39fe9180": [
     "Duplicate ",
+    [
+      "label"
+    ]
+  ],
+  "96f46fc6fb6f61f4": [
+    "Edit ",
     [
       "label"
     ]
@@ -35072,37 +34773,6 @@
     "\" is used twice."
   ],
   "5f56e603cfa1d39e": "Multiple hosts match this SSH destination. Select the environment to edit its hosts.",
-  "95718a00df63ac3d": "Expo Simulators",
-  "7d2a93d7aab29b08": [
-    "Up to ",
-    [
-      "sessions",
-      "plural",
-      {
-        "one": [
-          [
-            "sessions"
-          ],
-          " session"
-        ],
-        "other": [
-          [
-            "sessions"
-          ],
-          " sessions"
-        ]
-      }
-    ],
-    " at once, each stopped after ",
-    [
-      "maxMinutes"
-    ],
-    " min or ",
-    [
-      "idleMinutes"
-    ],
-    " idle min"
-  ],
   "d0e96f3fe761fab8": "Custom API endpoint",
   "8666717172688da8": "Checking provider status",
   "e855a298a345f695": "Waiting for the server to report installation and authentication details.",
@@ -35480,7 +35150,6 @@
   "c20dc0afc7217fec": "auto pull default branch current checkout fast forward upstream",
   "28245cf117e2dba3": "Default merge method",
   "05687ad16a38bd2d": "pull request merge squash rebase last selected",
-  "8741aa00df2aae1a": "linear jira issues tracker team api key connect bind project",
   "c3b53d05717c10dd": "Source control",
   "21eb8942d936fa12": "Git fetch interval",
   "ae890328c0aa7f00": "automatic remote branch refresh background credentials security keys seconds off",
@@ -37222,6 +36891,7 @@
     " to model"
   ],
   "c36548f319d7bfff": "new model",
+  "e2308f51e089a1a7": "Optional",
   "734122215c56149a": [
     [
       "field"

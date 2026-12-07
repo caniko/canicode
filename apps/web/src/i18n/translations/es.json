@@ -168,29 +168,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Instala las herramientas de línea de comandos de Azure (",
-    [
-      "cli"
-    ],
-    ") y activa la compatibilidad con Azure DevOps con ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Añade un token de Bitbucket en Ajustes → Control de versiones e issues.",
-  "6af062189346cfa1": [
-    "Instala la CLI de Origin con ",
-    [
-      "install"
-    ],
-    " y ejecuta ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Instala ",
     [
@@ -217,36 +194,6 @@
       "gtLogin"
     ],
     " para cada servidor de Forgejo o Gitea."
-  ],
-  "b7670144df114730": [
-    "Instala la CLI de GitCafe con ",
-    [
-      "install"
-    ],
-    " y ejecuta ",
-    [
-      "login"
-    ],
-    ", guarda un token en Ajustes o define ",
-    [
-      "variable"
-    ],
-    " en el servidor."
-  ],
-  "95195e5e89d4070e": [
-    "Instala la CLI de TanStack Source con ",
-    [
-      "install"
-    ],
-    " y ejecuta ",
-    [
-      "login"
-    ],
-    ", guarda un token en Ajustes o define ",
-    [
-      "variable"
-    ],
-    " en el servidor."
   ],
   "a279312cbf1d834e": "En espera en el hilo original",
   "ba8d5d38bac36bdf": "Enviado",
@@ -20882,6 +20829,7 @@
   "fdf333d770d205eb": "No se pudo bifurcar esta respuesta.",
   "9c6f5ea8d239c0b5": "Se creó la bifurcación, pero los datos de su hilo no llegaron a este cliente. Vuelve a conectar y prueba a abrirla desde la barra lateral.",
   "073385b60f0e5c2c": "Los límites de uso no están disponibles para este proveedor",
+  "5f22769ea6e0ca23": "Clientes móviles",
   "4640f697bfdc6447": "aprobaciones",
   "cba84391fe8c5d31": "solicitudes de respuesta",
   "ff97ee611373f57a": "finalizaciones",
@@ -20917,7 +20865,6 @@
   "d00ce5f6ca7e5cb0": "Notificaciones push",
   "6c0a71b163b635a6": "Actividades en directo",
   "acde508d4b005bc8": "Cargando clientes móviles",
-  "5f22769ea6e0ca23": "Clientes móviles",
   "e3fdf96d0915cc82": "Dispositivos móviles que reciben notificaciones de tus entornos.",
   "fe4e834cd36123fe": "No hay clientes móviles",
   "3260726e13a6882b": "Instala T3 Code en tu teléfono e inicia sesión en T3 Connect para recibir notificaciones push y Actividades en directo.",
@@ -20953,73 +20900,6 @@
     "."
   ],
   "3bd17825c03a079e": "Quitar de este dispositivo",
-  "16a86ee8ddca9ea4": [
-    "Vincula una cuenta de pago de T3 Chat para tener más túneles de T3 Connect: hasta ",
-    [
-      "pro"
-    ],
-    " con Pro y ",
-    [
-      "premier"
-    ],
-    " con Premier."
-  ],
-  "b585750ca136f35d": "No vinculado",
-  "9a17753b519411c1": "Confirmas el vínculo en t3.chat.",
-  "1cfb37b6d2f91c9e": "Desvinculando…",
-  "924e0352121dc0b3": "Desvincular",
-  "e544353b2d8a5979": "Abriendo…",
-  "7a4db055ee56bc24": "Vincular T3 Chat",
-  "047c980f665d118c": [
-    "Premier · hasta ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " túneles"
-  ],
-  "4b8588ed7561704f": [
-    "Pro · hasta ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " túneles.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Mejora en T3 Chat"
-    },
-    " ",
-    "a Premier para tener ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Mejora en T3 Chat"
-    },
-    " ",
-    "para tener más túneles"
-  ],
-  "c62b030942233a2e": "No se pudo cargar el vínculo con T3 Chat",
-  "2b1386a3500f4e07": "Este servidor de T3 Connect no permite vincular T3 Chat.",
-  "ac298836b1483a1a": [
-    "Confirma en",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    " y selecciona Actualizar."
-  ],
   "cf09d31e268af127": "Reintentar T3 Connect",
   "6fa695d3a822bb9e": "Iniciar sesión en T3 Connect",
   "e6c774f715d65012": "Fecha de vinculación no disponible",
@@ -21055,13 +20935,10 @@
     "» se quitará de esta cuenta."
   ],
   "f5dfd8cd69fc27fd": "Se revocará el acceso a T3 Connect, se quitará cualquier túnel gestionado y quedará disponible una plaza de host. Las conexiones locales de tus dispositivos no cambian.",
-  "7364ee75aca1673d": "Mejora en T3 Chat",
   "aba7671e39196e96": "No se pudieron cargar los entornos de T3 Connect",
   "6e9c36110fff2893": "Cargando entornos…",
   "9a436356fa2081b5": "No hay entornos de T3 Connect",
   "a781423e2493c002": "Vincula un entorno desde sus ajustes locales para que esté disponible a través de T3 Connect.",
-  "48beca36dbecf6fa": "No se pudo iniciar la vinculación",
-  "242daa80a976a113": "No se pudo desvincular T3 Chat",
   "afae21a9147c094f": "Ruta de T3 Connect añadida",
   "3012aa4f77a3c1cb": "Entorno añadido",
   "156c6b6e6375a621": [
@@ -21149,35 +21026,6 @@
     " en local."
   ],
   "f042fc0f38af7e57": "Descargar e instalar",
-  "07aba5247a9f1d38": [
-    "Vincula T3 Chat Pro para tener hasta ",
-    [
-      "pro"
-    ],
-    " túneles, o Premier para hasta ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7904c3b668421c07": [
-    "Mejora a T3 Chat Pro para tener hasta ",
-    [
-      "pro"
-    ],
-    " túneles, o a Premier para hasta ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7fec460e56c58317": [
-    "Mejora a T3 Chat Premier para tener hasta ",
-    [
-      "premier"
-    ],
-    " túneles."
-  ],
   "72ed38b42795f9db": [
     [
       "used"
@@ -21189,12 +21037,9 @@
     " túneles en uso"
   ],
   "40dbbd6107c419b3": "Túneles de T3 Connect en uso",
-  "be7772d0ebb06b2d": "Cámbiate a Tailscale o consigue más túneles vinculando tu suscripción de T3 Chat (¡lo sentimos!)",
-  "a774184c3c531c9b": "Cámbiate a Tailscale o consigue más túneles mejorando tu suscripción de T3 Chat (¡lo sentimos!)",
-  "a9a310f1ecb28055": "Cámbiate a Tailscale o da de baja un entorno que ya no uses (¡lo sentimos!)",
-  "2e8204f5adb9ab51": "Vincular T3 Chat",
   "15d0b952ce2b6cf7": "Gestionar túneles",
-  "2851d4a61427a90d": "Te has quedado sin túneles (nos cuestan dinero).",
+  "4be3be2da566ca58": "Límite de túneles alcanzado",
+  "368a1646122ce373": "Cambia a Tailscale o anula el registro de un entorno que ya no uses.",
   "923433741e1c10a2": "Conectado",
   "55deb73d09aefc3a": "Esperando aprobación…",
   "54749e4dbf685fcb": "Reconectando…",
@@ -21424,18 +21269,6 @@
   ],
   "dabb89229d3981c7": "Xcode está instalado, pero no hay ningún simulador de iOS disponible. Instala un runtime en Ajustes de Xcode → Components.",
   "18d65196ac0dc972": "El SDK de Android está instalado, pero no se encontró ningún dispositivo Android. Conecta un teléfono con la depuración USB activada o crea un dispositivo virtual en Android Studio → Device Manager.",
-  "728bf6edd6312270": [
-    [
-      "host"
-    ],
-    " inicia simuladores de iOS en la nube con Expo Simulators."
-  ],
-  "3ed7fdcf0e3fb353": [
-    [
-      "host"
-    ],
-    " inicia emuladores de Android en la nube con Expo Simulators."
-  ],
   "dce85eef4a49db6c": [
     "Xcode y el simulador de iOS están disponibles en ",
     [
@@ -27933,8 +27766,6 @@
   "0917ba52475693ba": "El host de dispositivos no se quitó de todos los entornos",
   "d5e5bfb6d22434ec": "El host de dispositivos no se guardó en todos los entornos",
   "05e7a14f18a2bd72": "No se guardó el host de dispositivos",
-  "59b2ca74daa522a1": "El host de Expo no se quitó de todos los entornos",
-  "a99a4d9b381db58c": "El host de Expo no se guardó en todos los entornos",
   "45a0bc211c695e67": "El host de Simlock no se guardó en todos los entornos",
   "45d907abe3f0b2b6": "El host de Simlock no se quitó de todos los entornos",
   "bbc8c49a486ca959": [
@@ -28026,7 +27857,6 @@
   "66d57dda38bd60f6": "No configurado en esta máquina.",
   "f5b66c481aa3e4df": "Editar",
   "3b20ef0670ae4b0b": "Máquina por SSH",
-  "121ccffacb6b8c6d": "Simuladores de Expo",
   "130b55a1410a8030": "Pool de Simlock (alfa)",
   "1936a63ac805b25d": "La API del portapapeles no está disponible al copiar el ID de traza.",
   "03820481d442c134": "No se pudo copiar el ID de traza al portapapeles.",
@@ -28217,50 +28047,6 @@
   "90bdd3b254b5264a": "Span",
   "6b3e8bc1f3ded083": "Mensaje",
   "e638ba944fde98c2": "Traza",
-  "b7081d2139dc9690": [
-    "Sesión iniciada como ",
-    [
-      "account"
-    ],
-    " con el token de acceso guardado aquí."
-  ],
-  "093313bf5d058a1a": [
-    "Sesión iniciada como ",
-    [
-      "account"
-    ],
-    " con EXPO_TOKEN en el servidor."
-  ],
-  "3c13e8661fe5ee4c": [
-    "Sesión iniciada como ",
-    [
-      "account"
-    ],
-    " con el eas login del servidor."
-  ],
-  "5f6aaaac8ca19fe2": "Introduce una referencia de secreto válida.",
-  "3b5d8e9f36218fc6": "Los minutos de inactividad deben ser menos que los minutos de sesión.",
-  "3ef6796d2484c64f": "Ponle una etiqueta al host y límites dentro de los rangos indicados.",
-  "8b85290a208e569e": "Añadir host de Expo",
-  "0af5347acc9ee0af": "Editar host de Expo",
-  "35a8914ed3a5e295": "Token de acceso de Expo",
-  "e2308f51e089a1a7": "Opcional",
-  "10836f7feddfb797": "Borrar token de acceso",
-  "5b82a3d7ae2b8358": "Comprobando la cuenta de Expo…",
-  "fdebafe2d78433fd": "Comprueba la cuenta de Expo antes de elegir un proyecto.",
-  "ec3eb511c34cda27": "Proyecto de Expo",
-  "1baa22111971cf0c": "Del proyecto del hilo",
-  "7dbd8301a6cf363b": "Sesiones simultáneas",
-  "77ec4337a4da955d": "Minutos de sesión",
-  "e51c447fc7c634c6": "Minutos de inactividad",
-  "b9ff041d93ad97fa": "El servidor del entorno inicia sesión en Expo y arranca las sesiones. Sin un token aquí, usa EXPO_TOKEN y después su eas login.",
-  "49c88c3463114ac9": "Token de acceso de Expo",
-  "4fa923fdbe2e528a": "Comprobar cuenta",
-  "8d048506cc1c0046": "Proyecto de Expo",
-  "4edb4b5da168c9b7": "Del proyecto del hilo",
-  "a0115a6c72e4a254": "Las sesiones se facturan a la cuenta de Expo del proyecto. \"Del proyecto del hilo\" lee extra.eas.projectId de la configuración de la app del proyecto.",
-  "0e195fc3051aab63": "Los simuladores de Expo necesitan una cuenta de Expo de pago. Una sesión dura hasta 115 minutos y se detiene antes si está inactiva durante los minutos de inactividad, así que estos deben ser menos que los minutos de sesión.",
-  "51871067d54921fa": "Al guardar se reinicia este host y se detienen sus sesiones en curso.",
   "36e52cafc2686202": "Conéctate a este entorno para cambiar su icono.",
   "3668294eefc55e68": "Tu sesión en este entorno no puede cambiar sus ajustes.",
   "9296fad97c2a6585": "detectado",
@@ -29080,71 +28866,6 @@
   ],
   "e913ae62f3907911": "Se cerrará tu sesión en sus sitios. Las pestañas del navegador del servidor abiertas en este perfil se cierran ahora.",
   "7a4464dfc6c856e5": "Borrar datos",
-  "a7c420e54506ca34": "Gestores de issues",
-  "6098c24bf1ab71d1": "No se pudieron cargar los gestores de issues",
-  "81166a3a6d78cf1e": [
-    "Introduce primero ",
-    [
-      "field"
-    ],
-    "."
-  ],
-  "0d38cd39d91bbb34": [
-    "Mostrar u ocultar detalles de ",
-    [
-      "tracker"
-    ]
-  ],
-  "97b38194c60f3fc7": [
-    "Desconectar ",
-    [
-      "tracker"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Elige uno o más ",
-    [
-      "scope"
-    ],
-    "s de ",
-    [
-      "tracker"
-    ],
-    " para cada proyecto. Sus issues aparecen junto a las del repositorio, y los agentes crean issues nuevas en el primero, salvo que se les pida otro."
-  ],
-  "15c195c21d74e854": [
-    [
-      "scope"
-    ],
-    " de ",
-    [
-      "tracker"
-    ],
-    " para ",
-    [
-      "project"
-    ]
-  ],
-  "08cbda46f4044edb": "Sin vincular",
-  "de1ce76602af2a2d": "Otra cuenta",
-  "27bc969b35a90c51": [
-    "Conecta un segundo espacio de trabajo o usuario de ",
-    [
-      "tracker"
-    ],
-    "."
-  ],
-  "88800e359e197493": [
-    "Para la nueva cuenta de ",
-    [
-      "tracker"
-    ],
-    "."
-  ],
-  "a2d95d39d3398bda": "Credencial rechazada",
-  "9eae463720500113": "Guardado en el servidor.",
-  "b6e27ab2537ef874": "Crear uno",
-  "6d8e4ebc889bace9": "Añadir cuenta",
   "efcff280a5c896b4": "Borrar todas las condiciones",
   "f9acaf4dcbd2ad74": "Quitar condición",
   "5e4f65d543e41b85": "Quitar grupo y sus condiciones",
@@ -30275,6 +29996,7 @@
   "4183273d0da2e369": "Search model providers",
   "0ba211aee61c2133": "Search all providers",
   "334f545e31230af8": "Other ways to sign in",
+  "6d8e4ebc889bace9": "Añadir cuenta",
   "78a1a02732fc74e8": "Cerrar sesión",
   "617f7d6e5092f46d": "Oh My Pi uses the account you sign in to for its models. Credentials stay on this environment.",
   "3c59058a2d5236ad": [
@@ -30957,7 +30679,6 @@
   "a1ec7bc698dcd42b": "URL del servidor",
   "2f6d5cdc3188d0ea": "Contraseña del servidor",
   "68ef4fc97532f710": "Token de acceso",
-  "2d451f6a5f3aa80f": "Correo de la cuenta de Atlassian",
   "c70da95957fbc4d7": "Token de API",
   "1d089571ab447acf": "Token",
   "e38cfe6e90541f57": "Ruta al binario de Codex que usa esta instancia.",
@@ -30982,10 +30703,6 @@
   "85ed7d87f9d82e97": "Se guarda por separado en el host.",
   "05100e67460b0231": "Ruta al binario del agente de programación Pi.",
   "0cd1d572e8d4d0de": "Argumentos de CLI adicionales que se pasan a pi --mode rpc al iniciar la sesión.",
-  "5de5b5e2925cbf52": "Limitado a un repositorio, proyecto o espacio de trabajo. Créalo en los ajustes de Bitbucket de ese elemento.",
-  "9e5b039959e38eb3": "Con un token de API en lugar de un token de acceso.",
-  "cdeb60d92a16086a": "Llega a todos los repositorios a los que llega tu cuenta de Atlassian. Dale acceso de lectura y escritura a repositorios y pull requests, además de read:user:bitbucket y read:workspace:bitbucket.",
-  "733db4a56e82c7a4": "Un token de git.cafe, que se usa antes que CAFE_TOKEN y el inicio de sesión de cafe, para que GitCafe funcione sin la CLI con sesión iniciada.",
   "cac6fd72a138de86": "p. ej., --chrome",
   "517b443f80c8d58e": "p. ej., 300000",
   "f3d4fabbd2a83a79": "Opcional",
@@ -31641,7 +31358,6 @@
   "a7f525695195f5b3": "Cambiar nombre…",
   "579a261154e2db62": "Copiar URL de MCP",
   "4a1e6124e121d54f": "Copiar ID de traza",
-  "8693499e957364d1": "Obtener más túneles",
   "903d91cbbe864b52": "No hay entornos remotos guardados",
   "b7ea7dfbb8ca647c": "Do",
   "eaa3e59bdbab5a0c": "Lu",
@@ -31956,28 +31672,6 @@
   "a64cd4ce499fb678": "Activado",
   "a8fad08ceff4e04f": "Las tareas desactivadas siguen guardadas, pero no se ejecutan.",
   "defe064067aaf23a": "Secreto guardado; introduce un valor nuevo para reemplazarlo",
-  "7b421fa00833aeca": "Introduce un nombre.",
-  "ee817488b5716bc0": "Introduce la cuenta de 1Password.",
-  "75302d75e5939d6a": "Ya existe un proveedor de secretos con este nombre.",
-  "96f46fc6fb6f61f4": [
-    "Editar ",
-    [
-      "label"
-    ]
-  ],
-  "a6163bffd6001d73": "Añadir un proveedor de 1Password",
-  "bb3d45845cb2f870": "Personal",
-  "bfea440b9c1f4c9d": "Guardar cambios",
-  "8fce5b783b71ed3f": [
-    "Las variables de proveedor de ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pueden leer valores de él por nombre. Los valores se leen con la CLI op en ese servidor cuando se inicia un proveedor."
-  ],
-  "daf8daec701f0863": "Cuenta",
-  "c3d6c8494c7d4b8f": "La abreviatura de la cuenta, la dirección de inicio de sesión sin https:// o el ID que muestra op account list.",
   "455cb08bf8dff9c6": "Valor",
   "d80eb0fbe8db13df": [
     "Origen de ",
@@ -32017,6 +31711,7 @@
       "label"
     ]
   ],
+  "5f6aaaac8ca19fe2": "Introduce una referencia de secreto válida.",
   "5207923ffaa3ba45": [
     "Voz · ",
     [
@@ -32024,8 +31719,7 @@
     ]
   ],
   "f4c41486b4a774b1": "No hay proveedores de secretos configurados.",
-  "64f4418aeb64d5dc": "Añade una cuenta de 1Password y elígela como origen de una variable de proveedor.",
-  "89f807b5e63060fe": "Alternar visibilidad de la cuenta",
+  "90bf5fc49710d4db": "No hay proveedores de secretos externos disponibles.",
   "c65abbd37077ac5b": [
     "Proveedor no compatible (",
     [
@@ -33140,6 +32834,7 @@
     ", o desactiva un host."
   ],
   "9e8b725de0072098": "Sesión iniciada como",
+  "daf8daec701f0863": "Cuenta",
   "ecb9684abcb07322": [
     "Cuenta activa de ",
     {
@@ -34110,6 +33805,7 @@
     ],
     "»"
   ],
+  "bfea440b9c1f4c9d": "Guardar cambios",
   "741da9176f6828c5": "Añadir paleta clara",
   "4ab1ca1cbcc0fcf8": "Añadir paleta oscura",
   "f2ba1c687d850d82": "Nombre del tema",
@@ -34368,6 +34064,12 @@
   ],
   "8dbf2dcb39fe9180": [
     "Duplicar ",
+    [
+      "label"
+    ]
+  ],
+  "96f46fc6fb6f61f4": [
+    "Editar ",
     [
       "label"
     ]
@@ -35078,37 +34780,6 @@
     "\" se usa dos veces."
   ],
   "5f56e603cfa1d39e": "Varios hosts coinciden con este destino SSH. Selecciona el entorno para editar sus hosts.",
-  "95718a00df63ac3d": "Simuladores de Expo",
-  "7d2a93d7aab29b08": [
-    "Hasta ",
-    [
-      "sessions",
-      "plural",
-      {
-        "one": [
-          [
-            "sessions"
-          ],
-          " sesión"
-        ],
-        "other": [
-          [
-            "sessions"
-          ],
-          " sesiones"
-        ]
-      }
-    ],
-    " a la vez, cada una detenida tras ",
-    [
-      "maxMinutes"
-    ],
-    " min o ",
-    [
-      "idleMinutes"
-    ],
-    " min de inactividad"
-  ],
   "d0e96f3fe761fab8": "Endpoint de API personalizado",
   "8666717172688da8": "Comprobando el estado del proveedor",
   "e855a298a345f695": "Esperando a que el servidor informe de los detalles de instalación y autenticación.",
@@ -35486,7 +35157,6 @@
   "c20dc0afc7217fec": "pull automático rama predeterminada checkout actual fast forward upstream",
   "28245cf117e2dba3": "Método de merge predeterminado",
   "05687ad16a38bd2d": "pull request fusionar squash rebase último seleccionado",
-  "8741aa00df2aae1a": "linear jira issues gestor equipo clave api conectar vincular proyecto",
   "c3b53d05717c10dd": "Control de versiones",
   "21eb8942d936fa12": "Intervalo de git fetch",
   "ae890328c0aa7f00": "automático remoto rama actualizar segundo plano credenciales llaves de seguridad segundos desactivado",
@@ -37238,6 +36908,7 @@
     " a un modelo"
   ],
   "c36548f319d7bfff": "nuevo modelo",
+  "e2308f51e089a1a7": "Opcional",
   "734122215c56149a": [
     "Precio de ",
     [

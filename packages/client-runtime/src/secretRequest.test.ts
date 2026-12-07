@@ -1,10 +1,4 @@
-import {
-  SecretProviderId,
-  SecretProviderKind,
-  SecretRequestError,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { SecretProviderId, SecretProviderKind, SecretRequestError } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -117,34 +111,7 @@ describe("secretRequestSources", () => {
     },
   };
 
-  it("answers with a reference only in the provider's syntax", () => {
-    const [source] = secretRequestSources({ secretRequestReferences: true }, providers);
-    if (source === undefined) throw new Error("expected a source");
-    const item = {
-      id: TurnItemId.make("item-1"),
-      threadId: ThreadId.make("thread-1"),
-      label: "Deploy token",
-    };
-    expect(
-      secretRequestAnswerInput(item, {
-        type: "reference",
-        source,
-        reference: " op://vault/item/field ",
-      })?.answer,
-    ).toEqual({
-      type: "reference",
-      reference: { provider: onePassword, reference: "op://vault/item/field" },
-    });
-    expect(
-      secretRequestAnswerInput(item, { type: "reference", source, reference: "vault/item" }),
-    ).toBeNull();
-    // A reference answers one value, never a card with fields.
-    const fields = [{ name: "password", label: "Password" }];
-    expect(
-      secretRequestAnswerInput(
-        { ...item, fields },
-        { type: "reference", source, reference: "op://vault/item/field" },
-      ),
-    ).toBeNull();
+  it("does not offer saved connections for providers no longer installed", () => {
+    expect(secretRequestSources({ secretRequestReferences: true }, providers)).toEqual([]);
   });
 });

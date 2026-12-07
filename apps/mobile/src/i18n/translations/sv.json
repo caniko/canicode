@@ -4597,7 +4597,6 @@
   "fe315230bfb476ef": "Transkriberingsmodeller",
   "5dcbe777fa8e5518": "Molnleverantörer",
   "0fbd3d602ac34d33": "Leverantör",
-  "24c9086f53cbbcf3": "Ärendehanterare",
   "7fb67bd2033ffe8f": "Schemalagd uppgift",
   "91f39260b17d267c": "Licensmeddelande",
   "7ab6ee084822c3f4": [
@@ -4609,7 +4608,6 @@
   "4167f1bf8f061fad": "Inställningarna kunde inte sparas.",
   "3de25d9875977472": "Leverantörer av versionshantering",
   "fafcf022ae34940d": "Sök igen",
-  "a7c420e54506ca34": "Ärendehanterare",
   "229280e12ae9023f": "Anslut den här miljön för att ändra dess inställningar.",
   "bf8f51da569244c6": "Inloggning",
   "f3c2b23c360a24a1": "En betydligt högre API-gräns än en personlig token eller CLI-inloggning.",
@@ -4704,46 +4702,6 @@
   "21ee7467133d7804": "Angivet. Spara för att behålla det",
   "0fa47bab705b125d": "Sparad. Ange ett nytt värde för att ersätta det",
   "20a26851a7d52523": "Ta bort",
-  "de1ce76602af2a2d": "Ett konto till",
-  "27bc969b35a90c51": [
-    "Anslut en andra ",
-    [
-      "tracker"
-    ],
-    "-arbetsyta eller användare."
-  ],
-  "4a2528bddfc4b083": "Begäran misslyckades.",
-  "cae1855877242c2a": "Ersätter…",
-  "2972f2817ea47c52": "Ansluter…",
-  "eeb8a7b783677172": "Ersätt",
-  "ff4857d648aecb3d": "Anslut",
-  "dfee3fb99d0ae924": "Skapa en",
-  "c692c133fd042255": "Koppla från",
-  "08cbda46f4044edb": "Inte kopplad",
-  "15c195c21d74e854": [
-    [
-      "scope"
-    ],
-    " i ",
-    [
-      "tracker"
-    ],
-    " för ",
-    [
-      "project"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Välj en eller flera ",
-    [
-      "scope"
-    ],
-    " i ",
-    [
-      "tracker"
-    ],
-    " för varje projekt. Deras ärenden listas bredvid repots egna, och agenter skapar nya ärenden i det första om de inte ombeds välja ett annat."
-  ],
   "e6c774f715d65012": "Länkdatumet är inte tillgängligt",
   "94faa9bf76c95da8": [
     "Länkad ",
@@ -7374,29 +7332,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Installera Azures kommandoradsverktyg (",
-    [
-      "cli"
-    ],
-    ") och aktivera sedan stöd för Azure DevOps med ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Lägg till en Bitbucket-token i Inställningar → Versionshantering och ärenden.",
-  "6af062189346cfa1": [
-    "Installera Origin CLI med ",
-    [
-      "install"
-    ],
-    " och kör sedan ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Installera ",
     [
@@ -7423,36 +7358,6 @@
       "gtLogin"
     ],
     " för varje Forgejo- eller Gitea-server."
-  ],
-  "b7670144df114730": [
-    "Installera GitCafe CLI med ",
-    [
-      "install"
-    ],
-    " och kör sedan ",
-    [
-      "login"
-    ],
-    ", spara en token i Inställningar eller ange ",
-    [
-      "variable"
-    ],
-    " på servern."
-  ],
-  "95195e5e89d4070e": [
-    "Installera TanStack Source CLI med ",
-    [
-      "install"
-    ],
-    " och kör sedan ",
-    [
-      "login"
-    ],
-    ", spara en token i Inställningar eller ange ",
-    [
-      "variable"
-    ],
-    " på servern."
   ],
   "a279312cbf1d834e": "Väntar i den ursprungliga tråden",
   "ba8d5d38bac36bdf": "Skickat",
@@ -23026,12 +22931,6 @@
       "size"
     ],
     " GiB"
-  ],
-  "288deff2475e5b17": [
-    "Ärendehanterare · ",
-    [
-      "environment"
-    ]
   ],
   "3c6e7b02cb4c62de": "Prompt",
   "640ef61ba6165793": [

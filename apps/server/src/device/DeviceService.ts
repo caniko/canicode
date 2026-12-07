@@ -17,14 +17,10 @@ import {
   type DeviceSession,
   type DeviceShutdownInput,
   type DeviceSummary,
-  type DeviceEasAccount,
-  DeviceEasAccountError,
-  type DeviceEasAccountInput,
   type DeviceSimlockIdentity,
   DeviceSimlockIdentityError,
   type DeviceSimlockIdentityInput,
   type DeviceHostConfig,
-  type EasDeviceHostConfig,
   type SimlockDeviceHostConfig,
   type SshDeviceHostConfig,
   type DeviceHostSummary,
@@ -66,7 +62,6 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
-import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isLocalSshDeviceHost, remoteSshDeviceHosts } from "./localSshDeviceHost.ts";
@@ -78,10 +73,8 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as SshDeviceHost from "./SshDeviceHost.ts";
-import * as EasDeviceHost from "./EasDeviceHost.ts";
 import * as SimlockDeviceHost from "./SimlockDeviceHost.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { makeExpoApi } from "./ExpoApi.ts";
 import * as Exit from "effect/Exit";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 
@@ -180,10 +173,6 @@ export class DeviceService extends Context.Service<
     readonly testHost: (
       config: SshDeviceHostConfig,
     ) => Effect.Effect<DeviceHostSummary, DeviceError>;
-    /** Who an Expo credential signs in as and which Expo projects it can run sessions under. */
-    readonly easAccount: (
-      input: DeviceEasAccountInput,
-    ) => Effect.Effect<DeviceEasAccount, DeviceEasAccountError>;
     /** Who a Simlock agent token is; without a gateway or token, this machine's agent-device's. */
     readonly simlockIdentity: (
       input: DeviceSimlockIdentityInput,
@@ -349,7 +338,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       supportsHostRetry: true,
       supportsToolUpdate: installTool !== undefined,
       supportsToolInspection: true,
-      supportsEasHosts: true,
       supportsSimlockHosts: true,
       hosts: initialHosts,
       hostStatus: initialSettings.enabled ? "idle" : "disabled",
@@ -1204,13 +1192,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       }),
       retryHost,
       inspect,
-      easAccount: Effect.fn("DeviceService.easAccount")(function () {
-        return Effect.fail(
-          new DeviceEasAccountError({
-            reason: "Expo accounts are unavailable in this device service.",
-          }),
-        );
-      }),
       simlockIdentity: Effect.fn("DeviceService.simlockIdentity")(function () {
         return Effect.fail(
           new DeviceSimlockIdentityError({
@@ -1527,8 +1508,6 @@ export const make = Effect.gen(function* () {
   );
   const hostContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.make>>>();
-  const easContext =
-    yield* Effect.context<Effect.Services<ReturnType<typeof EasDeviceHost.make>>>();
   const simlockContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SimlockDeviceHost.make>>>();
   const simlockAgentCli = Effect.fn("DeviceService.simlockAgentCli")(
@@ -1613,17 +1592,6 @@ export const make = Effect.gen(function* () {
                 );
             continue;
           }
-          if (host.kind === "eas") {
-            // Closing this scope stops the host's running sessions, so a changed
-            // limit or token never leaves a billed session behind.
-            const instance = yield* EasDeviceHost.make(host).pipe(
-              Effect.provideService(Scope.Scope, hostScope),
-              Effect.provide(easContext),
-            );
-            hosts.set(host.id, instance);
-            configured.set(host.id, { config: host, scope: hostScope });
-            continue;
-          }
           const instance = yield* SshDeviceHost.make(
             host,
             (ready) =>
@@ -1657,15 +1625,11 @@ export const make = Effect.gen(function* () {
   // Each kind has its own settings list; an id two lists share stays the first one's.
   const configuredHosts = (value: {
     readonly deviceHosts: ReadonlyArray<SshDeviceHostConfig>;
-    readonly easDeviceHosts: ReadonlyArray<EasDeviceHostConfig>;
     readonly simlockDeviceHosts: ReadonlyArray<SimlockDeviceHostConfig>;
     readonly simlockDeviceHostsEnabled: boolean;
   }): ReadonlyArray<DeviceHostConfig> => {
     const hosts: Array<DeviceHostConfig> = [...value.deviceHosts];
-    for (const host of [
-      ...value.easDeviceHosts,
-      ...(value.simlockDeviceHostsEnabled ? value.simlockDeviceHosts : []),
-    ]) {
+    for (const host of [...(value.simlockDeviceHostsEnabled ? value.simlockDeviceHosts : [])]) {
       if (!hosts.some((existing) => existing.id === host.id)) hosts.push(host);
     }
     return hosts;
@@ -1681,38 +1645,6 @@ export const make = Effect.gen(function* () {
       concurrency: 4,
     }),
   );
-  const easAccount: DeviceService["Service"]["easAccount"] = Effect.fn("DeviceService.easAccount")(
-    function* (input) {
-      const saved =
-        input.hostId === undefined
-          ? ""
-          : ((yield* settings.getSettings).easDeviceHosts.find((host) => host.id === input.hostId)
-              ?.accessToken ?? "");
-      const credential = yield* EasDeviceHost.resolveSavedExpoCredential(
-        secrets,
-        input.accessToken ?? saved,
-      );
-      const viewer = yield* makeExpoApi(yield* HttpClient.HttpClient, credential).viewer;
-      return { signedInAs: viewer.name, credentialSource: credential.source, apps: viewer.apps };
-    },
-    Effect.provide(easContext),
-    // Only bounded text reaches the browser: the credential errors' own
-    // guidance, or a category for what Expo answered, never Expo's text.
-    Effect.mapError(
-      (cause) =>
-        new DeviceEasAccountError({
-          reason:
-            cause._tag === "ExpoApiError"
-              ? cause.status === 401 || cause.status === 403
-                ? `Expo rejected the credential (HTTP ${cause.status}).`
-                : cause.rejected
-                  ? "Expo refused the account check."
-                  : "Could not complete the Expo account check."
-              : cause.message,
-        }),
-    ),
-  );
-
   const simlockIdentity: DeviceService["Service"]["simlockIdentity"] = Effect.fn(
     "DeviceService.simlockIdentity",
   )(
@@ -1772,7 +1704,6 @@ export const make = Effect.gen(function* () {
 
   return {
     ...service,
-    easAccount,
     simlockIdentity,
   };
 });

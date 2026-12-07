@@ -167,29 +167,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Installera Azures kommandoradsverktyg (",
-    [
-      "cli"
-    ],
-    ") och aktivera sedan stöd för Azure DevOps med ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Lägg till en Bitbucket-token i Inställningar → Versionshantering och ärenden.",
-  "6af062189346cfa1": [
-    "Installera Origin CLI med ",
-    [
-      "install"
-    ],
-    " och kör sedan ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Installera ",
     [
@@ -216,36 +193,6 @@
       "gtLogin"
     ],
     " för varje Forgejo- eller Gitea-server."
-  ],
-  "b7670144df114730": [
-    "Installera GitCafe CLI med ",
-    [
-      "install"
-    ],
-    " och kör sedan ",
-    [
-      "login"
-    ],
-    ", spara en token i Inställningar eller ange ",
-    [
-      "variable"
-    ],
-    " på servern."
-  ],
-  "95195e5e89d4070e": [
-    "Installera TanStack Source CLI med ",
-    [
-      "install"
-    ],
-    " och kör sedan ",
-    [
-      "login"
-    ],
-    ", spara en token i Inställningar eller ange ",
-    [
-      "variable"
-    ],
-    " på servern."
   ],
   "a279312cbf1d834e": "Väntar i den ursprungliga tråden",
   "ba8d5d38bac36bdf": "Skickat",
@@ -20838,6 +20785,7 @@
   "fdf333d770d205eb": "Det gick inte att forka det här svaret.",
   "9c6f5ea8d239c0b5": "Forken skapades, men dess tråddata nådde inte den här klienten. Återanslut och försök öppna den från sidofältet.",
   "073385b60f0e5c2c": "Användningsgränser är inte tillgängliga för den här leverantören",
+  "5f22769ea6e0ca23": "Mobilklienter",
   "4640f697bfdc6447": "godkännanden",
   "cba84391fe8c5d31": "inmatningsbegäranden",
   "ff97ee611373f57a": "slutföranden",
@@ -20873,7 +20821,6 @@
   "d00ce5f6ca7e5cb0": "Push-aviseringar",
   "6c0a71b163b635a6": "Liveaktiviteter",
   "acde508d4b005bc8": "Läser in mobilklienter",
-  "5f22769ea6e0ca23": "Mobilklienter",
   "e3fdf96d0915cc82": "Mobila enheter som får aviseringar från dina miljöer.",
   "fe4e834cd36123fe": "Inga mobilklienter",
   "3260726e13a6882b": "Installera T3 Code på telefonen och logga in på T3 Connect för att få push-aviseringar och liveaktiviteter.",
@@ -20909,73 +20856,6 @@
     " för att avregistrera den där."
   ],
   "3bd17825c03a079e": "Ta bort från den här enheten",
-  "16a86ee8ddca9ea4": [
-    "Länka ett betalt T3 Chat-konto för fler T3 Connect-tunnlar: upp till ",
-    [
-      "pro"
-    ],
-    " med Pro, ",
-    [
-      "premier"
-    ],
-    " med Premier."
-  ],
-  "b585750ca136f35d": "Inte länkat",
-  "9a17753b519411c1": "Du bekräftar länken på t3.chat.",
-  "1cfb37b6d2f91c9e": "Tar bort länk…",
-  "924e0352121dc0b3": "Ta bort länk",
-  "e544353b2d8a5979": "Öppnar…",
-  "7a4db055ee56bc24": "Länka T3 Chat",
-  "047c980f665d118c": [
-    "Premier · upp till ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " tunnlar"
-  ],
-  "4b8588ed7561704f": [
-    "Pro · upp till ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " tunnlar.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Uppgradera på T3 Chat"
-    },
-    " ",
-    "till Premier för ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Uppgradera på T3 Chat"
-    },
-    " ",
-    "för fler tunnlar"
-  ],
-  "c62b030942233a2e": "Kunde inte läsa in T3 Chat-länken",
-  "2b1386a3500f4e07": "Den här T3 Connect-servern stöder inte länkning till T3 Chat.",
-  "ac298836b1483a1a": [
-    "Bekräfta på",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    " och välj sedan Uppdatera."
-  ],
   "cf09d31e268af127": "Försök med T3 Connect igen",
   "6fa695d3a822bb9e": "Logga in på T3 Connect",
   "e6c774f715d65012": "Länkdatumet är inte tillgängligt",
@@ -21011,13 +20891,10 @@
     "” tas bort från det här kontot."
   ],
   "f5dfd8cd69fc27fd": "Åtkomsten till T3 Connect återkallas, eventuella hanterade tunnlar tas bort och en värdplats blir ledig. Lokala anslutningar på dina enheter ändras inte.",
-  "7364ee75aca1673d": "Uppgradera på T3 Chat",
   "aba7671e39196e96": "Kunde inte läsa in T3 Connect-miljöer",
   "6e9c36110fff2893": "Läser in miljöer…",
   "9a436356fa2081b5": "Inga T3 Connect-miljöer",
   "a781423e2493c002": "Länka en miljö från dess lokala inställningar för att göra den tillgänglig via T3 Connect.",
-  "48beca36dbecf6fa": "Kunde inte starta länkningen",
-  "242daa80a976a113": "Kunde inte ta bort länken till T3 Chat",
   "afae21a9147c094f": "T3 Connect-rutt tillagd",
   "3012aa4f77a3c1cb": "Miljön lades till",
   "156c6b6e6375a621": [
@@ -21105,35 +20982,6 @@
     " lokalt."
   ],
   "f042fc0f38af7e57": "Ladda ned och installera",
-  "07aba5247a9f1d38": [
-    "Länka T3 Chat Pro för upp till ",
-    [
-      "pro"
-    ],
-    " tunnlar eller Premier för upp till ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7904c3b668421c07": [
-    "Uppgradera till T3 Chat Pro för upp till ",
-    [
-      "pro"
-    ],
-    " tunnlar eller Premier för upp till ",
-    [
-      "premier"
-    ],
-    "."
-  ],
-  "7fec460e56c58317": [
-    "Uppgradera till T3 Chat Premier för upp till ",
-    [
-      "premier"
-    ],
-    " tunnlar."
-  ],
   "72ed38b42795f9db": [
     [
       "used"
@@ -21145,12 +20993,9 @@
     " tunnlar används"
   ],
   "40dbbd6107c419b3": "T3 Connect-tunnlar som används",
-  "be7772d0ebb06b2d": "Byt till Tailscale eller få fler tunnlar genom att länka ditt T3 Chat-abonnemang (förlåt!)",
-  "a774184c3c531c9b": "Byt till Tailscale eller få fler tunnlar genom att uppgradera ditt T3 Chat-abonnemang (förlåt!)",
-  "a9a310f1ecb28055": "Byt till Tailscale eller avregistrera en miljö som du inte längre använder (förlåt!)",
-  "2e8204f5adb9ab51": "Länka T3 Chat",
   "15d0b952ce2b6cf7": "Hantera tunnlar",
-  "2851d4a61427a90d": "Du har slut på tunnlar (de kostar oss pengar).",
+  "4be3be2da566ca58": "Tunnelgränsen har nåtts",
+  "368a1646122ce373": "Byt till Tailscale eller avregistrera en miljö som du inte längre använder.",
   "923433741e1c10a2": "Ansluten",
   "55deb73d09aefc3a": "Väntar på godkännande…",
   "54749e4dbf685fcb": "Återansluter…",
@@ -21381,18 +21226,6 @@
   ],
   "dabb89229d3981c7": "Xcode är installerat, men ingen iOS-simulator är tillgänglig. Installera en körmiljö i Xcode-inställningarna → Components.",
   "18d65196ac0dc972": "Android SDK är installerat, men ingen Android-enhet hittades. Anslut en telefon med USB-felsökning påslagen, eller skapa en virtuell enhet i Android Studio → Device Manager.",
-  "728bf6edd6312270": [
-    [
-      "host"
-    ],
-    " startar iOS-simulatorer i molnet med Expo Simulators."
-  ],
-  "3ed7fdcf0e3fb353": [
-    [
-      "host"
-    ],
-    " startar Android-emulatorer i molnet med Expo Simulators."
-  ],
   "dce85eef4a49db6c": [
     "Xcode och iOS-simulatorn är tillgängliga på ",
     [
@@ -27872,8 +27705,6 @@
   "0917ba52475693ba": "Enhetsvärden togs inte bort överallt",
   "d5e5bfb6d22434ec": "Enhetsvärden sparades inte överallt",
   "05e7a14f18a2bd72": "Enhetsvärden sparades inte",
-  "59b2ca74daa522a1": "Expo-värden togs inte bort överallt",
-  "a99a4d9b381db58c": "Expo-värden sparades inte överallt",
   "45a0bc211c695e67": "Simlock-värden sparades inte överallt",
   "45d907abe3f0b2b6": "Simlock-värden togs inte bort överallt",
   "bbc8c49a486ca959": [
@@ -27965,7 +27796,6 @@
   "66d57dda38bd60f6": "Inte konfigurerad på den här datorn.",
   "f5b66c481aa3e4df": "Redigera",
   "3b20ef0670ae4b0b": "Dator via SSH",
-  "121ccffacb6b8c6d": "Expo-simulatorer",
   "130b55a1410a8030": "Simlock-pool (alfa)",
   "1936a63ac805b25d": "Urklipps-API:t är inte tillgängligt vid kopiering av spårnings-ID:t.",
   "03820481d442c134": "Kunde inte kopiera spårnings-ID:t till urklipp.",
@@ -28158,50 +27988,6 @@
   "90bdd3b254b5264a": "Spann",
   "6b3e8bc1f3ded083": "Meddelande",
   "e638ba944fde98c2": "Spårning",
-  "b7081d2139dc9690": [
-    "Inloggad som ",
-    [
-      "account"
-    ],
-    " med åtkomsttoken som sparats här."
-  ],
-  "093313bf5d058a1a": [
-    "Inloggad som ",
-    [
-      "account"
-    ],
-    " med EXPO_TOKEN på servern."
-  ],
-  "3c13e8661fe5ee4c": [
-    "Inloggad som ",
-    [
-      "account"
-    ],
-    " med serverns eas login."
-  ],
-  "5f6aaaac8ca19fe2": "Ange en giltig hemlighetsreferens.",
-  "3b5d8e9f36218fc6": "Antalet inaktiva minuter måste vara mindre än sessionsminuterna.",
-  "3ef6796d2484c64f": "Ge värden en etikett och gränser inom de visade intervallen.",
-  "8b85290a208e569e": "Lägg till Expo-värd",
-  "0af5347acc9ee0af": "Redigera Expo-värd",
-  "35a8914ed3a5e295": "Expo-åtkomsttoken",
-  "e2308f51e089a1a7": "Valfritt",
-  "10836f7feddfb797": "Rensa åtkomsttoken",
-  "5b82a3d7ae2b8358": "Kontrollerar Expo-kontot…",
-  "fdebafe2d78433fd": "Kontrollera Expo-kontot innan du väljer ett projekt.",
-  "ec3eb511c34cda27": "Expo-projekt",
-  "1baa22111971cf0c": "Från trådens projekt",
-  "7dbd8301a6cf363b": "Samtidiga sessioner",
-  "77ec4337a4da955d": "Sessionsminuter",
-  "e51c447fc7c634c6": "Inaktiva minuter",
-  "b9ff041d93ad97fa": "Miljöns server loggar in på Expo och startar sessionerna. Utan token här använder den EXPO_TOKEN och sedan sin eas login.",
-  "49c88c3463114ac9": "Expo-åtkomsttoken",
-  "4fa923fdbe2e528a": "Kontrollera konto",
-  "8d048506cc1c0046": "Expo-projekt",
-  "4edb4b5da168c9b7": "Från trådens projekt",
-  "a0115a6c72e4a254": "Sessioner debiteras projektets Expo-konto. ”Från trådens projekt” läser extra.eas.projectId från projektets appkonfiguration.",
-  "0e195fc3051aab63": "Expo-simulatorer kräver ett betalt Expo-konto. En session körs i upp till 115 minuter och stoppas tidigare om den är inaktiv i det angivna antalet inaktiva minuter, så inaktiva minuter måste vara färre än sessionsminuterna.",
-  "51871067d54921fa": "När du sparar startas värden om och dess pågående sessioner stoppas.",
   "36e52cafc2686202": "Anslut till den här miljön för att ändra dess ikon.",
   "3668294eefc55e68": "Din session i den här miljön kan inte ändra dess inställningar.",
   "9296fad97c2a6585": "identifierad",
@@ -29021,71 +28807,6 @@
   ],
   "e913ae62f3907911": "Du loggas ut från dess webbplatser. Serverns webbläsarflikar som är öppna i profilen stängs nu.",
   "7a4464dfc6c856e5": "Rensa data",
-  "a7c420e54506ca34": "Ärendehanterare",
-  "6098c24bf1ab71d1": "Kunde inte läsa in ärendehanterare",
-  "81166a3a6d78cf1e": [
-    "Ange ",
-    [
-      "field"
-    ],
-    " först."
-  ],
-  "0d38cd39d91bbb34": [
-    "Visa/dölj detaljer för ",
-    [
-      "tracker"
-    ]
-  ],
-  "97b38194c60f3fc7": [
-    "Koppla från ",
-    [
-      "tracker"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Välj en eller flera ",
-    [
-      "scope"
-    ],
-    " i ",
-    [
-      "tracker"
-    ],
-    " för varje projekt. Deras ärenden listas bredvid repots egna, och agenter skapar nya ärenden i det första om de inte ombeds välja ett annat."
-  ],
-  "15c195c21d74e854": [
-    [
-      "scope"
-    ],
-    " i ",
-    [
-      "tracker"
-    ],
-    " för ",
-    [
-      "project"
-    ]
-  ],
-  "08cbda46f4044edb": "Inte kopplad",
-  "de1ce76602af2a2d": "Ett konto till",
-  "27bc969b35a90c51": [
-    "Anslut en andra ",
-    [
-      "tracker"
-    ],
-    "-arbetsyta eller användare."
-  ],
-  "88800e359e197493": [
-    "För det nya ",
-    [
-      "tracker"
-    ],
-    "-kontot."
-  ],
-  "a2d95d39d3398bda": "Autentiseringsuppgiften avvisades",
-  "9eae463720500113": "Lagras på servern.",
-  "b6e27ab2537ef874": "Skapa en",
-  "6d8e4ebc889bace9": "Lägg till konto",
   "efcff280a5c896b4": "Rensa alla villkor",
   "f9acaf4dcbd2ad74": "Ta bort villkor",
   "5e4f65d543e41b85": "Ta bort gruppen och dess villkor",
@@ -30217,6 +29938,7 @@
   "4183273d0da2e369": "Search model providers",
   "0ba211aee61c2133": "Search all providers",
   "334f545e31230af8": "Other ways to sign in",
+  "6d8e4ebc889bace9": "Lägg till konto",
   "78a1a02732fc74e8": "Logga ut",
   "617f7d6e5092f46d": "Oh My Pi uses the account you sign in to for its models. Credentials stay on this environment.",
   "3c59058a2d5236ad": [
@@ -30905,7 +30627,6 @@
   "a1ec7bc698dcd42b": "Serverns URL",
   "2f6d5cdc3188d0ea": "Serverlösenord",
   "68ef4fc97532f710": "Åtkomsttoken",
-  "2d451f6a5f3aa80f": "E-post för Atlassian-konto",
   "c70da95957fbc4d7": "API-token",
   "1d089571ab447acf": "Token",
   "e38cfe6e90541f57": "Sökväg till Codex-binären som den här instansen använder.",
@@ -30930,10 +30651,6 @@
   "85ed7d87f9d82e97": "Lagras separat på värden.",
   "05100e67460b0231": "Sökväg till binären för kodagenten Pi.",
   "0cd1d572e8d4d0de": "Extra CLI-argument som skickas till pi --mode rpc när sessionen startar.",
-  "5de5b5e2925cbf52": "Begränsad till ett repo, projekt eller en arbetsyta. Skapa den i Bitbucket-inställningarna för det objektet.",
-  "9e5b039959e38eb3": "Med en API-token i stället för en åtkomsttoken.",
-  "cdeb60d92a16086a": "Når alla repon som ditt Atlassian-konto kan nå. Ge den läs- och skrivåtkomst till repon och pull requests, plus read:user:bitbucket och read:workspace:bitbucket.",
-  "733db4a56e82c7a4": "En git.cafe-token som används före CAFE_TOKEN och cafe-inloggningen, så att GitCafe fungerar utan att CLI:t är inloggat.",
   "cac6fd72a138de86": "t.ex. --chrome",
   "517b443f80c8d58e": "t.ex. 300000",
   "f3d4fabbd2a83a79": "Valfritt",
@@ -31577,7 +31294,6 @@
   "a7f525695195f5b3": "Byt namn…",
   "579a261154e2db62": "Kopiera MCP-URL",
   "4a1e6124e121d54f": "Kopiera spårnings-ID",
-  "8693499e957364d1": "Skaffa fler tunnlar",
   "903d91cbbe864b52": "Inga sparade fjärrmiljöer",
   "b7ea7dfbb8ca647c": "Sö",
   "eaa3e59bdbab5a0c": "Må",
@@ -31892,28 +31608,6 @@
   "a64cd4ce499fb678": "Aktiverad",
   "a8fad08ceff4e04f": "Inaktiverade uppgifter sparas men körs inte.",
   "defe064067aaf23a": "Sparad hemlighet, ange ett nytt värde för att ersätta den",
-  "7b421fa00833aeca": "Ange ett namn.",
-  "ee817488b5716bc0": "Ange 1Password-kontot.",
-  "75302d75e5939d6a": "Det finns redan en hemlighetsleverantör med det här namnet.",
-  "96f46fc6fb6f61f4": [
-    "Redigera ",
-    [
-      "label"
-    ]
-  ],
-  "a6163bffd6001d73": "Lägg till en 1Password-leverantör",
-  "bb3d45845cb2f870": "Personlig",
-  "bfea440b9c1f4c9d": "Spara ändringar",
-  "8fce5b783b71ed3f": [
-    "Leverantörsvariabler på ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " kan läsa värden från den via namn. Värden läses med op-CLI:t på den servern när en leverantör startar."
-  ],
-  "daf8daec701f0863": "Konto",
-  "c3d6c8494c7d4b8f": "Kontots kortnamn, inloggningsadressen utan https:// eller id:t som op account list visar.",
   "455cb08bf8dff9c6": "Värde",
   "d80eb0fbe8db13df": [
     "Källa för ",
@@ -31953,6 +31647,7 @@
       "label"
     ]
   ],
+  "5f6aaaac8ca19fe2": "Ange en giltig hemlighetsreferens.",
   "5207923ffaa3ba45": [
     "Röst · ",
     [
@@ -31960,8 +31655,7 @@
     ]
   ],
   "f4c41486b4a774b1": "Inga hemlighetsleverantörer konfigurerade.",
-  "64f4418aeb64d5dc": "Lägg till ett 1Password-konto och välj det sedan som källa för en leverantörsvariabel.",
-  "89f807b5e63060fe": "Växla kontots synlighet",
+  "90bf5fc49710d4db": "Det finns inga externa hemlighetsleverantörer tillgängliga.",
   "c65abbd37077ac5b": [
     "Leverantör som inte stöds (",
     [
@@ -33077,6 +32771,7 @@
     "-värd använder, eller stäng av en värd."
   ],
   "9e8b725de0072098": "Inloggad som",
+  "daf8daec701f0863": "Konto",
   "ecb9684abcb07322": [
     "Aktivt ",
     {
@@ -34052,6 +33747,7 @@
     ],
     "”"
   ],
+  "bfea440b9c1f4c9d": "Spara ändringar",
   "741da9176f6828c5": "Lägg till ljus palett",
   "4ab1ca1cbcc0fcf8": "Lägg till mörk palett",
   "f2ba1c687d850d82": "Temanamn",
@@ -34310,6 +34006,12 @@
   ],
   "8dbf2dcb39fe9180": [
     "Duplicera ",
+    [
+      "label"
+    ]
+  ],
+  "96f46fc6fb6f61f4": [
+    "Redigera ",
     [
       "label"
     ]
@@ -35021,37 +34723,6 @@
     "” används två gånger."
   ],
   "5f56e603cfa1d39e": "Flera värdar matchar det här SSH-målet. Välj miljön för att redigera dess värdar.",
-  "95718a00df63ac3d": "Expo-simulatorer",
-  "7d2a93d7aab29b08": [
-    "Upp till ",
-    [
-      "sessions",
-      "plural",
-      {
-        "one": [
-          [
-            "sessions"
-          ],
-          " session"
-        ],
-        "other": [
-          [
-            "sessions"
-          ],
-          " sessioner"
-        ]
-      }
-    ],
-    " samtidigt, var och en stoppas efter ",
-    [
-      "maxMinutes"
-    ],
-    " min eller ",
-    [
-      "idleMinutes"
-    ],
-    " inaktiva min"
-  ],
   "d0e96f3fe761fab8": "Anpassad API-slutpunkt",
   "8666717172688da8": "Kontrollerar leverantörsstatus",
   "e855a298a345f695": "Väntar på att servern rapporterar detaljer om installation och autentisering.",
@@ -35429,7 +35100,6 @@
   "c20dc0afc7217fec": "automatisk pull standardgren aktuell utcheckning fast-forward upstream",
   "28245cf117e2dba3": "Standardmetod för merge",
   "05687ad16a38bd2d": "pull request merge squash rebase senast vald",
-  "8741aa00df2aae1a": "linear jira ärenden ärendehanterare team api-nyckel anslut koppla projekt issues",
   "c3b53d05717c10dd": "Versionshantering",
   "21eb8942d936fa12": "Intervall för Git-fetch",
   "ae890328c0aa7f00": "automatisk fjärrgren uppdatera bakgrund autentiseringsuppgifter säkerhetsnycklar sekunder av fetch",
@@ -37149,6 +36819,7 @@
     " till modell"
   ],
   "c36548f319d7bfff": "ny modell",
+  "e2308f51e089a1a7": "Valfritt",
   "734122215c56149a": [
     "Pris för ",
     [

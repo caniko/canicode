@@ -5116,7 +5116,6 @@
   "fe315230bfb476ef": "Modele transkrypcji",
   "5dcbe777fa8e5518": "Dostawcy chmury",
   "0fbd3d602ac34d33": "Dostawca",
-  "24c9086f53cbbcf3": "Tracker zgłoszeń",
   "7fb67bd2033ffe8f": "Zaplanowane zadanie",
   "91f39260b17d267c": "Nota licencyjna",
   "7ab6ee084822c3f4": [
@@ -5128,7 +5127,6 @@
   "4167f1bf8f061fad": "Nie udało się zapisać ustawień.",
   "3de25d9875977472": "Dostawcy kontroli wersji",
   "fafcf022ae34940d": "Skanuj ponownie",
-  "a7c420e54506ca34": "Trackery zgłoszeń",
   "229280e12ae9023f": "Połącz to środowisko, aby zmienić jego ustawienia.",
   "bf8f51da569244c6": "Zaloguj się",
   "f3c2b23c360a24a1": "Znacznie wyższy limit zapytań API niż token osobisty albo logowanie CLI.",
@@ -5223,46 +5221,6 @@
   "21ee7467133d7804": "Entered. Save to keep it",
   "0fa47bab705b125d": "Zapisano. Wpisz nową wartość, aby ją zastąpić",
   "20a26851a7d52523": "Usuń",
-  "de1ce76602af2a2d": "Inne konto",
-  "27bc969b35a90c51": [
-    "Połącz drugi obszar roboczy lub użytkownika ",
-    [
-      "tracker"
-    ],
-    "."
-  ],
-  "4a2528bddfc4b083": "Żądanie nie powiodło się.",
-  "cae1855877242c2a": "Replacing…",
-  "2972f2817ea47c52": "Łączenie…",
-  "eeb8a7b783677172": "Zastąp",
-  "ff4857d648aecb3d": "Połącz",
-  "dfee3fb99d0ae924": "Utwórz go",
-  "c692c133fd042255": "Rozłącz",
-  "08cbda46f4044edb": "Niepowiązane",
-  "15c195c21d74e854": [
-    [
-      "tracker"
-    ],
-    " ",
-    [
-      "scope"
-    ],
-    " dla ",
-    [
-      "project"
-    ]
-  ],
-  "0aa4351f9b03a0f4": [
-    "Wybierz jeden lub więcej ",
-    [
-      "scope"
-    ],
-    "s ",
-    [
-      "tracker"
-    ],
-    " dla każdego projektu. Ich zgłoszenia wyświetlają się obok zgłoszeń samego repozytorium, a agenci zakładają nowe zgłoszenia w pierwszym z nich, chyba że poprosisz o inny."
-  ],
   "e6c774f715d65012": "Data połączenia niedostępna",
   "94faa9bf76c95da8": [
     "Połączono ",
@@ -8076,29 +8034,6 @@
     ],
     ")."
   ],
-  "d5cc844bdcc7fde5": [
-    "Zainstaluj narzędzia wiersza poleceń Azure (",
-    [
-      "cli"
-    ],
-    "), a potem włącz obsługę Azure DevOps poleceniem ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "9596ea2497ab3328": "Dodaj token Bitbucketa w Ustawienia → Kontrola wersji i zgłoszenia.",
-  "6af062189346cfa1": [
-    "Zainstaluj Origin CLI poleceniem ",
-    [
-      "install"
-    ],
-    ", a potem uruchom ",
-    [
-      "login"
-    ],
-    "."
-  ],
   "795d518c8f085157": [
     "Zainstaluj ",
     [
@@ -8125,36 +8060,6 @@
       "gtLogin"
     ],
     " dla każdego serwera Forgejo lub Gitea."
-  ],
-  "b7670144df114730": [
-    "Zainstaluj GitCafe CLI poleceniem ",
-    [
-      "install"
-    ],
-    ", a potem uruchom ",
-    [
-      "login"
-    ],
-    ", zapisz token w Ustawieniach lub ustaw ",
-    [
-      "variable"
-    ],
-    " na serwerze."
-  ],
-  "95195e5e89d4070e": [
-    "Zainstaluj TanStack Source CLI poleceniem ",
-    [
-      "install"
-    ],
-    ", a potem uruchom ",
-    [
-      "login"
-    ],
-    ", zapisz token w Ustawieniach lub ustaw ",
-    [
-      "variable"
-    ],
-    " na serwerze."
   ],
   "a279312cbf1d834e": "Oczekiwanie w oryginalnym wątku",
   "ba8d5d38bac36bdf": "Wysłano",
@@ -28153,12 +28058,6 @@
       "size"
     ],
     " GiB"
-  ],
-  "288deff2475e5b17": [
-    "Trackery zgłoszeń · ",
-    [
-      "environment"
-    ]
   ],
   "3c6e7b02cb4c62de": "Prompt",
   "640ef61ba6165793": [
