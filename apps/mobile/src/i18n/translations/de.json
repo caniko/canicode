@@ -6171,10 +6171,19 @@
   "4cf9f622f256004d": "Arbeitsordner fehlt",
   "16b4c53c12aac779": "Ordner auswählen",
   "82bae19370780d87": "Erneut prüfen",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
   "fcd156036dc2d6e9": "Der Arbeitsordner konnte nicht geändert werden.",
+  "d183b8ecc881e287": "Show in project",
+  "9c9acca28d90618a": "Search projects…",
   "771498d98b72af60": "Dieser Thread wird in einem leeren Ordner fortgesetzt. Der Gesprächsverlauf bleibt erhalten.",
   "c2998382ff71411f": "Der Gesprächsverlauf bleibt im Thread. Die Dateien bleiben in ihrem aktuellen Ordner.",
   "e9500a8df9584e76": "Aktueller Ordner",
+  "cd3933c4d1740135": "Worktree",
+  "b1084b87fef9aa95": "No other projects",
+  "22e87c603ad6515f": "Add another project in this environment to move this thread.",
+  "07b5ade093d59e17": "Try a different name or folder path.",
+  "ba202641cb42548c": "Return to project root",
+  "52b748f2eca6f037": "Continue in an empty folder",
   "6984eaf8ef935d1e": "Thread verschieben",
   "db44555e00604086": [
     "Arbeitet seit ",
@@ -7078,7 +7087,6 @@
   "4669773d3fc591ca": "Änderungen, nicht committete Bearbeitungen und Diffs der Runden untersuchen",
   "0951cf56cf62050c": "Branch wechseln, Branch erstellen oder in einen Worktree wechseln",
   "bdb94d9f79978c6b": "Branches und Worktrees anzeigen",
-  "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "Ansehen",
   "0fa16fcdb2476ac4": "Versionskontrollstatus wird aktualisiert",
   "b743103d5dc5c071": "Aktualisierung fehlgeschlagen",
@@ -21900,6 +21908,7 @@
     ],
     " öffnen"
   ],
+  "48d13bc9ce37be5e": "Thread actions",
   "895fa5806e9d7771": [
     "Audio · ",
     [
@@ -22152,7 +22161,6 @@
   "0ee67c40e79362f8": "Arbeitsordner fehlt",
   "2df76011417604dd": "Dieser Thread wird in einem leeren Ordner fortgesetzt. Der Gesprächsverlauf bleibt erhalten.",
   "9ed416604a3e6a5f": "Der Gesprächsverlauf bleibt im Thread. Die Dateien bleiben in ihrem aktuellen Ordner.",
-  "6837963e9a802a65": "Aktueller Ordner",
   "e3c5b4c1821c139f": "Die Anfrage konnte nicht kopiert werden. Versuch es erneut.",
   "e2dd1df33d37f171": "ChatGPT-Nutzungslimit erreicht",
   "10521545b6e92148": "Das ausgewählte Projekt ist nicht verfügbar. Verbinde dich erneut und versuch es noch einmal.",

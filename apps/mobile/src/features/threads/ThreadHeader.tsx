@@ -34,6 +34,8 @@ export function ThreadHeader(props: {
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly onMoveWorkspace?: (() => void) | undefined;
+  readonly moveWorkspaceDisabled?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -80,6 +82,21 @@ export function ThreadHeader(props: {
     });
   }
   const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  if (!props.draft && props.onMoveWorkspace) {
+    menus.push({
+      title: gt`Thread actions`,
+      icon: "ellipsis",
+      items: [
+        {
+          id: "move-workspace",
+          title: gt`Move to project…`,
+          icon: "folder",
+          disabled: props.moveWorkspaceDisabled === true,
+          onPress: props.onMoveWorkspace,
+        },
+      ],
+    });
+  }
 
   return (
     <AppBar

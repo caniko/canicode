@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { startOpeningEnvironmentThread } from "../../../state/threads";
+import { useClearHomeThreadReveal } from "../../home/home-list-options";
 import {
   selectWorkspaceDetail,
   type WorkspaceDetail,
@@ -28,11 +29,18 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
 export function useSelectWorkspaceDetail() {
   const navigation = useNavigation();
   const { selectDetail } = useAdaptiveWorkspaceLayout();
-  return (
-    selectDetail ??
-    ((detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
+  const clearReveal = useClearHomeThreadReveal();
+  return (detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
+    if (detail.name === "Thread") {
+      const environmentId = first(detail.params?.environmentId);
+      const threadId = first(detail.params?.threadId);
+      if (environmentId && threadId) clearReveal?.(`${environmentId}:${threadId}`);
+    }
+    if (selectDetail) {
+      selectDetail(detail, sheet);
+    } else {
       startOpeningDetail(detail);
       navigation.dispatch(selectWorkspaceDetail(detail, sheet));
-    })
-  );
+    }
+  };
 }

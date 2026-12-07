@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { ThreadWorkspaceMoveSelection } from "@t3tools/client-runtime/thread-workspace-move";
 import { missingWorkspacePath, type EnvironmentId } from "@t3tools/contracts";
 
 import { useProject } from "../../state/entities";
@@ -8,6 +9,11 @@ import { filesystemEnvironment } from "../../state/filesystem";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { environmentServerConfigsAtom } from "../../state/server";
+
+export const failedThreadWorkspaceMoves = new Map<
+  string,
+  { readonly target: ThreadWorkspaceMoveSelection; readonly error: string }
+>();
 
 export function useCanMoveThreadWorkspace(environmentId: EnvironmentId | null) {
   const permitted = useAtomValue(

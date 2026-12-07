@@ -57,29 +57,23 @@ export function HomeRouteScreen() {
   const projects = useProjects();
   // Stop rebuilding the streaming thread list while Thread covers Home.
   const visible = useHomeRouteVisible();
-  const threads = useLaunchingThreads(
-    useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, visible),
-  );
-  const {
-    view: threadListView,
-    setView: setThreadListView,
-    threads: viewThreads,
-    paperclipAttention,
-  } = useThreadListView(threads);
+  const orderThreads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, visible);
+  const threads = useLaunchingThreads(orderThreads);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceTabControls();
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
-  const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [noticeClearance, setNoticeClearance] = useState(0);
   const searchQuery =
-    Platform.OS === "android" ? primarySidebarSearchQuery : (threadsTab?.query ?? localSearchQuery);
+    Platform.OS === "android"
+      ? primarySidebarSearchQuery
+      : (threadsTab?.query ?? primarySidebarSearchQuery);
   const setSearchQuery = (query: string) => {
-    if (Platform.OS === "android") setPrimarySidebarSearchQuery(query);
-    else if (workspace) workspace.dispatch({ type: "query", query, tab: "threads" });
-    else setLocalSearchQuery(query);
+    if (Platform.OS !== "android" && workspace)
+      workspace.dispatch({ type: "query", query, tab: "threads" });
+    else setPrimarySidebarSearchQuery(query);
   };
   const { remember: rememberQuery } = useThreadSearchHistory(setSearchQuery);
   // Split layouts keep the query; only the stacked layout opens the thread over the list.
@@ -129,9 +123,16 @@ export function HomeRouteScreen() {
   );
   const {
     options: listOptions,
+    clearReveal,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
   } = useHomeListOptions(availableEnvironmentIds);
+  const {
+    view: threadListView,
+    setView: setThreadListView,
+    threads: viewThreads,
+    paperclipAttention,
+  } = useThreadListView(threads, searchQuery.trim() === "" ? listOptions.reveal : null);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
   const projectScopes = useMemo(
     () =>
@@ -239,14 +240,20 @@ export function HomeRouteScreen() {
           pendingTasks={threadListView === "paperclip" ? [] : pendingTasks}
           projectGroupingMode={listOptions.projectGroupingMode}
           projects={projects}
+          reveal={listOptions.reveal}
           projectSortOrder={listOptions.projectSortOrder}
           savedConnectionsById={savedConnectionsById}
           searchQuery={searchQuery}
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectKey={selectedProjectKey}
           threads={viewThreads}
+          orderThreads={orderThreads}
           threadListView={threadListView}
-          onThreadListViewChange={setThreadListView}
+          onThreadListViewChange={(view) => {
+            if (view === threadListView) return;
+            clearReveal?.();
+            setThreadListView(view);
+          }}
           paperclipAttention={paperclipAttention}
           visible={visible}
           noticeClearance={noticeClearance}

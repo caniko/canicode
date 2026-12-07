@@ -5,6 +5,7 @@ import {
   type EnvironmentThreadShell,
   type ThreadListView,
 } from "@t3tools/client-runtime/state/models";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
@@ -13,12 +14,24 @@ import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 
 const threadListViewAtom = Atom.make<ThreadListView>("threads");
 
-export function useThreadListView(threads: ReadonlyArray<EnvironmentThreadShell>) {
+export function useThreadListView(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  reveal?: ScopedThreadRef | null,
+) {
   const [view, setView] = useAtom(threadListViewAtom);
   return {
     view,
     setView,
-    threads: view === "all" ? threads : threads.filter((thread) => threadInListView(thread, view)),
+    threads:
+      view === "all"
+        ? threads
+        : threads.filter(
+            (thread) =>
+              (reveal != null &&
+                thread.environmentId === reveal.environmentId &&
+                thread.id === reveal.threadId) ||
+              threadInListView(thread, view),
+          ),
     paperclipAttention: threads.reduce(
       (count, thread) => count + Number(paperclipNeedsAttention(thread)),
       0,

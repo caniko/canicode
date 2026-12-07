@@ -532,6 +532,18 @@ describe("buildThreadListV2Items settled paging", () => {
     expect(layout.settledCount).toBe(43);
     expect(layout.hiddenSettledCount).toBe(40);
 
+    const collapsed = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      settledLimit: 1,
+      settledShelfExpanded: false,
+      isListedSettled: (thread) => thread.id !== "settled-1",
+      selectedThreadKey: `${threads[0]!.environmentId}:settled-1`,
+    });
+    expect(collapsed.items.map((item) => item.thread.id)).toEqual(["settled-1"]);
+
     // A scope whose settled threads are all older still shows its Settled header.
     const unloadedOnly = buildThreadListV2Items({
       threads: [],

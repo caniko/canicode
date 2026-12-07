@@ -6208,10 +6208,19 @@
   "4cf9f622f256004d": "Falta la carpeta de trabajo",
   "16b4c53c12aac779": "Elegir carpeta",
   "82bae19370780d87": "Volver a comprobar",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
   "fcd156036dc2d6e9": "No se pudo cambiar el espacio de trabajo.",
+  "d183b8ecc881e287": "Show in project",
+  "9c9acca28d90618a": "Search projects…",
   "771498d98b72af60": "Este hilo continuará en una carpeta vacía. La conversación se queda aquí.",
   "c2998382ff71411f": "La conversación sigue en el hilo. Los archivos se quedan en su carpeta actual.",
   "e9500a8df9584e76": "Carpeta actual",
+  "cd3933c4d1740135": "Worktree",
+  "b1084b87fef9aa95": "No other projects",
+  "22e87c603ad6515f": "Add another project in this environment to move this thread.",
+  "07b5ade093d59e17": "Try a different name or folder path.",
+  "ba202641cb42548c": "Return to project root",
+  "52b748f2eca6f037": "Continue in an empty folder",
   "6984eaf8ef935d1e": "Mover hilo",
   "db44555e00604086": [
     "Trabajando durante ",
@@ -7114,7 +7123,6 @@
   "4669773d3fc591ca": "Inspecciona los cambios, las ediciones sin commit y los diffs de turnos",
   "0951cf56cf62050c": "Cambia de rama, crea una rama o pasa a un worktree",
   "bdb94d9f79978c6b": "Ver ramas y worktrees",
-  "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "Ver",
   "0fa16fcdb2476ac4": "Actualizando el estado del control de versiones",
   "b743103d5dc5c071": "No se pudo actualizar",
@@ -21983,6 +21991,7 @@
       "editor"
     ]
   ],
+  "48d13bc9ce37be5e": "Thread actions",
   "895fa5806e9d7771": [
     "Audio · ",
     [
@@ -22233,7 +22242,6 @@
   "0ee67c40e79362f8": "Falta la carpeta de trabajo",
   "2df76011417604dd": "Este hilo continuará en una carpeta vacía. La conversación se queda aquí.",
   "9ed416604a3e6a5f": "La conversación sigue en el hilo. Los archivos se quedan en su carpeta actual.",
-  "6837963e9a802a65": "Carpeta actual",
   "e3c5b4c1821c139f": "No se pudo copiar la solicitud. Inténtalo de nuevo.",
   "e2dd1df33d37f171": "Se alcanzó el límite de uso de ChatGPT",
   "10521545b6e92148": "El proyecto seleccionado no está disponible. Vuelve a conectarte e inténtalo de nuevo.",

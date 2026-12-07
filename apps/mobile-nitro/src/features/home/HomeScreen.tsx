@@ -70,6 +70,7 @@ import {
 } from "../../platform/startupTrace.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import {
   environmentOperateScopesAtom,
   threadShellSyncAtom,
@@ -87,7 +88,7 @@ import {
   withLaunchingThreads,
 } from "../../state/threadOutbox.ts";
 import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
-import { environmentProjects, environmentThreadShells } from "../../state/threads.ts";
+import { environmentProjects, environmentThreadShells, threadFamilies } from "../../state/threads.ts";
 import { FilterMenuChip, MenuChips } from "../../ui/MenuChips.tsx";
 import {
   type FilterGroup,
@@ -98,6 +99,11 @@ import {
 import { useTheme } from "../../ui/theme.ts";
 import { isListScrolling, waitForScrollIdle } from "../../ui/uikit.ts";
 import { HostPressurePill } from "./HostPressurePill.tsx";
+import {
+  clearHomeThreadReveal,
+  homeRevealAtom,
+  saveHomeListFilters as saveFilters,
+} from "./home-list-filters.ts";
 import { openAppLink, useSelectedSplitDetail } from "../../navigation/rootNavigation.ts";
 import { selectSplitDetail, useIsSplitExpanded, useSplitRole } from "../../navigation/splitView.ts";
 import {
@@ -318,14 +324,6 @@ function ChatsContent() {
   const shells = useAtomValue(environmentThreadShells.navigationThreadShellsAtom);
   const launching = useAtomValue(launchingChatsAtom);
   const allThreads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
-  const [threadListView, setThreadListView] = useState<ThreadListView>("threads");
-  const threads = useMemo(
-    () =>
-      threadListView === "all"
-        ? allThreads
-        : allThreads.filter((thread) => threadInListView(thread, threadListView)),
-    [allThreads, threadListView],
-  );
   const paperclipAttention = useMemo(
     () => allThreads.reduce((count, thread) => count + Number(paperclipNeedsAttention(thread)), 0),
     [allThreads],
@@ -339,8 +337,35 @@ function ChatsContent() {
   const operateScopes = useAtomValue(environmentOperateScopesAtom);
   const preferences = useAtomValue(preferencesAtom);
   const connectionStatus = useConnectionStatus();
-  const [query, setQuery] = useState("");
+  // The native search field is uncontrolled; a reveal resets both its text and the list query.
+  const { revision: revealRevision, thread: revealThread } = useAtomValue(homeRevealAtom);
+  const [search, setSearch] = useState({ revision: revealRevision, query: "" });
+  const query = search.revision === revealRevision ? search.query : "";
   const searchQuery = query.trim();
+  const visibleReveal = searchQuery === "" ? revealThread : null;
+  const revealThreadKey =
+    visibleReveal === null ? null : `${visibleReveal.environmentId}:${visibleReveal.threadId}`;
+  const [threadListView, setThreadListView] = useState<ThreadListView>("threads");
+  const threads = useMemo(
+    () =>
+      threadListView === "all"
+        ? allThreads
+        : allThreads.filter(
+            (thread) =>
+              (visibleReveal !== null &&
+                thread.environmentId === visibleReveal.environmentId &&
+                thread.id === visibleReveal.threadId) ||
+              threadInListView(thread, threadListView),
+          ),
+    [allThreads, visibleReveal, threadListView],
+  );
+  useEffect(() => {
+    if (revealThread === null) return;
+    const { environmentId, threadId } = revealThread;
+    const release = threadFamilies.mount(appAtomRegistry, environmentId, threadId);
+    threadFamilies.refresh(appAtomRegistry, environmentId, threadId);
+    return release;
+  }, [revealThread]);
 
   // apps/mobile's list chips: one machine or all, one project group or all, saved across launches.
   const connectedEnvironments = environments.filter(
@@ -394,13 +419,6 @@ function ChatsContent() {
   });
   const projectFilter = projectScope?.key ?? "all";
   const projectRefs = projectScope?.projectRefs ?? null;
-  const saveFilters = useCallback(
-    (patch: Partial<typeof savedFilters>) =>
-      void savePreferences({
-        threadListFilters: { ...readPreferences().threadListFilters, ...patch },
-      }),
-    [],
-  );
   const { chipGroups, chipsKey } = useMemo(() => {
     const chipGroups = [
       filterGroup(
@@ -426,7 +444,7 @@ function ChatsContent() {
       ),
     ];
     return { chipGroups, chipsKey: JSON.stringify(chipGroups.map((group) => group.items)) };
-  }, [environmentFilter, filterEnvironments, m, projectFilter, projectOptions, saveFilters]);
+  }, [environmentFilter, filterEnvironments, m, projectFilter, projectOptions]);
 
   const searchEnvironmentIds =
     environmentFilter === "all"
@@ -525,6 +543,7 @@ function ChatsContent() {
         isWorking: inbox.isWorking,
         snoozedShelfExpanded,
         settledShelfExpanded,
+        selectedThreadKey: revealThreadKey ?? selectedThreadKey,
       }),
     [
       pendingOrder,
@@ -542,6 +561,8 @@ function ChatsContent() {
       inbox,
       snoozedShelfExpanded,
       settledShelfExpanded,
+      revealThreadKey,
+      selectedThreadKey,
     ],
   );
   const pendingTasks = useMemo(() => {
@@ -729,12 +750,30 @@ function ChatsContent() {
     noticeClearance,
     Platform.OS === "android" ? insets.bottom + 88 : 16,
   );
+  const revealRow =
+    revealThreadKey === null
+      ? undefined
+      : items.find((item) => item.key === `v2-thread:${revealThreadKey}`);
+  const anchorItem = useMemo(
+    () =>
+      revealRow?.type === "v2-thread"
+        ? {
+            type: revealRow.item.variant === "slim" ? ("threadSlim" as const) : ("thread" as const),
+            key: revealRow.key,
+            alignment: 0.5,
+          }
+        : undefined,
+    [revealRow],
+  );
+  // Native deduplicates anchors by row and alignment, even after a manual scroll clears one.
   const chatsList = useMemo(
     () => (
       <List
+        key={revealRevision}
         dataSource={rows}
         renderers={renderers}
         estimatedItemSize={72}
+        {...(anchorItem === undefined ? {} : { anchorItem })}
         contentPadding={{
           left: insets.left,
           right: insets.right,
@@ -744,7 +783,7 @@ function ChatsContent() {
         layout={{ flex: 1 }}
       />
     ),
-    [rows, insets.left, insets.right, listBottomPadding],
+    [rows, revealRevision, anchorItem, insets.left, insets.right, listBottomPadding],
   );
   const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
 
@@ -893,7 +932,11 @@ function ChatsContent() {
       label: viewLabels[value],
     })),
     threadListView,
-    setThreadListView,
+    (next) => {
+      if (next === threadListView) return;
+      clearHomeThreadReveal();
+      setThreadListView(next);
+    },
   );
 
   useHardwareKeyboardCommand(THREAD_JUMP_KEYBINDING_COMMANDS, (command) => {
@@ -926,6 +969,7 @@ function ChatsContent() {
   return (
     <View layout={{ flex: 1 }} style={{ background: inSidebar ? theme.drawer : theme.screen }}>
       <NavigationBar
+        key={revealRevision}
         title={{
           text: "T3 Code",
           brand: true,
@@ -941,7 +985,7 @@ function ChatsContent() {
         }}
         search={{
           placeholder: m(msg("Search threads")),
-          onChange: setQuery,
+          onChange: (query) => setSearch({ revision: revealRevision, query }),
         }}
         {...(Platform.OS === "android" && environmentCount > 0
           ? { filters: filterMenu(chipGroups) }

@@ -39,6 +39,11 @@ private constructor(
   override val viewController: HybridViewControllerSpec = contentController
   override var presentation: String = "formSheet"
   override var detents: DoubleArray = DoubleArray(0)
+  override var dismissable: Boolean = true
+    set(value) {
+      field = value
+      mainHandler.post { dialogFragment?.let(::updateDismissability) }
+    }
 
   private var onDismiss: Callback<() -> Unit>? = null
   private var dialogFragment: DialogFragment? = null
@@ -88,7 +93,13 @@ private constructor(
         SheetModalFragment().apply { owner = this@HybridModalScreen }
       }
     dialogFragment = fragment
+    updateDismissability(fragment)
     fragment.showNow(manager, null)
+  }
+
+  private fun updateDismissability(fragment: DialogFragment) {
+    fragment.isCancelable = dismissable
+    (fragment.dialog as? BottomSheetDialog)?.behavior?.isHideable = dismissable
   }
 
   internal fun handleUserDismissed(closed: DialogFragment) {

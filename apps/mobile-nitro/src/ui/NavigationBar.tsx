@@ -120,6 +120,7 @@ export function NavigationBar(props: {
   readonly search?: {
     readonly placeholder: string;
     readonly onChange: (text: string) => void;
+    readonly onSubmit?: (text: string) => void;
     /** Waits this long after the last keystroke, for searches that ask the server. */
     readonly debounceMs?: number;
   };
@@ -283,6 +284,7 @@ export function NavigationBar(props: {
       ref={(view) => {
         if (view === null) return;
         view.setOnSearchTextChanged(onSearch);
+        view.setOnSearchSubmit(search?.onSubmit);
         view.setOnFilterSelected(filters?.onSelect);
         view.setOnActionSelected(
           effectiveActions.length === 0 && effectiveMenuItems.length === 0 ? undefined : onAction,
@@ -291,6 +293,7 @@ export function NavigationBar(props: {
         view.setOnStatusTitlePressed(title?.status?.onPress);
         return () => {
           view.setOnSearchTextChanged(undefined);
+          view.setOnSearchSubmit(undefined);
           view.setOnFilterSelected(undefined);
           view.setOnActionSelected(undefined);
           view.setOnTitleMenuSelected(undefined);

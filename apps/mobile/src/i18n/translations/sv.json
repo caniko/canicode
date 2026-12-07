@@ -6213,10 +6213,19 @@
   "4cf9f622f256004d": "Arbetsmappen saknas",
   "16b4c53c12aac779": "Välj mapp",
   "82bae19370780d87": "Kontrollera igen",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
   "fcd156036dc2d6e9": "Det gick inte att byta arbetsyta.",
+  "d183b8ecc881e287": "Show in project",
+  "9c9acca28d90618a": "Search projects…",
   "771498d98b72af60": "Tråden fortsätter i en tom mapp. Konversationen finns kvar här.",
   "c2998382ff71411f": "Konversationen följer med tråden. Filerna ligger kvar i den nuvarande mappen.",
   "e9500a8df9584e76": "Nuvarande mapp",
+  "cd3933c4d1740135": "Worktree",
+  "b1084b87fef9aa95": "No other projects",
+  "22e87c603ad6515f": "Add another project in this environment to move this thread.",
+  "07b5ade093d59e17": "Try a different name or folder path.",
+  "ba202641cb42548c": "Return to project root",
+  "52b748f2eca6f037": "Continue in an empty folder",
   "6984eaf8ef935d1e": "Flytta tråd",
   "db44555e00604086": [
     "Har arbetat i ",
@@ -7119,7 +7128,6 @@
   "4669773d3fc591ca": "Granska ändringar, ej committade redigeringar och omgångsdiffar",
   "0951cf56cf62050c": "Byt gren, skapa gren eller flytta till en worktree",
   "bdb94d9f79978c6b": "Visa grenar och worktrees",
-  "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "Visa",
   "0fa16fcdb2476ac4": "Uppdaterar versionshanteringsstatus",
   "b743103d5dc5c071": "Kunde inte uppdatera",
@@ -21949,6 +21957,7 @@
       "editor"
     ]
   ],
+  "48d13bc9ce37be5e": "Thread actions",
   "895fa5806e9d7771": [
     "Ljud · ",
     [
@@ -22199,7 +22208,6 @@
   "0ee67c40e79362f8": "Arbetsmappen saknas",
   "2df76011417604dd": "Tråden fortsätter i en tom mapp. Konversationen finns kvar här.",
   "9ed416604a3e6a5f": "Konversationen följer med tråden. Filerna ligger kvar i den nuvarande mappen.",
-  "6837963e9a802a65": "Nuvarande mapp",
   "e3c5b4c1821c139f": "Kunde inte kopiera begäran. Försök igen.",
   "e2dd1df33d37f171": "Användningsgränsen för ChatGPT har nåtts",
   "10521545b6e92148": "Det valda projektet är inte tillgängligt. Återanslut och försök igen.",

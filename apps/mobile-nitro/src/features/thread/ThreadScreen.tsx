@@ -7,6 +7,7 @@ import {
   threadCanStartHandoff,
   threadHandoffClosesComposer,
 } from "@t3tools/client-runtime/state/peerLinks";
+import { isThreadIdleForWorkspaceMove } from "@t3tools/client-runtime/thread-workspace-move";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   deriveProviderSubagentStatus,
@@ -524,7 +525,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             id: "thread-move-workspace",
             title: m(msg("Move to project…")),
             icon: "folder",
-            disabled: !threadRuntimeCanArchive(shell.runtime),
+            disabled: !isThreadIdleForWorkspaceMove(shell),
             onPress: () => navigation.push("ThreadWorkspace", { ...threadRef, mode: "project" }),
           },
         ]

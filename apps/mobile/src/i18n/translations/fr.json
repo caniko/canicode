@@ -6200,10 +6200,19 @@
   "4cf9f622f256004d": "Dossier de travail introuvable",
   "16b4c53c12aac779": "Choisir un dossier",
   "82bae19370780d87": "Vérifier à nouveau",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
   "fcd156036dc2d6e9": "Impossible de changer l’espace de travail.",
+  "d183b8ecc881e287": "Show in project",
+  "9c9acca28d90618a": "Search projects…",
   "771498d98b72af60": "Cette conversation continuera dans un dossier vide. Son historique reste ici.",
   "c2998382ff71411f": "L’historique de la conversation est conservé. Les fichiers restent dans leur dossier actuel.",
   "e9500a8df9584e76": "Dossier actuel",
+  "cd3933c4d1740135": "Worktree",
+  "b1084b87fef9aa95": "No other projects",
+  "22e87c603ad6515f": "Add another project in this environment to move this thread.",
+  "07b5ade093d59e17": "Try a different name or folder path.",
+  "ba202641cb42548c": "Return to project root",
+  "52b748f2eca6f037": "Continue in an empty folder",
   "6984eaf8ef935d1e": "Déplacer la conversation",
   "db44555e00604086": [
     "Au travail depuis ",
@@ -7106,7 +7115,6 @@
   "4669773d3fc591ca": "Inspecter les modifications, les changements non commités et les diffs des tours",
   "0951cf56cf62050c": "Changer de branche, créer une branche ou passer à un worktree",
   "bdb94d9f79978c6b": "Voir les branches et worktrees",
-  "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "Voir",
   "0fa16fcdb2476ac4": "Actualisation du statut de la gestion de versions",
   "b743103d5dc5c071": "Impossible d’actualiser",
@@ -21854,6 +21862,7 @@
       "editor"
     ]
   ],
+  "48d13bc9ce37be5e": "Thread actions",
   "895fa5806e9d7771": [
     "Audio · ",
     [
@@ -22104,7 +22113,6 @@
   "0ee67c40e79362f8": "Dossier de travail introuvable",
   "2df76011417604dd": "Cette conversation continuera dans un dossier vide. Son historique reste ici.",
   "9ed416604a3e6a5f": "L’historique de la conversation est conservé. Les fichiers restent dans leur dossier actuel.",
-  "6837963e9a802a65": "Dossier actuel",
   "e3c5b4c1821c139f": "Impossible de copier la demande. Réessayez.",
   "e2dd1df33d37f171": "Limite d’utilisation ChatGPT atteinte",
   "10521545b6e92148": "Le projet sélectionné n’est pas disponible. Reconnectez-vous et réessayez.",

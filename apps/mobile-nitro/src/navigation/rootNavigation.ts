@@ -14,6 +14,7 @@ import type { NavigationContainer } from "nitro-ui-navigation";
 
 import { m } from "../i18n/messages.ts";
 
+import { clearHomeThreadReveal } from "../features/home/home-list-filters.ts";
 import {
   resolvePendingNewTaskPromptLink,
   takeNewTaskPromptLink,
@@ -103,9 +104,11 @@ export function useSelectedSplitDetail(tab: keyof TabRoutes): SelectedSplitDetai
 
 let container: Container | null = null;
 let queued: AppLink | null = null;
+let activeBaseThread: ScopedThreadRef | null = null;
 
 /** The `ref` for App's NavigationContainer. */
 export function attachRootNavigation(ref: Container | null): void {
+  if (container !== ref) activeBaseThread = null;
   container = ref;
 }
 
@@ -179,6 +182,28 @@ export function goBackInActiveStack(): void {
   const active = activeTabEntry();
   if (active === undefined) return;
   container.dispatch({ type: "POP", payload: { count: 1 }, target: active.stack.key });
+}
+
+/** Reveals Chats without replacing its selected detail when the sidebar is available. */
+export function showChatsList(): void {
+  if (container === null || !container.isReady()) return;
+  if (!hasTab("Chats")) {
+    showDetailInTab(
+      "SettingsTab",
+      { name: "OverflowChats" },
+      [],
+      (route) => route.name === "OverflowChats",
+    );
+    return;
+  }
+  const chats = stackOf("Chats");
+  const split = getTabSplitController("Chats");
+  container.navigate("Tabs", { screen: "Chats" });
+  if (split !== null && !split.isCollapsed()) {
+    split.showSidebar();
+  } else if (chats !== undefined && chats.routes.length > 1) {
+    container.dispatch({ type: "POP_TO_TOP", target: chats.key });
+  }
 }
 
 /** Whether the active tab is in expanded split view and can toggle its sidebar. */
@@ -436,6 +461,7 @@ export function openAppLink(link: AppLink): void {
     case "thread-mcp-app": {
       const thread = threadParams(link.environmentId, link.threadId);
       const ref = { environmentId: thread.environmentId, threadId: thread.threadId };
+      clearHomeThreadReveal(ref);
       if (link.kind === "thread" && link.promptSearch) {
         takeThreadPromptLink(ref, link.promptSearch);
       }
@@ -634,6 +660,17 @@ export function recordRootNavigationState(): void {
   ) {
     appAtomRegistry.set(activeNavigationRouteAtom, { name: nextName, threadRef });
   }
+  if (nextName === null || !isPresentedRoute(nextName)) {
+    const previousThread = activeBaseThread;
+    activeBaseThread = nextName === "Thread" ? threadRef : null;
+    if (
+      activeBaseThread !== null &&
+      (activeBaseThread.environmentId !== previousThread?.environmentId ||
+        activeBaseThread.threadId !== previousThread?.threadId)
+    ) {
+      clearHomeThreadReveal(activeBaseThread);
+    }
+  }
 
   // Record each tab's root detail route (route index 1) for expanded split sidebar highlighting.
   const tabs = tabsState();
@@ -653,7 +690,9 @@ export function recordRootNavigationState(): void {
       if (!sameSelectedDetail(prevMap[tabName] ?? null, nextDetail)) changed = true;
     }
     if (!changed && Object.keys(prevMap).length !== Object.keys(nextMap).length) changed = true;
-    if (changed) appAtomRegistry.set(selectedSplitDetailsAtom, nextMap);
+    if (changed) {
+      appAtomRegistry.set(selectedSplitDetailsAtom, nextMap);
+    }
   }
 
   const onScreen =

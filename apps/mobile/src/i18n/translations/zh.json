@@ -5898,10 +5898,19 @@
   "4cf9f622f256004d": "找不到工作区文件夹",
   "16b4c53c12aac779": "选择文件夹",
   "82bae19370780d87": "再次检查",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
   "fcd156036dc2d6e9": "无法更改工作区。",
+  "d183b8ecc881e287": "Show in project",
+  "9c9acca28d90618a": "Search projects…",
   "771498d98b72af60": "此对话将在空文件夹中继续，对话记录会保留在这里。",
   "c2998382ff71411f": "对话记录会随对话保留，文件仍留在原文件夹中。",
   "e9500a8df9584e76": "当前文件夹",
+  "cd3933c4d1740135": "工作树",
+  "b1084b87fef9aa95": "No other projects",
+  "22e87c603ad6515f": "Add another project in this environment to move this thread.",
+  "07b5ade093d59e17": "Try a different name or folder path.",
+  "ba202641cb42548c": "Return to project root",
+  "52b748f2eca6f037": "Continue in an empty folder",
   "6984eaf8ef935d1e": "移动对话",
   "db44555e00604086": [
     "已工作 ",
@@ -6770,7 +6779,6 @@
   "4669773d3fc591ca": "检查更改、未提交的编辑和轮次差异",
   "0951cf56cf62050c": "切换分支、创建分支或移到工作树",
   "bdb94d9f79978c6b": "查看分支和工作树",
-  "cd3933c4d1740135": "工作树",
   "37266f9174b14d46": "查看",
   "0fa16fcdb2476ac4": "正在刷新版本控制状态",
   "b743103d5dc5c071": "无法刷新",
@@ -19513,6 +19521,7 @@
     ],
     " 中打开"
   ],
+  "48d13bc9ce37be5e": "Thread actions",
   "895fa5806e9d7771": [
     "音频 · ",
     [
@@ -19754,7 +19763,6 @@
   "0ee67c40e79362f8": "找不到工作区文件夹",
   "2df76011417604dd": "此对话将在空文件夹中继续，对话记录会保留在这里。",
   "9ed416604a3e6a5f": "对话记录会随对话保留，文件仍留在原文件夹中。",
-  "6837963e9a802a65": "当前文件夹",
   "e3c5b4c1821c139f": "无法复制请求。请重试。",
   "e2dd1df33d37f171": "已达到 ChatGPT 用量上限",
   "10521545b6e92148": "所选项目不可用。请重新连接后重试。",

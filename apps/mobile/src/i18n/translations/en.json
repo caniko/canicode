@@ -6188,10 +6188,19 @@
   "4cf9f622f256004d": "Workspace folder missing",
   "16b4c53c12aac779": "Choose folder",
   "82bae19370780d87": "Check again",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
   "fcd156036dc2d6e9": "Could not change the workspace.",
+  "d183b8ecc881e287": "Show in project",
+  "9c9acca28d90618a": "Search projects…",
   "771498d98b72af60": "This thread will continue in an empty folder. Its conversation stays here.",
   "c2998382ff71411f": "The conversation stays with the thread. Files stay in their current folder.",
   "e9500a8df9584e76": "Current folder",
+  "cd3933c4d1740135": "Worktree",
+  "b1084b87fef9aa95": "No other projects",
+  "22e87c603ad6515f": "Add another project in this environment to move this thread.",
+  "07b5ade093d59e17": "Try a different name or folder path.",
+  "ba202641cb42548c": "Return to project root",
+  "52b748f2eca6f037": "Continue in an empty folder",
   "6984eaf8ef935d1e": "Move thread",
   "db44555e00604086": [
     "Working for ",
@@ -7094,7 +7103,6 @@
   "4669773d3fc591ca": "Inspect changes, uncommitted edits, and turn diffs",
   "0951cf56cf62050c": "Switch branch, create branch, or move to a worktree",
   "bdb94d9f79978c6b": "View branches and worktrees",
-  "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "View",
   "0fa16fcdb2476ac4": "Refreshing source control status",
   "b743103d5dc5c071": "Couldn't refresh",
@@ -21955,6 +21963,7 @@
       "editor"
     ]
   ],
+  "48d13bc9ce37be5e": "Thread actions",
   "895fa5806e9d7771": [
     "Audio · ",
     [
@@ -22202,7 +22211,6 @@
   "0ee67c40e79362f8": "Workspace folder missing",
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
   "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
-  "6837963e9a802a65": "Current folder",
   "e3c5b4c1821c139f": "Could not copy the request. Try again.",
   "e2dd1df33d37f171": "ChatGPT usage limit reached",
   "10521545b6e92148": "The selected project is unavailable. Reconnect and try again.",

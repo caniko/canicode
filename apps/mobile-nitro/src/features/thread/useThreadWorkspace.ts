@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { ThreadWorkspaceMoveSelection } from "@t3tools/client-runtime/thread-workspace-move";
 import { missingWorkspacePath, type EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -8,6 +9,11 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { projectAtomOrNone } from "../../state/threads.ts";
+
+export const failedThreadWorkspaceMoves = new Map<
+  string,
+  { readonly target: ThreadWorkspaceMoveSelection; readonly error: string }
+>();
 
 const NO_PROJECT = Atom.make(null).pipe(Atom.withLabel("nitro:workspace-recovery:no-project"));
 const NO_RECOVERY = Atom.make(AsyncResult.initial<never>()).pipe(
