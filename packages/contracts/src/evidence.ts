@@ -97,5 +97,10 @@ export const RunEvidenceImportInput = Schema.Struct({
       description: "Override Fragpipe mode detection for relocated run directories.",
     }),
   ),
+  expectedPeerCount: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+      description: "Expected Fragpipe tournament peer count from the run configuration.",
+    }),
+  ),
 });
 export type RunEvidenceImportInput = typeof RunEvidenceImportInput.Type;

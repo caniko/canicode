@@ -1,4 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +18,7 @@ import { SuppressStartupPairing } from "../startupAccess.ts";
 import * as AutomaticPort from "./automaticPort.ts";
 import {
   type CliServerFlags,
+  legacyHomeConfig,
   normalizeServerCwdArgument,
   resolveServerConfig,
   sharedServerCommandFlags,
@@ -35,6 +37,7 @@ const runServerCommand = Effect.fnUntraced(function* (
     readonly suppressStartupPairing?: boolean;
   },
 ) {
+  let baseDir = flags.baseDir;
   if (
     options?.rejectRunningServer &&
     Option.isNone(flags.bootstrapFd) &&
@@ -48,10 +51,15 @@ const runServerCommand = Effect.fnUntraced(function* (
       Option.isNone(bootstrapFd) &&
       Option.isNone(devUrl)
     ) {
-      const envHome = yield* Config.String("CANICODE_HOME").pipe(Config.option);
+      const explicitHome = Option.filter(baseDir, (value) => value.trim().length > 0);
+      const worktreeHome = Option.isNone(explicitHome)
+        ? yield* resolveWorktreeT3Home(yield* HostProcess.WorkingDirectory)
+        : undefined;
+      const envHome = yield* legacyHomeConfig;
       const home = yield* resolveBaseDir(
-        Option.getOrUndefined(Option.orElse(flags.baseDir, () => envHome)),
+        worktreeHome ?? Option.getOrUndefined(Option.orElse(explicitHome, () => envHome)),
       );
+      baseDir = Option.some(home);
       const noBrowser = yield* Config.Boolean("T3CODE_NO_BROWSER").pipe(Config.withDefault(false));
       if (
         yield* attachMatchingServer(
@@ -66,7 +74,10 @@ const runServerCommand = Effect.fnUntraced(function* (
   const { runServer } = yield* Effect.promise(() => import("../server.ts"));
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
-  const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+  const config = yield* resolveServerConfig({ ...flags, baseDir }, logLevel, {
+    ...options,
+    selectAutomaticPort,
+  });
   const run = Effect.raceFirst(
     runServer.pipe(
       Effect.provideService(ServerConfig.ServerConfig, config),

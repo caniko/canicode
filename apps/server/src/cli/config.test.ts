@@ -429,12 +429,24 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           T3CODE_HOME: t3,
           expected: t3,
         },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: canicode,
+          live: true,
+          expected: canicode,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: join(root, "checkout", ".canicode-dev"),
+          live: true,
+          expected: join(root, "checkout", ".canicode-dev"),
+        },
       ];
-      for (const { baseDir, expected, ...stateEnv } of rows) {
+      for (const { baseDir, expected, live, ...stateEnv } of rows) {
         const resolved = yield* resolveCliAuthConfig(
           {
             baseDir: Option.fromUndefinedOr(baseDir),
-            devUrl: Option.some(new URL("http://localhost:5173")),
+            devUrl: live ? Option.none() : Option.some(new URL("http://localhost:5173")),
           },
           Option.none(),
           { prepareDirectories: false },
@@ -456,8 +468,34 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         );
         expect(resolved.baseDir).toBe(expected);
         expect(resolved.stateDir).toBe(join(expected, "userdata"));
-        expect(resolved.worktreesDir).toBe(worktreesDirectory);
+        expect(resolved.worktreesDir).toBe(
+          live && expected === canicode ? worktreesDirectory : join(expected, "worktrees"),
+        );
       }
+    }),
+  );
+
+  it.effect("refuses an unmarked populated M3 home without modifying it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "foreign-cli-home-" });
+      const state = join(home, "userdata", "settings.json");
+      yield* fs.makeDirectory(join(home, "userdata"));
+      yield* fs.writeFileString(state, "{}\n");
+      const error = yield* resolveCliAuthConfig({ baseDir: Option.none() }, Option.none()).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NetService.layer,
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { M3CODE_BASE_DIR: home } })),
+          ),
+        ),
+        Effect.flip,
+      );
+      expect(String(error)).toContain("at an initialized Canicode base");
+      expect(String(error)).toContain("migrate the existing data explicitly");
+      expect(yield* fs.readDirectory(home)).toEqual(["userdata"]);
+      expect(yield* fs.readFileString(state)).toBe("{}\n");
     }),
   );
 

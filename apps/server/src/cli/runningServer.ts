@@ -25,7 +25,7 @@ export class RunningServerUnreachableError extends Schema.TaggedError<RunningSer
   { origin: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `The T3 Code server at ${this.origin} is running but refused the connection, so nothing was changed. Retry, or restart the server and retry.`;
+    return `The T3 Code server at ${this.origin} could not be reached, so this request changed nothing. Retry, or restart the server and retry.`;
   }
 }
 
@@ -81,8 +81,52 @@ const neverConnected = (cause: unknown) => {
   return code !== undefined && NOT_CONNECTED_CODES.has(code);
 };
 const isUnanswered = (cause: unknown) =>
-  Cause.isTimeoutError(cause) ||
-  (HttpClientError.isHttpClientError(cause) && cause.response === undefined);
+  HttpClientError.isHttpClientError(cause) &&
+  (cause.response === undefined || (cause.response.status >= 200 && cause.response.status < 300));
+
+type ServerRequest = <A, E, R>(
+  operation: (client: ServerClient) => Effect.Effect<A, E, R>,
+  options?: { readonly allowLocalFallback: boolean },
+) => Effect.Effect<
+  A,
+  | E
+  | EnvironmentAuth.ServerAuthInternalError
+  | RunningServerUnreachableError
+  | RunningServerNoReplyError,
+  R
+>;
+
+const makeRequest =
+  (
+    origin: string,
+    scopes: ReadonlyArray<AuthEnvironmentScope>,
+    auth: EnvironmentAuth.EnvironmentAuth["Service"],
+  ): ServerRequest =>
+  (operation, options) =>
+    serverClient(origin, scopes).pipe(
+      Effect.flatMap((client) =>
+        operation(client).pipe(
+          Effect.timeoutOrElse({
+            duration: REQUEST_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new RunningServerNoReplyError({ origin, cause: new Cause.TimeoutError() }),
+              ),
+          }),
+          Effect.catchIf(
+            (cause) => neverConnected(cause) && options?.allowLocalFallback === false,
+            (cause) => Effect.fail(new RunningServerUnreachableError({ origin, cause })),
+          ),
+          // A lost response or deadline does not prove that the server rolled back.
+          Effect.catchIf(
+            (cause) => !neverConnected(cause) && isUnanswered(cause),
+            (cause) => Effect.fail(new RunningServerNoReplyError({ origin, cause })),
+          ),
+        ),
+      ),
+      Effect.scoped,
+      Effect.provideService(EnvironmentAuth.EnvironmentAuth, auth),
+    );
 
 /**
  * Makes a change through the running server, so the server applies it and its clients see it.
@@ -94,7 +138,7 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   locally,
 }: {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
-  readonly viaServer: (client: ServerClient) => Effect.Effect<A, E, R>;
+  readonly viaServer: (request: ServerRequest) => Effect.Effect<A, E, R>;
   readonly locally: Effect.Effect<A, E2, R2>;
 }) {
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
@@ -113,17 +157,11 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   const running = yield* readLiveServerRuntimeState(serverRuntimeStatePath);
   if (Option.isNone(running)) return yield* changeLocally(Effect.fail);
   const { origin } = running.value;
-  return yield* serverClient(origin, scopes).pipe(
-    Effect.flatMap(viaServer),
-    Effect.timeout(REQUEST_TIMEOUT),
-    Effect.scoped,
+  const auth = yield* EnvironmentAuth.EnvironmentAuth;
+  return yield* viaServer(makeRequest(origin, scopes, auth)).pipe(
     // A refused connection reached no server, so the lock decides whether one still runs.
     Effect.catchIf(neverConnected, (cause) =>
       changeLocally(() => Effect.fail(new RunningServerUnreachableError({ origin, cause }))),
-    ),
-    // Once connected, the server may have made the change; writing it again could repeat it.
-    Effect.catchIf(isUnanswered, (cause) =>
-      Effect.fail(new RunningServerNoReplyError({ origin, cause })),
     ),
   );
 });

@@ -8,6 +8,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -25,10 +26,10 @@ export type ImportResult = {
   | { readonly status: "failed"; readonly error: string }
 );
 
-class EmptyImportTitleError extends Schema.TaggedError<EmptyImportTitleError, { readonly brand: unique symbol }>()(
-  "EmptyImportTitleError",
-  {},
-) {
+class EmptyImportTitleError extends Schema.TaggedError<
+  EmptyImportTitleError,
+  { readonly brand: unique symbol }
+>()("EmptyImportTitleError", {}) {
   override get message() {
     return "Project title cannot be empty.";
   }
@@ -42,6 +43,7 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
   snapshot: ProjectSnapshot,
   dispatch: (command: ProjectMutation) => Effect.Effect<void, E, R>,
   report: (result: ImportResult) => void,
+  stopOnFailure: (error: Error) => boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const roots = yield* WorkspacePaths.WorkspacePaths;
@@ -83,8 +85,8 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
       const previousOrigin =
         previousIdentity?.origin?.canonicalKey ?? previousIdentity?.canonicalKey;
       const sameOrigin = origin !== undefined && origin === previousOrigin;
-      // Offline snapshots can lose a missing checkout's origin. A known incoming origin needs a match.
-      const sameTitleWithoutIdentity = origin === undefined && project.title === title;
+      const sameTitleWithoutIdentity =
+        origin === undefined && previousOrigin === undefined && project.title === title;
       if (!sameOrigin && !sameTitleWithoutIdentity) continue;
       let isMissing = missing.get(project.workspaceRoot);
       if (isMissing === undefined) {
@@ -123,16 +125,16 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
   });
 
   for (const entry of projects) {
-    const result = yield* importOne(entry).pipe(
-      Effect.match({
-        onSuccess: (status): ImportResult => ({ workspaceRoot: entry.workspaceRoot, status }),
-        onFailure: (error): ImportResult => ({
-          workspaceRoot: entry.workspaceRoot,
-          status: "failed",
-          error: error.message,
-        }),
-      }),
-    );
-    report(result);
+    const result = yield* Effect.result(importOne(entry));
+    if (Result.isSuccess(result)) {
+      report({ workspaceRoot: entry.workspaceRoot, status: result.success });
+    } else {
+      report({
+        workspaceRoot: entry.workspaceRoot,
+        status: "failed",
+        error: result.failure.message,
+      });
+      if (stopOnFailure(result.failure)) return yield* Effect.fail(result.failure);
+    }
   }
 });

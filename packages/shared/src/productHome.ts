@@ -134,7 +134,7 @@ export function ensureProductHome(
   ) {
     if (verifyMarker()) return absolute;
     throw new Error(
-      `Cannot establish ownership of nonempty ${directory}. Choose an empty CANICODE_HOME.`,
+      `Cannot establish ownership of nonempty ${directory}. Point CANICODE_HOME or --base-dir at an initialized Canicode base or an empty directory, or migrate the existing data explicitly.`,
     );
   }
   if (!claim) return absolute;

@@ -136,6 +136,30 @@ describe("t3 pair", () => {
             assert.isFalse(yield* attachMatchingServer(base, true));
             yield* owner.publish(state);
             assert.isTrue(yield* attachMatchingServer(base, true));
+            for (const env of [
+              {
+                CANICODE_HOME: " ",
+                M3CODE_BASE_DIR: base,
+                T3CODE_HOME: path.join(base, "ignored"),
+              },
+              { T3CODE_HOME: base },
+            ]) {
+              const discovery = ConfigProvider.layer(ConfigProvider.fromEnv({ env }));
+              const start = yield* captureStdout(
+                runCli(["start", "--no-browser"]).pipe(
+                  Effect.provideService(HostProcess.WorkingDirectory, base),
+                  Effect.provide(discovery),
+                ),
+              );
+              assert.include(start, "is running at http://127.0.0.1:5733");
+              const pair = yield* captureStdout(
+                runCli(["pair"]).pipe(
+                  Effect.provideService(HostProcess.WorkingDirectory, base),
+                  Effect.provide(discovery),
+                ),
+              );
+              assert.include(pair, "/pair#");
+            }
 
             const refused = yield* attachMatchingServer(base, true, "./other-repo").pipe(
               Effect.flip,

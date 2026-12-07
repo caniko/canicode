@@ -158,6 +158,14 @@ const LegacyOtlpConfig = Config.all({
   ),
 });
 
+const nonBlankHome = Option.filter((value: string) => value.trim().length > 0);
+
+export const legacyHomeConfig = Config.all([
+  Config.String("CANICODE_HOME").pipe(Config.option),
+  Config.String("M3CODE_BASE_DIR").pipe(Config.option),
+  Config.String("T3CODE_HOME").pipe(Config.option),
+]).pipe(Config.map((homes) => Option.firstSomeOf(homes.map(nonBlankHome))));
+
 const EnvServerConfig = Config.all({
   logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
   traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
@@ -179,9 +187,7 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  canicodeHome: Config.String("CANICODE_HOME").pipe(Config.option),
-  m3BaseDir: Config.String("M3CODE_BASE_DIR").pipe(Config.option),
-  t3Home: Config.String("T3CODE_HOME").pipe(Config.option),
+  home: legacyHomeConfig,
   worktreesDirectory: Config.String("CANICODE_WORKTREES_DIRECTORY").pipe(Config.withDefault("")),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devAllowedOrigins: Config.String("T3CODE_DEV_ALLOWED_ORIGINS").pipe(
@@ -411,11 +417,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const devAuthToken =
     mode === "web" && devUrl !== undefined ? yield* DevAuthTokenConfig : undefined;
-  const explicitBaseDir = Option.firstSomeOf(
-    [normalizedFlags.baseDir, env.canicodeHome, env.m3BaseDir, env.t3Home].map(
-      Option.filter((value) => value.trim().length > 0),
-    ),
-  );
+  const explicitBaseDir = Option.orElse(nonBlankHome(normalizedFlags.baseDir), () => env.home);
   const baseDir = yield* resolveBaseDir(
     Option.getOrUndefined(
       resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
@@ -430,7 +432,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
   });
   const worktreesDir = resolveWorktreesDirectory(
-    env.worktreesDirectory,
+    ServerConfig.usesPrivateWorktrees({ baseDir, devUrl }, path) ? "" : env.worktreesDirectory,
     defaultPaths.worktreesDir,
     path,
     yield* HostProcess.HomeDirectory,

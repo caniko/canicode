@@ -20,12 +20,15 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as References from "effect/References";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
+import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { FetchHttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -490,35 +493,42 @@ it.effect("imports ordered results from a file and stdin without replacing moved
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );
 
-it.effect("does not rebind a missing checkout when an offline import cannot recover its origin", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-offline-import-" });
-    const baseDir = NodePath.join(root, "state");
-    const previous = NodePath.join(root, "previous");
-    const incoming = NodePath.join(root, "incoming");
-    for (const [cwd, owner] of [[previous, "original"], [incoming, "unrelated"]] as const) {
-      yield* fs.makeDirectory(cwd);
-      for (const args of [
-        ["init", "-q"],
-        ["remote", "add", "origin", `https://github.com/${owner}/common.git`],
-      ]) {
-        assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd })), 0);
+it.effect(
+  "does not rebind a missing checkout when an offline import cannot recover its origin",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-offline-import-" });
+      const baseDir = NodePath.join(root, "state");
+      const previous = NodePath.join(root, "previous");
+      const incoming = NodePath.join(root, "incoming");
+      for (const [cwd, owner] of [
+        [previous, "original"],
+        [incoming, "unrelated"],
+      ] as const) {
+        yield* fs.makeDirectory(cwd);
+        for (const args of [
+          ["init", "-q"],
+          ["remote", "add", "origin", `https://github.com/${owner}/common.git`],
+        ]) {
+          assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd })), 0);
+        }
       }
-    }
-    const args = ["project", "import", "--base-dir", baseDir, "--file", "-"];
-    yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: previous }]));
-    const original = (yield* readProjects(baseDir)).projects[0];
-    assert.isDefined(original);
+      const args = ["project", "import", "--base-dir", baseDir, "--file", "-"];
+      yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: previous }]));
+      const original = (yield* readProjects(baseDir)).projects[0];
+      assert.isDefined(original);
 
-    yield* fs.rename(previous, `${previous}-moved`);
-    yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: incoming }]));
-    const { projects } = yield* readProjects(baseDir);
-    assert.lengthOf(projects, 2);
-    assert.equal(projects.find(({ id }) => id === original?.id)?.workspaceRoot, previous);
-    assert.isDefined(projects.find(({ workspaceRoot }) => workspaceRoot === incoming));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+      yield* fs.rename(previous, `${previous}-moved`);
+      yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: incoming }]));
+      const { projects } = yield* readProjects(baseDir);
+      assert.lengthOf(projects, 2);
+      assert.equal(projects.find(({ id }) => id === original?.id)?.workspaceRoot, previous);
+      assert.isDefined(projects.find(({ workspaceRoot }) => workspaceRoot === incoming));
+    }).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer)),
+    ),
 );
 
 it.effect.each([
@@ -532,6 +542,11 @@ it.effect.each([
     checkoutOrigin: "https://github.com/unrelated/example.git",
     sameOrigin: false,
   },
+  {
+    label: "creates a separate project when only the stored origin is known",
+    checkoutOrigin: undefined,
+    sameOrigin: false,
+  },
 ])("$label", ({ checkoutOrigin, sameOrigin }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -540,11 +555,17 @@ it.effect.each([
     const movedRoot = `${workspaceRoot}-moved`;
     yield* fs.rename(workspaceRoot, movedRoot);
     const origin = "https://github.com/canix/example.git";
-    for (const args of [
-      ["init", "-q"],
-      ["remote", "add", "origin", checkoutOrigin],
-    ]) {
-      assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd: movedRoot })), 0);
+    assert.equal(
+      yield* spawner.exitCode(ChildProcess.make("git", ["init", "-q"], { cwd: movedRoot })),
+      0,
+    );
+    if (checkoutOrigin !== undefined) {
+      assert.equal(
+        yield* spawner.exitCode(
+          ChildProcess.make("git", ["remote", "add", "origin", checkoutOrigin], { cwd: movedRoot }),
+        ),
+        0,
+      );
     }
 
     yield* persistServerRuntimeState({
@@ -618,6 +639,68 @@ it.effect.each([
       failed: 0,
       results: [{ workspaceRoot: movedRoot, status: sameOrigin ? "moved" : "created" }],
     });
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+);
+
+it.effect("times out only the unanswered mutation and does not send later import rows", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+    const entries = ["first", "second", "unanswered", "not-sent"].map((title) => ({
+      title,
+      workspaceRoot: NodePath.join(workspaceRoot, title),
+    }));
+    for (const entry of entries) yield* fs.makeDirectory(entry.workspaceRoot);
+    yield* persistServerRuntimeState({
+      path: NodePath.join(baseDir, "userdata", "server.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const requests = yield* Queue.unbounded<{
+      readonly workspaceRoot: string;
+      readonly reply: () => void;
+    }>();
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === "/api/projects")
+        return Response.json({ updatedAt: project.updatedAt, projects: [] });
+      const { workspaceRoot, projectId, title } = (await request.json()) as {
+        workspaceRoot: string;
+        projectId: string;
+        title: string;
+      };
+      const { promise, resolve, reject } = Promise.withResolvers<Response>();
+      request.signal.addEventListener("abort", () => reject(request.signal.reason));
+      Queue.offerUnsafe(requests, {
+        workspaceRoot,
+        reply: () => resolve(Response.json({ ...project, id: projectId, title, workspaceRoot })),
+      });
+      return promise;
+    };
+    const run = yield* runCli(
+      ["project", "import", "--base-dir", baseDir, "--file", "-"],
+      JSON.stringify(entries),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip, Effect.forkChild);
+    for (const entry of entries.slice(0, 2)) {
+      const request = yield* Queue.take(requests);
+      assert.equal(request.workspaceRoot, entry.workspaceRoot);
+      yield* TestClock.adjust("20 seconds");
+      request.reply();
+    }
+    assert.equal((yield* Queue.take(requests)).workspaceRoot, entries[2]?.workspaceRoot);
+    yield* TestClock.adjust("30 seconds");
+    assert.match((yield* Fiber.join(run)).message, /failed for 2 project/);
+    assert.equal(yield* Queue.size(requests), 0);
+    const summary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+    assert.equal(summary.created, 2);
+    assert.deepEqual(
+      summary.results.map(({ status }: { status: string }) => status),
+      ["created", "created", "failed", "failed"],
+    );
+    assert.include(summary.results[2].error, "the change may or may not have been made");
+    assert.include(summary.results[3].error, "Not attempted");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );
 

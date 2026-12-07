@@ -57,7 +57,7 @@ const FragpipeReport = Schema.Struct({
   status: Schema.Literals(["Pass", "Fail", "Timeout"]),
   label: Schema.String,
   duration_secs: UInt,
-  peer_count: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(2))),
+  peer_count: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 const DeclaredArtifact = Schema.Struct({
   path: Schema.String,
@@ -119,11 +119,22 @@ const VeyrCaptureManifest = Schema.Struct({
     Schema.Struct({ png: Schema.String, source: Schema.String, sha256: RunEvidenceSha256 }),
   ),
 });
+const veyrReplayInputNames = [
+  "scenario.postcard",
+  "members.postcard",
+  "catalog_or_pin.bin",
+  "frame.vyrg",
+];
 const VeyrReplayManifest = Schema.Struct({
   format: Schema.Literal("veyr-r1-01d-phase1-evidence-v1"),
   case: Schema.String,
   source_sha: Schema.Union([GitSha, Schema.Literal("standalone-fixture")]),
-  inputs_sha256: Schema.Record(Schema.String, RunEvidenceSha256),
+  inputs_sha256: Schema.Record(Schema.String, RunEvidenceSha256).check(
+    Schema.makeFilter(
+      (digests) => veyrReplayInputNames.every((name) => Object.hasOwn(digests, name)),
+      { expected: "all four canonical Veyr input digests" },
+    ),
+  ),
   genesis_sha256: RunEvidenceSha256,
   trace_sha256: RunEvidenceSha256,
   checkpoints_sha256: RunEvidenceSha256,
@@ -352,11 +363,13 @@ const make = Effect.gen(function* () {
         });
         missing.delete(relativePath);
       }
-      return { text: options?.text ? new TextDecoder().decode(bytes) : undefined };
+      return { sha256, text: options?.text ? new TextDecoder().decode(bytes) : undefined };
     });
 
-    const raw = (yield* bind(rawReportPath, { text: true }))?.text;
-    if (raw === undefined) return yield* new RunEvidenceImportError({ reason: "missing_report" });
+    const reportArtifact = yield* bind(rawReportPath, { text: true });
+    if (reportArtifact?.text === undefined)
+      return yield* new RunEvidenceImportError({ reason: "missing_report" });
+    const raw = reportArtifact.text;
     const signature = yield* decodeReport(ProducerSignature, raw);
     const producer =
       input.producer ??
@@ -374,6 +387,13 @@ const make = Effect.gen(function* () {
     switch (producer) {
       case "fragpipe": {
         const report = yield* decodeReport(FragpipeReport, raw);
+        if (
+          input.expectedPeerCount !== undefined &&
+          report.peer_count !== undefined &&
+          input.expectedPeerCount !== report.peer_count
+        )
+          return yield* new RunEvidenceImportError({ reason: "invalid_report" });
+        const count = input.expectedPeerCount ?? report.peer_count;
         const target = yield* bind(besideReport("target.txt"), { text: true, optional: true });
         const directory = path.dirname(path.join(root, ...reportSegments));
         const directoryParts = directory.split(/[\\/]/);
@@ -401,7 +421,7 @@ const make = Effect.gen(function* () {
             : [];
         const mode =
           declaredMode ??
-          (peerLogs.length > 0 || report.peer_count !== undefined ? "tournament" : "direct-1v1");
+          (peerLogs.length > 0 || count !== undefined ? "tournament" : "direct-1v1");
         const android = mode === "android-ui" || mode === "android-1v1";
         const fields = target?.text ?? "";
         const serial = /^adb_serial=Some\("([^"\r\n]*)"\)\r?$/m.exec(fields)?.[1];
@@ -411,7 +431,6 @@ const make = Effect.gen(function* () {
           ? (/^target=(Emulator|Device)\r?$/m.exec(fields)?.[1]?.toLowerCase() ?? "android")
           : "lan";
         if (mode === "tournament") {
-          const count = report.peer_count;
           if (count !== undefined && count >= MAX_ARTIFACTS)
             return yield* new RunEvidenceImportError({ reason: "limit_exceeded" });
           for (const name of peerLogs) yield* bind(besideReport(name));
@@ -474,8 +493,10 @@ const make = Effect.gen(function* () {
         }
         if (manifest.coverage_contract)
           yield* bind(manifest.coverage_contract.path, manifest.coverage_contract);
+        else if (manifest.schema_version === 3) missing.add("regicide:coverage_contract");
         if (manifest.coverage_report)
           yield* bind(manifest.coverage_report.path, manifest.coverage_report);
+        else if (manifest.schema_version === 3) missing.add("regicide:coverage_report");
         for (const cell of report?.cells ?? []) {
           const id = `${cell.scenario}/${cell.viewport_label}`;
           if (cell.capture_required && !captured.has(id)) missing.add(`capture:${id}`);
@@ -559,16 +580,25 @@ const make = Effect.gen(function* () {
         const recorder =
           (yield* hasOutput("aarch64.trace")) !== null ||
           (yield* hasOutput("aarch64.checkpoints")) !== null ||
+          (split &&
+            ((yield* hasOutput("aarch64.sha256")) !== null ||
+              (yield* hasOutput("aarch64.manifest.sha256")) !== null)) ||
           (w1 && (yield* hasOutput("aarch64.genesis_raw_120")) !== null)
             ? "aarch64"
             : (yield* hasOutput("local-recorder.trace")) !== null ||
                 (yield* hasOutput("local-recorder.checkpoints")) !== null ||
+                (split &&
+                  ((yield* hasOutput("local-recorder.sha256")) !== null ||
+                    (yield* hasOutput("local-recorder.manifest.sha256")) !== null)) ||
                 (w1 && (yield* hasOutput("local-recorder.genesis_raw_120")) !== null)
               ? "local-recorder"
               : "aarch64";
         const prefixes = split ? ["x86_64.", `${recorder}.`] : ["x86_64.", `${recorder}.`, ""];
         for (const prefix of prefixes) {
-          const options = { text: true, ...(prefix === "" ? { optional: true as const } : {}) } as const;
+          const options = {
+            text: true,
+            ...(prefix === "" ? { optional: true as const } : {}),
+          } as const;
           const trace = yield* bind(outputPath(`${prefix}trace`), {
             sha256: report.trace_sha256,
             ...options,
@@ -581,9 +611,10 @@ const make = Effect.gen(function* () {
             return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
           }
           if (w1) {
-            const genesisHex = (
-              yield* bind(outputPath(`${prefix}genesis_raw_120`), options)
-            )?.text?.trim();
+            const genesisHex = (yield* bind(
+              outputPath(`${prefix}genesis_raw_120`),
+              options,
+            ))?.text?.trim();
             if (
               genesisHex !== undefined &&
               (!/^[0-9a-f]{240}$/.test(genesisHex) ||
@@ -602,6 +633,20 @@ const make = Effect.gen(function* () {
             ) {
               return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
             }
+          }
+          if (split) {
+            // The producer names the frame.vyrg receipt <role>.sha256; each trace is checked above.
+            const frameReceipt = yield* bind(outputPath(`${prefix}sha256`), { text: true });
+            const manifestReceipt = yield* bind(outputPath(`${prefix}manifest.sha256`), {
+              text: true,
+            });
+            if (
+              (frameReceipt?.text !== undefined &&
+                frameReceipt.text.trim() !== report.inputs_sha256["frame.vyrg"]) ||
+              (manifestReceipt?.text !== undefined &&
+                manifestReceipt.text.trim() !== reportArtifact.sha256)
+            )
+              return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
           }
         }
         const standalone = report.source_sha === "standalone-fixture";

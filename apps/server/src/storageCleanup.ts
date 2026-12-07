@@ -23,7 +23,6 @@ import type {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -1262,11 +1261,9 @@ const make = Effect.gen(function* () {
     let waiting = false;
     const kept: string[] = [];
     const roots: Array<string> = [];
-    // A git worktree's dev home is seeded from real data, so its threads and any
-    // copied settings can point at the developer's real worktrees.
-    const isWorktreeDevHome =
-      (yield* resolveWorktreeT3Home(config.baseDir)) === path.resolve(config.baseDir);
-    for (const directory of isWorktreeDevHome
+    // Seeded dev settings and threads can reference the live installation's worktrees.
+    const privateWorktrees = ServerConfig.usesPrivateWorktrees(config, path);
+    for (const directory of privateWorktrees
       ? [config.worktreesDir]
       : managedWorktreesDirectories(
           serverSettings,
@@ -1278,7 +1275,17 @@ const make = Effect.gen(function* () {
         Effect.flatMap((exists) => (exists ? fs.realPath(directory) : Effect.succeed(null))),
         Effect.orElseSucceed(() => null),
       );
-      if (root !== null && !isFilesystemRoot(root, path)) roots.push(root);
+      if (root === null || isFilesystemRoot(root, path)) continue;
+      if (privateWorktrees) {
+        const base = yield* fs.realPath(config.baseDir).pipe(Effect.orElseSucceed(() => null));
+        if (
+          base === null ||
+          !inside(base, root) ||
+          pathKey(root) !== pathKey(path.join(base, path.relative(config.baseDir, directory)))
+        )
+          continue;
+      }
+      roots.push(root);
     }
     const scratchRoot = yield* fs
       .realPath(scratchFolderRoot(config.baseDir, path))

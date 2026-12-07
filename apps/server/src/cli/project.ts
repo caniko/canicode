@@ -374,13 +374,17 @@ const withProjectMutationTarget = Effect.fn("withProjectMutationTarget")(functio
 
   return yield* RunningServer.changeState({
     scopes: AuthStandardClientScopes,
-    viaServer: Effect.fn("project.viaServer")(function* (client) {
+    viaServer: Effect.fn("project.viaServer")(function* (request) {
       return yield* run({
-        snapshot: yield* client.projects.snapshot({ headers: {} }),
+        snapshot: yield* request((client) => client.projects.snapshot({ headers: {} })),
         dispatch: (command) =>
-          client.projects.mutate({ headers: {}, payload: command } as Parameters<
-            typeof client.projects.mutate
-          >[0]),
+          request(
+            (client) =>
+              client.projects.mutate({ headers: {}, payload: command } as Parameters<
+                typeof client.projects.mutate
+              >[0]),
+            { allowLocalFallback: false },
+          ).pipe(Effect.asVoid),
       });
     }, Effect.mapError(projectCommandErrorFromServerAnswer)),
     locally: Effect.promise(() => import("../orchestration-v2/runtimeLayer.ts")).pipe(
@@ -389,8 +393,7 @@ const withProjectMutationTarget = Effect.fn("withProjectMutationTarget")(functio
           const projects = yield* ProjectService.ProjectService;
           return yield* run({
             snapshot: yield* projects.snapshot,
-            dispatch: (command) =>
-              projectMutationOperation(projects, command).pipe(Effect.asVoid),
+            dispatch: (command) => projectMutationOperation(projects, command).pipe(Effect.asVoid),
           });
         }).pipe(
           Effect.provide(
@@ -624,14 +627,18 @@ const projectRenameCommand = Command.make("rename", {
   ),
 );
 
-class ProjectImportFailedError extends Schema.TaggedError<ProjectImportFailedError, { readonly brand: unique symbol }>()(
-  "ProjectImportFailedError",
-  { failed: Schema.Int },
-) {
+class ProjectImportFailedError extends Schema.TaggedError<
+  ProjectImportFailedError,
+  { readonly brand: unique symbol }
+>()("ProjectImportFailedError", { failed: Schema.Int }) {
   override get message() {
     return `Project import failed for ${this.failed} project(s).`;
   }
 }
+
+const decodeProjectImport = Schema.decodeEffect(ProjectImport.ImportProjects);
+const encodeProjectImportSummary = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const isRunningServerNoReply = Schema.is(RunningServer.RunningServerNoReplyError);
 
 const readProjectImport = Effect.fn("readProjectImport")(function* (file: string) {
   const text =
@@ -640,7 +647,7 @@ const readProjectImport = Effect.fn("readProjectImport")(function* (file: string
           Effect.flatMap((stdio) => stdio.stdin.pipe(Stream.decodeText(), Stream.mkString)),
         )
       : yield* (yield* FileSystem.FileSystem).readFileString(yield* expandCliPath(file));
-  return yield* Schema.decodeEffect(ProjectImport.ImportProjects)(text);
+  return yield* decodeProjectImport(text);
 });
 
 const projectImportCommand = Command.make("import", {
@@ -666,14 +673,19 @@ const projectImportCommand = Command.make("import", {
               (result) => {
                 results.push(result);
               },
+              isRunningServerNoReply,
             ).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
           true,
         ).pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
+              const reason =
+                isRunningServerNoReply(error) && results.length > 0
+                  ? "Not attempted after the previous project request received no confirmation."
+                  : error.message;
               for (let index = results.length; index < entries.length; index++) {
                 const { workspaceRoot } = entries[index]!;
-                results.push({ workspaceRoot, status: "failed", error: error.message });
+                results.push({ workspaceRoot, status: "failed", error: reason });
               }
             }),
           ),
@@ -681,7 +693,7 @@ const projectImportCommand = Command.make("import", {
       }
       const summary = { created: 0, existing: 0, moved: 0, skipped: 0, failed: 0, results };
       for (const { status } of results) summary[status]++;
-      yield* Console.log(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(summary));
+      yield* Console.log(yield* encodeProjectImportSummary(summary));
       if (summary.failed > 0)
         return yield* new ProjectImportFailedError({ failed: summary.failed });
     }),

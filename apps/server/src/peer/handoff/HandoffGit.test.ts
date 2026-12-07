@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as HandoffGit from "./HandoffGit.ts";
@@ -48,7 +49,7 @@ const status = (cwd: string) =>
         operation: "HandoffGit.test",
         command: "git",
         cwd,
-        args: ["status", "--porcelain"],
+        args: ["status", "--porcelain", "--", ".", ":(exclude,top).work"],
       }),
     ),
     Effect.map((result) =>
@@ -135,10 +136,48 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const handoff = yield* HandoffGit.HandoffGit;
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
         const { laptop, box, outDir, root } = yield* repos;
         yield* workOnLaptop(laptop);
         const stagedBefore = yield* sh(laptop, ["diff", "--cached", "--name-only"]);
+        const worktree = path.join(root, "projects", "worktrees", "box", "handoff");
+        const portal = path.join(root, "ProjectState", "box");
+        yield* fileSystem.makeDirectory(portal, { recursive: true });
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command) || command.command !== "canix")
+            return delegate.spawn(command);
+          if (!command.args.includes("--apply")) {
+            return fileSystem.readFileString(path.join(worktree, "new.ts")).pipe(
+              Effect.tap((content) =>
+                Effect.sync(() => assert.equal(content, "export const fresh = true;\n")),
+              ),
+              Effect.andThen(
+                delegate.spawn(
+                  ChildProcess.make(process.execPath, [
+                    "-e",
+                    "process.stdout.write(process.argv[1]);",
+                    JSON.stringify({ ok: true, data: { entries: [{ portal }] } }),
+                  ]),
+                ),
+              ),
+            );
+          }
+          return delegate.spawn(
+            ChildProcess.make(process.execPath, [
+              "-e",
+              "require('node:fs').symlinkSync(process.argv[1], process.argv[2], 'junction');",
+              portal,
+              path.join(worktree, ".work"),
+            ]),
+          );
+        });
+        const handoff = yield* HandoffGit.HandoffGit.pipe(
+          Effect.provide(
+            Layer.fresh(HandoffGit.layer).pipe(
+              Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+            ),
+          ),
+        );
 
         const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h1", outDir });
         assert.equal(packed.branch, "fix/login");
@@ -146,7 +185,6 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         assert.equal(yield* sh(laptop, ["diff", "--cached", "--name-only"]), stagedBefore);
         assert.equal(yield* sh(laptop, ["for-each-ref", "refs/t3code"]), "");
 
-        const worktree = path.join(root, "box-worktree");
         const applied = yield* handoff.apply({
           repoRoot: box,
           worktreePath: worktree,
@@ -157,6 +195,10 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           snapshot: packed.snapshot,
         });
         assert.equal(applied.branch, "fix/login");
+        assert.equal(
+          yield* fileSystem.realPath(path.join(worktree, ".work")),
+          yield* fileSystem.realPath(portal),
+        );
         // The committed work, unpushed on the laptop, is the branch here.
         assert.equal(yield* sh(worktree, ["rev-parse", "HEAD"]), packed.tip);
         assert.equal(yield* sh(worktree, ["log", "-1", "--format=%s"]), "unpushed: bump version");

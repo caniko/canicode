@@ -107,9 +107,22 @@ it.effect("imports every numbered tournament peer log without guessing the expec
       missingArtifacts: ["run-01/peer-0.log"],
     });
     yield* write("run-01/peer-0.log", "host\n");
+    yield* write(input.reportPath, JSON.stringify(fragpipe));
     expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: ["fragpipe:peer-count"],
+    });
+    expect(yield* importer.inspect({ ...input, expectedPeerCount: 3 })).toMatchObject({
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: ["fragpipe:peer-count"],
+    });
+    expect(yield* importer.inspect({ ...input, expectedPeerCount: 4 })).toMatchObject({
       evidenceCompleteness: "complete",
       missingArtifacts: [],
+    });
+    yield* write(input.reportPath, JSON.stringify({ ...fragpipe, peer_count: 4 }));
+    expect(yield* Effect.flip(importer.inspect({ ...input, expectedPeerCount: 3 }))).toMatchObject({
+      reason: "invalid_report",
     });
     yield* write("run-01/peer-4.log", "unexpected peer\n");
     expect(yield* importer.inspect(input)).toMatchObject({
@@ -203,7 +216,18 @@ it.effect(
       const dir = "target/visual";
       const file = `${dir}/menu.png`;
       yield* write(file, png);
-      yield* write(`${dir}/capture_manifest.json`, JSON.stringify(regicide(file)));
+      const coverage = "{}\n";
+      const contract = `${dir}/coverage_contract.json`;
+      const report = `${dir}/coverage_report.json`;
+      for (const artifact of [contract, report]) yield* write(artifact, coverage);
+      yield* write(
+        `${dir}/capture_manifest.json`,
+        JSON.stringify({
+          ...regicide(file),
+          coverage_contract: { path: contract, sha256: sha(coverage), bytes: coverage.length },
+          coverage_report: { path: report, sha256: sha(coverage), bytes: coverage.length },
+        }),
+      );
       yield* write(`${dir}/run_report.json`, JSON.stringify(regicideReport));
       const run = yield* importer.inspect({ root, reportPath: `${dir}/capture_manifest.json` });
       expect(run).toMatchObject({
@@ -222,6 +246,33 @@ it.effect(
         yield* Effect.flip(importer.inspect({ root, reportPath: `${dir}/capture_manifest.json` })),
       ).toMatchObject({ _tag: "RunEvidenceImportError", reason: "checksum_mismatch" });
     }).pipe(Effect.scoped, Effect.provide(layerImporter)),
+);
+
+it.effect("requires Regicide v3 coverage artifacts but accepts v2 without them", () =>
+  Effect.gen(function* () {
+    const { root, write, importer } = yield* fixture;
+    const input = { root, reportPath: "capture_manifest.json" };
+    const capture = regicide("menu.png");
+    yield* write("menu.png", png);
+    yield* write(
+      "run_report.json",
+      JSON.stringify({
+        ...regicideReport,
+        cells: regicideReport.cells.slice(0, 1),
+        summary: { total_cells: 1, passed_cells: 1, failed_cells: 0, worker_timeout: 0 },
+      }),
+    );
+    yield* write(input.reportPath, JSON.stringify({ ...capture, coverage_report: null }));
+    expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: ["regicide:coverage_contract", "regicide:coverage_report"],
+    });
+    yield* write(input.reportPath, JSON.stringify({ ...capture, schema_version: 2 }));
+    expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "complete",
+      missingArtifacts: [],
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerImporter)),
 );
 
 it.effect(
@@ -362,16 +413,35 @@ it.effect.each([
     };
     for (const [name, bytes] of Object.entries(inputs)) yield* write(`${bundle}${name}`, bytes);
     const input = { root, reportPath: `${bundle}manifest.json` };
-    yield* write(input.reportPath, JSON.stringify(replay));
+    if (bundle === "") {
+      for (const inputs_sha256 of [{}, { "frame.vyrg": sha(inputs["frame.vyrg"]) }]) {
+        yield* write(input.reportPath, JSON.stringify({ ...replay, inputs_sha256 }));
+        expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
+          reason: "invalid_report",
+        });
+      }
+    }
+    const manifest = JSON.stringify(replay);
+    yield* write(input.reportPath, manifest);
+    const receiptSuffixes = bundle === "" ? [] : ["sha256", "manifest.sha256"];
+    const writeReceipts = (manifestText: string) =>
+      Effect.gen(function* () {
+        for (const role of ["x86_64", recorder]) {
+          yield* write(`${output}${role}.sha256`, `${sha(inputs["frame.vyrg"])}\n`);
+          yield* write(`${output}${role}.manifest.sha256`, `${sha(manifestText)}\n`);
+        }
+      });
     expect(yield* importer.inspect(input)).toMatchObject({
       evidenceCompleteness: "incomplete",
       missingArtifacts: [
         "x86_64.trace",
         "x86_64.checkpoints",
         ...(w1 ? ["x86_64.genesis_raw_120"] : []),
+        ...receiptSuffixes.map((suffix) => `x86_64.${suffix}`),
         "aarch64.trace",
         "aarch64.checkpoints",
         ...(w1 ? ["aarch64.genesis_raw_120"] : []),
+        ...receiptSuffixes.map((suffix) => `aarch64.${suffix}`),
       ].map((name) => `${output}${name}`),
     });
     if (w1) {
@@ -401,11 +471,34 @@ it.effect.each([
         evidenceCompleteness: "incomplete",
         missingArtifacts: [
           `${output}x86_64.genesis_raw_120`,
+          ...receiptSuffixes.map((suffix) => `${output}x86_64.${suffix}`),
           `${output}${recorder}.genesis_raw_120`,
+          ...receiptSuffixes.map((suffix) => `${output}${recorder}.${suffix}`),
         ],
       });
       for (const role of ["x86_64", recorder])
         yield* write(`${output}${role}.genesis_raw_120`, `${genesis.toString("hex")}\n`);
+    }
+    if (bundle !== "") {
+      const receipts = ["x86_64", recorder].flatMap((role) =>
+        receiptSuffixes.map((suffix) => `${output}${role}.${suffix}`),
+      );
+      expect(yield* importer.inspect(input)).toMatchObject({
+        evidenceCompleteness: "incomplete",
+        missingArtifacts: receipts,
+      });
+      yield* writeReceipts(manifest);
+      for (const receipt of receipts) {
+        yield* write(receipt, `${sha("wrong")}\n`);
+        expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
+          reason: "checksum_mismatch",
+        });
+        yield* write(
+          receipt,
+          `${sha(receipt.endsWith(".manifest.sha256") ? manifest : inputs["frame.vyrg"])}\n`,
+        );
+      }
+      comparison.push(...receipts);
     }
     const run = yield* importer.inspect(input);
     expect(run).toMatchObject({
@@ -422,7 +515,9 @@ it.effect.each([
     expect(run.artifacts.map((artifact) => artifact.relativePath)).toEqual(
       expect.arrayContaining(comparison),
     );
-    yield* write(input.reportPath, JSON.stringify({ ...replay, first_divergent_tick: 178 }));
+    const divergent = JSON.stringify({ ...replay, first_divergent_tick: 178 });
+    yield* write(input.reportPath, divergent);
+    if (bundle !== "") yield* writeReceipts(divergent);
     expect(yield* importer.inspect({ ...input, producer: "veyr-cross-arch-replay" })).toMatchObject(
       { runnerOutcome: "fail", replayDigests: { firstDivergentTick: 178 } },
     );
