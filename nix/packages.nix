@@ -122,7 +122,7 @@
             pnpm exec vp run --filter './apps/server' build:bundle
             mkdir -p apps/server/dist/client
             cp -r apps/web/dist/. apps/server/dist/client/
-            pnpm --filter './apps/server' deploy --legacy --offline --prod "$TMPDIR/runtime"
+            pnpm --filter './apps/server' --config.minimum-release-age=0 --config.trust-policy=off deploy --offline --prod "$TMPDIR/runtime"
             test -f "$TMPDIR/runtime/dist/client/index.html"
             runHook postBuild
           '';
