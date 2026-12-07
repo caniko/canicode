@@ -190,6 +190,10 @@
     "./server/usageLimits": {
       "types": "./src/server/usageLimits.ts",
       "import": "./src/server/usageLimits.ts"
+    },
+    "./server/workspaceEnvironment": {
+      "types": "./src/server/workspaceEnvironment.ts",
+      "import": "./src/server/workspaceEnvironment.ts"
     }
   },
   "scripts": {

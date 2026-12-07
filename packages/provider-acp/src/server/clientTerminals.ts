@@ -12,6 +12,10 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeBuffer from "node:buffer";
+import {
+  composeWorkspaceConsumerEnv,
+  type WorkspaceEnvironmentDelta,
+} from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { gitForWindowsBash, SpawnExecutableResolution } from "@t3tools/shared/shell";
 
@@ -102,6 +106,7 @@ interface ManagedAcpTerminal {
 export interface AcpClientTerminals {
   readonly create: (
     request: EffectAcpSchema.CreateTerminalRequest,
+    workspaceEnvironmentDelta?: WorkspaceEnvironmentDelta,
   ) => Effect.Effect<EffectAcpSchema.CreateTerminalResponse, EffectAcpErrors.AcpRequestError>;
   readonly output: (
     request: EffectAcpSchema.TerminalOutputRequest,
@@ -226,7 +231,7 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
     return Effect.succeed(terminal);
   };
 
-  const create: AcpClientTerminals["create"] = (request) =>
+  const create: AcpClientTerminals["create"] = (request, workspaceEnvironmentDelta) =>
     creationPermit.withPermit(
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -246,20 +251,32 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
               `ACP terminal/create exceeded the limit of ${MAX_LIVE_TERMINALS} concurrent terminals.`,
             );
           }
-          // Thread credentials and identity must come from the requesting session.
-          const inheritedEnvironment = Object.fromEntries(
-            Object.entries(options.environment ?? (yield* HostProcess.Environment)).filter(
-              ([name]) =>
-                !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
-                name.toUpperCase() !== "T3CODE_THREAD_ID",
-            ),
-          );
+          const baseEnv = options.environment ?? (yield* HostProcess.Environment);
           const sessionEnvironment = options.environmentForSession?.(request.sessionId);
-          const environment = mergeEnvironments(isWindows, [
-            Object.entries(inheritedEnvironment),
-            Object.entries(sessionEnvironment ?? {}),
-            (request.env ?? []).map((variable) => [variable.name, variable.value] as const),
-          ]);
+          const requestEnvironment = (request.env ?? []).map(
+            (variable) => [variable.name, variable.value] as const,
+          );
+          // Legacy Devin terminals use requesting-session credentials for the mailbox bridge.
+          // Workspace-scoped terminals intentionally don't inherit them from any layer.
+          const environment =
+            workspaceEnvironmentDelta === undefined
+              ? mergeEnvironments(isWindows, [
+                  Object.entries(baseEnv).filter(
+                    ([name]) =>
+                      !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
+                      name.toUpperCase() !== "T3CODE_THREAD_ID",
+                  ),
+                  Object.entries(sessionEnvironment ?? {}),
+                  requestEnvironment,
+                ])
+              : composeWorkspaceConsumerEnv({
+                  kind: "acp-terminal",
+                  baseEnv,
+                  isWindows,
+                  delta: workspaceEnvironmentDelta,
+                  ...(sessionEnvironment === undefined ? {} : { sessionEnv: sessionEnvironment }),
+                  requestEnv: mergeEnvironments(isWindows, [requestEnvironment]),
+                }).env;
           // Agents that send shell source write bash; Node's shell on Windows is cmd.exe.
           const gitExecutable =
             isWindows && options.shellCommands === true
@@ -425,12 +442,12 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
   );
 
   const logged =
-    <Request, Response>(
+    <Args extends unknown[], Response>(
       operation: string,
-      handler: (request: Request) => Effect.Effect<Response, EffectAcpErrors.AcpRequestError>,
+      handler: (...args: Args) => Effect.Effect<Response, EffectAcpErrors.AcpRequestError>,
     ) =>
-    (request: Request) =>
-      handler(request).pipe(
+    (...args: Args) =>
+      handler(...args).pipe(
         Effect.tapError((error) =>
           Effect.logWarning("ACP client terminal operation failed", {
             operation,

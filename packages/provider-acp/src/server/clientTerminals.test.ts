@@ -108,6 +108,57 @@ describe("AcpClientTerminals", () => {
     ),
   );
 
+  it.live("applies workspace additions and deletions without exposing bridge credentials", () =>
+    Effect.gen(function* () {
+      const terminals = yield* makeAcpClientTerminals({
+        defaultCwd: process.cwd(),
+        environment: {
+          ...process.env,
+          PATH: "/host",
+          WORKSPACE_REMOVE: "host-value",
+          t3_Acp_Mcp_Authorization: "host-bridge",
+        },
+        environmentForSession: () => ({ T3CODE_THREAD_ID: "session-thread" }),
+      });
+      yield* Effect.addFinalizer(() => terminals.disposeAll);
+      for (const [requestPath, expectedPath] of [
+        [undefined, "/workspace"],
+        ["/request", "/request"],
+      ] as const) {
+        const { terminalId } = yield* terminals.create(
+          {
+            sessionId: "workspace",
+            command: process.execPath,
+            args: [
+              "-e",
+              "const env = process.env; process.stdout.write(JSON.stringify({ path: env.Path ?? env.PATH, added: env.WORKSPACE_ADD, removed: env.WORKSPACE_REMOVE, bridge: Object.keys(env).filter(key => /^(T3_ACP_MCP_|T3CODE_THREAD_ID$)/i.test(key)) }))",
+            ],
+            env: [
+              { name: "t3_acp_mcp_endpoint", value: "request-bridge" },
+              ...(requestPath === undefined ? [] : [{ name: "Path", value: requestPath }]),
+            ],
+          },
+          {
+            PATH: "/workspace",
+            WORKSPACE_ADD: "workspace-value",
+            WORKSPACE_REMOVE: null,
+            T3_ACP_MCP_NODE: "workspace-bridge",
+          },
+        );
+        yield* terminals.waitForExit({ sessionId: "workspace", terminalId });
+        const { output } = yield* terminals.output({ sessionId: "workspace", terminalId });
+        expect(JSON.parse(output)).toEqual({
+          path: expectedPath,
+          added: "workspace-value",
+          bridge: [],
+        });
+      }
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provide(NodeServices.layer),
+    ),
+  );
+
   it.live("runs Devin shell source with arguments, pipes, and session fallback variables", () =>
     Effect.gen(function* () {
       const terminals = yield* makeAcpClientTerminals({
