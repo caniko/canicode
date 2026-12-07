@@ -74,6 +74,38 @@ const liveProcess = Effect.acquireRelease(
     }),
 );
 
+it.live("honors T3CODE_HOME through the executable without inheriting other T3CODE settings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-bin-home-" });
+    const home = NodePath.join(root, "legacy-home");
+    const workspaceRoot = NodePath.join(root, "project");
+    yield* fs.makeDirectory(workspaceRoot);
+    const inherited = yield* HostProcess.Environment;
+    const env = {
+      PATH: inherited.PATH,
+      SystemRoot: inherited.SystemRoot,
+      HOME: root,
+      USERPROFILE: root,
+      DO_NOT_TRACK: "1",
+      T3CODE_HOME: home,
+      T3CODE_MODE: "invalid-inherited-mode",
+    };
+    const result = NodeChildProcess.execFileSync(
+      process.execPath,
+      [NodePath.resolve(import.meta.dirname, "../bin.ts"), "project", "import", "--file", "-"],
+      {
+        env,
+        input: JSON.stringify([{ title: "fixture", workspaceRoot }]),
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    expect(JSON.parse(result)).toMatchObject({ created: 1 });
+    expect((yield* fs.stat(NodePath.join(home, "userdata"))).type).toBe("Directory");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
   const defaultObservabilityConfig = {
     traceMinLevel: "Info",

@@ -11,6 +11,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
@@ -142,73 +143,124 @@ const indexMatchesFiles = (worktreePath: string) => {
 
 // The feature is macOS-only; the fixtures need symlinks.
 describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
-  it.effect(
-    "repairs only missing or dangling Canix portals and never makes a .work directory",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "canix-portals-" });
-        const portalTarget = NodePath.join(root, "portal-target");
-        yield* fs.makeDirectory(portalTarget);
-        const managed = NodePath.join(root, "projects", "worktrees", "repo");
-        const missing = NodePath.join(managed, "missing");
-        const broken = NodePath.join(managed, "broken");
-        const ready = NodePath.join(managed, "ready");
-        const failed = NodePath.join(managed, "failed");
-        const unavailable = NodePath.join(managed, "unavailable");
-        const unmanaged = NodePath.join(root, "other-projects", "worktrees", "repo", "unmanaged");
-        for (const worktree of [missing, broken, ready, failed, unavailable, unmanaged]) {
-          yield* fs.makeDirectory(worktree, { recursive: true });
-        }
-        yield* fs.symlink(NodePath.join(root, "gone"), NodePath.join(broken, ".work"));
-        yield* fs.symlink(portalTarget, NodePath.join(ready, ".work"));
+  it.effect("verifies repaired portals and preserves conflicting .work entries", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "canix-portals-" });
+      const state = NodePath.join(root, "ProjectState", "by-project");
+      const portalTarget = NodePath.join(state, "owned", "repo");
+      const brokenTarget = NodePath.join(state, "forks", "repo");
+      const wrongTarget = NodePath.join(state, "owned", "other-repo");
+      for (const directory of [portalTarget, wrongTarget]) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+      }
+      const managed = NodePath.join(root, "projects", "worktrees", "repo");
+      const missing = NodePath.join(managed, "missing");
+      const broken = NodePath.join(managed, "broken");
+      const ready = NodePath.join(managed, "ready");
+      const failed = NodePath.join(managed, "failed");
+      const unavailable = NodePath.join(managed, "unavailable");
+      const noOp = NodePath.join(managed, "no-op");
+      const wrongRepair = NodePath.join(managed, "wrong-repair");
+      const wrongProject = NodePath.join(managed, "wrong-project");
+      const plain = NodePath.join(managed, "plain");
+      const unmanaged = NodePath.join(root, "other-projects", "worktrees", "repo", "unmanaged");
+      const worktrees = [
+        missing,
+        broken,
+        ready,
+        failed,
+        unavailable,
+        noOp,
+        wrongRepair,
+        wrongProject,
+        plain,
+        unmanaged,
+      ];
+      for (const worktree of worktrees) {
+        yield* fs.makeDirectory(worktree, { recursive: true });
+      }
+      yield* fs.symlink(brokenTarget, NodePath.join(broken, ".work"));
+      yield* fs.symlink(portalTarget, NodePath.join(ready, ".work"));
+      yield* fs.symlink(wrongTarget, NodePath.join(wrongProject, ".work"));
+      yield* fs.makeDirectory(NodePath.join(plain, ".work"));
+      yield* fs.writeFileString(NodePath.join(plain, ".work", "keep.txt"), "keep");
 
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const spawned: string[][] = [];
-        const spawner = ChildProcessSpawner.make((command) => {
-          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
-          const args = command.args.map(String);
-          spawned.push([String(command.command), ...args]);
-          const worktree = args[3];
-          if (worktree === unavailable) {
-            return delegate.spawn(ChildProcess.make(NodePath.join(root, "absent-bin"), []));
-          }
-          return delegate.spawn(
-            ChildProcess.make(process.execPath, [
-              "-e",
-              "const [root, target, failed] = process.argv.slice(1); " +
-                "if (failed === 'true') process.exit(1); " +
-                "const fs = require('node:fs'); const link = require('node:path').join(root, '.work'); " +
-                "fs.rmSync(link, { force: true }); fs.symlinkSync(target, link, 'dir');",
-              worktree ?? "",
-              portalTarget,
-              String(worktree === failed),
-            ]),
-          );
-        });
-        for (const worktree of [missing, broken, ready, failed, unavailable, unmanaged]) {
-          yield* verifyCanixWorktreePortal(worktree).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          );
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const spawned: string[][] = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+        const args = command.args.map(String);
+        spawned.push([String(command.command), ...args]);
+        const worktree = args[3];
+        if (worktree === unavailable) {
+          return delegate.spawn(ChildProcess.make(NodePath.join(root, "absent-bin"), []));
         }
-        assert.deepEqual(
-          spawned,
-          [missing, broken, failed, unavailable].map((worktree) => [
-            "canix",
-            "workspace",
-            "portal",
-            "--path",
-            worktree,
-            "--apply",
+        if (worktree === noOp)
+          return delegate.spawn(ChildProcess.make(process.execPath, ["-e", ""]));
+        return delegate.spawn(
+          ChildProcess.make(process.execPath, [
+            "-e",
+            "const [root, target, failed] = process.argv.slice(1); " +
+              "if (failed === 'true') process.exit(1); " +
+              "const fs = require('node:fs'); const link = require('node:path').join(root, '.work'); " +
+              "fs.mkdirSync(target, { recursive: true }); " +
+              "if (!fs.existsSync(link)) fs.symlinkSync(target, link, 'dir');",
+            worktree ?? "",
+            worktree === broken
+              ? brokenTarget
+              : worktree === wrongRepair
+                ? wrongTarget
+                : portalTarget,
+            String(worktree === failed),
           ]),
         );
-        for (const worktree of [missing, broken, ready]) {
-          assert.equal(yield* fs.readLink(NodePath.join(worktree, ".work")), portalTarget);
-        }
-        for (const worktree of [failed, unavailable, unmanaged]) {
-          assert.notInclude(yield* fs.readDirectory(worktree), ".work");
-        }
-      }).pipe(Effect.provide(NodeServices.layer)),
+      });
+      const warnings: unknown[] = [];
+      const logger = Logger.layer([
+        Logger.make(({ message }) => {
+          warnings.push(message);
+        }),
+      ]);
+      for (const worktree of worktrees) {
+        yield* verifyCanixWorktreePortal(worktree).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(logger),
+        );
+      }
+      assert.deepEqual(
+        spawned,
+        [missing, broken, failed, unavailable, noOp, wrongRepair].map((worktree) => [
+          "canix",
+          "workspace",
+          "portal",
+          "--path",
+          worktree,
+          "--apply",
+        ]),
+      );
+      for (const worktree of [missing, ready]) {
+        assert.equal(yield* fs.readLink(NodePath.join(worktree, ".work")), portalTarget);
+      }
+      assert.equal(
+        yield* fs.realPath(NodePath.join(broken, ".work")),
+        yield* fs.realPath(brokenTarget),
+      );
+      assert.equal(yield* fs.readLink(NodePath.join(wrongProject, ".work")), wrongTarget);
+      assert.equal(yield* fs.readFileString(NodePath.join(plain, ".work", "keep.txt")), "keep");
+      for (const [worktree, portalState] of [
+        [noOp, "missing"],
+        [wrongRepair, "conflict"],
+      ]) {
+        assert.include(
+          JSON.stringify(warnings),
+          JSON.stringify({ worktreePath: worktree, repo: "repo", code: 0, portalState }),
+        );
+      }
+      for (const worktree of [failed, unavailable, noOp, unmanaged]) {
+        assert.notInclude(yield* fs.readDirectory(worktree), ".work");
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each(["fast"])(

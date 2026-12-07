@@ -23,16 +23,47 @@ export const verifyCanixWorktreePortal = Effect.fn("verifyCanixWorktreePortal")(
   function* (worktreePath: string) {
     const path = yield* Path.Path;
     const parts = path.resolve(worktreePath).split(path.sep);
-    if (
-      !parts.some(
-        (part, index) =>
-          part === "projects" && parts[index + 1] === "worktrees" && index + 2 < parts.length,
-      )
-    )
-      return;
+    const managedIndex = parts.findLastIndex(
+      (part, index) =>
+        part === "projects" && parts[index + 1] === "worktrees" && index + 3 < parts.length,
+    );
+    if (managedIndex === -1) return;
+    const repo = parts[managedIndex + 2];
 
     const fs = yield* FileSystem.FileSystem;
-    if (yield* fs.exists(path.join(worktreePath, ".work"))) return;
+    const portal = path.join(worktreePath, ".work");
+    const portalState = Effect.gen(function* () {
+      const link = yield* fs.readLink(portal).pipe(Effect.option);
+      if (Option.isNone(link)) return (yield* fs.exists(portal)) ? "conflict" : "missing";
+      const target = yield* fs
+        .realPath(portal)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      if (target === null) return "dangling";
+      const targetParts = target.split(path.sep);
+      const inProjectState = targetParts.some(
+        (part, index) =>
+          part === "ProjectState" &&
+          targetParts[index + 1] === "by-project" &&
+          index + 3 < targetParts.length,
+      );
+      return inProjectState &&
+        path.basename(target) === repo &&
+        (yield* fs.stat(target)).type === "Directory"
+        ? "ready"
+        : "conflict";
+    });
+    const before = yield* portalState;
+    if (before === "ready") return;
+    if (before === "conflict") {
+      yield* Effect.logWarning(
+        "Conflicting .work entry; expected a Canix project portal. Left untouched.",
+        {
+          worktreePath,
+          repo,
+        },
+      );
+      return;
+    }
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const env = unsetInheritedRepositoryEnv(
       yield* HostProcess.Environment,
@@ -54,8 +85,14 @@ export const verifyCanixWorktreePortal = Effect.fn("verifyCanixWorktreePortal")(
         Effect.timeout("15 seconds"),
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
       );
-    if (code !== null && code !== 0) {
-      yield* Effect.logWarning("Canix worktree portal repair failed.", { worktreePath, code });
+    const after = yield* portalState;
+    if (code !== 0 || after !== "ready") {
+      yield* Effect.logWarning("Canix worktree portal repair failed; no verified .work portal.", {
+        worktreePath,
+        repo,
+        code,
+        portalState: after,
+      });
     }
   },
   (effect, worktreePath) =>

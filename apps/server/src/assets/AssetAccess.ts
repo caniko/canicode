@@ -165,6 +165,8 @@ const AssetClaimsSchema = Schema.Union([
     index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     fileName: Schema.String,
     mimeType: Schema.String,
+    device: Schema.String,
+    inode: Schema.String,
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -1050,6 +1052,8 @@ export const issueRunEvidenceAssetUrl = Effect.fn("AssetAccess.issueRunEvidenceA
     readonly index: number;
     readonly fileName: string;
     readonly mimeType: string;
+    readonly device: string;
+    readonly inode: string;
   }) {
     const expiresAt = (yield* Clock.currentTimeMillis) + ASSET_TOKEN_TTL_MS;
     const payload = base64UrlEncode(
@@ -1091,7 +1095,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       claims.runId,
       String(claims.index),
     );
-    const file = yield* openMediaFile(filePath).pipe(Effect.orElseSucceed(() => null));
+    const file = yield* openMediaFile(filePath, claims).pipe(Effect.orElseSucceed(() => null));
     return file
       ? ({
           kind: "file",

@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { issueRunEvidenceAssetUrl } from "../assets/AssetAccess.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
+import { openMediaFile } from "../assets/MediaFile.ts";
 import { RUN_EVIDENCE_DIRECTORY } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as RunEvidenceImporter from "./RunEvidenceImporter.ts";
@@ -64,19 +65,28 @@ const make = Effect.gen(function* () {
   const addAssetUrls = Effect.fn("RunEvidenceStore.addAssetUrls")(function* (
     threadKey: string,
     run: ImportedRunEvidence,
+    directoryName: string,
   ) {
+    const signError = (cause: unknown) => new RunEvidenceStoreError({ operation: "sign", cause });
+    const stateDir = yield* fs.realPath(config.stateDir).pipe(Effect.mapError(signError));
+    const directory = path.join(stateDir, RUN_EVIDENCE_DIRECTORY, threadKey, directoryName);
     const artifacts = yield* Effect.forEach(run.artifacts, (artifact, index) =>
-      issueRunEvidenceAssetUrl({
-        threadKey,
-        runId: run.id,
-        index,
-        fileName: artifact.relativePath.split("/").at(-1) ?? "artifact",
-        mimeType: artifact.mimeType,
-      }).pipe(
-        Effect.provideService(AssetSigner.AssetSigner, signer),
-        Effect.map((assetUrl) => ({ ...artifact, assetUrl })),
-        Effect.mapError((cause) => new RunEvidenceStoreError({ operation: "sign", cause })),
-      ),
+      Effect.gen(function* () {
+        const file = yield* openMediaFile(path.join(directory, String(index))).pipe(
+          Effect.mapError(signError),
+        );
+        if (file === null) return yield* signError("Invalid snapshot file");
+        const assetUrl = yield* issueRunEvidenceAssetUrl({
+          threadKey,
+          runId: run.id,
+          index,
+          fileName: artifact.relativePath.split("/").at(-1) ?? "artifact",
+          mimeType: artifact.mimeType,
+          device: file.info.dev.toString(),
+          inode: file.info.ino.toString(),
+        }).pipe(Effect.provideService(AssetSigner.AssetSigner, signer), Effect.mapError(signError));
+        return { ...artifact, assetUrl };
+      }).pipe(Effect.scoped),
     );
     return { ...run, artifacts };
   });
@@ -100,7 +110,7 @@ const make = Effect.gen(function* () {
             Effect.mapError((cause) => new RunEvidenceStoreError({ operation: "save", cause })),
           ),
       );
-      const withUrls = yield* addAssetUrls(threadKey, run);
+      const withUrls = yield* addAssetUrls(threadKey, run, path.basename(stage));
       yield* Schema.encodeEffect(record)(run).pipe(
         Effect.flatMap((data) =>
           fs.writeFileString(path.join(stage, "summary.json"), data, { mode: 0o600 }),
@@ -133,7 +143,7 @@ const make = Effect.gen(function* () {
       fs.readFileString(path.join(threadDir, id, "summary.json")).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(record)),
         Effect.mapError((cause) => new RunEvidenceStoreError({ operation: "list", cause })),
-        Effect.flatMap((run) => addAssetUrls(threadKey, run)),
+        Effect.flatMap((run) => addAssetUrls(threadKey, run, id)),
       ),
     );
     const nextBefore = ids.length > 10 ? ids[9] : undefined;

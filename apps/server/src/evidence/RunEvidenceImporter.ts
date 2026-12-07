@@ -57,6 +57,7 @@ const FragpipeReport = Schema.Struct({
   status: Schema.Literals(["Pass", "Fail", "Timeout"]),
   label: Schema.String,
   duration_secs: UInt,
+  peer_count: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(2))),
 });
 const DeclaredArtifact = Schema.Struct({
   path: Schema.String,
@@ -166,6 +167,45 @@ const decodeReport = <A>(schema: Schema.Decoder<A>, text: string) =>
   Schema.decodeEffect(Schema.fromJsonString(schema))(text).pipe(
     Effect.mapError((cause) => new RunEvidenceImportError({ reason: "invalid_report", cause })),
   );
+
+// Veyr commits the postcard Vec<GhostCheckpoint>, not the text export it writes to disk.
+function veyrCheckpointDigest(text: string): string | null {
+  if (text !== "" && !text.endsWith("\n")) return null;
+  const rows = text === "" ? [] : text.slice(0, -1).split("\n");
+  const hash = NodeCrypto.createHash("sha256");
+  const buffer = Buffer.alloc(10);
+  const writeVarint = (value: bigint) => {
+    let length = 0;
+    while (value >= 128n) {
+      buffer[length++] = Number(value & 127n) | 128;
+      value >>= 7n;
+    }
+    buffer[length++] = Number(value);
+    hash.update(buffer.subarray(0, length));
+  };
+  writeVarint(BigInt(rows.length));
+  for (const row of rows) {
+    const fields =
+      /^(0|[1-9]\d{0,19}) (0|[1-9]\d{0,9}) ([a-f0-9]{64}) ([a-f0-9]{64}) ([a-f0-9]{64})$/.exec(row);
+    if (!fields) return null;
+    const [, sequence, tick, state, action, commitment] = fields;
+    if (
+      sequence === undefined ||
+      tick === undefined ||
+      state === undefined ||
+      action === undefined ||
+      commitment === undefined
+    )
+      return null;
+    const seq = BigInt(sequence);
+    const at = BigInt(tick);
+    if (seq > 0xffff_ffff_ffff_ffffn || at > 0xffff_ffffn) return null;
+    writeVarint(seq);
+    writeVarint(at);
+    hash.update(state, "hex").update(action, "hex").update(commitment, "hex");
+  }
+  return hash.digest("hex");
+}
 
 type Summary = Omit<
   ImportedRunEvidence,
@@ -335,8 +375,9 @@ const make = Effect.gen(function* () {
       case "fragpipe": {
         const report = yield* decodeReport(FragpipeReport, raw);
         const target = yield* bind(besideReport("target.txt"), { text: true, optional: true });
-        const directoryParts = path.dirname(path.join(root, ...reportSegments)).split(/[\\/]/);
-        const mode =
+        const directory = path.dirname(path.join(root, ...reportSegments));
+        const directoryParts = directory.split(/[\\/]/);
+        const declaredMode =
           input.fragpipeMode ??
           (directoryParts.some((part) => /(?:^|_)android-1v1$/.test(part)) ||
           (yield* resolve([...reportSegments.slice(0, -1), "desktop-listening-peer.log"])) !== null
@@ -345,9 +386,22 @@ const make = Effect.gen(function* () {
                 report.label.startsWith("LANDSCAPE_SCREENSHOT:") ||
                 directoryParts.some((part) => /(?:^|_)android-ui$/.test(part))
               ? "android-ui"
-              : (yield* resolve([...reportSegments.slice(0, -1), "peer-0.log"])) !== null
-                ? "tournament"
-                : "direct-1v1");
+              : undefined);
+        const peerLogs =
+          declaredMode === undefined || declaredMode === "tournament"
+            ? (yield* fs
+                .readDirectory(directory)
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new RunEvidenceImportError({ reason: "read_failed", cause }),
+                  ),
+                ))
+                .filter((name) => /^peer-(?:0|[1-9]\d*)\.log$/.test(name))
+                .sort()
+            : [];
+        const mode =
+          declaredMode ??
+          (peerLogs.length > 0 || report.peer_count !== undefined ? "tournament" : "direct-1v1");
         const android = mode === "android-ui" || mode === "android-1v1";
         const fields = target?.text ?? "";
         const serial = /^adb_serial=Some\("([^"\r\n]*)"\)\r?$/m.exec(fields)?.[1];
@@ -356,15 +410,29 @@ const make = Effect.gen(function* () {
         const kind = android
           ? (/^target=(Emulator|Device)\r?$/m.exec(fields)?.[1]?.toLowerCase() ?? "android")
           : "lan";
-        const files =
-          mode === "android-ui"
-            ? ["target.txt", "android-logcat.log", "screenshot.png"]
-            : mode === "android-1v1"
-              ? ["target.txt", "android-logcat.log", "desktop-listening-peer.log"]
-              : mode === "tournament"
-                ? ["peer-0.log"]
+        if (mode === "tournament") {
+          const count = report.peer_count;
+          if (count !== undefined && count >= MAX_ARTIFACTS)
+            return yield* new RunEvidenceImportError({ reason: "limit_exceeded" });
+          for (const name of peerLogs) yield* bind(besideReport(name));
+          if (count === undefined || peerLogs.some((name) => Number(name.slice(5, -4)) >= count)) {
+            missing.add("fragpipe:peer-count");
+          }
+          if (count !== undefined) {
+            for (let peer = 0; peer < count; peer++) {
+              const name = besideReport(`peer-${peer}.log`);
+              if (!artifacts.has(name)) missing.add(name);
+            }
+          }
+        } else {
+          const files =
+            mode === "android-ui"
+              ? ["target.txt", "android-logcat.log", "screenshot.png"]
+              : mode === "android-1v1"
+                ? ["target.txt", "android-logcat.log", "desktop-listening-peer.log"]
                 : ["listener.log", "remote.log"];
-        for (const name of files) yield* bind(besideReport(name));
+          for (const name of files) yield* bind(besideReport(name));
+        }
         const fixture = /^LANDSCAPE_SCREENSHOT:([\w.-]+)$/.exec(report.label)?.[1];
         summary = {
           schemaVersion: null,
@@ -480,26 +548,50 @@ const make = Effect.gen(function* () {
         const report = yield* decodeReport(VeyrReplayManifest, raw);
         for (const [file, sha256] of Object.entries(report.inputs_sha256))
           yield* bind(besideReport(file), { sha256 });
-        const trace = yield* bind(besideReport("trace"), {
-          sha256: report.trace_sha256,
-          optional: true,
-          text: true,
-        });
-        const w1Genesis = yield* bind(besideReport("genesis_raw_120"), {
-          optional: true,
-          text: true,
-        });
-        const genesisHex =
-          w1Genesis?.text?.trim() ?? /^genesis_raw_121 (\S+)\n/.exec(trace?.text ?? "")?.[1];
-        if (
-          genesisHex !== undefined &&
-          (!/^(?:[0-9a-f]{240}|[0-9a-f]{242})$/.test(genesisHex) ||
-            NodeCrypto.createHash("sha256").update(Buffer.from(genesisHex, "hex")).digest("hex") !==
-              report.genesis_sha256)
-        )
-          return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
-        // The text checkpoint export is not the postcard bytes committed by the digest.
-        yield* bind(besideReport("checkpoints"), { optional: true });
+        const split = reportSegments.at(-3) === "bundles";
+        const outputDirectory = split
+          ? [...reportSegments.slice(0, -3), reportSegments.at(-2)].join("/")
+          : reportDirectory;
+        const outputPath = (name: string) =>
+          outputDirectory ? `${outputDirectory}/${name}` : name;
+        const hasOutput = (name: string) => resolve(outputPath(name).split("/"));
+        const recorder =
+          (yield* hasOutput("aarch64.trace")) !== null ||
+          (yield* hasOutput("aarch64.checkpoints")) !== null
+            ? "aarch64"
+            : (yield* hasOutput("local-recorder.trace")) !== null ||
+                (yield* hasOutput("local-recorder.checkpoints")) !== null
+              ? "local-recorder"
+              : "aarch64";
+        const prefixes = split ? ["x86_64.", `${recorder}.`] : ["x86_64.", `${recorder}.`, ""];
+        for (const prefix of prefixes) {
+          const options = { text: true, ...(prefix === "" ? { optional: true as const } : {}) } as const;
+          const trace = yield* bind(outputPath(`${prefix}trace`), {
+            sha256: report.trace_sha256,
+            ...options,
+          });
+          const checkpoints = yield* bind(outputPath(`${prefix}checkpoints`), options);
+          if (
+            checkpoints?.text !== undefined &&
+            veyrCheckpointDigest(checkpoints.text) !== report.checkpoints_sha256
+          ) {
+            return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
+          }
+          if (trace?.text === undefined) continue;
+          const w1 = report.case.startsWith("w1-");
+          const genesisHex = w1
+            ? (yield* bind(outputPath(`${prefix}genesis_raw_120`), { text: true }))?.text?.trim()
+            : /^genesis_raw_121 (\S+)\n/.exec(trace.text)?.[1];
+          if (w1 && genesisHex === undefined) continue;
+          if (
+            genesisHex === undefined ||
+            !(w1 ? /^[0-9a-f]{240}$/ : /^[0-9a-f]{242}$/).test(genesisHex) ||
+            NodeCrypto.createHash("sha256").update(genesisHex, "hex").digest("hex") !==
+              report.genesis_sha256
+          ) {
+            return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
+          }
+        }
         const standalone = report.source_sha === "standalone-fixture";
         summary = {
           schemaVersion: report.format,

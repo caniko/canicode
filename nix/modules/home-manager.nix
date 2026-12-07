@@ -34,9 +34,8 @@
     lib.optionalAttrs (cfg.worktreesDirectory != null) {
       CANICODE_WORKTREES_DIRECTORY = cfg.worktreesDirectory;
     }
-    // lib.optionalAttrs (cfg.fleetixPeers != {}) {
-      CANICODE_FLEETIX_PEERS = builtins.toJSON cfg.fleetixPeers;
-      CANICODE_PEER_MESH_PEERS = lib.concatStringsSep "," (builtins.attrNames cfg.fleetixPeers);
+    // lib.optionalAttrs (cfg.fleetixPeers != []) {
+      CANICODE_PEER_MESH_PEERS = lib.concatStringsSep "," cfg.fleetixPeers;
     };
   systemdEnvironment = lib.mapAttrsToList (name: value: ''"${name}=${lib.escape ["\\" "\""] value}"'');
 in {
@@ -66,9 +65,9 @@ in {
       description = "Default absolute directory for new Canicode worktrees.";
     };
     fleetixPeers = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.strMatching "/ip[46]/[^/[:space:]]+/udp/[0-9]+/quic-v1");
-      default = {};
-      description = "WireGuard QUIC endpoints keyed by allowed libp2p peer ID. The peer mesh still requires a private key.";
+      type = lib.types.listOf (lib.types.strMatching "[1-9A-HJ-NP-Za-km-z]+");
+      default = [];
+      description = "Allowed libp2p peer IDs. The peer mesh still requires a private key.";
     };
     service.enable = lib.mkEnableOption "the Canicode systemd user service (Linux only)";
     port = lib.mkOption {
@@ -148,10 +147,6 @@ in {
         {
           assertion = !edgeEnabled || (cfg.service.enable && isLinux);
           message = "programs.canicode.wireguard.edgePort requires programs.canicode.service.enable on Linux.";
-        }
-        {
-          assertion = lib.all (id: builtins.match "[1-9A-HJ-NP-Za-km-z]+" id != null) (builtins.attrNames cfg.fleetixPeers);
-          message = "programs.canicode.fleetixPeers keys must be base58 libp2p peer IDs.";
         }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;

@@ -118,9 +118,6 @@ export class PeerLinks extends Context.Service<
       Option.Option<typeof NativeProtocol.peerMeshStatus.Type>,
       Native.NativeError
     >;
-    readonly probeMeshPeer: (
-      input: Native.MeshPeerProbeInput,
-    ) => Effect.Effect<Option.Option<typeof NativeProtocol.peerMeshPing.Type>, Native.NativeError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
     /** The stored link, without asking the peer whether it answers. */
@@ -273,12 +270,6 @@ const make = Effect.gen(function* () {
   const meshStatus = Effect.fn("PeerLinks.meshStatus")(function* () {
     return yield* withNativeMesh((client) => client.peerMeshStatus());
   });
-
-  const probeMeshPeer: PeerLinks["Service"]["probeMeshPeer"] = Effect.fn("PeerLinks.probeMeshPeer")(
-    function* (input) {
-      return yield* withNativeMesh((client) => client.peerMeshPing(input));
-    },
-  );
 
   /** A fresh name for one link's token; the row records it. */
   const newSecretName = random.randomBytes(16).pipe(
@@ -845,7 +836,6 @@ const make = Effect.gen(function* () {
     linkUnlessLinked,
     list,
     meshStatus,
-    probeMeshPeer,
     names,
     get,
     unlink,

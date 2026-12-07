@@ -156,14 +156,13 @@ if (HostProcess.Platform.defaultValue() !== "win32") {
       };
       for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
       const address = "/ip4/192.0.2.1/udp/3774/quic-v1";
-      vi.stubEnv("CANICODE_FLEETIX_PEERS", JSON.stringify({ listed: address }));
       yield* withHelper(false, (client) =>
         Effect.gen(function* () {
           expect(yield* client.peerMeshStatus()).toMatchObject({
             listenAddrs: [],
             error: Object.values(env).join("|"),
           });
-          expect(yield* client.peerMeshPing({ peerId: "listed", nonce: 42 })).toEqual({
+          expect(yield* client.peerMeshPing({ peerId: "listed", address, nonce: 42 })).toEqual({
             ok: true,
             peerId: "listed",
             rttMs: 2,

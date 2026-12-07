@@ -490,7 +490,49 @@ it.effect("imports ordered results from a file and stdin without replacing moved
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );
 
-it.effect("uses the live snapshot's origin to rebind a differently titled project", () =>
+it.effect("does not rebind a missing checkout when an offline import cannot recover its origin", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-offline-import-" });
+    const baseDir = NodePath.join(root, "state");
+    const previous = NodePath.join(root, "previous");
+    const incoming = NodePath.join(root, "incoming");
+    for (const [cwd, owner] of [[previous, "original"], [incoming, "unrelated"]] as const) {
+      yield* fs.makeDirectory(cwd);
+      for (const args of [
+        ["init", "-q"],
+        ["remote", "add", "origin", `https://github.com/${owner}/common.git`],
+      ]) {
+        assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd })), 0);
+      }
+    }
+    const args = ["project", "import", "--base-dir", baseDir, "--file", "-"];
+    yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: previous }]));
+    const original = (yield* readProjects(baseDir)).projects[0];
+    assert.isDefined(original);
+
+    yield* fs.rename(previous, `${previous}-moved`);
+    yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: incoming }]));
+    const { projects } = yield* readProjects(baseDir);
+    assert.lengthOf(projects, 2);
+    assert.equal(projects.find(({ id }) => id === original?.id)?.workspaceRoot, previous);
+    assert.isDefined(projects.find(({ workspaceRoot }) => workspaceRoot === incoming));
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+);
+
+it.effect.each([
+  {
+    label: "rebinds a differently titled project with the same origin",
+    checkoutOrigin: "https://github.com/canix/example.git",
+    sameOrigin: true,
+  },
+  {
+    label: "creates a separate project when the title matches but the origin differs",
+    checkoutOrigin: "https://github.com/unrelated/example.git",
+    sameOrigin: false,
+  },
+])("$label", ({ checkoutOrigin, sameOrigin }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -498,7 +540,10 @@ it.effect("uses the live snapshot's origin to rebind a differently titled projec
     const movedRoot = `${workspaceRoot}-moved`;
     yield* fs.rename(workspaceRoot, movedRoot);
     const origin = "https://github.com/canix/example.git";
-    for (const args of [["init", "-q"], ["remote", "add", "origin", origin]]) {
+    for (const args of [
+      ["init", "-q"],
+      ["remote", "add", "origin", checkoutOrigin],
+    ]) {
       assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd: movedRoot })), 0);
     }
 
@@ -516,15 +561,21 @@ it.effect("uses the live snapshot's origin to rebind a differently titled projec
         case "/api/projects":
           return Response.json({
             updatedAt: project.updatedAt,
-            projects: [{
-              ...project,
-              repositoryIdentity: {
-                canonicalKey: "github.com/upstream/example",
-                rootPath: workspaceRoot,
-                locator: { source: "git-remote", remoteName: "upstream", remoteUrl: "https://github.com/upstream/example.git" },
-                origin: { canonicalKey: "github.com/canix/example", remoteUrl: origin },
+            projects: [
+              {
+                ...project,
+                repositoryIdentity: {
+                  canonicalKey: "github.com/upstream/example",
+                  rootPath: workspaceRoot,
+                  locator: {
+                    source: "git-remote",
+                    remoteName: "upstream",
+                    remoteUrl: "https://github.com/upstream/example.git",
+                  },
+                  origin: { canonicalKey: "github.com/canix/example", remoteUrl: origin },
+                },
               },
-            }],
+            ],
           });
         case "/api/projects/mutate":
           mutations.push(await request.json());
@@ -536,21 +587,36 @@ it.effect("uses the live snapshot's origin to rebind a differently titled projec
 
     yield* runCli(
       ["project", "import", "--base-dir", baseDir, "--file", "-"],
-      JSON.stringify([{ title: "Different title", workspaceRoot: movedRoot }]),
+      JSON.stringify([
+        { title: sameOrigin ? "Different title" : project.title, workspaceRoot: movedRoot },
+      ]),
     ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     const [mutation] = mutations as Array<Record<string, unknown>>;
     assert.lengthOf(mutations, 1);
     assert.isDefined(mutation);
-    assert.include(mutation, {
-      type: "project.update",
-      projectId: project.id,
-      expectedMissingWorkspaceRoot: workspaceRoot,
-      workspaceRoot: movedRoot,
-    });
+    if (sameOrigin) {
+      assert.include(mutation, {
+        type: "project.update",
+        projectId: project.id,
+        expectedMissingWorkspaceRoot: workspaceRoot,
+        workspaceRoot: movedRoot,
+      });
+    } else {
+      assert.include(mutation, {
+        type: "project.create",
+        title: project.title,
+        workspaceRoot: movedRoot,
+      });
+      assert.notEqual(mutation?.projectId, project.id);
+    }
     const lines = yield* TestConsole.logLines;
     assert.deepEqual(JSON.parse(String(lines.at(-1))), {
-      created: 0, existing: 0, moved: 1, skipped: 0, failed: 0,
-      results: [{ workspaceRoot: movedRoot, status: "moved" }],
+      created: sameOrigin ? 0 : 1,
+      existing: 0,
+      moved: sameOrigin ? 1 : 0,
+      skipped: 0,
+      failed: 0,
+      results: [{ workspaceRoot: movedRoot, status: sameOrigin ? "moved" : "created" }],
     });
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );

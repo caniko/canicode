@@ -70,7 +70,10 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
 
     const title = entry.title.trim();
     if (title === "") return yield* new EmptyImportTitleError();
-    const identity = hasKnownIdentity ? yield* identities.resolve(workspaceRoot) : null;
+    const identity =
+      hasKnownIdentity || candidates.some((project) => project.title === title)
+        ? yield* identities.resolve(workspaceRoot)
+        : null;
     const origin = identity?.origin?.canonicalKey ?? identity?.canonicalKey;
     const identityMatches = [];
     const titleMatches = [];
@@ -80,7 +83,9 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
       const previousOrigin =
         previousIdentity?.origin?.canonicalKey ?? previousIdentity?.canonicalKey;
       const sameOrigin = origin !== undefined && origin === previousOrigin;
-      if (!sameOrigin && project.title !== title) continue;
+      // Offline snapshots can lose a missing checkout's origin. A known incoming origin needs a match.
+      const sameTitleWithoutIdentity = origin === undefined && project.title === title;
+      if (!sameOrigin && !sameTitleWithoutIdentity) continue;
       let isMissing = missing.get(project.workspaceRoot);
       if (isMissing === undefined) {
         isMissing = !(yield* fs.exists(project.workspaceRoot));
@@ -88,7 +93,7 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
       }
       if (!isMissing) continue;
       if (sameOrigin) identityMatches.push(project);
-      if (project.title === title) titleMatches.push(project);
+      else titleMatches.push(project);
     }
     const matches = identityMatches.length > 0 ? identityMatches : titleMatches;
     const previous = matches.length === 1 ? matches[0] : undefined;

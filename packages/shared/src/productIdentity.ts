@@ -11,7 +11,8 @@ export const productReleaseIndexPageUrl = (page: number) =>
 
 export function stripUpstreamEnvironment(env: Record<string, string | undefined>): void {
   for (const name of Object.keys(env)) {
-    if (name.toUpperCase().startsWith("T3CODE_")) delete env[name];
+    const upper = name.toUpperCase();
+    if (upper.startsWith("T3CODE_") && upper !== "T3CODE_HOME") delete env[name];
   }
 }
 
@@ -20,7 +21,7 @@ export const isProductIdentity = (value: string) => value.trim() === PRODUCT_ID;
 export const isProductRuntimeComplete = (versionMarker: string, version: string, product: string) =>
   isProductIdentity(product) && versionMarker.trim() === version;
 
-/** Keep existing internal consumers working without treating their old namespace as input. */
+/** Remap Canicode settings; only the legacy home is accepted as upstream input. */
 export function applyProductEnvironment(env: Record<string, string | undefined>): void {
   stripUpstreamEnvironment(env);
   for (const name of Object.keys(env)) {

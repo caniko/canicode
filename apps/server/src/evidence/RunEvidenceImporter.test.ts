@@ -83,6 +83,42 @@ it.effect("imports a Fragpipe LAN report and its peer logs", () =>
   }).pipe(Effect.scoped, Effect.provide(layerImporter)),
 );
 
+it.effect("imports every numbered tournament peer log without guessing the expected count", () =>
+  Effect.gen(function* () {
+    const { root, write, importer } = yield* fixture;
+    const input = { root, reportPath: "run-01/report.json" };
+    yield* write(input.reportPath, JSON.stringify(fragpipe));
+    for (const peer of [1, 2, 3]) yield* write(`run-01/peer-${peer}.log`, `peer ${peer}\n`);
+    const ambiguous = yield* importer.inspect(input);
+    expect(ambiguous).toMatchObject({
+      command: "fragpipe tournament",
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: ["fragpipe:peer-count"],
+    });
+    expect(ambiguous.artifacts.map((artifact) => artifact.relativePath)).toEqual([
+      input.reportPath,
+      "run-01/peer-1.log",
+      "run-01/peer-2.log",
+      "run-01/peer-3.log",
+    ]);
+    yield* write(input.reportPath, JSON.stringify({ ...fragpipe, peer_count: 4 }));
+    expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: ["run-01/peer-0.log"],
+    });
+    yield* write("run-01/peer-0.log", "host\n");
+    expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "complete",
+      missingArtifacts: [],
+    });
+    yield* write("run-01/peer-4.log", "unexpected peer\n");
+    expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: ["fragpipe:peer-count"],
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerImporter)),
+);
+
 it.effect(
   "keeps a passing Android run incomplete without its screenshot and redacts its serial",
   () =>
@@ -277,60 +313,121 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(layerImporter)),
 );
 
-it.effect(
-  "keeps Veyr replay digests separate and does not infer a comparison pass from route clearance",
-  () =>
-    Effect.gen(function* () {
-      const { root, write, importer } = yield* fixture;
-      const inputs = {
-        "scenario.postcard": "scenario",
-        "members.postcard": "members",
-        "catalog_or_pin.bin": "pin",
-        "frame.vyrg": "frame",
-      };
-      const genesis = Buffer.alloc(121, 1);
-      const trace = `genesis_raw_121 ${genesis.toString("hex")}\n1 0123456789abcdef\n`;
-      const replay = {
-        format: "veyr-r1-01d-phase1-evidence-v1",
-        case: "v2-composite-assist",
-        source_sha: gitSha,
-        frozen_source_sha: gitSha,
-        inputs_sha256: Object.fromEntries(
-          Object.entries(inputs).map(([name, value]) => [name, sha(value)]),
-        ),
-        genesis_sha256: sha(genesis),
-        trace_sha256: sha(trace),
-        checkpoints_sha256: sha("postcard-checkpoints"),
-        route_cleared: true,
-        total_ticks: 344,
-        checkpoint_ticks: [0, 344],
-      };
-      for (const [name, bytes] of Object.entries(inputs)) yield* write(name, bytes);
+it.effect.each([
+  { layout: "flat", bundle: "", output: "", recorder: "aarch64", w1: false },
+  {
+    layout: "split",
+    bundle: "bundles/v2-composite-assist/",
+    output: "v2-composite-assist/",
+    recorder: "aarch64",
+    w1: false,
+  },
+  {
+    layout: "local-only split",
+    bundle: "bundles/w1-compat-assist/",
+    output: "w1-compat-assist/",
+    recorder: "local-recorder",
+    w1: true,
+  },
+])("verifies Veyr comparison outputs in the $layout layout", ({ bundle, output, recorder, w1 }) =>
+  Effect.gen(function* () {
+    const { root, write, importer } = yield* fixture;
+    const inputs = {
+      "scenario.postcard": "scenario",
+      "members.postcard": "members",
+      "catalog_or_pin.bin": "pin",
+      "frame.vyrg": "frame",
+    };
+    const genesis = Buffer.alloc(w1 ? 120 : 121, 1);
+    const ticks = "1 0123456789abcdef\n";
+    const trace = w1 ? ticks : `genesis_raw_121 ${genesis.toString("hex")}\n${ticks}`;
+    const state = "01".repeat(32);
+    const action = "23".repeat(32);
+    const commitment = "45".repeat(32);
+    const checkpoints = `128 344 ${state} ${action} ${commitment}\n`;
+    const replay = {
+      format: "veyr-r1-01d-phase1-evidence-v1",
+      case: w1 ? "w1-compat-assist" : "v2-composite-assist",
+      source_sha: gitSha,
+      frozen_source_sha: gitSha,
+      inputs_sha256: Object.fromEntries(
+        Object.entries(inputs).map(([name, value]) => [name, sha(value)]),
+      ),
+      genesis_sha256: sha(genesis),
+      trace_sha256: sha(trace),
+      checkpoints_sha256: sha(Buffer.from(`018001d802${state}${action}${commitment}`, "hex")),
+      route_cleared: true,
+      total_ticks: 344,
+      checkpoint_ticks: [0, 344],
+    };
+    for (const [name, bytes] of Object.entries(inputs)) yield* write(`${bundle}${name}`, bytes);
+    const input = { root, reportPath: `${bundle}manifest.json` };
+    yield* write(input.reportPath, JSON.stringify(replay));
+    expect(yield* importer.inspect(input)).toMatchObject({
+      evidenceCompleteness: "incomplete",
+      missingArtifacts: [
+        "x86_64.trace",
+        "x86_64.checkpoints",
+        "aarch64.trace",
+        "aarch64.checkpoints",
+      ].map((name) => `${output}${name}`),
+    });
+    if (bundle === "") {
       yield* write("trace", trace);
-      yield* write("checkpoints", "0 0 00 f1 12\n");
-      yield* write("manifest.json", JSON.stringify(replay));
-      const input = { root, reportPath: "manifest.json" };
-      const run = yield* importer.inspect(input);
-      expect(run).toMatchObject({
-        producer: "veyr-cross-arch-replay",
-        runnerOutcome: "not_evaluated",
-        evidenceCompleteness: "complete",
-        replayDigests: {
-          genesisSha256: replay.genesis_sha256,
-          traceSha256: replay.trace_sha256,
-          checkpointsSha256: replay.checkpoints_sha256,
-          firstDivergentTick: null,
-        },
+      yield* write("checkpoints", checkpoints);
+      const single = yield* importer.inspect(input);
+      expect(single.evidenceCompleteness).toBe("incomplete");
+      expect(single.artifacts.map((artifact) => artifact.relativePath)).toContain("trace");
+    }
+    const comparison = [
+      `${output}x86_64.trace`,
+      `${output}x86_64.checkpoints`,
+      `${output}${recorder}.trace`,
+      `${output}${recorder}.checkpoints`,
+    ];
+    for (const name of comparison)
+      yield* write(name, name.endsWith(".trace") ? trace : checkpoints);
+    if (w1) {
+      expect(yield* importer.inspect(input)).toMatchObject({
+        evidenceCompleteness: "incomplete",
+        missingArtifacts: [
+          `${output}x86_64.genesis_raw_120`,
+          `${output}${recorder}.genesis_raw_120`,
+        ],
       });
-      yield* write("manifest.json", JSON.stringify({ ...replay, first_divergent_tick: 178 }));
-      expect(
-        yield* importer.inspect({ ...input, producer: "veyr-cross-arch-replay" }),
-      ).toMatchObject({ runnerOutcome: "fail", replayDigests: { firstDivergentTick: 178 } });
-      yield* write("trace", "edited trace\n");
-      expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
-        reason: "checksum_mismatch",
-      });
-    }).pipe(Effect.scoped, Effect.provide(layerImporter)),
+      for (const role of ["x86_64", recorder])
+        yield* write(`${output}${role}.genesis_raw_120`, `${genesis.toString("hex")}\n`);
+    }
+    const run = yield* importer.inspect(input);
+    expect(run).toMatchObject({
+      producer: "veyr-cross-arch-replay",
+      runnerOutcome: "not_evaluated",
+      evidenceCompleteness: "complete",
+      replayDigests: {
+        genesisSha256: replay.genesis_sha256,
+        traceSha256: replay.trace_sha256,
+        checkpointsSha256: replay.checkpoints_sha256,
+        firstDivergentTick: null,
+      },
+    });
+    expect(run.artifacts.map((artifact) => artifact.relativePath)).toEqual(
+      expect.arrayContaining(comparison),
+    );
+    yield* write(input.reportPath, JSON.stringify({ ...replay, first_divergent_tick: 178 }));
+    expect(yield* importer.inspect({ ...input, producer: "veyr-cross-arch-replay" })).toMatchObject(
+      { runnerOutcome: "fail", replayDigests: { firstDivergentTick: 178 } },
+    );
+    const recorderCheckpoints = `${output}${recorder}.checkpoints`;
+    yield* write(recorderCheckpoints, checkpoints.replace("344", "345"));
+    expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
+      reason: "checksum_mismatch",
+    });
+    yield* write(recorderCheckpoints, checkpoints);
+    yield* write(`${output}x86_64.trace`, "edited trace\n");
+    expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
+      reason: "checksum_mismatch",
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerImporter)),
 );
 
 const layerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
@@ -363,7 +460,7 @@ it.effect(
   "persists only verified snapshots to the calling thread and serves them by expiring signed URL",
   () =>
     Effect.gen(function* () {
-      const { root, write } = yield* fixture;
+      const { fs, root, write } = yield* fixture;
       const store = yield* RunEvidenceStore.RunEvidenceStore;
       const first = ThreadId.make("thread-one");
       const second = ThreadId.make("thread-two");
@@ -449,5 +546,12 @@ it.effect(
         ({ relativePath }) => relativePath === "target.txt",
       )?.assetUrl;
       expect(refreshed).not.toBe(url);
+      const [freshToken, freshFilename] =
+        refreshed?.slice(ASSET_ROUTE_PREFIX.length + 1).split("/") ?? [];
+      if (!freshToken || !freshFilename) throw new Error("Missing refreshed artifact link");
+      expect(yield* resolveAsset(freshToken, freshFilename)).not.toBeNull();
+      yield* fs.rename(asset.path, `${asset.path}.original`);
+      yield* fs.writeFileString(asset.path, "replacement snapshot");
+      expect(yield* resolveAsset(freshToken, freshFilename)).toBeNull();
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerMcp, layerImporter))),
 );
