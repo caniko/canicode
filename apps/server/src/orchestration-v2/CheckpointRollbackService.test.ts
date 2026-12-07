@@ -47,6 +47,8 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
 const unrelatedProject = Option.some({
   workspaceRoot: "/nonexistent/t3-rollback-project",
@@ -458,9 +460,16 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.each([{ restoreFiles: true, status: "ready" }])(
-  "holds turn starts inside the worktree during rollback with restoreFiles $restoreFiles to a $status checkpoint",
-  ({ restoreFiles, status }) =>
+it.effect.each([
+  { restoreFiles: true, status: "ready", paperclip: false, checkoutChanged: false },
+  { restoreFiles: false, status: "ready", paperclip: false, checkoutChanged: false },
+  { restoreFiles: false, status: "ready", paperclip: true, checkoutChanged: false },
+  { restoreFiles: false, status: "ready", paperclip: true, checkoutChanged: true },
+  // A failed capture still pins the conversation.
+  { restoreFiles: false, status: "error", paperclip: false, checkoutChanged: false },
+])(
+  "rolls back with restoreFiles $restoreFiles to a $status checkpoint (Paperclip: $paperclip, checkout changed: $checkoutChanged)",
+  ({ restoreFiles, status, paperclip, checkoutChanged }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -480,14 +489,38 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
       const restoreEntered = Deferred.makeUnsafe<void>();
       const releaseRestore = Deferred.makeUnsafe<void>();
       const calls: string[] = [];
+      const projectId = ProjectId.make("rollback-reservation-project");
+      const primary = { instanceId: providerInstanceId, model: "test-model" };
+      const projectStore = Layer.mock(ProjectStore.ProjectStoreV2)({
+        get: () =>
+          Effect.succeedSome({
+            projectId,
+            workspaceRoot,
+            updatedAt: checkoutChanged ? "repaired-revision" : "pinned-revision",
+          } as never),
+      });
+      const settings = ServerSettings.layerTest();
       const projection = {
         thread: {
           id: threadId,
-          projectId: ProjectId.make("rollback-reservation-project"),
+          projectId,
           worktreePath,
           branch: "feature/rollback-reservation",
           activeProviderThreadId: providerThreadId,
-          modelSelection: { instanceId: providerInstanceId, model: "test-model" },
+          modelSelection: primary,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          ...(paperclip
+            ? {
+                paperclipPolicy: {
+                  rootThreadId: threadId,
+                  projectId,
+                  projectUpdatedAt: "pinned-revision",
+                  workspaceRoot,
+                  primary,
+                },
+              }
+            : {}),
           deletedAt: null,
         },
         providerThread: {
@@ -511,10 +544,8 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
             ThreadCommandExecutor.layer,
             NodeServices.layer,
             Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
-            ServerSettings.layerTest(),
-            Layer.mock(ProjectStore.ProjectStoreV2)({
-              get: () => Effect.succeedSome({ workspaceRoot } as never),
-            }),
+            settings,
+            projectStore,
             layerNoTaskFolders,
             Layer.mock(GitWorkflow.GitWorkflowService)({}),
             Layer.mock(CheckpointService.CheckpointServiceV2)({
@@ -539,20 +570,50 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
                 }),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-              open: () =>
-                Deferred.succeed(openEntered, undefined).pipe(
+              open: ({ runtimePolicy }) =>
+                Effect.sync(() => {
+                  assert.isFalse(checkoutChanged === true, "must not open on a changed checkout");
+                  assert.equal(runtimePolicy.cwd, paperclip ? workspaceRoot : worktreePath);
+                  if (paperclip) {
+                    assert.isTrue(runtimePolicy.disableNativeSubagents);
+                    assert.isTrue(runtimePolicy.requireExactModelSelection);
+                    assert.deepEqual(runtimePolicy.workspace, { folders: [], extraRoots: [] });
+                  }
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(openEntered, undefined)),
                   Effect.andThen(Deferred.await(release)),
                   Effect.as({} as never),
                 ),
             }),
-            Layer.mock(RuntimePolicy.RuntimePolicyV2)({
-              resolve: () => Effect.succeed({ cwd: worktreePath } as never),
-            }),
+            RuntimePolicy.layerFromProjectStore.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  projectStore,
+                  settings,
+                  Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+                    getInstance: () => Effect.undefined,
+                  }),
+                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+                    forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+                  }),
+                ),
+              ),
+            ),
           ),
         ),
       );
       yield* Effect.gen(function* () {
         const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+        if (checkoutChanged) {
+          const error = yield* service
+            .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
+            .pipe(Effect.flip);
+          assert.match(
+            String(error.cause),
+            /checkout does not match the Paperclip dispatch policy/,
+          );
+          return;
+        }
         const rollback = yield* service
           .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
           .pipe(Effect.forkChild({ startImmediately: true }));

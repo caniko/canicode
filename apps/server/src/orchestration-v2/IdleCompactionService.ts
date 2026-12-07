@@ -17,6 +17,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { AuthorizedMessageThread } from "./PaperclipDispatchPolicy.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 /**
@@ -106,19 +107,21 @@ export const make = Effect.gen(function* () {
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;
         }
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          // One compaction per completed run, even across duplicate events.
-          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
-          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
-          threadId,
-          text: IDLE_COMPACTION_TEXT,
-          attachments: [],
-          createdBy: "agent",
-          creationSource: "server",
-          idleCompaction: "beforeCacheExpires",
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            // One compaction per completed run, even across duplicate events.
+            commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+            messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+            threadId,
+            text: IDLE_COMPACTION_TEXT,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "beforeCacheExpires",
+            dispatchMode: { type: "start_immediately" },
+          })
+          .pipe(Effect.provideService(AuthorizedMessageThread, threadId));
         return;
       }
     },

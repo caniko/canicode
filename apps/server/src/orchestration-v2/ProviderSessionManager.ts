@@ -357,6 +357,7 @@ interface LiveSessionEntry {
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
+  readonly openedWithNativeSubagentsDisabled: boolean;
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly eventSubscribers: Ref.Ref<
@@ -3683,6 +3684,17 @@ export const layerWithOptions = (
               };
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
+                if (
+                  input.runtimePolicy.disableNativeSubagents === true &&
+                  !existing.openedWithNativeSubagentsDisabled
+                ) {
+                  return yield* new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause:
+                      "The live provider session was opened without the required native-subagent restrictions.",
+                  });
+                }
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
@@ -3791,6 +3803,8 @@ export const layerWithOptions = (
                 supportsMultipleProviderThreads:
                   runtime.providerSession.capabilities.sessions
                     .supportsMultipleProviderThreadsPerSession,
+                openedWithNativeSubagentsDisabled:
+                  input.runtimePolicy.disableNativeSubagents === true,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,

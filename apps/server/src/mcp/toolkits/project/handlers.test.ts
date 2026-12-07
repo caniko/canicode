@@ -3,10 +3,13 @@ import * as NodeFSP from "node:fs/promises";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
+  RunId,
+  type OrchestrationV2Run,
   type ServerProvider,
   type Project as ProjectRecord,
   type ModelSelection,
@@ -28,6 +31,11 @@ import * as DocumentText from "../../../provider/DocumentText.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
+import {
+  type Admission,
+  admittedLaunchTool,
+} from "../../../orchestration-v2/PaperclipDispatchPolicy.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -40,6 +48,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -56,6 +65,10 @@ const clientLaunchHarness = (input: {
   readonly overrideScripts?: readonly ProjectScript[];
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
   readonly workspaceRoot?: string;
+  readonly paperclipAdmission?: Admission;
+  readonly paperclipRuns?: "preparing" | "with-later-continuation";
+  readonly preparations?: ThreadLaunch.ThreadLaunchPreparationInput[];
+  readonly paperclipDriver?: "codex";
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
@@ -123,11 +136,54 @@ const clientLaunchHarness = (input: {
               hostedAppUrl: input.hostedAppUrl,
             }
           : undefined,
+      ...(input.paperclipAdmission === undefined
+        ? {}
+        : { paperclipAdmission: input.paperclipAdmission }),
       issuedAt: 0,
       capabilities: new Set(["orchestration" as const]),
     }),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+      get: (instanceId) =>
+        Effect.succeed({
+          driver: input.paperclipDriver ?? ProviderDriverKind.make(instanceId),
+        } as never),
+    }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       // A thread exists once a launch started it.
+      getCommandReceipt: (commandId) => {
+        const launch = input.launched.find(
+          (entry) => commandId === CommandId.make(`${entry.commandId}:initial-message`),
+        );
+        if (input.paperclipRuns === undefined || launch?.threadId === undefined) {
+          return Effect.succeedNone;
+        }
+        return Effect.succeedSome({
+          commandId,
+          threadId: launch.threadId,
+          commandType: "message.dispatch",
+          acceptedAt: liveThreadShell(launch.threadId).createdAt,
+          resultSequence: 1,
+          status: "accepted" as const,
+          error: null,
+        });
+      },
+      getThreadRecords: (threadId) => {
+        const launch = input.launched.find((entry) => entry.threadId === threadId);
+        const userMessageId = launch?.initialMessage?.messageId;
+        return Effect.succeed({
+          ...idleThreadProjection(liveThreadShell(threadId)),
+          runs: [
+            { id: RunId.make("later-run"), status: "running", ordinal: 2, userMessageId },
+            {
+              id: RunId.make("original-run"),
+              status: input.paperclipRuns === "preparing" ? "preparing" : "completed",
+              ordinal: 1,
+              userMessageId,
+              workspacePreparation: { type: "root" },
+            },
+          ] as OrchestrationV2Run[],
+        });
+      },
       getThreadShell: (threadId) => {
         if (threadId === input.callerThread?.id) return Effect.succeed(input.callerThread);
         const launch = input.launched.find((candidate) => candidate.threadId === threadId);
@@ -135,9 +191,12 @@ const clientLaunchHarness = (input: {
           launch === undefined
             ? null
             : ({
+                worktreePath: null,
+                title: launch.title,
                 id: launch.threadId,
                 projectId: launch.projectId,
                 modelSelection: launch.modelSelection,
+                paperclipPolicy: launch.paperclipPolicy,
                 deletedAt: null,
               } as unknown as OrchestrationV2ThreadShell),
         );
@@ -145,6 +204,10 @@ const clientLaunchHarness = (input: {
     }),
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
+      prepareRun: (preparation) =>
+        Effect.sync(() => {
+          input.preparations?.push(preparation);
+        }),
       launch: (launch) => {
         input.launched.push(launch);
         if (input.refusedByCeiling) {
@@ -173,7 +236,17 @@ const clientLaunchHarness = (input: {
               title: launch.title,
               modelSelection: launch.modelSelection,
             },
-            runs: [],
+            runs:
+              input.paperclipRuns === undefined
+                ? []
+                : [
+                    {
+                      id: RunId.make("original-run"),
+                      status: "preparing",
+                      ordinal: 1,
+                      userMessageId: launch.initialMessage?.messageId,
+                    },
+                  ],
           },
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
@@ -186,6 +259,7 @@ const clientLaunchHarness = (input: {
             ? Option.some({
                 id,
                 workspaceRoot: input.workspaceRoot ?? "/projects/client-target",
+                updatedAt: "2026-01-01T00:00:00Z",
                 defaultModelSelection: projectDefaults.model,
               } as unknown as ProjectRecord)
             : Option.none(),
@@ -211,6 +285,144 @@ const clientLaunchHarness = (input: {
   return { projectId, modelSelection, projectDefaults, dependencies: layerDependencies };
 };
 
+it.effect("only starts dispatch for a matching, allowed Paperclip admission", () =>
+  Effect.gen(function* () {
+    const workspaceRoot = yield* Effect.promise(() => NodeFSP.realpath(process.cwd()));
+    const neon: ModelSelection = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-neon",
+      options: [{ id: "thought_level", value: "high" }],
+    };
+    const sol: ModelSelection = {
+      instanceId: ProviderInstanceId.make("ohmypi"),
+      model: "openai-codex/gpt-6.2-sol",
+      options: [{ id: "thinking", value: "medium" }],
+    };
+    const astra: ModelSelection = {
+      ...sol,
+      model: "openai-codex/gpt-6.2-astra",
+      options: [{ id: "thinking", value: "xhigh" }],
+    };
+    const attempt = Effect.fnUntraced(function* (
+      model: ModelSelection,
+      admitted: ModelSelection,
+      patch: Partial<Admission> = {},
+      detachedFrom?: ThreadLaunch.ThreadLaunchInput,
+      paperclipDriver?: "codex",
+      replay = false,
+      omitAdmission = false,
+    ) {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = detachedFrom ? [detachedFrom] : [];
+      const preparations: ThreadLaunch.ThreadLaunchPreparationInput[] = [];
+      const admission = {
+        action: "start" as const,
+        projectId: ProjectId.make("project:client-target"),
+        projectUpdatedAt: "2026-01-01T00:00:00Z",
+        workspaceRoot,
+        requestId: "test-request",
+        expiresAt: 123,
+        primary: {
+          providerInstanceId: admitted.instanceId,
+          model: admitted.model,
+          options: admitted.options ?? [],
+        },
+        ...patch,
+      } as Admission;
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        workspaceRoot,
+        launched,
+        ...(paperclipDriver === undefined ? {} : { paperclipDriver }),
+        ...(replay ? { paperclipRuns: "preparing", preparations } : {}),
+        ...(omitAdmission
+          ? {}
+          : detachedFrom?.threadId === undefined
+            ? { paperclipAdmission: admission }
+            : {
+                callerThread: {
+                  ...liveThreadShell(detachedFrom.threadId),
+                  modelSelection: detachedFrom.modelSelection,
+                  ...(detachedFrom.paperclipPolicy === undefined
+                    ? {}
+                    : { paperclipPolicy: detachedFrom.paperclipPolicy }),
+                },
+              }),
+        defaultThreadEnvMode: "worktree",
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const request = {
+        projectId,
+        title: "Keep This",
+        message: "do the work",
+        generateTitle: true,
+        ...(model === neon ? {} : { tags: ["operations", "paperclip", "operations"] }),
+        modelSelection: model,
+      };
+      const submit = toolkit
+        .handle(detachedFrom === undefined ? admittedLaunchTool : "t3_thread_launch", request)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      const result = yield* submit;
+      if (replay) {
+        const replayed = yield* submit;
+        expect(launched).toHaveLength(1);
+        expect(result).toMatchObject([{ isFailure: false, result: { runId: "original-run" } }]);
+        expect(replayed).toMatchObject([{ isFailure: false, result: { runId: "original-run" } }]);
+        expect(preparations).toEqual([
+          {
+            commandId: launched[0]?.commandId,
+            threadId: launched[0]?.threadId,
+            runId: "original-run",
+          },
+        ]);
+      }
+      return { result, launch: launched[detachedFrom === undefined ? 0 : 1] };
+    });
+    for (const model of [neon, sol, astra]) {
+      const { launch, result } = yield* attempt(model, model);
+      expect(launch, JSON.stringify(result)).toBeDefined();
+      expect(launch?.paperclipPolicy?.primary).toEqual(model);
+      expect(launch?.title).toBe("Keep This");
+      expect(launch?.workspaceStrategy).toEqual({ type: "root" });
+      expect(launch?.tags).toEqual(model === neon ? ["paperclip"] : ["operations", "paperclip"]);
+      expect(launch?.generateTitle).toBeUndefined();
+    }
+    yield* attempt(neon, neon, {}, undefined, undefined, true);
+    const unsigned = yield* attempt(neon, neon, {}, undefined, undefined, false, true);
+    expect(unsigned.launch).toBeUndefined();
+    expect(unsigned.result).toMatchObject([
+      { isFailure: true, result: { code: "capability_denied" } },
+    ]);
+    const { launch: root } = yield* attempt(neon, neon);
+    expect(root).toBeDefined();
+    expect((yield* attempt(neon, neon, {}, root)).launch).toBeUndefined();
+    expect((yield* attempt(neon, sol)).launch).toBeUndefined();
+    expect((yield* attempt(neon, neon, {}, undefined, "codex")).launch).toBeUndefined();
+    for (const effort of [undefined, "medium", "xhigh", "max"]) {
+      const { options: _, ...selection } = neon;
+      const banned =
+        effort === undefined
+          ? selection
+          : { ...selection, options: [{ id: "thought_level", value: effort }] };
+      expect((yield* attempt(banned, banned)).launch).toBeUndefined();
+    }
+    const hydrogen = { ...neon, model: "gemini-4-hydrogen" };
+    expect((yield* attempt(hydrogen, hydrogen)).launch).toBeUndefined();
+    expect(
+      (yield* attempt(neon, neon, { projectId: ProjectId.make("wrong-project") })).launch,
+    ).toBeUndefined();
+    expect((yield* attempt(neon, neon, { projectUpdatedAt: "changed" })).launch).toBeUndefined();
+    expect(
+      (yield* attempt(neon, neon, { workspaceRoot: "/different-checkout" })).launch,
+    ).toBeUndefined();
+  }),
+);
+
 it.effect(
   "a client launches with the project's default model and mode, capped at its ceiling",
   () =>
@@ -220,6 +432,7 @@ it.effect(
         defaultRuntimeMode: RuntimeMode,
         params: {
           readonly title: string;
+          readonly tags?: ReadonlyArray<string>;
           readonly generateTitle?: boolean;
           readonly message?: string;
           readonly outputSchema?: { readonly type: "object" };
@@ -255,6 +468,7 @@ it.effect(
 
       const belowCeiling = yield* launchWith("full-access", "approval-required", {
         title: "Fix",
+        tags: ["paperclip"],
         message: "Fix the bug",
       });
       expect(belowCeiling.result).toMatchObject({
@@ -266,6 +480,7 @@ it.effect(
       expect(belowCeiling.launched[0]?.initialMessage?.senderThreadId).toBeUndefined();
       expect(belowCeiling.launched[0]?.generateTitle).toBeUndefined();
       expect(belowCeiling.launched[0]?.titleRenamed).toBe(true);
+      expect(belowCeiling.launched[0]?.tags).toEqual(["paperclip"]);
 
       const titled = yield* launchWith("full-access", "full-access", {
         title: "Fix",

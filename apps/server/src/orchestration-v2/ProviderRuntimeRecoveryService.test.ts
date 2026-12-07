@@ -148,6 +148,91 @@ it.effect("preserves async questions across startup and shutdown", () => {
   }).pipe(Effect.provide(layer));
 });
 
+it.effect.each(["live", "message"] as const)(
+  "keeps a recovered Paperclip %s question dismissible but not answerable",
+  (type) => {
+    const threadId = ThreadId.make("paperclip-question");
+    const nodeId = NodeId.make("paperclip-question-node");
+    const requestId = RuntimeRequestId.make("paperclip-question-request");
+    const projection = {
+      thread: { id: threadId, paperclipPolicy: {}, lineage: { relationshipToParent: null } },
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId,
+          kind: "user_input",
+          status: "pending",
+          responseCapability:
+            type === "live"
+              ? { type, providerSessionId: ProviderSessionId.make("lost-paperclip-session") }
+              : { type },
+        },
+      ],
+      turnItems: [
+        {
+          id: TurnItemId.make("paperclip-question-item"),
+          type: "user_input_request",
+          requestId,
+          nodeId,
+          runId: null,
+          status: "waiting",
+          questions: [{ id: "example", question: "Continue?", options: [] }],
+        },
+      ],
+      providerSessions: [],
+      providerThreads: [],
+      runs: [],
+      nodes: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const commit = vi.fn(
+      (input: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]) => {
+        for (const event of input.events) {
+          if (event.type === "runtime-request.updated")
+            Object.assign(projection, { runtimeRequests: [event.payload] });
+          if (event.type === "turn-item.updated")
+            Object.assign(projection, { turnItems: [event.payload] });
+        }
+        return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+      },
+    );
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({ commitCommand: commit }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            cancelUnsettled: () => Effect.succeed([]),
+            signalCancellations: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      yield* recovery.reconcile("startup");
+      yield* recovery.reconcile("shutdown");
+      assert.lengthOf(commit.mock.calls, 1);
+      assert.equal(projection.runtimeRequests[0]?.status, "pending");
+      assert.deepEqual(projection.runtimeRequests[0]?.responseCapability, {
+        type: "not_resumable",
+        reason: "A recovered Paperclip question can only be dismissed without an answer.",
+      });
+      const item = projection.turnItems[0];
+      assert.equal(item?.status, "waiting");
+      assert.equal(item?.type === "user_input_request" && item.responseMode, "message");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect(
   "preserves a replayable waiting run while cancelling its process-bound background work",
   () => {

@@ -87,6 +87,11 @@ in {
         description = "Absolute runtime path outside the Nix store to the matching PEM private key.";
       };
     };
+    paperclip.admissionPublicKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Absolute runtime path to the PEM-encoded Ed25519 public key for signed Paperclip admissions. Use a separate verification key per environment or bind signed claims to the receiving environment with environmentId.";
+    };
     edge = {
       lan = lib.mkEnableOption "listening for LAN connections on the native edge";
       package = lib.mkOption {
@@ -124,6 +129,10 @@ in {
           message = "programs.canicode.tls requires programs.canicode.wireguard.edgePort.";
         }
         {
+          assertion = cfg.paperclip.admissionPublicKeyFile == null || lib.hasPrefix "/" cfg.paperclip.admissionPublicKeyFile;
+          message = "programs.canicode.paperclip.admissionPublicKeyFile must be an absolute path.";
+        }
+        {
           assertion = !edgeEnabled || (cfg.port > 0 && cfg.wireguard.edgePort > 0 && cfg.wireguard.edgePort != cfg.port);
           message = "The Canicode listener and edge require distinct, nonzero ports.";
         }
@@ -133,7 +142,12 @@ in {
         }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;
-      home.sessionVariables = privacyEnvironment // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;};
+      home.sessionVariables =
+        privacyEnvironment
+        // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;}
+        // lib.optionalAttrs (cfg.paperclip.admissionPublicKeyFile != null) {
+          CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE = cfg.paperclip.admissionPublicKeyFile;
+        };
     }
     (lib.mkIf (cfg.service.enable && isLinux) {
       systemd.user.services.canicode = {
@@ -148,6 +162,9 @@ in {
               CANICODE_WG_CIDRS = lib.replaceStrings ["%"] ["%%"] (lib.concatStringsSep "," cfg.wireguard.trustedCidrs);
             }
             // lib.optionalAttrs cfg.disableProcessMonitor {CANICODE_DISABLE_PROCESS_MONITOR = "1";}
+            // lib.optionalAttrs (cfg.paperclip.admissionPublicKeyFile != null) {
+              CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE = lib.replaceStrings ["%"] ["%%"] cfg.paperclip.admissionPublicKeyFile;
+            }
             // lib.optionalAttrs (!edgeEnabled && cfg.wireguard.interface != null) {CANICODE_WG_ENABLED = "0";}
             // lib.optionalAttrs edgeEnabled {CANICODE_EDGE_URL = edgeUrl;}
           );

@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  type ModelSelection,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -14,15 +15,19 @@ import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
-import type * as Layer from "effect/Layer";
+import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
-import { McpSchema } from "effect/ai";
+// oxlint-disable-next-line t3code/no-raw-mcp-registration -- visibility only; registration still goes through McpHttpServer.
+import { McpSchema, McpServer } from "effect/ai";
 import type { Tool, Toolkit } from "effect/ai";
 
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as Paperclip from "../orchestration-v2/PaperclipDispatchPolicy.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -32,6 +37,7 @@ import {
   callerLinkOrigin,
 } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpToolExposure from "./McpToolExposure.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
   assertBroadestAccess,
@@ -145,6 +151,14 @@ const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.tap(assertLiveCaller),
 );
 
+const paperclipForeignWrite = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message: "Paperclip threads cannot change work outside their dispatch policy.",
+});
+
+const refusePaperclipWrite = ({ caller }: Caller) =>
+  caller?.paperclipPolicy === undefined ? Effect.void : Effect.fail(paperclipForeignWrite);
+
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );
@@ -210,6 +224,7 @@ export const writesOwnerWork = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => {
   const check = orchestratingCaller.pipe(
+    Effect.tap(refusePaperclipWrite),
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
@@ -220,8 +235,8 @@ export const writesOwnerWork = <P, A, E, R>(
 };
 
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
-export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
+export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) => {
+  return declare(
     (params: P) =>
       writingCaller.pipe(
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
@@ -229,10 +244,12 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
       ),
     () => writingCaller,
   );
+};
 
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowPaperclipChild?: boolean },
 ) =>
   declare(
     (params: P) =>
@@ -240,9 +257,19 @@ export const writesThreads = <P, A, E, R>(
         const caller = yield* writingCaller;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
+          if (caller.caller?.paperclipPolicy !== undefined && !options?.allowPaperclipChild) {
+            return yield* paperclipForeignWrite;
+          }
           const target = yield* caller.threads
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
+          if (
+            caller.caller?.paperclipPolicy !== undefined &&
+            (target?.paperclipPolicy?.rootThreadId !== caller.caller.paperclipPolicy.rootThreadId ||
+              target.lineage.parentThreadId !== caller.caller.id)
+          ) {
+            return yield* paperclipForeignWrite;
+          }
           if (target !== null && target.deletedAt === null) {
             yield* assertTargetWithinLimits(caller.limits, target);
             yield* assertSameLink(caller, target);
@@ -261,7 +288,7 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    () => writingCaller.pipe(Effect.tap(refusePaperclipWrite)),
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -371,6 +398,7 @@ export const writesEnvironment = <P, A, E, R>(
   },
 ) => {
   const check = orchestratingCaller.pipe(
+    Effect.tap(refusePaperclipWrite),
     Effect.tap((caller) =>
       options?.linkedCallers === "allowed"
         ? Effect.void
@@ -385,6 +413,7 @@ export const writesEnvironment = <P, A, E, R>(
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(
+        Effect.tap(refusePaperclipWrite),
         Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
       ),
   );
@@ -448,6 +477,116 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenWithoutBackgroundWait,
 ]);
 
+const PAPERCLIP_DETACHED_TOOLS: Readonly<Record<string, true>> = {
+  t3_thread_launch: true,
+  create_threads: true,
+  schedule_task: true,
+  run_scheduled_task_now: true,
+  delete_scheduled_task: true,
+  t3_thread_send: true,
+  t3_thread_send_attachments: true,
+  t3_worktree_handoff: true,
+  write_pull_request_guides: true,
+};
+
+const canDiscoverDetachedTools = Effect.fnUntraced(function* (
+  threads: Option.Option<ThreadManagement.ThreadManagementService["Service"]>,
+) {
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  const threadId = Option.getOrUndefined(scope)?.thread?.threadId;
+  if (threadId === undefined) return true;
+  if (Option.isNone(threads)) return false;
+  return yield* threads.value.getThreadShell(threadId).pipe(
+    Effect.map((thread) => thread !== null && thread.paperclipPolicy == null),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+const detachedToolVisibility = McpServer.visibility(
+  Effect.map(
+    Effect.serviceOption(ThreadManagement.ThreadManagementService),
+    (threads) =>
+      ({ method, target }) => {
+        if (method !== "tools/list") return Effect.succeed(true);
+        if (target === Paperclip.admittedLaunchTool) {
+          return Effect.sync(McpInvocationContext.canDiscoverPaperclipLaunch);
+        }
+        return Object.hasOwn(PAPERCLIP_DETACHED_TOOLS, target)
+          ? canDiscoverDetachedTools(threads)
+          : Effect.succeed(true);
+      },
+  ),
+).layer;
+
+const checkPaperclipAccess = Effect.fn("McpToolAccess.checkPaperclipAccess")(function* (
+  name: string,
+  scope: McpInvocationContext.McpInvocationScope,
+  params: {
+    readonly threadId?: ThreadId;
+    readonly modelSelection?: ModelSelection;
+    readonly action?: string;
+    readonly environmentId?: EnvironmentId | undefined;
+  },
+) {
+  const configures = name === "t3_thread_configure" && params.modelSelection !== undefined;
+  const detaches =
+    Object.hasOwn(PAPERCLIP_DETACHED_TOOLS, name) ||
+    (name === "t3_thread_transfer" && params.action !== "status");
+  const sendsAttachments = name === "t3_thread_send_attachments";
+  if (!configures && !sendsAttachments && (!detaches || scope.thread === undefined)) return;
+  const { caller, threads } = yield* loadCaller();
+  if (
+    caller?.paperclipPolicy !== undefined &&
+    (detaches ||
+      PeerForwarding.remoteTarget(scope, params.environmentId) !== undefined ||
+      (params.threadId !== undefined && params.threadId !== caller.id))
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Paperclip threads cannot start work outside their dispatch policy.",
+    });
+  }
+  if (
+    sendsAttachments &&
+    params.threadId !== undefined &&
+    PeerForwarding.remoteTarget(scope, params.environmentId) === undefined
+  ) {
+    const target = yield* threads
+      .getThreadShell(params.threadId)
+      .pipe(Effect.mapError(unavailable));
+    if (target?.paperclipPolicy !== undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Paperclip continuations must use the signed thread send operation.",
+      });
+    }
+  }
+  if (
+    configures &&
+    params.modelSelection !== undefined &&
+    PeerForwarding.remoteTarget(scope, params.environmentId) === undefined
+  ) {
+    const target =
+      params.threadId === undefined || params.threadId === caller?.id
+        ? caller
+        : yield* threads.getThreadShell(params.threadId).pipe(Effect.mapError(unavailable));
+    if (
+      target?.paperclipPolicy !== undefined &&
+      !Paperclip.allowedThreadSelection(target, params.modelSelection, {
+        driverKind: yield* ProviderAdapterRegistry.resolveDriverKind(
+          yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          params.modelSelection.instanceId,
+        ),
+      })
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "This model selection is not allowed for the Paperclip thread.",
+      });
+    }
+  }
+});
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -461,6 +600,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -473,7 +613,44 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );
-    if (!takesLinkedEnvironment(tool)) continue;
+    if (name === McpToolExposure.TOOL_SEARCH) {
+      const search = handlers[name] as (
+        params: object,
+      ) => Effect.Effect<{ readonly tools: ReadonlyArray<McpToolExposure.ListedTool> }>;
+      handlers[name] = (params: object) =>
+        search(params).pipe(
+          Effect.flatMap(
+            Effect.fnUntraced(function* (result) {
+              if (
+                !result.tools.some((tool) => Object.hasOwn(PAPERCLIP_DETACHED_TOOLS, tool.name)) ||
+                (yield* canDiscoverDetachedTools(threads))
+              )
+                return result;
+              return {
+                tools: result.tools.filter(
+                  (tool) => !Object.hasOwn(PAPERCLIP_DETACHED_TOOLS, tool.name),
+                ),
+              };
+            }),
+          ),
+        );
+    }
+    const needsPaperclipCheck =
+      Object.hasOwn(PAPERCLIP_DETACHED_TOOLS, name) ||
+      name === "t3_thread_configure" ||
+      name === "t3_thread_transfer";
+    if (!takesLinkedEnvironment(tool)) {
+      if (needsPaperclipCheck) {
+        const here = handlers[name] as (params: object) => Effect.Effect<unknown>;
+        handlers[name] = (params: object) =>
+          Effect.gen(function* () {
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            yield* checkPaperclipAccess(name, scope, params);
+            return yield* here(params);
+          });
+      }
+      continue;
+    }
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
@@ -487,7 +664,15 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (needsPaperclipCheck)
+          yield* checkPaperclipAccess(name, scope, { ...params, environmentId });
         const target = PeerForwarding.remoteTarget(scope, environmentId);
+        if (scope.paperclipAdmission !== undefined && target !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Paperclip admission is valid only on its issuing environment.",
+          });
+        }
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
@@ -524,9 +709,13 @@ export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX =
   // Checked as soon as they are given, so a forged declaration fails here.
   const withDeclarations = (declarations: Handlers<Tools>) =>
     routed(toolkit, declarations, checkedHandlers(declarations));
+  const handlers = toolkit.toLayer(
+    Effect.isEffect(build) ? Effect.flatMap(build, withDeclarations) : withDeclarations(build),
+  );
   return handlersLayer(
-    toolkit.toLayer(
-      Effect.isEffect(build) ? Effect.flatMap(build, withDeclarations) : withDeclarations(build),
-    ),
+    Object.hasOwn(toolkit.tools, Paperclip.admittedLaunchTool) ||
+      Object.keys(toolkit.tools).some((name) => Object.hasOwn(PAPERCLIP_DETACHED_TOOLS, name))
+      ? Layer.merge(handlers, detachedToolVisibility)
+      : handlers,
   );
 };

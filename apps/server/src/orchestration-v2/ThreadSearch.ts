@@ -13,6 +13,7 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
   ThreadId,
+  ThreadTagFilter,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -44,6 +45,7 @@ import {
   searchableThreadCondition,
 } from "./messageSearchIndex.ts";
 import { loadOlderSettledThreadsPage } from "./ShellStream.ts";
+import { threadTagFilterSql } from "./ProjectionStore.ts";
 import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 
 // When the user last wrote in the thread aliased `threads`, as the clients
@@ -81,6 +83,7 @@ export class ThreadSearchError extends Schema.TaggedError<ThreadSearchError>()(
 // Token lists bind as JSON arrays, so any number of them is one parameter.
 const TokenList = Schema.fromJsonString(Schema.Array(Schema.String));
 const SearchRequest = Schema.Struct({
+  ...ThreadTagFilter.fields,
   /** The FTS5 query, or null to scan messages instead. */
   match: Schema.NullOr(Schema.String),
   /** Tokens every hit must contain, as typed or as their GLOB folding case and Latin accents. */
@@ -305,6 +308,7 @@ export const messageHitsQuery = (
     hitLimit,
     projectIds,
     excludedThreadIds,
+    ...tagFilter
   }: typeof SearchRequest.Encoded,
 ) => sql`
     WITH eligible AS MATERIALIZED (
@@ -316,7 +320,7 @@ export const messageHitsQuery = (
         AND projects.deleted_at IS NULL
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
-        AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
+        AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))${threadTagFilterSql(sql, tagFilter)}
     )
     ${
       match === null
@@ -451,14 +455,16 @@ export class ThreadSearch extends Context.Service<
      * receive for a query: the best title, branch, pull request and project matches, ranked as
      * the palette ranks them, then the older ones among `messageThreadIds`, in their order.
      */
-    readonly searchOlderSettled: (input: {
-      readonly query: string;
-      readonly before: string;
-      readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
-      /** The caller's name for this environment, which its palette also matches. */
-      readonly environmentLabel?: string | undefined;
-      readonly messageThreadIds: ReadonlyArray<ThreadId>;
-    }) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadSearchError>;
+    readonly searchOlderSettled: (
+      input: ThreadTagFilter & {
+        readonly query: string;
+        readonly before: string;
+        readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
+        /** The caller's name for this environment, which its palette also matches. */
+        readonly environmentLabel?: string | undefined;
+        readonly messageThreadIds: ReadonlyArray<ThreadId>;
+      },
+    ) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadSearchError>;
   }
 >()("t3/orchestration-v2/ThreadSearch") {}
 
@@ -551,11 +557,12 @@ export const make = Effect.gen(function* () {
 
   const olderSettledTitleCandidates = SqlSchema.findAll({
     Request: Schema.Struct({
+      ...ThreadTagFilter.fields,
       before: Schema.String,
       projectIds: Schema.NullOr(TokenList),
     }),
     Result: OlderSettledTitleRow,
-    execute: ({ before, projectIds }) => sql`
+    execute: ({ before, projectIds, ...tagFilter }) => sql`
       SELECT
         threads.thread_id AS id,
         json_extract(threads.payload_json, '$.title') AS title,
@@ -576,18 +583,19 @@ export const make = Effect.gen(function* () {
         AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
         AND json_extract(threads.payload_json, '$.settledAt') < ${before}
         AND (${projectIds} IS NULL
-          OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
+          OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))${threadTagFilterSql(sql, tagFilter)}
     `,
   });
 
   const olderSettledIds = SqlSchema.findAll({
     Request: Schema.Struct({
+      ...ThreadTagFilter.fields,
       before: Schema.String,
       threadIds: TokenList,
       projectIds: Schema.NullOr(TokenList),
     }),
     Result: Schema.Struct({ id: ThreadId }),
-    execute: ({ before, threadIds, projectIds }) => sql`
+    execute: ({ before, threadIds, projectIds, ...tagFilter }) => sql`
       SELECT threads.thread_id AS id
       FROM orchestration_v2_projection_threads AS threads
       WHERE threads.thread_id IN (SELECT value FROM json_each(${threadIds}))
@@ -595,7 +603,7 @@ export const make = Effect.gen(function* () {
         AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
         AND json_extract(threads.payload_json, '$.settledAt') < ${before}
         AND (${projectIds} IS NULL
-          OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
+          OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))${threadTagFilterSql(sql, tagFilter)}
     `,
   });
 
@@ -650,6 +658,8 @@ export const make = Effect.gen(function* () {
           ...messageSearch,
           projectIds: input.projectIds,
           excludedThreadIds: [...(input.excludedThreadIds ?? [])],
+          ...(input.requiredTag === undefined ? {} : { requiredTag: input.requiredTag }),
+          ...(input.excludedTag === undefined ? {} : { excludedTag: input.excludedTag }),
         });
       }),
     );
@@ -842,11 +852,11 @@ export const make = Effect.gen(function* () {
 
   const searchOlderSettled: ThreadSearch["Service"]["searchOlderSettled"] = Effect.fn(
     "ThreadSearch.searchOlderSettled",
-  )(function* ({ query, before, projectIds, environmentLabel, messageThreadIds }) {
+  )(function* ({ query, before, projectIds, environmentLabel, messageThreadIds, ...tagFilter }) {
     const normalizedQuery = foldSearchQuery(query);
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const candidates = yield* read(
-      olderSettledTitleCandidates({ before, projectIds: projectIds ?? null }),
+      olderSettledTitleCandidates({ before, projectIds: projectIds ?? null, ...tagFilter }),
     );
     const ranked = yield* rankTitles({
       candidates,
@@ -893,6 +903,7 @@ export const make = Effect.gen(function* () {
                 before,
                 threadIds: messageCandidates,
                 projectIds: projectIds ?? null,
+                ...tagFilter,
               }),
             )).map((row) => row.id),
           );
@@ -934,6 +945,8 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
     before: olderSettledBefore,
     projectIds: request.projectIds,
     environmentLabel,
+    ...(request.requiredTag === undefined ? {} : { requiredTag: request.requiredTag }),
+    ...(request.excludedTag === undefined ? {} : { excludedTag: request.excludedTag }),
     messageThreadIds: messages.matches.map((match) => match.threadId),
   });
   const older = yield* loadOlderSettledThreadsPage({

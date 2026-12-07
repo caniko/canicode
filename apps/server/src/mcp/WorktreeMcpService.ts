@@ -172,6 +172,12 @@ const make = Effect.gen(function* () {
     if (projection.thread.worktreePath !== null) {
       return yield* alreadyInWorktree(projection.thread.worktreePath);
     }
+    if (projection.thread.paperclipPolicy !== undefined) {
+      return yield* failure(
+        "invalid_request",
+        "Paperclip threads must stay in their admitted checkout.",
+      );
+    }
     if (projection.thread.archivedAt !== null) {
       return yield* failure(
         "invalid_request",

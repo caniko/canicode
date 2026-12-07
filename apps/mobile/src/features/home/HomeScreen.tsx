@@ -13,6 +13,7 @@ import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import type { ThreadListView } from "@t3tools/client-runtime/state/models";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -116,6 +117,7 @@ import {
   useWorkspaceTabControls,
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
+import { ThreadListViewFilter } from "../threads/ThreadListViewFilter";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 
@@ -126,6 +128,9 @@ interface HomeScreenProps {
   readonly noticeClearance: number;
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threadListView: ThreadListView;
+  readonly onThreadListViewChange: (view: ThreadListView) => void;
+  readonly paperclipAttention: number;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly catalogState: WorkspaceState;
   readonly savedConnectionsById: Readonly<Record<string, SavedRemoteConnection>>;
@@ -396,6 +401,7 @@ export function HomeScreen(props: HomeScreenProps) {
     environmentLabelById: searchEnvironmentLabelById,
   } = useThreadListSearchMatches({
     threads: props.threads,
+    threadListView: props.threadListView,
     projects: props.projects,
     savedConnectionsById: props.savedConnectionsById,
     environmentIds: searchEnvironmentIds,
@@ -416,7 +422,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${props.threadListView}:${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -460,6 +466,7 @@ export function HomeScreen(props: HomeScreenProps) {
     olderSettledShelf,
   } = useThreadListV2({
     threads: props.threads,
+    threadListView: props.threadListView,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
@@ -726,11 +733,30 @@ export function HomeScreen(props: HomeScreenProps) {
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
+  const catalogNeedsAttention =
+    emptyState.loading ||
+    emptyState.showsAddEnvironment ||
+    !props.catalogState.hasLoadedShellSnapshot;
+  const viewFilter = (
+    <ThreadListViewFilter
+      view={props.threadListView}
+      onChange={props.onThreadListViewChange}
+      paperclipAttention={props.paperclipAttention}
+    />
+  );
 
-  if (!hasAnyThreads) {
+  if (
+    (catalogNeedsAttention && threadListV2Items.length === 0) ||
+    (!hasAnyThreads &&
+      !hasSearchQuery &&
+      props.threadListView !== "paperclip" &&
+      props.selectedEnvironmentId === null &&
+      v2ScopedProjectGroup === null)
+  ) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
+          <View style={{ paddingTop: emptyTopInset }}>{viewFilter}</View>
           <View
             className={cn(
               "flex-1 items-center justify-center px-8",
@@ -739,7 +765,6 @@ export function HomeScreen(props: HomeScreenProps) {
             style={{
               paddingBottom:
                 Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-              paddingTop: emptyTopInset,
               paddingLeft: 32 + (contentSideInsets?.left ?? 0),
               paddingRight: 32 + (contentSideInsets?.right ?? 0),
             }}
@@ -780,6 +805,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListHeader = (
     <>
       {listHeader}
+      {viewFilter}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -823,6 +849,12 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt`No threads matching "${{ query: props.searchQuery }}".`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
+    ) : props.threadListView === "paperclip" ? (
+      <EmptyState
+        title={gt`No Paperclip threads`}
+        detail={gt`Switch to All threads to see other threads.`}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
         title={gt`No threads in ${{ name: v2ScopedProjectGroup.title }}`}
@@ -846,6 +878,8 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        <HomeTopContentSpacer />
+        {viewFilter}
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}

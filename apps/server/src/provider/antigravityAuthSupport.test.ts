@@ -7,6 +7,8 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -17,6 +19,7 @@ import {
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  installPaperclipAntigravityHooks,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -34,6 +37,27 @@ const encode = (text: string) => new TextEncoder().encode(text);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+it.live("executes the scoped Paperclip deny hook from a path with spaces", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const platform = yield* HostProcess.Platform;
+    const environment = yield* HostProcess.Environment;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const config = path.join(cwd, "scoped AGY config");
+    yield* fs.makeDirectory(config);
+    yield* installPaperclipAntigravityHooks(config, platform, environment);
+    const hooks = JSON.parse(yield* fs.readFileString(path.join(config, "hooks.json")));
+    const command: string = hooks["m3-paperclip-no-native-dispatch"].PreToolUse[0].hooks[0].command;
+    const result = yield* spawner.string(ChildProcess.make(command, [], { cwd, shell: true }));
+    expect(JSON.parse(result)).toEqual({
+      decision: "deny",
+      reason: "Use M3 delegate_task for Paperclip child work.",
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 describe("Antigravity process environment", () => {
   const profile: AntigravityProfile = {
@@ -526,10 +550,13 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       yield* fs.writeFileString(path.join(userGemini, "config", "mcp_config.json"), "{}");
 
       yield* prepare;
+      const expectedSkillsManifest = JSON.stringify({
+        inherits: [{ path: path.resolve(userSkillsJson) }],
+      });
       expect(yield* fs.readFileString(profileMcpConfig)).toBe("{}");
       expect(yield* fs.readFileString(profileAgents)).toBe("global agents rule");
       expect(yield* fs.readFileString(profileGemini)).toBe("global gemini rule");
-      expect(yield* fs.readFileString(profileSkillsJson)).toBe('{"entries":[]}');
+      expect(yield* fs.readFileString(profileSkillsJson)).toBe(expectedSkillsManifest);
 
       yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "edited agents rule");
       yield* fs.remove(path.join(userGemini, "GEMINI.md"));
@@ -537,7 +564,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       yield* prepare;
       expect(yield* fs.readFileString(profileAgents)).toBe("edited agents rule");
       expect(yield* fs.exists(profileGemini)).toBe(false);
-      expect(yield* fs.readFileString(profileSkillsJson)).toBe('{"entries":[{"path":"/skills"}]}');
+      expect(yield* fs.readFileString(profileSkillsJson)).toBe(expectedSkillsManifest);
 
       yield* fs.writeFileString(profileGemini, "profile's own rule");
       yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");

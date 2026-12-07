@@ -242,6 +242,7 @@ export interface EnvironmentThreadShell {
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
   /** Absent from rows built before issue linking; the server sends an empty list. */
   readonly issues?: ReadonlyArray<import("@t3tools/contracts").ThreadIssueLink>;
+  readonly tags?: OrchestrationV2ThreadShell["tags"];
   /**
    * Server-tracked visited watermark. `undefined` means the environment's
    * server predates visited tracking and clients should fall back to any
@@ -253,6 +254,42 @@ export interface EnvironmentThreadShell {
   readonly titleRegeneration?: { readonly requestId: string; readonly startedAt: string } | null;
   readonly deletedAt: string | null;
   readonly source: OrchestrationV2ThreadShell;
+}
+
+export type ThreadListView = "threads" | "paperclip" | "all";
+
+export function threadListViewTagFilter(view: ThreadListView = "all") {
+  switch (view) {
+    case "paperclip":
+      return { requiredTag: "paperclip" } as const;
+    case "threads":
+      return { excludedTag: "paperclip" } as const;
+    case "all":
+      return {};
+  }
+}
+
+export function threadInListView(
+  thread: Pick<EnvironmentThreadShell, "tags">,
+  view: ThreadListView,
+): boolean {
+  if (view === "all") return true;
+  return (thread.tags?.includes("paperclip") === true) === (view === "paperclip");
+}
+
+export function paperclipNeedsAttention(
+  thread: Pick<
+    EnvironmentThreadShell,
+    "tags" | "archivedAt" | "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest"
+  >,
+): boolean {
+  return (
+    thread.archivedAt === null &&
+    (thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null) &&
+    threadInListView(thread, "paperclip")
+  );
 }
 
 function iso(value: DateTime.Utc): string {
@@ -362,6 +399,7 @@ export function presentThreadShell(
         ? branchPullRequest
         : null,
     issues: thread.issues ?? [],
+    tags: thread.tags,
     lineage: thread.lineage,
     forkedFrom: thread.forkedFrom,
     linkOrigin: thread.linkOrigin ?? null,

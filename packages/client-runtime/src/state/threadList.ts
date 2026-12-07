@@ -3,7 +3,7 @@ import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/sh
 
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
+import type { EnvironmentThreadShell, ThreadListView } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
   isThreadWorking,
@@ -472,6 +472,7 @@ export function searchThreadList<
 /** The thread list's older-settled scope per environment: its scoped projects, or every project. */
 export function resolveOlderSettledScopes(input: {
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly threadListView?: ThreadListView | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
   readonly projectRefs?:
     | ReadonlyArray<{
@@ -482,8 +483,9 @@ export function resolveOlderSettledScopes(input: {
     | undefined;
 }): ReadonlyArray<OlderSettledScope> {
   const { environmentIds, scopedProjectKeys = null, projectRefs = null } = input;
+  const view = input.threadListView === undefined ? {} : { threadListView: input.threadListView };
   if (scopedProjectKeys === null && projectRefs === null) {
-    return environmentIds.map((environmentId) => ({ environmentId, projectIds: null }));
+    return environmentIds.map((environmentId) => ({ environmentId, projectIds: null, ...view }));
   }
   return environmentIds.flatMap((environmentId): ReadonlyArray<OlderSettledScope> => {
     const projectIds =
@@ -495,7 +497,7 @@ export function resolveOlderSettledScopes(input: {
               key.startsWith(prefix) ? [ProjectId.make(key.slice(prefix.length))] : [],
             );
           })();
-    return projectIds.length === 0 ? [] : [{ environmentId, projectIds }];
+    return projectIds.length === 0 ? [] : [{ environmentId, projectIds, ...view }];
   });
 }
 

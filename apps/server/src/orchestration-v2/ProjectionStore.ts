@@ -55,6 +55,7 @@ import type {
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  ThreadTagFilter,
 } from "@t3tools/contracts";
 import {
   IDLE_COMPACTION_TEXT,
@@ -571,10 +572,25 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 >;
 
-export interface OlderSettledThreadsQuery {
+export interface OlderSettledThreadsQuery extends ThreadTagFilter {
   readonly before: OrchestrationV2OlderSettledCursor;
   readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
   readonly limit: number;
+}
+
+export function threadTagFilterSql(
+  sql: SqlClient.SqlClient,
+  { requiredTag, excludedTag }: ThreadTagFilter,
+) {
+  return sql`${
+    requiredTag === undefined
+      ? sql``
+      : sql` AND EXISTS (SELECT 1 FROM json_each(threads.payload_json, '$.tags') WHERE value = ${requiredTag})`
+  }${
+    excludedTag === undefined
+      ? sql``
+      : sql` AND NOT EXISTS (SELECT 1 FROM json_each(threads.payload_json, '$.tags') WHERE value = ${excludedTag})`
+  }`;
 }
 
 export interface OlderSettledThreadsListing {
@@ -616,6 +632,11 @@ export interface ProjectionStoreV2Shape {
     limit: number,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getSubagentCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
+  readonly countActiveChildTree: (
+    rootThreadId: ThreadId,
+    limit: number,
+    excluding?: ThreadId,
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Child threads of the thread's app-owned tasks, in task order, without decoding the tasks. */
   readonly listAppOwnedChildThreadIds: (
@@ -2062,6 +2083,9 @@ export function threadShellFromProjection(
     ...(projection.thread.linkOrigin === undefined
       ? {}
       : { linkOrigin: projection.thread.linkOrigin }),
+    ...(projection.thread.paperclipPolicy === undefined
+      ? {}
+      : { paperclipPolicy: projection.thread.paperclipPolicy }),
     ...(projection.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
@@ -2390,6 +2414,9 @@ function shellFromState(input: {
     ...(input.state.thread.linkOrigin === undefined
       ? {}
       : { linkOrigin: input.state.thread.linkOrigin }),
+    ...(input.state.thread.paperclipPolicy === undefined
+      ? {}
+      : { paperclipPolicy: input.state.thread.paperclipPolicy }),
     ...(input.state.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: input.state.thread.delegatedFrom }),
@@ -7167,6 +7194,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(threadId)),
       );
+    const countActiveChildTree: ProjectionStoreV2Shape["countActiveChildTree"] = (
+      rootThreadId,
+      limit,
+      excluding,
+    ) =>
+      sql<{ count: number }>`WITH RECURSIVE descendants(thread_id) AS (
+        SELECT child_thread_id FROM orchestration_v2_projection_subagents
+        WHERE thread_id = ${rootThreadId} AND origin = 'app_owned' AND child_thread_id IS NOT NULL
+        UNION
+        SELECT task.child_thread_id FROM orchestration_v2_projection_subagents AS task
+        JOIN descendants AS parent ON parent.thread_id = task.thread_id
+        WHERE task.origin = 'app_owned' AND task.child_thread_id IS NOT NULL
+      )
+      SELECT COUNT(*) AS count FROM (
+        SELECT child.thread_id FROM descendants AS child
+        WHERE child.thread_id IS NOT ${excluding ?? null} AND (
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS run
+            WHERE run.thread_id = child.thread_id
+            AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          ) OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents AS task
+            WHERE task.child_thread_id = child.thread_id AND task.origin = 'app_owned'
+            AND task.status IN ('pending', 'running', 'waiting')
+          )
+        )
+        LIMIT ${limit}
+      )`.pipe(
+        Effect.map((rows) => rows[0]?.count ?? 0),
+        Effect.mapError(controlReadError(rootThreadId)),
+      );
     const listAppOwnedChildThreadIds: ProjectionStoreV2Shape["listAppOwnedChildThreadIds"] = (
       threadId,
     ) =>
@@ -10538,21 +10596,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
       "ProjectionStore.listOlderSettledThreads",
-    )(function* ({ before, projectIds, limit }) {
+    )(function* ({ before, projectIds, limit, ...tagFilter }) {
       // ISO strings in one format, so string order is time order.
       const older = sql`
-        SELECT t.thread_id, t.project_id,
-          json_extract(t.payload_json, '$.settledAt') AS settled_at
-        FROM orchestration_v2_projection_threads t
-        WHERE t.deleted_at IS NULL
-          AND t.archived_at IS NULL
-          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-          AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
-          AND json_type(t.payload_json, '$.delegatedFrom') IS NOT 'object'
-          AND json_extract(t.payload_json, '$.settledOverride') = 'settled'
-          AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL${
-            projectIds === undefined ? sql`` : sql` AND t.project_id IN ${sql.in(projectIds)}`
-          }
+        SELECT threads.thread_id, threads.project_id,
+          json_extract(threads.payload_json, '$.settledAt') AS settled_at
+        FROM orchestration_v2_projection_threads AS threads
+        WHERE threads.deleted_at IS NULL
+          AND threads.archived_at IS NULL
+          AND json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+          AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+          AND json_type(threads.payload_json, '$.delegatedFrom') IS NOT 'object'
+          AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
+          AND json_extract(threads.payload_json, '$.settledAt') IS NOT NULL${
+            projectIds === undefined ? sql`` : sql` AND threads.project_id IN ${sql.in(projectIds)}`
+          }${threadTagFilterSql(sql, tagFilter)}
       `;
       const belowCursor =
         before.threadId === undefined
@@ -10725,6 +10783,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),
+      countActiveChildTree: readOnReader(countActiveChildTree),
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),

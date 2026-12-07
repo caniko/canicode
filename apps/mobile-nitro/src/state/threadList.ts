@@ -34,7 +34,9 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
+import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
+import { olderSettledThreads, threadFamilies } from "./threads.ts";
 
 export interface OperateScopeState {
   readonly canOperate: boolean;
@@ -121,9 +123,22 @@ const orchestrationEnvironment = createOrchestrationEnvironmentAtoms(connectionA
   shellState: environmentShell.stateValueAtom,
 });
 
+const olderSettledBefore = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => get(olderSettledThreads.olderSettledAtom(environmentId))?.before ?? null),
+);
+const anyOlderSettled = Atom.family((environmentIdsKey: string) =>
+  Atom.make((get) =>
+    (JSON.parse(environmentIdsKey) as ReadonlyArray<EnvironmentId>).some(
+      (environmentId) => get(olderSettledBefore(environmentId)) !== null,
+    ),
+  ),
+);
 const threadSearch = createThreadSearchResultsAtomFamily({
   getSearchAtom: (environmentId, input) =>
-    orchestrationEnvironment.threadSearch({ environmentId, input }),
+    input.olderSettledBefore === undefined
+      ? orchestrationEnvironment.threadSearch({ environmentId, input })
+      : olderSettledThreads.searchAtom(environmentId, input),
+  olderSettledBefore,
   labelPrefix: "nitro:thread-search",
 });
 
@@ -145,11 +160,7 @@ function useDebouncedValue<A>(value: A, delayMs: number): A {
   return debounced;
 }
 
-/**
- * apps/mobile's useThreadSearch: message matches for `query` from the given environments, the
- * query they answer (which lags the typed one while a search runs), and whether it is pending or
- * failed everywhere. Shells here keep every settled thread, so there are no older rows to search.
- */
+/** Message hits and older settled rows, mounted while their results are shown. */
 export function useThreadSearch(
   environmentIds: ReadonlyArray<EnvironmentId>,
   query: string,
@@ -162,19 +173,24 @@ export function useThreadSearch(
 } {
   const normalizedQuery = query.trim().slice(0, THREAD_SEARCH_QUERY_MAX_LENGTH).trim();
   const debouncedQuery = useDebouncedValue(normalizedQuery, THREAD_SEARCH_DEBOUNCE_MS);
-  // Messages need a word of three or more letters.
+  const scopedEnvironmentIds =
+    scope.projectIdsByEnvironment === undefined
+      ? environmentIds
+      : environmentIds.filter((id) => (scope.projectIdsByEnvironment?.[id]?.length ?? 0) > 0);
+  const hasOlderSettled = useAtomValue(anyOlderSettled(JSON.stringify(scopedEnvironmentIds)));
   const canSearch =
-    environmentIds.length > 0 && messageSearchTokens(normalizedQuery).long.length > 0;
+    scopedEnvironmentIds.length > 0 &&
+    ((scope.titlesOnly !== true && messageSearchTokens(normalizedQuery).long.length > 0) ||
+      (hasOlderSettled && normalizedQuery.length >= 2));
   const settledQuery = canSearch && normalizedQuery === debouncedQuery ? debouncedQuery : null;
+  const searchKey = (value: string) => makeThreadSearchKey(scopedEnvironmentIds, value, scope);
   const result = useAtomValue(
-    settledQuery === null
-      ? EMPTY_SEARCH_ATOM
-      : threadSearch.results(makeThreadSearchKey(environmentIds, settledQuery, scope)),
+    settledQuery === null ? EMPTY_SEARCH_ATOM : threadSearch.results(searchKey(settledQuery)),
   );
-  const isPending = canSearch && (normalizedQuery !== debouncedQuery || result.isLoading);
   const failed = settledQuery !== null && !result.isLoading && result.failed;
   const ready =
-    settledQuery !== null && (!result.isLoading || result.matches.length > 0)
+    settledQuery !== null &&
+    (!result.isLoading || result.matches.length > 0 || result.rows.length > 0)
       ? { query: settledQuery, matches: result.matches }
       : null;
   const [previous, setPrevious] = useState<SettledThreadSearch | null>(null);
@@ -182,6 +198,31 @@ export function useThreadSearch(
   const visible = canSearch
     ? visibleThreadSearch(normalizedQuery, ready, previous)
     : { query: "", matches: NO_MATCHES };
+  const shownKey = visible.query === "" ? null : searchKey(visible.query);
+  const [mountedKey, setMountedKey] = useState<string | null>(null);
+  if (shownKey === null && mountedKey !== null) setMountedKey(null);
+  const isPending =
+    canSearch &&
+    (normalizedQuery !== debouncedQuery ||
+      result.isLoading ||
+      (result.rows.length > 0 && mountedKey !== shownKey));
+  useEffect(() => {
+    if (shownKey === null) return;
+    const [environments] = JSON.parse(shownKey) as [ReadonlyArray<EnvironmentId>];
+    const releaseRows = environments.map((environmentId) =>
+      threadFamilies.mountRows(
+        appAtomRegistry,
+        environmentId,
+        `search:${shownKey}`,
+        threadSearch.rows(shownKey, environmentId),
+      ),
+    );
+    // oxlint-disable-next-line react/set-state-in-effect -- the external registry has mounted this search's rows
+    setMountedKey(shownKey);
+    return () => {
+      for (const release of releaseRows) release();
+    };
+  }, [shownKey]);
   return { matches: visible.matches, query: visible.query, isPending, failed };
 }
 

@@ -12,11 +12,14 @@ import {
   OrchestratorMcpThreadReadResult,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
@@ -85,6 +88,9 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),
 );
+const layerOrdinaryThreadToolkit = layerThreadToolkit.pipe(
+  Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+);
 
 const threadId = ThreadId.make("mcp-core-thread");
 const scope: McpInvocationContext.McpInvocationScope = {
@@ -130,7 +136,7 @@ it.effect("checks capability through the production registration", () =>
     expect(result.structuredContent).toBeUndefined();
   }).pipe(
     Effect.provide(
-      layerThreadToolkit.pipe(
+      layerOrdinaryThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
@@ -352,7 +358,7 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
     });
   }).pipe(
     Effect.provide(
-      layerThreadToolkit.pipe(
+      layerOrdinaryThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
@@ -389,7 +395,7 @@ it.effect("keeps unexpected handler defects private through the production regis
     ]);
   }).pipe(
     Effect.provide(
-      layerThreadToolkit.pipe(
+      layerOrdinaryThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
@@ -490,6 +496,22 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
     expect(pinned.isError).toBe(false);
     expect(pinned.structuredContent).toMatchObject({ sequence: 7 });
 
+    for (const action of ["tag", "untag"] as const) {
+      const updated = yield* call(
+        "t3_thread_organize",
+        { action, tag: " paperclip ", threadId: "other-project-thread" },
+        clientScope("auto"),
+      );
+      expect(updated.structuredContent).toEqual({ sequence: action === "tag" ? 8 : 9 });
+    }
+
+    const missingTag = yield* call(
+      "t3_thread_organize",
+      { action: "tag", threadId: "other-project-thread" },
+      clientScope("auto"),
+    );
+    expect(declaredFailure(missingTag)).toMatchObject({ code: "invalid_request" });
+
     const aboveCeiling = yield* call(
       "t3_thread_organize",
       { action: "pin", threadId: "other-project-thread" },
@@ -507,7 +529,7 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
     expect(declaredFailure(forked)).toMatchObject({ code: "target_required" });
   }).pipe(
     Effect.provide(
-      layerThreadToolkit.pipe(
+      layerOrdinaryThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
@@ -525,7 +547,16 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
                 },
               } as never),
             listActiveShellIndex: () => Effect.succeed([]),
-            dispatch: () => Effect.succeed({ sequence: 7, storedEvents: [] }),
+            dispatch: (command) =>
+              Effect.succeed({
+                sequence:
+                  command.type === "thread.tag.set" && command.tag === "paperclip"
+                    ? command.tagged
+                      ? 8
+                      : 9
+                    : 7,
+                storedEvents: [],
+              }),
           }),
         ),
       ),
@@ -568,7 +599,7 @@ it.effect("a read-only client reads threads and is refused every write before it
     expect(dispatched).toEqual([]);
   }).pipe(
     Effect.provide(
-      layerThreadToolkit.pipe(
+      layerOrdinaryThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
@@ -670,7 +701,7 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
     expect(picks).toHaveLength(2);
   }).pipe(
     Effect.provide(
-      layerThreadToolkit.pipe(
+      layerOrdinaryThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
@@ -720,6 +751,191 @@ it.effect("hides act-as-caller tools from a client caller", () =>
       ),
     ),
   ),
+);
+
+it.effect(
+  "Paperclip callers cannot detach work, mutate ordinary threads, or switch to Hydrogen through MCP",
+  () => {
+    const primary = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-neon",
+      options: [{ id: "thought_level", value: "high" }],
+    };
+    const base = McpToolAccessTestkit.liveThreadShell(threadId);
+    const shell = {
+      ...base,
+      modelSelection: primary,
+      paperclipPolicy: {
+        rootThreadId: threadId,
+        projectId: base.projectId,
+        projectUpdatedAt: "test-revision",
+        workspaceRoot: "/checkout",
+        primary,
+      },
+    };
+    const ordinary = McpToolAccessTestkit.liveThreadShell(ThreadId.make("ordinary-target"));
+    const requestId = RuntimeRequestId.make("ordinary-recovered-question");
+    const child = {
+      ...shell,
+      id: ThreadId.make("paperclip-live-child"),
+      lineage: {
+        rootThreadId: threadId,
+        parentThreadId: threadId,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const scopedThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(id === threadId ? shell : id === child.id ? child : ordinary),
+      getProjectThreadRecords: ({ threadId: targetId }) => {
+        if (targetId === threadId)
+          return Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell));
+        const target = targetId === child.id ? child : ordinary;
+        return Effect.succeed<OrchestrationV2ThreadProjection>({
+          ...McpToolAccessTestkit.idleThreadProjection(target),
+          runtimeRequests: [
+            {
+              id: requestId,
+              nodeId: NodeId.make("root"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability:
+                target === child
+                  ? {
+                      type: "live",
+                      providerSessionId: ProviderSessionId.make("live-child-session"),
+                    }
+                  : { type: "message" },
+              createdAt: target.createdAt,
+              resolvedAt: null,
+            },
+          ],
+          turnItems: [
+            {
+              id: TurnItemId.make("question-item"),
+              threadId: target.id,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "waiting",
+              title: null,
+              startedAt: target.createdAt,
+              completedAt: null,
+              updatedAt: target.updatedAt,
+              type: "user_input_request",
+              requestId,
+              questions: [],
+            },
+          ],
+        });
+      },
+      getMessagesById: () => Effect.succeed(new Map()),
+      dispatch: (command) =>
+        command.type === "runtime-request.respond" && command.threadId === child.id
+          ? Effect.succeed({ sequence: 1, storedEvents: [] })
+          : Effect.die("an unrelated thread must not receive a write"),
+    });
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (name: string, args: Record<string, unknown>) =>
+        server
+          .callTool({ name, arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      expect((yield* call("t3_thread_configure", {})).structuredContent).toMatchObject({
+        modelSelection: primary,
+      });
+      expect(
+        declaredFailure(
+          yield* call("t3_thread_configure", {
+            modelSelection: { ...primary, model: "gemini-4-hydrogen" },
+          }),
+        ),
+      ).toMatchObject({ code: "invalid_request" });
+      expect(
+        declaredFailure(yield* call("t3_thread_configure", { modelSelection: primary })),
+      ).toMatchObject({ code: "invalid_request" });
+      expect(
+        declaredFailure(
+          yield* call("t3_thread_configure", {
+            modelSelection: {
+              instanceId: "ohmypi",
+              model: "openai-codex/gpt-6.2-sol",
+              options: [{ id: "thinking", value: "high" }],
+            },
+          }),
+        ),
+      ).toMatchObject({ code: "invalid_request" });
+      for (const [name, args] of [
+        ["create_threads", { threads: [{ title: "Detached" }] }],
+        ["schedule_task", { prompt: "Run nightly" }],
+        ["run_scheduled_task_now", { taskId: "task-1" }],
+        ["t3_thread_send", { threadId: "other-thread", message: "Run detached" }],
+      ] as const) {
+        expect(declaredFailure(yield* call(name, args))).toMatchObject({
+          code: "capability_denied",
+        });
+      }
+      for (const [name, args] of [
+        ["t3_queue", { action: "edit", queuedRunId: "queued-1", text: "Replacement" }],
+        ["t3_pending_request", { action: "respond", requestId, answers: { choice: "yes" } }],
+        ["t3_thread_update", { action: "regenerate_title" }],
+        ["t3_thread_update", { action: "rename", title: "Replacement" }],
+      ] as const) {
+        expect(
+          declaredFailure(yield* call(name, { ...args, threadId: ordinary.id })),
+        ).toMatchObject({
+          code: "capability_denied",
+        });
+      }
+      expect(
+        (yield* call("t3_queue", { action: "list", threadId: ordinary.id })).structuredContent,
+      ).toEqual({ items: [], nextCursor: null });
+      expect(
+        (yield* call("t3_pending_request", { action: "read", threadId: ordinary.id, requestId }))
+          .structuredContent,
+      ).toEqual({ requestId, questions: [] });
+      expect(
+        (yield* call("t3_pending_request", {
+          action: "respond",
+          threadId: child.id,
+          requestId,
+          answers: { choice: "yes" },
+        })).structuredContent,
+      ).toEqual({ sequence: 1 });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerThreadToolkit, layerOrchestratorToolkit).pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(scopedThreads),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+          Layer.provide(
+            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+              get: () => Effect.succeed({ driver: "codex" } as never),
+            }),
+          ),
+          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+          Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+          Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+          Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+          Layer.provide(HandoffTestkit.layerUnused),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("a caller cannot rewrite a scheduled task that runs above its own modes", () =>

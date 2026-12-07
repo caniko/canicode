@@ -125,6 +125,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const questionCount = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
+  const unavailableReason = props.pendingUserInput.dismissible
+    ? props.pendingUserInput.responseUnavailableReason
+    : undefined;
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
   const setDirection = markdownProseDirection(
@@ -275,7 +278,11 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
-        {!canRespond ? (
+        {!canRespond && unavailableReason ? (
+          <Text className="font-sans text-sm leading-5 text-foreground-muted">
+            {unavailableReason}
+          </Text>
+        ) : !canRespond ? (
           <Text className="font-sans text-sm leading-5 text-foreground-muted">
             <T>
               The provider process for this request is no longer available. Interrupt or restart the

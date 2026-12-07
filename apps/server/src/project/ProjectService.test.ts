@@ -768,6 +768,56 @@ it.effect("keeps project snapshots available when optional metadata enrichment f
   }),
 );
 
+it.effect.each(["active", "archived"] as const)(
+  "missing-folder repair does not move a project with an admitted %s thread",
+  (location) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("project:repair-paperclip");
+      const replacement = yield* fs.makeTempDirectoryScoped();
+      const workspaceRoot = path.join(replacement, "missing");
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+          ...projection,
+          getShellSnapshot: (options) =>
+            Effect.map(projection.getShellSnapshot(options), (snapshot) => {
+              assert.equal(options?.projectId, projectId);
+              const rows = [
+                { paperclipPolicy: { workspaceRoot } },
+              ] as unknown as typeof snapshot.threads;
+              return {
+                ...snapshot,
+                threads: location === "active" ? rows : [],
+                archivedThreads: location === "archived" ? rows : [],
+              };
+            }),
+        }),
+      );
+      yield* service.create({
+        commandId: CommandId.make("command:repair-paperclip:create"),
+        projectId,
+        title: "Admitted project",
+        workspaceRoot,
+      });
+      const error = yield* service
+        .update({
+          commandId: CommandId.make("command:repair-paperclip:move"),
+          projectId,
+          workspaceRoot: replacement,
+          expectedMissingWorkspaceRoot: workspaceRoot,
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProjectInvalidError");
+      assert.include(error.message, "Paperclip checkout");
+      assert.equal(
+        Option.getOrThrow(yield* service.getById(projectId)).workspaceRoot,
+        workspaceRoot,
+      );
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 it.effect("serializes two projects claiming the same workspace root", () =>
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;

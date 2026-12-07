@@ -7,6 +7,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
@@ -64,6 +65,14 @@ export class ProviderAdapterRegistryV2 extends Context.Service<
   ProviderAdapterRegistryV2,
   ProviderAdapterRegistryV2Shape
 >()("t3/orchestration-v2/ProviderAdapterRegistry/ProviderAdapterRegistryV2") {}
+
+export const resolveDriverKind = Effect.fnUntraced(function* (
+  registry: ProviderAdapterRegistryV2["Service"],
+  instanceId: ProviderInstanceId,
+) {
+  const adapter = yield* registry.get(instanceId).pipe(Effect.option);
+  return Option.getOrUndefined(adapter)?.driver;
+});
 
 export const layerFromProviderInstanceRegistry: Layer.Layer<
   ProviderAdapterRegistryV2,

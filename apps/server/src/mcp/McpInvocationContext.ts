@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import type { Admission } from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -154,6 +155,8 @@ export interface McpInvocationScope {
   readonly requestNamespace: string;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
+  readonly paperclipAdmission?: Admission;
+  readonly paperclipAdmissionEnabled?: boolean;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
@@ -233,6 +236,19 @@ export const hiddenFromThreads = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.thread === undefined;
+};
+
+export const canDiscoverPaperclipLaunch = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.paperclipAdmissionEnabled === true &&
+    scope.thread === undefined &&
+    scope.client !== undefined &&
+    scope.client.linked !== true &&
+    scope.client.access !== "read-only" &&
+    scope.capabilities.has("orchestration")
+  );
 };
 
 /**

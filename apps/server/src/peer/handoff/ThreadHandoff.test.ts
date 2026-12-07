@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   linkOriginIsFenced,
   MessageId,
   NormalizedAttachmentUploadResponse,
@@ -15,6 +16,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -389,6 +391,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
+      eventSink: Context.get(core, EventSink.EventSinkV2),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
@@ -729,6 +732,125 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       const adopted = yield* origin;
       expect(adopted).toMatchObject({ access: "auto", adopted: true });
       expect(adopted !== undefined && linkOriginIsFenced(adopted)).toBe(false);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("refuses Paperclip handoff starts, transitions and persisted moves", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const packs = yield* Ref.make(0);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        Ref.update(packs, (count) => count + 1),
+      );
+      const projectId = ProjectId.make("project:laptop");
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "mcp",
+        commandId: CommandId.make("command:create:paperclip-handoff"),
+        threadId,
+        projectId,
+        title: "Admitted work",
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        paperclipPolicy: {
+          rootThreadId: threadId,
+          projectId,
+          projectUpdatedAt: DateTime.formatIso(yield* DateTime.now),
+          workspaceRoot: laptopRepo,
+          primary: modelSelection,
+        },
+      });
+      const handoff = {
+        state: "departing",
+        handoffId: "paperclip-move",
+        environmentId: box.environmentId,
+        label: box.label,
+        projectId: ProjectId.make("project:box"),
+      } as const;
+      const refused = yield* a.handoff
+        .start({ threadId, environmentId: handoff.environmentId })
+        .pipe(Effect.flip);
+      expect(refused.message).toContain("Paperclip threads cannot move");
+      const acceptedAt = DateTime.formatIso(yield* DateTime.now);
+      for (const next of [handoff, { ...handoff, state: "pending", acceptedAt }] as const) {
+        const rejected = yield* a.orchestrator
+          .dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make(`command:paperclip-handoff:${next.state}`),
+            threadId,
+            expected: null,
+            handoff: next,
+          })
+          .pipe(Effect.flip);
+        expect(rejected).toMatchObject({ cause: expect.stringContaining("Paperclip") });
+      }
+      const { thread } = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(thread.handoff).toBeUndefined();
+      yield* a.eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:legacy-paperclip-handoff"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...thread, handoff },
+          },
+        ],
+      });
+      const completed = yield* a.orchestrator
+        .dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("command:paperclip-handoff:departed"),
+          threadId,
+          expected: "departing",
+          handoff: {
+            state: "departed",
+            handoffId: handoff.handoffId,
+            environmentId: handoff.environmentId,
+            label: handoff.label,
+            threadId: ThreadId.make("thread:paperclip-destination"),
+          },
+        })
+        .pipe(Effect.flip);
+      expect(completed).toMatchObject({ cause: expect.stringContaining("Paperclip") });
+      yield* a.handoff.settle(threadId);
+      expect(yield* Ref.get(packs)).toBe(0);
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        state: "failed",
+        lastError: expect.stringContaining("Paperclip threads cannot move"),
+      });
+      yield* a.eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:legacy-paperclip-pending-handoff"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...thread,
+              handoff: { ...handoff, handoffId: "paperclip-pending", state: "pending", acceptedAt },
+            },
+          },
+        ],
+      });
+      yield* a.handoff.settle(threadId);
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        handoffId: "paperclip-pending",
+        state: "failed",
+        lastError: refused.message,
+      });
+      expect(yield* Ref.get(packs)).toBe(0);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

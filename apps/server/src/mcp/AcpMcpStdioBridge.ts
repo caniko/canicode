@@ -14,6 +14,7 @@ import {
   type McpToolExposureMode,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
+import { admissionHeader } from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 
 /** ACP mandates stdio MCP support; HTTP/SSE support varies. */
 
@@ -26,6 +27,7 @@ export class AcpMcpBridgeError extends Schema.TaggedError<AcpMcpBridgeError>()(
     cause: Schema.optional(Schema.Defect()),
     /** The JSON-RPC error the server answered with, when it answered. */
     rpcError: Schema.optional(JsonRpcError),
+    paperclipAdmission: Schema.optional(Schema.Literals(["rejected", "unsupported"])),
   },
 ) {}
 
@@ -84,6 +86,8 @@ export interface McpToolSessionOptions {
   readonly endpoint: string;
   readonly authorization: string;
   readonly clientName: string;
+  readonly headersForTool?: (tool: string) => Readonly<Record<string, string>> | undefined;
+  readonly requirePaperclipAdmission?: boolean;
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
@@ -116,22 +120,39 @@ export const mcpToolSession = (
 
   const send = Effect.fn("AcpMcpStdioBridge.send")(function* (
     message: unknown,
+    extraHeaders?: Readonly<Record<string, string>>,
+    checkAdmission = false,
   ): Effect.fn.Return<ReadonlyArray<unknown>, AcpMcpBridgeError> {
     const response = yield* Effect.tryPromise({
       try: (signal) =>
         fetchImplementation(options.endpoint, {
           method: "POST",
-          headers: { "content-type": "application/json", ...headers() },
+          headers: { ...extraHeaders, "content-type": "application/json", ...headers() },
           body: JSON.stringify(message),
           signal,
+          ...(options.requirePaperclipAdmission ? { redirect: "error" } : {}),
         }),
       catch: bridgeError,
     });
+    const admission = response.headers.get(admissionHeader);
     sessionId = response.headers.get("mcp-session-id") ?? sessionId;
     if (!response.ok) {
       yield* discardResponseBody(response);
+      if (response.status === 403 && admission === "rejected") {
+        return yield* new AcpMcpBridgeError({
+          message: "The M3 daemon rejected the Paperclip launch admission.",
+          paperclipAdmission: "rejected",
+        });
+      }
       return yield* new AcpMcpBridgeError({
         message: `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
+      });
+    }
+    if (checkAdmission && admission !== "v1") {
+      yield* discardResponseBody(response);
+      return yield* new AcpMcpBridgeError({
+        message: "The running M3 daemon does not enforce Paperclip launch admission.",
+        paperclipAdmission: "unsupported",
       });
     }
     const payloads: Array<unknown> = [];
@@ -150,9 +171,14 @@ export const mcpToolSession = (
   const request = Effect.fn("AcpMcpStdioBridge.request")(function* (
     method: string,
     params: unknown,
+    extraHeaders?: Readonly<Record<string, string>>,
   ): Effect.fn.Return<JsonRpcEnvelope, AcpMcpBridgeError> {
     const id = `t3-cli-${nextId++}`;
-    const responses = yield* send({ jsonrpc: "2.0", id, method, params });
+    const responses = yield* send(
+      { jsonrpc: "2.0", id, method, params },
+      extraHeaders,
+      method === "initialize" && options.requirePaperclipAdmission === true,
+    );
     const envelope = asEnvelope(responses.find((entry) => asEnvelope(entry)?.id === id));
     if (envelope === null || envelope.error !== undefined) {
       const rpcError = Option.getOrUndefined(decodeRpcError(envelope?.error));
@@ -186,7 +212,7 @@ export const mcpToolSession = (
     yield* send({ jsonrpc: "2.0", method: "notifications/initialized" });
     return {
       call: (tool, args) =>
-        request("tools/call", { name: tool, arguments: args }).pipe(
+        request("tools/call", { name: tool, arguments: args }, options.headersForTool?.(tool)).pipe(
           Effect.map((envelope) => envelope.result),
         ),
     } satisfies McpToolSession;
