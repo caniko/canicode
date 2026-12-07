@@ -1098,6 +1098,7 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
             ),
           rankLinks: () => Effect.succeed([]),
           resumeClaim: () => Effect.succeedNone,
+          releasePersistedClaim: () => Effect.void,
           acquireClaim: ({ targetHost }) =>
             forceBusy
               ? Effect.fail(
@@ -1110,27 +1111,23 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
               : Effect.acquireRelease(
                   Effect.sync(() => {
                     acquisitions++;
-                    let done = false;
-                    const release = ({ confirmedStopped }: { readonly confirmedStopped: boolean }) =>
-                      Effect.gen(function* () {
-                        if (done) return;
-                        done = true;
-                        yield* Deferred.succeed(released, confirmedStopped);
-                      });
-                    return Option.some({
-                      claim,
-                      markRunning: () =>
-                        Effect.sync(() => {
-                          runningMarks++;
-                        }),
-                      release,
-                    });
+                    let confirmedStopped = false;
+                    return {
+                      handle: Option.some({
+                        claim,
+                        markRunning: () =>
+                          Effect.sync(() => {
+                            runningMarks++;
+                          }),
+                        confirmStopped: () => {
+                          confirmedStopped = true;
+                        },
+                      }),
+                      isConfirmed: () => confirmedStopped,
+                    };
                   }),
-                  (handle) =>
-                    Option.isSome(handle)
-                      ? handle.value.release({ confirmedStopped: false })
-                      : Effect.void,
-                ),
+                  ({ isConfirmed }) => Deferred.succeed(released, isConfirmed()),
+                ).pipe(Effect.map(({ handle }) => handle)),
         });
         const a = yield* makeLaptop(database, offers, undefined, Effect.void, placement);
         yield* linkTo(a.links, boxEnv, "full-access");
@@ -1196,49 +1193,42 @@ it.effect(
                 peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
               ),
             rankLinks: () => Effect.succeed([]),
+            releasePersistedClaim: () => Effect.void,
             acquireClaim: () =>
               Effect.acquireRelease(
                 Effect.sync(() => {
-                  let done = false;
-                  const release = ({ confirmedStopped }: { readonly confirmedStopped: boolean }) =>
-                    Effect.gen(function* () {
-                      if (done) return;
-                      done = true;
-                      yield* Deferred.succeed(releaseTarget, confirmedStopped);
-                    });
-                  return Option.some({
-                    claim,
-                    markRunning: () => Effect.void,
-                    release,
-                  });
+                  let confirmedStopped = false;
+                  return {
+                    handle: Option.some({
+                      claim,
+                      markRunning: () => Effect.void,
+                      confirmStopped: () => {
+                        confirmedStopped = true;
+                      },
+                    }),
+                    isConfirmed: () => confirmedStopped,
+                  };
                 }),
-                (handle) =>
-                  Option.isSome(handle)
-                    ? handle.value.release({ confirmedStopped: false })
-                    : Effect.void,
-              ),
+                ({ isConfirmed }) => Deferred.succeed(releaseTarget, isConfirmed()),
+              ).pipe(Effect.map(({ handle }) => handle)),
             resumeClaim: (saved) =>
               Effect.acquireRelease(
                 Effect.sync(() => {
                   resumedIds.push(saved.id);
-                  let done = false;
-                  const release = ({ confirmedStopped }: { readonly confirmedStopped: boolean }) =>
-                    Effect.gen(function* () {
-                      if (done) return;
-                      done = true;
-                      yield* Deferred.succeed(releaseTarget, confirmedStopped);
-                    });
-                  return Option.some({
-                    claim: saved,
-                    markRunning: () => Effect.void,
-                    release,
-                  });
+                  let confirmedStopped = false;
+                  return {
+                    handle: Option.some({
+                      claim: saved,
+                      markRunning: () => Effect.void,
+                      confirmStopped: () => {
+                        confirmedStopped = true;
+                      },
+                    }),
+                    isConfirmed: () => confirmedStopped,
+                  };
                 }),
-                (handle) =>
-                  Option.isSome(handle)
-                    ? handle.value.release({ confirmedStopped: false })
-                    : Effect.void,
-              ),
+                ({ isConfirmed }) => Deferred.succeed(releaseTarget, isConfirmed()),
+              ).pipe(Effect.map(({ handle }) => handle)),
           });
 
         // Start a remote task, then shut down the coordinator before the remote child finishes.

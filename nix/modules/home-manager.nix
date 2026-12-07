@@ -184,7 +184,11 @@ in {
         }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;
-      home.sessionVariables = privacyEnvironment // workspaceEnvironment // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;};
+      home.sessionVariables =
+        privacyEnvironment
+        // workspaceEnvironment
+        // placementEnvironment
+        // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;};
     }
     (lib.mkIf (cfg.service.enable && isLinux) {
       systemd.user.services.canicode = {

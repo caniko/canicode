@@ -197,18 +197,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const releaseForTask = Effect.fn("RemoteDelegation.releaseForTask")(function* (
-    parentThreadId: ThreadId,
-    taskId: NodeId,
-    handle: FleetixPlacement.FleetixClaimHandle,
-  ) {
-    const confirmedStopped = yield* readTask(parentThreadId, taskId).pipe(
-      Effect.map(({ task }) => task?.remoteChild?.stoppedThere === true),
-      Effect.orElseSucceed(() => false),
-    );
-    yield* handle.release({ confirmedStopped });
-  });
-
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
     scope: ThreadScope,
@@ -297,6 +285,16 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
+      // One key for the launch there and the record here, so a retry finds both.
+      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const commandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      // Resolve already-accepted retries before active-parent checks, project lookup, or admission.
+      if (input.clientRequestId !== undefined) {
+        const acceptedTaskId = yield* findAcceptedTaskId(scope.thread.threadId, commandId);
+        if (acceptedTaskId !== undefined) return { taskId: acceptedTaskId };
+      }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
@@ -389,25 +387,27 @@ const make = Effect.gen(function* () {
         parent.thread.projectId,
         target.projectId,
       );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
-      const link = yield* links.get(target.environmentId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
-      const acceptedTaskId = yield* findAcceptedTaskId(scope.thread.threadId, commandId);
-      if (acceptedTaskId !== undefined) return { taskId: acceptedTaskId };
-
       const fleetix = Option.getOrUndefined(placement);
+      const fleetixEnabled = fleetix !== undefined && (yield* fleetix.enabled);
+      const link = fleetixEnabled
+        ? yield* links.get(target.environmentId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          )
+        : yield* links.get(target.environmentId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
       const targetHost =
-        fleetix !== undefined && link !== undefined && (yield* fleetix.enabled)
+        fleetix !== undefined && fleetixEnabled && link !== undefined
           ? Option.getOrUndefined(
               yield* fleetix.resolveTargetHost(link).pipe(
                 Effect.mapError(
@@ -423,105 +423,106 @@ const make = Effect.gen(function* () {
       const launch = Effect.fn("RemoteDelegation.launch")(function* (
         claimHandle: FleetixPlacement.FleetixClaimHandle | undefined,
       ) {
-          const launched = yield* forwarding.call(
-            scope,
-            ProjectToolkit.tools.t3_thread_launch,
-            target.environmentId,
-            {
-              projectId,
-              title,
-              modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-              ...(runtimeMode === undefined ? {} : { runtimeMode }),
-              ...(interactionMode === undefined ? {} : { interactionMode }),
-              message: task,
-              clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-              // The thread there shows it is this thread's subagent, with a way back.
-              delegatedFrom: {
-                environmentId: hereId,
-                threadId: parent.thread.id,
-                title: parent.thread.title,
-              },
-            },
-          );
-          if (claimHandle !== undefined) {
-            yield* claimHandle.markRunning();
-          }
-          const remoteChild: OrchestrationV2RemoteTaskChild = {
-            environmentId: target.environmentId,
-            threadId: launched.threadId,
-            label: link?.label ?? target.environmentId,
+        const launched = yield* forwarding.call(
+          scope,
+          ProjectToolkit.tools.t3_thread_launch,
+          target.environmentId,
+          {
+            projectId,
             title,
-            ...(launched.runId === null ? {} : { runId: launched.runId }),
-            ...(claimHandle === undefined
-              ? {}
-              : {
-                  fleetixClaim: {
-                    id: claimHandle.claim.id,
-                    host: claimHandle.claim.host,
-                    holder: claimHandle.claim.holder,
-                  },
+            modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+            ...(runtimeMode === undefined ? {} : { runtimeMode }),
+            ...(interactionMode === undefined ? {} : { interactionMode }),
+            message: task,
+            clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+            // The thread there shows it is this thread's subagent, with a way back.
+            delegatedFrom: {
+              environmentId: hereId,
+              threadId: parent.thread.id,
+              title: parent.thread.title,
+            },
+          },
+        );
+        const remoteChild: OrchestrationV2RemoteTaskChild = {
+          environmentId: target.environmentId,
+          threadId: launched.threadId,
+          label: link?.label ?? target.environmentId,
+          title,
+          ...(launched.runId === null ? {} : { runId: launched.runId }),
+          ...(claimHandle === undefined
+            ? {}
+            : {
+                fleetixClaim: {
+                  id: claimHandle.claim.id,
+                  host: claimHandle.claim.host,
+                  holder: claimHandle.claim.holder,
+                },
+              }),
+        };
+        const recorded = yield* threads
+          .dispatch({
+            type: "delegated_task.remote.request",
+            commandId,
+            parentThreadId: scope.thread.threadId,
+            parentRunId: parentRun.id,
+            parentNodeId,
+            task,
+            ...(input.title === undefined ? {} : { title: input.title }),
+            // The driver runs there; this side only labels the task with it.
+            driver: ProviderDriverKind.make("remote"),
+            modelSelection: launched.modelSelection,
+            remoteChild,
+            completionWake: input.mode === "wait" ? "settled_only" : "always",
+          })
+          .pipe(
+            // The cause goes to the log; the caller learns only that recording failed.
+            Effect.tapError((cause) =>
+              Effect.logWarning("remote-delegation.record-failed", {
+                parentThreadId: scope.thread.threadId,
+                cause,
+              }),
+            ),
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to record the delegated task.",
                 }),
-          };
-          const recorded = yield* threads
-            .dispatch({
-              type: "delegated_task.remote.request",
-              commandId,
-              parentThreadId: scope.thread.threadId,
-              parentRunId: parentRun.id,
-              parentNodeId,
-              task,
-              ...(input.title === undefined ? {} : { title: input.title }),
-              // The driver runs there; this side only labels the task with it.
-              driver: ProviderDriverKind.make("remote"),
-              modelSelection: launched.modelSelection,
-              remoteChild,
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
-            })
-            .pipe(
-              // The cause goes to the log; the caller learns only that recording failed.
-              Effect.tapError((cause) =>
-                Effect.logWarning("remote-delegation.record-failed", {
-                  parentThreadId: scope.thread.threadId,
-                  cause,
-                }),
+            ),
+            // Nothing here follows a thread the task was never recorded for, so stop it there.
+            // A crash between the launch and this record still leaves it running there
+            // until a retry with the same clientRequestId records it.
+            Effect.tapError(() =>
+              stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
+                Effect.ignoreCause({ log: true }),
               ),
-              Effect.mapError(
-                () =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "Unable to record the delegated task.",
-                  }),
-              ),
-              // Nothing here follows a thread the task was never recorded for, so stop it there.
-              // A crash between the launch and this record still leaves it running there
-              // until a retry with the same clientRequestId records it.
-              Effect.tapError(() =>
-                stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-                  Effect.ignoreCause({ log: true }),
-                ),
-              ),
-            );
-          const taskEvent = recorded.storedEvents.find(
-            (stored) => stored.event.type === "subagent.updated",
+            ),
           );
-          const taskId =
-            taskEvent?.event.type === "subagent.updated"
-              ? taskEvent.event.payload.id
-              : // A replayed request recorded the task the first time.
-                yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
-                  Effect.map(
-                    ({ subagents }) =>
-                      subagents.find((task) => task.remoteChild?.threadId === launched.threadId)?.id,
-                  ),
-                  Effect.orElseSucceed(() => undefined),
-                );
-          if (taskId === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: "The delegated task was not recorded.",
-            });
-          }
-          return { taskId };
+        // Persist fleetixClaim before the interruptible heartbeat so restarts can still resume it.
+        if (claimHandle !== undefined) {
+          yield* claimHandle.markRunning();
+        }
+        const taskEvent = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        const taskId =
+          taskEvent?.event.type === "subagent.updated"
+            ? taskEvent.event.payload.id
+            : // A replayed request recorded the task the first time.
+              yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
+                Effect.map(
+                  ({ subagents }) =>
+                    subagents.find((task) => task.remoteChild?.threadId === launched.threadId)?.id,
+                ),
+                Effect.orElseSucceed(() => undefined),
+              );
+        if (taskId === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "The delegated task was not recorded.",
+          });
+        }
+        return { taskId };
       });
 
       if (fleetix === undefined || targetHost === undefined) {
@@ -532,11 +533,9 @@ const make = Effect.gen(function* () {
 
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          // A retried launch would otherwise get the same Hub claim and release it twice.
+          // Reserve commandId synchronously before any async lookup so concurrent retries serialize.
           const previous = admitted.get(commandId);
           if (previous !== undefined) return yield* restore(Deferred.await(previous));
-          const replayed = yield* findAcceptedTaskId(scope.thread.threadId, commandId);
-          if (replayed !== undefined) return { taskId: replayed };
           const result = yield* Deferred.make<{ taskId: NodeId }, OrchestratorMcpFailure>();
           const claimScope = yield* Scope.fork(followers);
           admitted.set(commandId, result);
@@ -549,6 +548,10 @@ const make = Effect.gen(function* () {
           );
           const outcome = yield* restore(
             Effect.gen(function* () {
+              const replayed = yield* findAcceptedTaskId(scope.thread.threadId, commandId);
+              if (replayed !== undefined) {
+                return { launched: { taskId: replayed }, handle: undefined, replayed: true };
+              }
               const handle = Option.getOrUndefined(
                 yield* fleetix
                   .acquireClaim({
@@ -569,27 +572,31 @@ const make = Effect.gen(function* () {
                   ),
               );
               const launched = yield* launch(handle);
-              return { launched, handle };
+              return { launched, handle, replayed: false };
             }),
           ).pipe(Effect.exit);
           if (Exit.isSuccess(outcome)) {
-            const { launched, handle } = outcome.value;
-            yield* followOne(scope.thread.threadId, launched.taskId).pipe(
-              Effect.interruptible,
-              Effect.andThen(
-                handle === undefined
-                  ? Effect.void
-                  : releaseForTask(scope.thread.threadId, launched.taskId, handle),
-              ),
-              Effect.ensuring(close),
-              Effect.forkIn(followers, { startImmediately: true }),
-            );
+            const { launched, handle, replayed } = outcome.value;
+            if (replayed) {
+              yield* close;
+            } else {
+              yield* followOne(scope.thread.threadId, launched.taskId).pipe(
+                Effect.interruptible,
+                Effect.tap((confirmedStopped) =>
+                  Effect.sync(() => {
+                    if (confirmedStopped) handle?.confirmStopped();
+                  }),
+                ),
+                Effect.ensuring(close),
+                Effect.forkIn(followers, { startImmediately: true }),
+              );
+            }
             yield* Deferred.succeed(result, launched);
             return launched;
           }
           yield* close;
-          yield* Deferred.done(result, outcome);
-          return yield* outcome;
+          yield* Deferred.done(result, Exit.failCause(outcome.cause));
+          return yield* Effect.failCause(outcome.cause);
         }),
       );
     },
@@ -907,13 +914,14 @@ const make = Effect.gen(function* () {
   /** A task's thread there that ended without a reply. */
   const noReply = "(The thread in the linked environment ended without a reply.)";
 
+  type FollowStep = "continue" | "confirmed" | "unconfirmed";
+
   /**
    * Waits for the task's run there to end, completes the task here, and stops it there if it
-   * ended here first. A revoked, expired or forgotten link, or a thread or run gone there,
-   * fails the task with nothing left to stop; repeated defects here fail it too. Anything else
-   * (the other machine asleep, a dropped route) is retried with back-off, and so is completing.
+   * ended here first. Returns `true` only when the remote workload was directly confirmed
+   * terminal or stopped on the peer (not on lost link, mode refusal, or repeated defects).
    */
-  const follow = (parentThreadId: ThreadId, taskId: NodeId): Effect.Effect<void> =>
+  const follow = (parentThreadId: ThreadId, taskId: NodeId): Effect.Effect<boolean> =>
     Effect.suspend(() => {
       let defects = 0;
       const noDefect = Effect.sync(() => {
@@ -921,8 +929,8 @@ const make = Effect.gen(function* () {
       });
       return followOnce(parentThreadId, taskId).pipe(
         Effect.tap(noDefect),
-        // `false` means it is still running there: follow again straight away.
-        Effect.repeat({ while: (done) => !done }),
+        Effect.repeat({ while: (step) => step === "continue" }),
+        Effect.map((step) => step === "confirmed"),
         Effect.catchTags({
           OrchestratorMcpFailure: Effect.fn("RemoteDelegation.followFailed")(function* (error) {
             const reason = yield* finalReason(parentThreadId, taskId, error);
@@ -931,6 +939,7 @@ const make = Effect.gen(function* () {
             const { task } = yield* readTask(parentThreadId, taskId);
             const stopCount = task?.remoteChild?.stopCount;
             yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
+            return false;
           }),
         }),
         Effect.tapError(() => noDefect),
@@ -947,22 +956,22 @@ const make = Effect.gen(function* () {
               const { task } = yield* readTask(parentThreadId, taskId);
               const remote = task?.remoteChild;
               // A task with its result keeps it; completing it again would owe another stop there.
-              if (remote === undefined || task?.result !== null) return;
+              if (remote === undefined || task?.result !== null) return false;
               const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there (task_cancel stops it).`;
               yield* complete(parentThreadId, taskId, "failed", result, undefined);
+              return false;
             },
             failOnDefect,
             Effect.retry(followRetry),
           ),
         ),
-        Effect.ignoreCause({ log: true }),
+        Effect.catchCause((cause) => Effect.logWarning(cause).pipe(Effect.as(false))),
       );
     });
 
   /**
-   * One wait on the task's thread there; true once the task here is done.
-   * A task completed here first (cancelled, or its parent stopped) is
-   * stopped there, and done once that stop is recorded here.
+   * One wait on the task's thread there; `"confirmed"` only when the remote run
+   * ended or an explicit stop succeeded on the peer.
    */
   const followOnce = Effect.fn("RemoteDelegation.followOnce")(function* (
     parentThreadId: ThreadId,
@@ -970,7 +979,7 @@ const make = Effect.gen(function* () {
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
-    if (task?.remoteChild === undefined) return true;
+    if (task?.remoteChild === undefined) return "unconfirmed" as FollowStep;
     const remote = task.remoteChild;
     const scope = followScope(
       { threadId: parentThreadId, providerInstanceId: thread.providerInstanceId },
@@ -988,15 +997,17 @@ const make = Effect.gen(function* () {
         const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
         // Named for its run too: a follow-up task shares the thread there and counts its own stops.
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
+        let stopRefused = false;
         yield* stopTaskThere(scope, remote, key).pipe(
           // Its thread there now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
-          Effect.catchIf(isModeRefusal, (error) =>
-            Effect.logWarning("A linked environment refused to stop a delegated task", {
+          Effect.catchIf(isModeRefusal, (error) => {
+            stopRefused = true;
+            return Effect.logWarning("A linked environment refused to stop a delegated task", {
               taskId,
               reason: error.message,
-            }),
-          ),
+            });
+          }),
         );
         yield* complete(
           parentThreadId,
@@ -1006,9 +1017,10 @@ const make = Effect.gen(function* () {
           "stopped",
           remote.stopCount,
         );
-        return yield* settled(parentThreadId, taskId);
+        const isSettled = yield* settled(parentThreadId, taskId);
+        return (isSettled ? (stopRefused ? "unconfirmed" : "confirmed") : "continue") as FollowStep;
       }
-      return true;
+      return "unconfirmed" as FollowStep;
     }
     const endedHere = threads
       .streamStoredEventsFrom({
@@ -1040,8 +1052,8 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
-    if ("endedHere" in waited) return false;
-    if (waited.timedOut) return false;
+    if ("endedHere" in waited) return "continue" as FollowStep;
+    if (waited.timedOut) return "continue" as FollowStep;
     // A task recorded without its run waits on the thread's latest; a
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {
@@ -1053,9 +1065,9 @@ const make = Effect.gen(function* () {
         reply.text ?? "The thread in the linked environment has no run to follow.",
         "ran-out",
       );
-      return yield* settled(parentThreadId, taskId);
+      return ((yield* settled(parentThreadId, taskId)) ? "confirmed" : "continue") as FollowStep;
     }
-    if (!isTerminal(waited.status)) return false;
+    if (!isTerminal(waited.status)) return "continue" as FollowStep;
     // A later run's answer there may be another open follow-up's, or its restart, which no run id
     // here names; concurrent sends may record here out of their order there. Then this task's
     // answer is its own run's latest restart, the one waited on.
@@ -1097,7 +1109,7 @@ const make = Effect.gen(function* () {
       undefined,
       result.executedModel,
     );
-    return yield* settled(parentThreadId, taskId);
+    return ((yield* settled(parentThreadId, taskId)) ? "confirmed" : "continue") as FollowStep;
   });
 
   /**
@@ -1118,12 +1130,12 @@ const make = Effect.gen(function* () {
    * Stop here on a task that already has its result, it looks once more
    * before it ends, so that stop is not missed.
    */
-  const followOne = (parentThreadId: ThreadId, taskId: NodeId) =>
+  const followOne = (parentThreadId: ThreadId, taskId: NodeId): Effect.Effect<boolean> =>
     Effect.suspend(() => {
       const running = following.get(taskId);
       if (running !== undefined) {
         running.again = true;
-        return Effect.void;
+        return Effect.succeed(false);
       }
       const state = { again: false };
       following.set(taskId, state);
@@ -1162,9 +1174,15 @@ const make = Effect.gen(function* () {
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
+      const fleetix = Option.getOrUndefined(placement);
       if (task.result !== null) {
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(
+          Effect.andThen(
+            remote.fleetixClaim !== undefined && fleetix !== undefined
+              ? fleetix.releasePersistedClaim(remote.fleetixClaim, { confirmedStopped: true })
+              : Effect.void,
+          ),
           Effect.andThen(
             complete(
               task.threadId,
@@ -1191,6 +1209,11 @@ const make = Effect.gen(function* () {
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(error.message)),
       );
+      if (unstopped === undefined && remote.fleetixClaim !== undefined && fleetix !== undefined) {
+        yield* fleetix
+          .releasePersistedClaim(remote.fleetixClaim, { confirmedStopped: true })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
       const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
       yield* complete(
         task.threadId,
@@ -1270,10 +1293,10 @@ const make = Effect.gen(function* () {
                 yield* fleetix.resumeClaim(savedClaim).pipe(Scope.provide(claimScope)),
               );
               yield* followOne(parentThreadId, taskId).pipe(
-                Effect.andThen(
-                  handle === undefined
-                    ? Effect.void
-                    : releaseForTask(parentThreadId, taskId, handle),
+                Effect.tap((confirmedStopped) =>
+                  Effect.sync(() => {
+                    if (confirmedStopped) handle?.confirmStopped();
+                  }),
                 ),
                 Effect.ensuring(Scope.close(claimScope, Exit.void)),
               );

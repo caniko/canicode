@@ -176,18 +176,22 @@ it.effect("publishes durable data including keybindings, themes, and workflows w
 it.effect("skips known managed provider symlinks while still rejecting unexpected or private links", () =>
   Effect.gen(function* () {
     const { fs, join, homeDirectory, source, to, migrate } = yield* fixture;
-    const shared = join(homeDirectory, "shared");
-    yield* fs.makeDirectory(join(shared, "sessions"), { recursive: true });
-    yield* fs.makeDirectory(join(shared, "skills"), { recursive: true });
-    yield* fs.writeFileString(join(shared, "mcp_config.json"), "{}");
+    const sharedCodex = join(homeDirectory, ".codex");
+    const sharedGemini = join(homeDirectory, ".gemini");
+    yield* fs.makeDirectory(join(sharedCodex, "sessions"), { recursive: true });
+    yield* fs.makeDirectory(join(sharedGemini, "config", "skills"), { recursive: true });
+    yield* fs.writeFileString(join(sharedGemini, "config", "mcp_config.json"), "{}");
     const codexShadow = join(source, "providers", "codex", "custom", "shadow");
     const agyProfile = join(source, "providers", "antigravity", "profile-1");
     yield* fs.makeDirectory(codexShadow, { recursive: true });
     yield* fs.makeDirectory(join(agyProfile, "config"), { recursive: true });
     yield* fs.writeFileString(join(codexShadow, "auth.json"), '{"token":"ok"}');
-    yield* fs.symlink(join(shared, "sessions"), join(codexShadow, "sessions"));
-    yield* fs.symlink(join(shared, "skills"), join(agyProfile, "config", "skills"));
-    yield* fs.symlink(join(shared, "mcp_config.json"), join(agyProfile, "config", "mcp_config.json"));
+    yield* fs.symlink(join(sharedCodex, "sessions"), join(codexShadow, "sessions"));
+    yield* fs.symlink(join(sharedGemini, "config", "skills"), join(agyProfile, "config", "skills"));
+    yield* fs.symlink(
+      join(sharedGemini, "config", "mcp_config.json"),
+      join(agyProfile, "config", "mcp_config.json"),
+    );
 
     const output: unknown[][] = [];
     yield* migrate(["--json"]).pipe(
@@ -216,9 +220,19 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
       yield* fs.exists(join(to, "userdata", "providers", "codex", "custom", "shadow", "sessions")),
     ).toBe(false);
 
+    // An unexpected arbitrary symlink in Codex shadow must be rejected (not silently skipped).
+    yield* fs.symlink(join(sharedCodex, "sessions"), join(codexShadow, "rogue-link"));
+    expect(
+      yield* Effect.flip(migrate(["--dry-run"], join(homeDirectory, "canicode-2"))),
+    ).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringMatching(/linked or unexpected/),
+    });
+    yield* fs.remove(join(codexShadow, "rogue-link"));
+
     // A symlinked private Codex auth file must still be rejected.
     yield* fs.remove(join(codexShadow, "auth.json"));
-    yield* fs.symlink(join(shared, "mcp_config.json"), join(codexShadow, "auth.json"));
+    yield* fs.symlink(join(sharedGemini, "config", "mcp_config.json"), join(codexShadow, "auth.json"));
     expect(
       yield* Effect.flip(migrate(["--dry-run"], join(homeDirectory, "canicode-2"))),
     ).toMatchObject({

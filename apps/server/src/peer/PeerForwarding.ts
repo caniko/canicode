@@ -301,6 +301,7 @@ const make = Effect.gen(function* () {
       const ranked = fleetixEnabled
         ? yield* fleetix.rankLinks(listed.filter((link) => link.status === "reachable"))
         : [];
+      const launchable = ranked.filter((entry) => entry.link.access !== "read-only");
       const rankedByEnvironment = new Map(ranked.map((entry) => [entry.link.environmentId, entry]));
       return {
         environmentId: scope.environmentId,
@@ -320,13 +321,13 @@ const make = Effect.gen(function* () {
                     host: placed.host,
                     state: placed.state,
                     remainingHeadroomBytes: placed.remainingHeadroomBytes,
-                    recommended: placed.recommended,
+                    recommended: placed.recommended && link.access !== "read-only",
                   },
                 }),
           };
         }),
         ...(fleetixEnabled
-          ? { recommendedEnvironmentId: ranked[0]?.link.environmentId ?? null }
+          ? { recommendedEnvironmentId: launchable[0]?.link.environmentId ?? null }
           : {}),
         notListed: NOT_LISTED,
       };

@@ -80,9 +80,10 @@ it("binds peers by explicit environment ID or verified endpoint URLs, never disp
   for (const [url, expected] of [
     ["https://c2-nomad-can.vpn.example.test", { kind: "matched", host: "nomad" }],
     ["https://m3-atlas-can.lan.example.test", { kind: "matched", host: "atlas" }],
-    ["https://canicode-nomad.tailnet.test", { kind: "matched", host: "nomad" }],
-    ["https://atlas.tailnet.test", { kind: "matched", host: "atlas" }],
-    ["https://nomad", { kind: "matched", host: "nomad" }],
+    ["https://canicode-nomad-can.tailnet.test", { kind: "matched", host: "nomad" }],
+    // Unrelated domains whose first DNS label happens to be atlas/nomad must NOT be claimed.
+    ["https://atlas.example.org", { kind: "unmanaged" }],
+    ["https://nomad", { kind: "unmanaged" }],
     ["https://m3-atlasx-can.test", { kind: "unmanaged" }],
     ["https://vps.example.test", { kind: "unmanaged" }],
     ["not a URL", { kind: "unmanaged" }],
@@ -290,7 +291,7 @@ it.effect("admits a host, marks running immediately, renews, and releases confir
         yield* TestClock.adjust("10 seconds");
         yield* Deferred.await(pulsed);
         expect(calls[2]?.args).toEqual(calls[1]?.args);
-        yield* handle.release({ confirmedStopped: true });
+        handle.confirmStopped();
       }),
     );
     expect(calls[3]).toMatchObject({ args: releaseConfirmed, timeout: "10 seconds" });
@@ -388,7 +389,7 @@ it.effect("releases without confirmed-stopped on interruption and resumes renewa
       Effect.gen(function* () {
         const resumed = Option.getOrThrow(yield* placement.resumeClaim(claim));
         yield* Deferred.await(pulsed);
-        yield* resumed.release({ confirmedStopped: true });
+        resumed.confirmStopped();
       }),
     );
     expect(calls.map(({ args }) => args[4])).toEqual(["claim", "release", "heartbeat", "release"]);
@@ -396,7 +397,7 @@ it.effect("releases without confirmed-stopped on interruption and resumes renewa
   }),
 );
 
-it.effect("PeerForwarding.links attaches advisory Fleetix placement when enabled", () =>
+it.effect("PeerForwarding.links attaches advisory Fleetix placement and skips read-only links for recommendation", () =>
   Effect.gen(function* () {
     const now = DateTime.makeUnsafe("2026-12-07T00:00:00.000Z");
     const envNomad = EnvironmentId.make("env-nomad");
@@ -444,10 +445,10 @@ it.effect("PeerForwarding.links attaches advisory Fleetix placement when enabled
                   },
                   {
                     environmentId: envNomad,
-                    label: "Nomad",
+                    label: "Nomad (read-only)",
                     urls: ["https://c2-nomad-can.vpn.test"],
                     status: "reachable",
-                    access: "full-access",
+                    access: "read-only",
                     linkedAt: now,
                     expiresAt: now,
                     lastReachedAt: now,
@@ -483,12 +484,13 @@ it.effect("PeerForwarding.links attaches advisory Fleetix placement when enabled
       capabilities: new Set(["orchestration"]),
       issuedAt: 1,
     });
-    expect(result.recommendedEnvironmentId).toBe(envNomad);
+    // Nomad is read-only, so recommendation must fall back to launch-capable Atlas.
+    expect(result.recommendedEnvironmentId).toBe(envAtlas);
     expect(result.links.find((l) => l.environmentId === envNomad)?.placement).toEqual({
       host: "nomad",
       state: "ready",
       remainingHeadroomBytes: 10,
-      recommended: true,
+      recommended: false,
     });
     expect(result.links.find((l) => l.environmentId === envAtlas)?.placement).toEqual({
       host: "atlas",

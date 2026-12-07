@@ -30,8 +30,26 @@ const userdataFiles = [
 ];
 const userdataDirectories = ["secrets", "attachments", "providers", "themes"];
 const baseDirectories = ["workflows"];
-const codexPrivateEntries = new Set(["auth.json", "auth.lock", "models_cache.json"]);
-const codexPartitionedModelsCache = /^models_cache\.[^.]+\.json$/;
+const codexManagedShadowLinks = new Set([
+  "sessions",
+  "archived_sessions",
+  "sqlite",
+  "shell_snapshots",
+  "worktrees",
+  "skills",
+  "plugins",
+  "cache",
+  "logs",
+  "mcp-oauth-locks",
+  "thread-writer-locks",
+  ".sqlite-maintenance.lock",
+  ".tmp",
+  "config.toml",
+  "history.jsonl",
+  "instructions.md",
+  "AGENTS.md",
+  "version.json",
+]);
 const antigravityGeneratedLinks = new Set([
   "AGENTS.md",
   "GEMINI.md",
@@ -42,15 +60,27 @@ const antigravityGeneratedLinks = new Set([
 ]);
 const stat = (path: string) => NodeFS.lstatSync(path, { throwIfNoEntry: false });
 
-function isManagedGeneratedLink(relativeUserdataPath: string): boolean {
+function isManagedGeneratedLink(
+  root: string,
+  relativeUserdataPath: string,
+  homeDirectory: string,
+): boolean {
   const parts = relativeUserdataPath.split(NodePath.sep);
   if (parts[0] !== "providers") return false;
+  const fullPath = NodePath.join(root, relativeUserdataPath);
+  const rawTarget = NodeFS.readlinkSync(fullPath);
+  const resolvedTarget = NodePath.resolve(NodePath.dirname(fullPath), rawTarget);
   if (parts[1] === "codex" && parts.length === 5 && parts[3] === "shadow") {
     const entryName = parts[4]!;
-    return !codexPrivateEntries.has(entryName) && !codexPartitionedModelsCache.test(entryName);
+    return codexManagedShadowLinks.has(entryName) && NodePath.basename(resolvedTarget) === entryName;
   }
   if (parts[1] === "antigravity" && parts.length >= 4) {
-    return antigravityGeneratedLinks.has(parts.slice(3).join("/"));
+    const relativeProfilePath = parts.slice(3).join("/");
+    if (!antigravityGeneratedLinks.has(relativeProfilePath)) return false;
+    const expectedTarget = NodePath.resolve(
+      NodePath.join(homeDirectory, ".gemini", ...parts.slice(3)),
+    );
+    return resolvedTarget === expectedTarget;
   }
   return false;
 }
@@ -122,16 +152,17 @@ function collectTree(
   root: string,
   prefix: string,
   names: ReadonlyArray<readonly [ReadonlyArray<string>, "file" | "directory"]>,
-  options?: { readonly allowManagedProviderLinks?: boolean },
+  options?: { readonly allowManagedProviderLinks?: boolean; readonly homeDirectory?: string },
 ) {
   const entries: Entry[] = [];
   const skippedLinks: string[] = [];
   function visit(path: string, info: NodeFS.Stats, expected?: "file" | "directory") {
     if (
       options?.allowManagedProviderLinks &&
+      options.homeDirectory !== undefined &&
       info.isSymbolicLink() &&
       expected === undefined &&
-      isManagedGeneratedLink(path)
+      isManagedGeneratedLink(root, path, options.homeDirectory)
     ) {
       skippedLinks.push(NodePath.join(prefix, path));
       return;
@@ -164,7 +195,7 @@ function collectTree(
   return { entries, skippedLinks };
 }
 
-function collectEntries(fromBase: string) {
+function collectEntries(fromBase: string, homeDirectory: string) {
   const userdataRoot = NodePath.join(fromBase, "userdata");
   if (!stat(userdataRoot)?.isDirectory()) {
     throw new Error(`No M3 Code or T3 Code userdata at ${userdataRoot}.`);
@@ -176,7 +207,7 @@ function collectEntries(fromBase: string) {
       [userdataFiles, "file"],
       [userdataDirectories, "directory"],
     ],
-    { allowManagedProviderLinks: true },
+    { allowManagedProviderLinks: true, homeDirectory },
   );
   if (!userdata.entries.some(({ path }) => recognizable.includes(NodePath.basename(path)) && NodePath.dirname(path) === "userdata")) {
     throw new Error(`No recognizable M3 Code or T3 Code state in ${userdataRoot}.`);
@@ -248,7 +279,7 @@ const migrateHome = Effect.fn("migrateHome")(function* (input: {
   yield* checkOffline(from);
   yield* checkOffline(to);
   yield* inspect(checkDestination);
-  const { entries, skippedLinks } = yield* inspect(() => collectEntries(from));
+  const { entries, skippedLinks } = yield* inspect(() => collectEntries(from, homeDirectory));
   if (!input.dryRun) {
     yield* Effect.acquireUseRelease(
       inspect(() => {

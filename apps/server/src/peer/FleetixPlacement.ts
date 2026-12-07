@@ -70,15 +70,16 @@ export interface FleetixRankedEnvironment<P extends FleetixPeerDescriptor = Flee
 
 const endpointPrefixes = ["c2-", "canicode-", "m3-"] as const;
 
+// Match only Canix's service-endpoint prefixes (`<prefix><host>-<user/scope>`) so an unrelated
+// host named `atlas.example.org` is never classified as Fleetix compute.
 function hostFromUrl(url: string): FleetixComputeHost | undefined {
   const firstLabel = URL.parse(url)?.hostname.toLowerCase().split(".", 1)[0];
   if (firstLabel === undefined) return undefined;
-  if (isSupportedHost(firstLabel)) return firstLabel;
   for (const prefix of endpointPrefixes) {
     if (!firstLabel.startsWith(prefix)) continue;
     const rest = firstLabel.slice(prefix.length);
     for (const host of FleetixComputeHost.literals) {
-      if (rest === host || rest.startsWith(`${host}-`)) return host;
+      if (rest.startsWith(`${host}-`) && rest.length > host.length + 1) return host;
     }
   }
   return undefined;
@@ -90,8 +91,8 @@ export type FleetixPeerHostResolution =
   | { readonly kind: "ambiguous"; readonly hosts: ReadonlyArray<FleetixComputeHost> };
 
 /**
- * Bind a peer only by explicit environment ID mapping or verified endpoint URLs,
- * never by a user-editable display label.
+ * Bind a peer only by explicit environment ID mapping or Canix endpoint URLs,
+ * never by a user-editable display label or generic first DNS label.
  */
 export function resolveFleetixHostForPeer(
   peer: FleetixPeerDescriptor,
@@ -150,7 +151,8 @@ export class FleetixPlacementBusyError extends Schema.TaggedError<FleetixPlaceme
 export interface FleetixClaimHandle {
   readonly claim: FleetixActiveClaim;
   readonly markRunning: () => Effect.Effect<void>;
-  readonly release: (options: { readonly confirmedStopped: boolean }) => Effect.Effect<void>;
+  /** Mark the remote workload confirmed stopped so the scope finalizer releases cleanly. */
+  readonly confirmStopped: () => void;
 }
 
 interface ClaimInput {
@@ -177,6 +179,10 @@ export class FleetixPlacement extends Context.Service<
     readonly resumeClaim: (
       claim: FleetixActiveClaim,
     ) => Effect.Effect<Option.Option<FleetixClaimHandle>, never, Scope.Scope>;
+    readonly releasePersistedClaim: (
+      claim: FleetixActiveClaim,
+      options: { readonly confirmedStopped: boolean },
+    ) => Effect.Effect<void>;
   }
 >()("t3/peer/FleetixPlacement") {}
 
@@ -311,53 +317,70 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const manageClaim = (claim: FleetixActiveClaim, options: { readonly initialRunning: boolean }) =>
-    Effect.acquireRelease(
-      Effect.gen(function* () {
-        let launchStarted = options.initialRunning;
-        let runningConfirmed = options.initialRunning;
-        let released = false;
-        const pulse = yield* Effect.gen(function* () {
-          if (options.initialRunning) {
-            yield* heartbeat(claim, true);
-          }
-          yield* Effect.sleep(`${period} seconds`).pipe(
-            Effect.andThen(
-              Effect.suspend(() => heartbeat(claim, launchStarted)).pipe(
-                Effect.tap((ok) =>
-                  Effect.sync(() => {
-                    if (ok && launchStarted) runningConfirmed = true;
-                  }),
-                ),
+  interface ManagedClaimState {
+    readonly claim: FleetixActiveClaim;
+    readonly pulse: Fiber.Fiber<never>;
+    readonly handle: FleetixClaimHandle;
+    readonly isConfirmedStopped: () => boolean;
+  }
+
+  const startManagedClaim = Effect.fn("FleetixPlacement.startManagedClaim")(function* (
+    claim: FleetixActiveClaim,
+    options: { readonly initialRunning: boolean },
+  ): Effect.fn.Return<ManagedClaimState> {
+    let launchStarted = options.initialRunning;
+    let runningConfirmed = options.initialRunning;
+    let stopped = false;
+    let closed = false;
+    const pulse = yield* Effect.gen(function* () {
+      if (options.initialRunning) {
+        yield* heartbeat(claim, true);
+      }
+      return yield* Effect.sleep(`${period} seconds`).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            const sentRunning = launchStarted;
+            return heartbeat(claim, sentRunning).pipe(
+              Effect.tap((ok) =>
+                Effect.sync(() => {
+                  if (ok && sentRunning) runningConfirmed = true;
+                }),
               ),
-            ),
-            Effect.forever,
-          );
-        }).pipe(Effect.interruptible, Effect.forkDetach);
+            );
+          }),
+        ),
+        Effect.forever,
+      );
+    }).pipe(Effect.interruptible, Effect.forkDetach);
 
-        const release = Effect.fn("FleetixPlacement.handleRelease")(function* (input: {
-          readonly confirmedStopped: boolean;
-        }) {
-          if (released) return;
-          released = true;
-          yield* Fiber.interrupt(pulse);
-          yield* releaseClaim(claim, input.confirmedStopped && runningConfirmed);
-        });
+    const markRunning = Effect.fn("FleetixPlacement.markRunning")(function* () {
+      if (closed) return;
+      launchStarted = true;
+      const ok = yield* heartbeat(claim, true);
+      if (ok) runningConfirmed = true;
+    });
 
-        const markRunning = Effect.fn("FleetixPlacement.markRunning")(function* () {
-          if (released) return;
-          launchStarted = true;
-          const ok = yield* heartbeat(claim, true);
-          if (ok) runningConfirmed = true;
-        });
+    const handle: FleetixClaimHandle = {
+      claim,
+      markRunning,
+      confirmStopped: () => {
+        stopped = true;
+      },
+    };
+    return {
+      claim,
+      pulse,
+      handle,
+      isConfirmedStopped: () => {
+        closed = true;
+        return stopped && runningConfirmed;
+      },
+    };
+  });
 
-        return {
-          claim,
-          markRunning,
-          release,
-        } satisfies FleetixClaimHandle;
-      }),
-      (handle) => handle.release({ confirmedStopped: false }),
+  const finalizeManagedClaim = (state: ManagedClaimState) =>
+    Fiber.interrupt(state.pulse).pipe(
+      Effect.andThen(Effect.suspend(() => releaseClaim(state.claim, state.isConfirmedStopped()))),
     );
 
   const acquireClaim = Effect.fn("FleetixPlacement.acquireClaim")(function* (input: ClaimInput) {
@@ -369,37 +392,55 @@ const make = Effect.gen(function* () {
         reason,
         message: `Fleetix did not grant compute on ${targetHost}: ${reason}`,
       });
-    const stdout = yield* run([
-      "claim",
-      "--ttl-secs",
-      ttlSeconds,
-      "--holder",
-      input.holder,
-      "--idempotency-key",
-      input.idempotencyKey,
-      ...(input.project === undefined ? [] : ["--project", input.project]),
-      ...(memory ? ["--memory", memory] : []),
-      targetHost === "nomad" ? "--nomad-only" : "--local-only",
-    ]).pipe(
-      Effect.mapError((error) => busy(typeof error === "string" ? error : error.message)),
+    // Acquire runs uninterruptibly inside acquireRelease so any granted Hub claim is always
+    // paired with its scope finalizer even if the caller is interrupted mid-claim.
+    const state = yield* Effect.acquireRelease(
+      Effect.gen(function* () {
+        const stdout = yield* run([
+          "claim",
+          "--ttl-secs",
+          ttlSeconds,
+          "--holder",
+          input.holder,
+          "--idempotency-key",
+          input.idempotencyKey,
+          ...(input.project === undefined ? [] : ["--project", input.project]),
+          ...(memory ? ["--memory", memory] : []),
+          targetHost === "nomad" ? "--nomad-only" : "--local-only",
+        ]).pipe(
+          Effect.mapError((error) => busy(typeof error === "string" ? error : error.message)),
+        );
+        const decoded = decodeClaim(stdout);
+        if (Option.isNone(decoded)) return yield* busy("Invalid Fleetix claim response.");
+        const claim = decoded.value.data;
+        if (claim.host !== targetHost) {
+          yield* releaseClaim(claim, false);
+          return yield* busy(`Hub granted ${claim.host} instead.`);
+        }
+        return yield* startManagedClaim(claim, { initialRunning: false });
+      }),
+      finalizeManagedClaim,
     );
-    const decoded = decodeClaim(stdout);
-    if (Option.isNone(decoded)) return yield* busy("Invalid Fleetix claim response.");
-    const claim = decoded.value.data;
-    if (claim.host !== targetHost) {
-      yield* releaseClaim(claim, false);
-      return yield* busy(`Hub granted ${claim.host} instead.`);
-    }
-    const handle = yield* manageClaim(claim, { initialRunning: false });
-    return Option.some(handle);
+    return Option.some(state.handle);
   });
 
   const resumeClaim = Effect.fn("FleetixPlacement.resumeClaim")(function* (
     claim: FleetixActiveClaim,
   ) {
     if (!enabled) return Option.none();
-    const handle = yield* manageClaim(claim, { initialRunning: true });
-    return Option.some(handle);
+    const state = yield* Effect.acquireRelease(
+      startManagedClaim(claim, { initialRunning: true }),
+      finalizeManagedClaim,
+    );
+    return Option.some(state.handle);
+  });
+
+  const releasePersistedClaim = Effect.fn("FleetixPlacement.releasePersistedClaim")(function* (
+    claim: FleetixActiveClaim,
+    options: { readonly confirmedStopped: boolean },
+  ) {
+    if (!enabled) return;
+    yield* releaseClaim(claim, options.confirmedStopped);
   });
 
   return FleetixPlacement.of({
@@ -409,6 +450,7 @@ const make = Effect.gen(function* () {
     rankLinks,
     acquireClaim,
     resumeClaim,
+    releasePersistedClaim,
   });
 });
 
