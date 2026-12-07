@@ -38278,5 +38278,15 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "74e5c49937a6b79f": "Lista de hilos",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Todos los hilos"
 }

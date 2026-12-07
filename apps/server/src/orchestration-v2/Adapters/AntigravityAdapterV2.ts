@@ -12,9 +12,11 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Exit from "effect/Exit";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -71,6 +73,35 @@ import {
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
+function isAntigravityNativeDispatch(
+  toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"],
+) {
+  const antigravity = toolCall._meta?.antigravity;
+  const swarm = Predicate.isObject(antigravity) ? antigravity.swarm : undefined;
+  if (Predicate.isObject(swarm)) {
+    switch (swarm.tool) {
+      case "read_board":
+      case "swarm_wait":
+        return false;
+      case "post_message":
+        return true;
+      case "swarm": {
+        const action =
+          typeof swarm.action === "string" && swarm.action.trim()
+            ? swarm.action
+            : Predicate.isObject(toolCall.rawInput)
+              ? toolCall.rawInput.action
+              : undefined;
+        const operation = typeof action === "string" ? action.trim().toLowerCase() : undefined;
+        return operation !== "status" && operation !== "models";
+      }
+    }
+  }
+  return /^(?:Run |Running )?(?:start_subagent|invoke_subagent|define_subagent|swarm|run_workflow|schedule)\??$/.test(
+    toolCall.title?.trim() ?? "",
+  );
+}
+
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
   sessions: {
@@ -93,7 +124,10 @@ const AntigravityProviderCapabilitiesV2 = {
 export type AntigravityAdapterV2RuntimeInput = Omit<
   AntigravityAcpRuntimeInput,
   "spawn" | "childProcessSpawner"
-> & { readonly processEnvironment?: NodeJS.ProcessEnv };
+> & {
+  readonly processEnvironment?: NodeJS.ProcessEnv;
+  readonly disableNativeSubagents?: boolean;
+};
 
 export interface AntigravityAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
@@ -176,6 +210,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             clientFileReads: true,
             sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            disableNativeSubagents: input.runtimePolicy.disableNativeSubagents === true,
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
@@ -339,7 +374,10 @@ export function makeAntigravityAcpAdapterFlavor(
           request,
         }),
     },
-    permissionDisposition: antigravityPermissionDisposition,
+    permissionDisposition: (policy, request) =>
+      policy.disableNativeSubagents === true && isAntigravityNativeDispatch(request.toolCall)
+        ? "deny"
+        : antigravityPermissionDisposition(policy, request),
     approvalOptions: antigravityApprovalOptions,
     extractPermissionQuestion: (request) => {
       const question = extractAntigravityUserInputQuestion(request);

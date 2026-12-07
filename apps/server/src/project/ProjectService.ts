@@ -191,9 +191,18 @@ export class ProjectService extends Context.Service<
   }
 >()("t3/project/ProjectService") {}
 
+export class ProjectWriteLock extends Context.Service<
+  ProjectWriteLock,
+  KeyedLock.KeyedLock<ProjectId>
+>()("t3/project/ProjectService/ProjectWriteLock") {}
+
+export const layerWriteLock = Layer.effect(ProjectWriteLock, KeyedLock.make<ProjectId>());
+
 const FOLDER_SYNC_INTERVAL_MS = 30_000;
 
-export const make = Effect.gen(function* () {
+const makeWithWriteLock = Effect.fnUntraced(function* (
+  projectLocks: KeyedLock.KeyedLock<ProjectId>,
+) {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
@@ -210,7 +219,6 @@ export const make = Effect.gen(function* () {
     Effect.provide(ProcessRunner.layer),
   );
   const scope = yield* Effect.scope;
-  const projectLocks = yield* KeyedLock.make<ProjectId>();
   const workspaceLocks = yield* KeyedLock.make<string>();
 
   const toProject = (
@@ -711,6 +719,28 @@ export const make = Effect.gen(function* () {
                 detail: "The project directory is available. Reopen the thread and try again.",
               });
             }
+            const { threads, archivedThreads } = yield* threadProjections
+              .getShellSnapshot({ projectId: input.projectId })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectOperationError({
+                      operation: "list-threads",
+                      projectId: input.projectId,
+                      cause,
+                    }),
+                ),
+              );
+            if (
+              threads.some((thread) => thread.paperclipPolicy != null) ||
+              archivedThreads.some((thread) => thread.paperclipPolicy != null)
+            ) {
+              return yield* new ProjectInvalidError({
+                projectId: input.projectId,
+                detail:
+                  "Repairing this folder would strand threads admitted to its Paperclip checkout.",
+              });
+            }
           }
           const root = command.workspaceRoot ?? current.workspaceRoot;
           // Moving the project's folder re-checks the folders it keeps tracking.
@@ -971,6 +1001,9 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ProjectService, make).pipe(
-  Layer.provide(ThreadCommandExecutor.layer),
-);
+export const make = Effect.flatMap(KeyedLock.make<ProjectId>(), makeWithWriteLock);
+
+export const layer = Layer.effect(
+  ProjectService,
+  Effect.flatMap(ProjectWriteLock, makeWithWriteLock),
+).pipe(Layer.provide(layerWriteLock), Layer.provide(ThreadCommandExecutor.layer));

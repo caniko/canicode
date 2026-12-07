@@ -269,6 +269,26 @@ describe("pending v2 questions", () => {
       },
     ]);
   });
+
+  it("preserves the server's reason when a recovered question can only be dismissed", () => {
+    const reason = "This recovered question can only be dismissed without an answer.";
+    expect(
+      derivePendingThreadRequests({
+        ...projection,
+        runtimeRequests: projection.runtimeRequests.map((request) => ({
+          ...request,
+          responseCapability: { type: "not_resumable", reason },
+        })),
+      }).userInputs,
+    ).toEqual([
+      expect.objectContaining({
+        requestId,
+        responseCapability: "not_resumable",
+        responseUnavailableReason: reason,
+        dismissible: true,
+      }),
+    ]);
+  });
 });
 
 type QuestionItem = Extract<

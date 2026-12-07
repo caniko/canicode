@@ -49,6 +49,7 @@ import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failu
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
 import { writeProviderStatusCache } from "../providerStatusCache.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
+import { discoverAntigravitySkills } from "./AntigravitySkills.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 
@@ -519,6 +520,166 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         }
       }),
   );
+
+  it.effect.skipIf(windowsHost)(
+    "inherits rules and relative skills in the Paperclip home without reusing ordinary hooks",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixtureHome = yield* fs.makeTempDirectoryScoped();
+        const userGemini = path.join(fixtureHome, ".gemini");
+        const rules = [
+          ["AGENTS.md", "# Agent rules"],
+          ["GEMINI.md", "# Gemini rules"],
+        ] as const;
+        yield* fs.makeDirectory(path.join(userGemini, "config"), { recursive: true });
+        for (const [file, text] of rules) {
+          yield* fs.writeFileString(path.join(userGemini, file), text);
+        }
+        const relativeSkillDir = path.join(userGemini, "team-skills", "relative-paperclip-skill");
+        yield* fs.makeDirectory(relativeSkillDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(relativeSkillDir, "SKILL.md"),
+          "---\nname: relative-paperclip-skill\ndescription: Relative skill from user home\n---\n# Relative skill\n",
+        );
+        const userSkillsManifest = path.join(userGemini, "config", "skills.json");
+        yield* fs.writeFileString(
+          userSkillsManifest,
+          JSON.stringify({ entries: [{ path: "../team-skills" }] }),
+        );
+        const h = yield* makeHarness({ environment: [{ name: "HOME", value: fixtureHome }] });
+        h.controls.selected = {
+          ...(yield* h.makeExecutable("runtime paperclip", {
+            agentVersion: "agy_acp_server_1.5.26",
+          })),
+          version: "1.5.26",
+        };
+        yield* fs.makeDirectory(path.join(h.profileDirectory, "config"), { recursive: true });
+        const ordinaryHooks = path.join(h.profileDirectory, "config", "hooks.json");
+        yield* fs.writeFileString(ordinaryHooks, '{"marker":"ordinary hooks"}');
+        const threadId = ThreadId.make("thread-antigravity-paperclip-profile");
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd,
+          disableNativeSubagents: true,
+        });
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const session = yield* h.instance.orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(
+            "provider-session-antigravity-paperclip-profile",
+          ),
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+        expect(yield* fs.readLink(path.join(h.profileDirectory, "config", "skills.json"))).toBe(
+          userSkillsManifest,
+        );
+        const launch = h.launches.findLast((candidate) => candidate.agent);
+        const privateHome = launch?.profileDirectory;
+        if (privateHome === undefined) return yield* Effect.die("Missing scoped GEMINI_HOME");
+        expect(privateHome).not.toBe(h.profileDirectory);
+        expect(launch?.args).toEqual([
+          "acp",
+          "--gemini-dir",
+          privateHome,
+          "--app-data-dir",
+          "antigravity-acp",
+        ]);
+        expect(yield* fs.readLink(path.join(privateHome, "antigravity-acp"))).toBe(
+          path.join(h.profileDirectory, "antigravity-acp"),
+        );
+        expect((yield* fs.stat(path.join(privateHome, "config"))).mode & 0o777).toBe(0o700);
+        for (const [file, text] of rules) {
+          expect(yield* fs.readFileString(path.join(privateHome, file))).toBe(text);
+        }
+        const mirroredManifest = yield* fs.readFileString(
+          path.join(privateHome, "config", "skills.json"),
+        );
+        expect(JSON.parse(mirroredManifest)).toEqual({
+          inherits: [{ path: path.resolve(userSkillsManifest) }],
+        });
+        const probeHome = yield* fs.makeTempDirectoryScoped();
+        const probeConfig = path.join(probeHome, ".gemini", "config");
+        yield* fs.makeDirectory(probeConfig, { recursive: true });
+        yield* fs.writeFileString(path.join(probeConfig, "skills.json"), mirroredManifest);
+        const discovered = yield* discoverAntigravitySkills({
+          cwd,
+          userHome: probeHome,
+          profileDirectory: privateHome,
+        });
+        expect(discovered.map((skill) => skill.name)).toContain("relative-paperclip-skill");
+        const denyHook = JSON.parse(
+          yield* fs.readFileString(path.join(privateHome, "config", "hooks.json")),
+        );
+        expect(denyHook).toEqual({
+          "m3-paperclip-no-native-dispatch": {
+            PreToolUse: [
+              {
+                matcher:
+                  "^(start_subagent|invoke_subagent|define_subagent|swarm|schedule|run_workflow)$",
+                hooks: [
+                  {
+                    command: expect.stringContaining(
+                      path.join(privateHome, "config", "paperclip-deny.cjs"),
+                    ),
+                  },
+                ],
+              },
+            ],
+          },
+        });
+        expect(yield* fs.readFileString(ordinaryHooks)).toBe('{"marker":"ordinary hooks"}');
+      }),
+  );
+
+  for (const fixture of ["managed-old", "path-old", "path-unknown"] as const) {
+    const source = fixture === "managed-old" ? "managed" : "path";
+    const unknownVersion = fixture === "path-unknown";
+    it.effect.skipIf(windowsHost)(
+      `refuses restricted startup for a ${fixture} runtime before opening an ACP session`,
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeHarness();
+          const old = yield* h.makeExecutable("runtime without reliable hooks", {
+            agentVersion: unknownVersion ? "" : source === "path" ? "1.5.25" : "1.5.26",
+          });
+          h.controls.selected =
+            source === "path" ? { ...old, source, version: null } : { ...old, version: "1.5.25" };
+          const threadId = ThreadId.make("thread-antigravity-paperclip-old-runtime");
+          const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: yield* h.fs.makeTempDirectoryScoped(),
+            disableNativeSubagents: true,
+          });
+          const error = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const session = yield* h.instance.orchestrationAdapter.openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make("provider-session-paperclip-old-runtime"),
+                modelSelection,
+                runtimePolicy,
+              });
+              yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+            }),
+          ).pipe(Effect.flip);
+          expect(knownProviderFailureMessage(error)).toContain(
+            unknownVersion
+              ? "Could not verify the Antigravity version required for the Paperclip tool policy."
+              : "Antigravity 1.5.25 cannot enforce the Paperclip tool policy.",
+          );
+          expect((yield* h.readRequests).map((request) => request.method)).toEqual(
+            source === "path" ? ["initialize"] : [],
+          );
+        }),
+    );
+  }
 
   it.effect.skipIf(windowsHost)(
     "gives a thread session its own T3 thread and MCP fallback environment",

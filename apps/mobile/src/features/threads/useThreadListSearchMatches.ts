@@ -7,6 +7,7 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
+import { threadListViewTagFilter, type ThreadListView } from "@t3tools/client-runtime/state/models";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -27,6 +28,7 @@ const NO_MATCHES: ReadonlyMap<string, EnvironmentThreadSearchMatch> = new Map();
  */
 export function useThreadListSearchMatches(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threadListView: ThreadListView;
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly savedConnectionsById: Readonly<Record<string, { readonly environmentLabel: string }>>;
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
@@ -69,6 +71,7 @@ export function useThreadListSearchMatches(input: {
           }),
         );
   const search = useThreadSearch(input.environmentIds, input.query, {
+    ...threadListViewTagFilter(input.threadListView),
     ...(input.projectRefs === null
       ? {}
       : { projectIdsByEnvironment: groupProjectIdsByEnvironment(input.projectRefs) }),

@@ -96,6 +96,7 @@ export function withCreationProvenance(
       // Only the server stamps a link's origin or folds in a first message, so a client cannot.
       const {
         linkOrigin: _linkOrigin,
+        paperclipPolicy: _paperclipPolicy,
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
@@ -182,6 +183,7 @@ export interface ThreadManagementSendResult {
   >;
   readonly message: OrchestrationV2ConversationMessage;
   readonly run: OrchestrationV2Run;
+  readonly originalRunId?: RunId;
   readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> | null;
   readonly delivery: "started" | "queued" | "steered" | "restarted";
 }
@@ -516,6 +518,12 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
+  readonly getCommandReceipt: (
+    commandId: CommandId,
+  ) => Effect.Effect<
+    Option.Option<CommandReceiptStore.CommandReceiptV2>,
+    CommandReceiptStore.CommandReceiptStoreV2Error
+  >;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -990,10 +998,9 @@ const make = Effect.gen(function* () {
       turnItemTypes: ["user_message"],
     });
     const message = projection.messages.find((candidate) => candidate.id === input.messageId);
-    const run =
-      message?.runId === null || message?.runId === undefined
-        ? undefined
-        : projection.runs.find((candidate) => candidate.id === message.runId);
+    const originalRunId = dispatched.storedEvents.find(
+      ({ event }) => event.type === "message.updated" && event.payload.id === input.messageId,
+    )?.event.runId;
     const turnItem =
       projection.turnItems.find(
         (
@@ -1001,6 +1008,9 @@ const make = Effect.gen(function* () {
         ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
           candidate.type === "user_message" && candidate.messageId === input.messageId,
       ) ?? null;
+    const runId = turnItem?.runId ?? originalRunId ?? message?.runId;
+    const run =
+      runId == null ? undefined : projection.runs.find((candidate) => candidate.id === runId);
     if (
       message === undefined ||
       run === undefined ||
@@ -1027,10 +1037,18 @@ const make = Effect.gen(function* () {
         ? "queued"
         : turnItem.inputIntent === "turn_start"
           ? "started"
-          : mode === "restart"
+          : mode === "restart" && turnItem.inputIntent !== "promoted_queued_to_steer"
             ? "restarted"
             : "steered";
-    return { dispatch: dispatched, projection, message, run, turnItem, delivery };
+    return {
+      dispatch: dispatched,
+      projection,
+      message,
+      run,
+      turnItem,
+      delivery,
+      ...(originalRunId == null || originalRunId === run.id ? {} : { originalRunId }),
+    };
   });
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
@@ -2065,6 +2083,7 @@ const make = Effect.gen(function* () {
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
     hasReceipt,
+    getCommandReceipt: receipts.getByCommandId,
     waitForThread,
     settleAfterRun,
     settleThread,

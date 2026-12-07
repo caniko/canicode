@@ -186,6 +186,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
@@ -309,6 +310,7 @@ const layerManagedProjectFoldersProvided = ManagedProjectFolders.layer.pipe(
 const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
       layerProjectSetupScriptRunner,
       layerManagedProjectFoldersProvided,
       layerThreadManagementProvided,

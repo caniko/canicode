@@ -4,6 +4,7 @@ import {
   type ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   type TaskFolderError,
@@ -18,6 +19,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import * as Paperclip from "../../../orchestration-v2/PaperclipDispatchPolicy.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -227,25 +230,75 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
 );
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  t3_thread_launch: McpToolAccess.startsThreads(
-    (input) => input,
+const originalRunForMessage = (runs: readonly OrchestrationV2Run[], messageId: MessageId) => {
+  let original: OrchestrationV2Run | undefined;
+  for (const run of runs) {
+    if (
+      run.userMessageId === messageId &&
+      (original === undefined || run.ordinal < original.ordinal)
+    ) {
+      original = run;
+    }
+  }
+  return original;
+};
+
+const launchThread = (requiresAdmission: boolean) =>
+  McpToolAccess.startsThreads(
+    (input: typeof ProjectToolkit.tools.t3_thread_launch.parametersSchema.Type) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
+        const admission = scope.paperclipAdmission;
+        if (requiresAdmission && admission?.action !== "start") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Starting a Paperclip thread requires its signed start admission.",
+          });
+        }
+        const admittedSelection = input.modelSelection;
+        const driverKind =
+          admission === undefined || admittedSelection === undefined
+            ? undefined
+            : yield* ProviderAdapterRegistry.resolveDriverKind(
+                yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+                admittedSelection.instanceId,
+              );
+        if (
+          admission !== undefined &&
+          (admission.action !== "start" ||
+            scope.thread !== undefined ||
+            scope.client === undefined ||
+            scope.client.linked === true ||
+            input.scratch === true ||
+            (input.workspaceStrategy !== undefined && input.workspaceStrategy.type !== "root") ||
+            !Paperclip.matchesPrimary(admission, admittedSelection, { driverKind }))
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Paperclip requires its admitted primary tuple and pinned project checkout.",
+          });
+        }
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
         const commandId =
-          input.clientRequestId === undefined
-            ? yield* newCommandId()
-            : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          admission !== undefined
+            ? yield* launchCommandId("m3-paperclip-launch-v1", admission.requestId)
+            : input.clientRequestId === undefined
+              ? yield* newCommandId()
+              : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
         const attachments = input.attachments ?? [];
-        if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
+        if (
+          admission === undefined &&
+          input.generateTitle === true &&
+          !input.message?.trim() &&
+          attachments.length === 0
+        )
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "Title generation requires a message or attachments. No thread was created.",
@@ -293,7 +346,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         // with and skips the checks only a new launch needs, which the project
         // may no longer pass, such as a base branch deleted since.
         const launched =
-          input.clientRequestId === undefined
+          input.clientRequestId === undefined && admission === undefined
             ? null
             : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
         const launchedModel =
@@ -305,7 +358,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "A launch retry must use the original project.",
           });
         const project =
-          replaying && input.workspaceStrategy?.type !== "existing_worktree"
+          admission === undefined &&
+          replaying &&
+          input.workspaceStrategy?.type !== "existing_worktree"
             ? undefined
             : yield* Project.ProjectService.pipe(
                 Effect.flatMap((projects) => projects.getById(projectId)),
@@ -323,6 +378,87 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   }),
                 ),
               );
+        if (admission !== undefined) {
+          if (project === undefined || !(yield* Paperclip.matchesCheckout(admission, project))) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The Paperclip project or checkout no longer matches the admission.",
+            });
+          }
+          if (
+            launched !== null &&
+            (launched.paperclipPolicy === undefined ||
+              launched.deletedAt !== null ||
+              launched.worktreePath !== null ||
+              launched.paperclipPolicy.rootThreadId !== threadId ||
+              launched.paperclipPolicy.projectId !== admission.projectId ||
+              launched.paperclipPolicy.projectUpdatedAt !== admission.projectUpdatedAt ||
+              launched.paperclipPolicy.workspaceRoot !== admission.workspaceRoot ||
+              !Paperclip.matchesPrimary(admission, launched.paperclipPolicy.primary, {
+                driverKind,
+              }) ||
+              !Paperclip.matchesPrimary(admission, launched.modelSelection, { driverKind }))
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "A Paperclip launch retry must match the admitted thread.",
+            });
+          }
+          if (launched !== null) {
+            const receipt = yield* context.threads
+              .getCommandReceipt(CommandId.make(`${commandId}:initial-message`))
+              .pipe(Effect.mapError(unavailable));
+            if (Option.isSome(receipt)) {
+              if (
+                receipt.value.status !== "accepted" ||
+                receipt.value.threadId !== threadId ||
+                receipt.value.commandType !== "message.dispatch"
+              ) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "The original Paperclip launch message was not accepted.",
+                });
+              }
+              const { runs } = yield* context.threads
+                .getThreadRecords(threadId, ["runs"])
+                .pipe(Effect.mapError(unavailable));
+              const run = originalRunForMessage(runs, messageId);
+              if (run === undefined) return yield* unavailable();
+              if (run.status === "preparing") {
+                const launch = yield* ThreadLaunch.ThreadLaunchService;
+                yield* launch.prepareRun({ commandId, threadId, runId: run.id });
+              }
+              return {
+                threadId,
+                link: McpInvocationContext.threadLinkFor(scope, threadId, launched.title),
+                projectId,
+                modelSelection: launched.modelSelection,
+                runId: run.id,
+                status: run.status,
+              };
+            }
+            if (!input.message?.trim() && attachments.length === 0) {
+              const creation = yield* context.threads
+                .getCommandReceipt(commandId)
+                .pipe(Effect.mapError(unavailable));
+              if (
+                Option.isSome(creation) &&
+                creation.value.status === "accepted" &&
+                creation.value.threadId === threadId &&
+                creation.value.commandType === "thread.create"
+              ) {
+                return {
+                  threadId,
+                  link: McpInvocationContext.threadLinkFor(scope, threadId, launched.title),
+                  projectId,
+                  modelSelection: launched.modelSelection,
+                  runId: null,
+                  status: null,
+                };
+              }
+            }
+          }
+        }
         const workspaceStrategy =
           project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
             ? {
@@ -408,6 +544,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
         // default, as the composer does.
         const requestedStrategy =
+          admission === undefined &&
           workspaceStrategy === undefined &&
           caller === undefined &&
           project !== undefined &&
@@ -468,6 +605,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message:
               "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
           });
+        if (
+          admission !== undefined &&
+          !Paperclip.matchesPrimary(admission, modelSelection, { driverKind })
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The resolved primary model does not match the Paperclip admission.",
+          });
+        }
         let startedRuntimeMode =
           projectDefaults !== undefined && input.runtimeMode === undefined
             ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -488,8 +634,28 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           threadId,
           projectId,
           title: firstLineTitle(input.title) ?? input.title,
-          ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
-          ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+          ...(admission !== undefined
+            ? { tags: [...new Set([...(input.tags ?? []), "paperclip"])] }
+            : input.tags === undefined
+              ? {}
+              : { tags: input.tags }),
+          ...(admission === undefined && input.generateTitle !== undefined
+            ? { generateTitle: input.generateTitle }
+            : {}),
+          ...(admission === undefined && input.generateTitle === true
+            ? {}
+            : { titleRenamed: true }),
+          ...(admission === undefined
+            ? {}
+            : {
+                paperclipPolicy: {
+                  rootThreadId: threadId,
+                  projectId,
+                  projectUpdatedAt: admission.projectUpdatedAt,
+                  workspaceRoot: admission.workspaceRoot,
+                  primary: modelSelection,
+                },
+              }),
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
@@ -542,7 +708,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           }),
         );
         const thread = result.projection.thread;
-        const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+        const run =
+          admission === undefined
+            ? result.projection.runs.find((run) => run.userMessageId === messageId)
+            : originalRunForMessage(result.projection.runs, messageId);
         return {
           threadId: thread.id,
           link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
@@ -554,7 +723,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // The launched thread carries the caller's link, if it has one.
     "stamped",
-  ),
+  );
+
+export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+  t3_thread_launch: launchThread(false),
+  [Paperclip.admittedLaunchTool]: launchThread(true),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>

@@ -36,6 +36,7 @@ import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
+import * as Paperclip from "./PaperclipDispatchPolicy.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
@@ -405,6 +406,26 @@ export const layer: Layer.Layer<
         modelSelection,
       });
       const existingSession = context.providerSession;
+      const admission = context.thread.paperclipPolicy;
+      if (admission !== undefined) {
+        const project = yield* projects.get(context.thread.projectId);
+        if (
+          Option.isNone(project) ||
+          !(yield* Paperclip.matchesCheckout(admission, {
+            id: project.value.projectId,
+            updatedAt: project.value.updatedAt,
+            workspaceRoot: project.value.workspaceRoot,
+          }))
+        ) {
+          return yield* new CheckpointRollbackExecutionError({
+            reason: "unexpected-failure",
+            threadId: input.threadId,
+            providerThreadId: input.providerThreadId,
+            checkpointId: input.checkpointId,
+            cause: new Error("The checkout does not match the Paperclip dispatch policy."),
+          });
+        }
+      }
       const session = yield* sessions.open({
         threadId: input.threadId,
         providerSessionId: providerThread.providerSessionId,

@@ -1,9 +1,12 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Sign admission fixtures with a disposable Ed25519 key.
+import * as NodeCrypto from "node:crypto";
+import * as Paperclip from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DeviceId,
@@ -17,6 +20,8 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,6 +38,7 @@ import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from 
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
@@ -108,7 +114,7 @@ const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provideMerge(PreviewAutomationBroker.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
 );
 
 const snapshotResult = {
@@ -231,8 +237,9 @@ const layerRecordingTools = (calls: Array<unknown>) => {
         Layer.mock(ServerSettings.ServerSettingsService)({}),
         Layer.mock(DocumentText.DocumentText)({}),
         Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" }),
-        NodeCrypto.layer,
+        PlatformNodeCrypto.layer,
       ),
     ),
     Layer.provideMerge(NodeServices.layer),
@@ -929,11 +936,39 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("admits provider and OAuth client credentials and points only clients at OAuth", () =>
+it.live("admits provider and OAuth client credentials and points only clients at OAuth", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const providerToken = "providerTokenWithoutDots";
       const clientToken = "client-payload.client-signature";
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const keyFile = `${directory}/paperclip-public.pem`;
+      const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519");
+      yield* fs.writeFileString(
+        keyFile,
+        publicKey.export({ type: "spki", format: "pem" }).toString(),
+      );
+      const admission = {
+        action: "start",
+        environmentId,
+        projectId: "test-project",
+        projectUpdatedAt: "test-revision",
+        workspaceRoot: "/checkout",
+        primary: { providerInstanceId: "ohmypi", model: "openai-codex/gpt-6.2-sol", options: [] },
+        requestId: "test-launch",
+        expiresAt: Math.floor((yield* Clock.currentTimeMillis) / 1000) + 60,
+      };
+      const sign = (claim: object) => {
+        const payload = Buffer.from(JSON.stringify(claim)).toString("base64url");
+        const signature = NodeCrypto.sign(
+          null,
+          Buffer.from(`canicode-paperclip-launch-v1.${payload}`),
+          privateKey,
+        );
+        return `${payload}.${signature.toString("base64url")}`;
+      };
+      const signedAdmission = sign(admission);
       const providerScope: McpInvocationContext.McpInvocationScope = {
         environmentId,
         requestNamespace: "provider-session",
@@ -963,6 +998,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
           failureMode: "return",
           dependencies: [McpInvocationContext.McpInvocationContext],
         }),
+        ProjectToolkit.tools.t3_paperclip_thread_launch,
       );
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.toolkitRegistration(
@@ -974,10 +1010,30 @@ it.effect("admits provider and OAuth client credentials and points only clients 
                 Effect.as({ ok: true }),
               ),
             ),
+            t3_paperclip_thread_launch: McpToolAccess.reads(() =>
+              Effect.fail(
+                new OrchestratorMcpFailure({ code: "invalid_request", message: "Probe only." }),
+              ),
+            ),
           }),
         ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            McpToolAccessTestkit.liveThreadsLayer,
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: process.cwd(),
+            }),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(DocumentText.DocumentText)({}),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+            PlatformNodeCrypto.layer,
+          ),
+        ),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (token) =>
@@ -1002,6 +1058,13 @@ it.effect("admits provider and OAuth client credentials and points only clients 
             Layer.provide(NodeServices.layer),
           ),
         ),
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE: keyFile },
+            }),
+          ),
+        ),
       );
       const traced = recordSpans();
       yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
@@ -1009,14 +1072,19 @@ it.effect("admits provider and OAuth client credentials and points only clients 
         Effect.withTracer(traced.tracer),
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const call = (token: string | undefined) =>
+      const call = (token: string | undefined, paperclipAdmission?: string, list = false) =>
         Effect.gen(function* () {
           const headers = {
             accept: "application/json, text/event-stream",
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           };
           const initialize = yield* httpClient.post("/mcp", {
-            headers,
+            headers: {
+              ...headers,
+              ...(token === undefined && paperclipAdmission !== undefined
+                ? { [Paperclip.admissionHeader]: paperclipAdmission }
+                : {}),
+            },
             body: HttpBody.text(
               `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
               "application/json",
@@ -1026,11 +1094,16 @@ it.effect("admits provider and OAuth client credentials and points only clients 
           return yield* httpClient.post("/mcp", {
             headers: {
               ...headers,
+              ...(paperclipAdmission === undefined
+                ? {}
+                : { [Paperclip.admissionHeader]: paperclipAdmission }),
               "mcp-session-id": initialize.headers["mcp-session-id"]!,
               "mcp-protocol-version": "2025-06-18",
             },
             body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{}}}`,
+              list
+                ? `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+                : `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{}}}`,
               "application/json",
             ),
           });
@@ -1085,6 +1158,29 @@ it.effect("admits provider and OAuth client credentials and points only clients 
         ),
       ).toEqual([]);
 
+      const admitted = yield* call(clientToken, signedAdmission);
+      expect(admitted.status).toBe(200);
+      expect(admitted.headers[Paperclip.admissionHeader]).toBe("v1");
+      expect(seen.at(-1)?.paperclipAdmission).toEqual(admission);
+      const providerTools = yield* (yield* call(providerToken, undefined, true)).text;
+      const clientTools = yield* (yield* call(clientToken, undefined, true)).text;
+      expect(providerTools).toContain('"name":"probe"');
+      expect(providerTools).not.toContain(Paperclip.admittedLaunchTool);
+      expect(clientTools).toContain(Paperclip.admittedLaunchTool);
+      const callsBeforeRejection = seen.length;
+      for (const [token, header] of [
+        [clientToken, "invalid-admission"],
+        [clientToken, sign({ ...admission, environmentId: EnvironmentId.make("other-env") })],
+        [providerToken, signedAdmission],
+        [undefined, signedAdmission],
+      ] as const) {
+        const refused = yield* call(token, header);
+        expect(refused.status).toBe(403);
+        expect(refused.headers["cache-control"]).toBe("no-store");
+        expect(refused.headers[Paperclip.admissionHeader]).toBe("rejected");
+      }
+      expect(seen).toHaveLength(callsBeforeRejection);
+
       // A present, disallowed Origin is refused with 403 before credentials or CORS answer.
       const foreignOrigin = (method: "POST" | "OPTIONS", token: string | undefined) =>
         httpClient.execute(
@@ -1126,7 +1222,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerEnvironment.layerIdentity),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-auth-header-test-" })),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
   );
   return Effect.scoped(
     Effect.gen(function* () {
@@ -1248,7 +1344,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
             Layer.provideMerge(ServerSecretStore.layer),
             Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-upload-" })),
             Layer.provideMerge(DocumentText.layer),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
           ),
         ),
       );
@@ -1617,7 +1713,7 @@ it.effect(
                   } as never),
               }),
               NodeServices.layer,
-              NodeCrypto.layer,
+              PlatformNodeCrypto.layer,
             ),
           ),
         );
@@ -1732,7 +1828,7 @@ it.effect("admits an MCP request while the thread's forge lookup has not answere
                 Effect.succeed({ projectId: ProjectId.make("project-1") } as never),
             }),
             NodeServices.layer,
-            NodeCrypto.layer,
+            PlatformNodeCrypto.layer,
           ),
         ),
       );

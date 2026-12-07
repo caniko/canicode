@@ -3421,7 +3421,6 @@
     " zurückgegeben."
   ],
   "f1717c61ed32a017": "Die Seite konnte nicht geladen werden.",
-  "c6b699978e3dfc11": "Die rechtlichen Dokumente konnten nicht geladen werden",
   "0b069aa27d11360d": "Erneut versuchen",
   "ca49803f0ea85df9": "Verbindungsdiagnose",
   "529a904149d3529b": [
@@ -23263,5 +23262,32 @@
       "mode"
     ]
   ],
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "a5ce9748f555f985": "Keine Paperclip-Threads",
+  "971098ac1fd82d34": "Wechsle zu „Alle Threads“, um andere Threads zu sehen.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Alle Threads",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Threadliste",
+  "51430111149b69c4": [
+    "Threadliste: ",
+    [
+      "view"
+    ]
+  ]
 }

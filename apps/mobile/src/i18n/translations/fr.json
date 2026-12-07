@@ -3444,7 +3444,6 @@
     "."
   ],
   "f1717c61ed32a017": "La page n’a pas pu être chargée.",
-  "c6b699978e3dfc11": "Impossible de charger les documents juridiques",
   "0b069aa27d11360d": "Réessayer",
   "ca49803f0ea85df9": "Diagnostic de connexion",
   "529a904149d3529b": [
@@ -23220,5 +23219,32 @@
       "mode"
     ]
   ],
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "a5ce9748f555f985": "Aucune conversation Paperclip",
+  "971098ac1fd82d34": "Passez à « Toutes les conversations » pour voir les autres conversations.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Toutes les conversations",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Liste des conversations",
+  "51430111149b69c4": [
+    "Liste des conversations : ",
+    [
+      "view"
+    ]
+  ]
 }

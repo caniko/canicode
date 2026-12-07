@@ -18,6 +18,7 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { request } from "../rpc/client.ts";
+import { threadInListView, threadListViewTagFilter, type ThreadListView } from "./models.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { threadFamilyRead } from "./threadFamilies.ts";
@@ -38,6 +39,7 @@ export interface OlderSettled {
 export interface OlderSettledScope {
   readonly environmentId: EnvironmentId;
   readonly projectIds: ReadonlyArray<ProjectId> | null;
+  readonly threadListView?: ThreadListView;
 }
 
 /**
@@ -55,7 +57,7 @@ const NO_PAGES: OlderSettledPages = { reads: [], frontier: null, status: "ready"
 
 type OlderSettledRow = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "lineage" | "delegatedFrom" | "settledOverride" | "settledAt"
+  "id" | "projectId" | "lineage" | "delegatedFrom" | "settledOverride" | "settledAt" | "tags"
 >;
 
 export interface OlderSettledShelfEnvironment {
@@ -72,7 +74,7 @@ export function sortOlderSettledScopes(
 ): ReadonlyArray<OlderSettledScope> {
   return scopes
     .map((scope) => ({
-      environmentId: scope.environmentId,
+      ...scope,
       projectIds: scope.projectIds === null ? null : [...scope.projectIds].sort(),
     }))
     .sort((left, right) => left.environmentId.localeCompare(right.environmentId));
@@ -88,12 +90,13 @@ function olderSettledCountKey(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   beforeMs: number,
   removedAt: ReadonlyMap<ThreadId, number>,
+  view: ThreadListView,
 ): string {
   let lastRemoval = 0;
   for (const sequence of removedAt.values()) lastRemoval = Math.max(lastRemoval, sequence);
   const rows: string[] = [];
   for (const thread of threads) {
-    if (!isListedThreadLineage(thread.lineage)) continue;
+    if (!isListedThreadLineage(thread.lineage) || !threadInListView(thread, view)) continue;
     const older = isOlderSettledThreadShell(thread, beforeMs);
     if (older || DateTime.toEpochMillis(thread.createdAt) < beforeMs) {
       rows.push(`${thread.id}:${thread.projectId}:${older ? 1 : 0}`);
@@ -180,6 +183,7 @@ export function unloadedOlderSettledCount(input: {
       if (
         thread.environmentId === scope.environmentId &&
         (scope.projectIds === null || scope.projectIds.includes(thread.source.projectId)) &&
+        threadInListView(thread.source, scope.threadListView ?? "all") &&
         isOlderSettledThreadShell(thread.source, older.beforeMs)
       ) {
         unloaded -= 1;
@@ -240,10 +244,12 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
       readonly generation: number;
       readonly before: string;
       readonly key: string;
+      readonly view: ThreadListView;
     }) {
       yield* Effect.sleep(COUNT_REREAD_DELAY);
       return yield* request(ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads, {
         before: { settledAt: input.before },
+        ...threadListViewTagFilter(input.view),
         limit: 0,
       });
     }),
@@ -259,9 +265,11 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
       readonly generation: number;
       readonly projectIds: ReadonlyArray<ProjectId> | null;
       readonly before: OrchestrationV2OlderSettledCursor;
+      readonly view: ThreadListView;
     }) {
       return yield* request(ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads, {
         before: input.before,
+        ...threadListViewTagFilter(input.view),
         ...(input.projectIds === null ? {} : { projectIds: input.projectIds }),
         limit: OLDER_SETTLED_PAGE_SIZE,
       });
@@ -272,7 +280,8 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
     readonly counts: OrchestrationV2OlderSettledThreadsPage["counts"];
   }) => new Map(source.counts.map(({ projectId, count }) => [projectId, count] as const));
 
-  const olderSettledAtom = Atom.family((environmentId: EnvironmentId) => {
+  const scopedOlderSettledAtom = Atom.family((scopeKey: string) => {
+    const [environmentId, view] = JSON.parse(scopeKey) as [EnvironmentId, ThreadListView];
     let generation = -1;
     // The key of the first state seen this generation, when that state is the snapshot itself.
     let snapshotKey: string | null = null;
@@ -287,16 +296,18 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
       const cut = snapshot?.olderSettled;
       if (state === null || snapshot === null || cut === undefined) return null;
       if (fromSnapshot?.before !== cut.before || state.generation !== generation) {
+        keyInputs = null;
+        lastRead = null;
         fromSnapshot = {
           before: cut.before,
           beforeMs: DateTime.toEpochMillis(DateTime.makeUnsafe(cut.before)),
-          counts: countsOf(cut),
+          counts: view === "all" ? countsOf(cut) : new Map(),
         };
       }
       // Most shell updates move only the cursor; the key needs new rows or removals.
       if (keyInputs?.threads !== snapshot.threads || keyInputs.removedAt !== state.removedAt) {
         keyInputs = { threads: snapshot.threads, removedAt: state.removedAt };
-        key = olderSettledCountKey(snapshot.threads, fromSnapshot.beforeMs, state.removedAt);
+        key = olderSettledCountKey(snapshot.threads, fromSnapshot.beforeMs, state.removedAt, view);
       }
       if (state.generation !== generation) {
         generation = state.generation;
@@ -304,12 +315,12 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
         lastRead = null;
       }
       // Generation 0 is a cached shell: no reads until this session's first snapshot.
-      if (key === snapshotKey || state.generation === 0) return fromSnapshot;
+      if (state.generation === 0 || (view === "all" && key === snapshotKey)) return fromSnapshot;
       const read = selectEnvironmentQueryData(
         get(
           countReadAtom({
             environmentId,
-            input: { generation: state.generation, before: cut.before, key },
+            input: { generation: state.generation, before: cut.before, key, view },
           }),
         ),
       );
@@ -318,21 +329,25 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
         lastRead = { ...fromSnapshot, counts: countsOf(read) };
       }
       return lastRead ?? fromSnapshot;
-    }).pipe(Atom.withLabel(`environment-older-settled:${environmentId}`));
+    }).pipe(Atom.withLabel(`environment-older-settled:${scopeKey}`));
   });
+  const olderSettledAtom = (environmentId: EnvironmentId, view: ThreadListView = "all") =>
+    scopedOlderSettledAtom(JSON.stringify([environmentId, view]));
 
   const pagesKey = (scope: OlderSettledScope, pages: number) =>
     JSON.stringify([
       scope.environmentId,
       scope.projectIds === null ? null : [...scope.projectIds].sort(),
       pages,
+      scope.threadListView ?? "all",
     ]);
 
   const pagesAtom = Atom.family((key: string) => {
-    const [environmentId, projectIds, pages] = JSON.parse(key) as [
+    const [environmentId, projectIds, pages, view] = JSON.parse(key) as [
       EnvironmentId,
       ReadonlyArray<ProjectId> | null,
       number,
+      ThreadListView,
     ];
     let previous = NO_PAGES;
     const keep = (next: OlderSettledPages): OlderSettledPages => {
@@ -359,7 +374,7 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
         const result = get(
           pageReadAtom({
             environmentId,
-            input: { generation: state.generation, projectIds, before: frontier },
+            input: { generation: state.generation, projectIds, before: frontier, view },
           }),
         );
         const page = selectEnvironmentQueryData(result);
@@ -424,17 +439,19 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
 
   // One read for a shelf that spans environments: each one's cut, counts and pages.
   const shelfAtom = Atom.family((key: string) => {
-    const entries = JSON.parse(key) as ReadonlyArray<readonly [string, string]>;
+    const entries = JSON.parse(key) as ReadonlyArray<
+      readonly [EnvironmentId, string, ThreadListView]
+    >;
     let previous: ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment> = new Map();
     return Atom.make((get): ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment> => {
       const shelf = new Map<EnvironmentId, OlderSettledShelfEnvironment>();
       let changed = previous.size !== entries.length;
-      for (const [environmentId, pagesKey] of entries) {
-        const older = get(olderSettledAtom(environmentId as EnvironmentId));
+      for (const [environmentId, pagesKey, view] of entries) {
+        const older = get(olderSettledAtom(environmentId, view));
         const pages = get(pagesAtom(pagesKey));
-        const prior = previous.get(environmentId as EnvironmentId);
+        const prior = previous.get(environmentId);
         changed ||= prior?.older !== older || prior.pages !== pages;
-        shelf.set(environmentId as EnvironmentId, { older, pages });
+        shelf.set(environmentId, { older, pages });
       }
       if (changed) previous = shelf;
       return previous;
@@ -457,6 +474,7 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
           generation: state.generation,
           projectIds: scope.projectIds === null ? null : [...scope.projectIds].sort(),
           before: result.frontier,
+          view: scope.threadListView ?? "all",
         },
       }),
     );
@@ -471,7 +489,10 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
     ) =>
       shelfAtom(
         JSON.stringify(
-          scopes.map(({ scope, pages }) => [scope.environmentId, pagesKey(scope, pages)] as const),
+          scopes.map(
+            ({ scope, pages }) =>
+              [scope.environmentId, pagesKey(scope, pages), scope.threadListView ?? "all"] as const,
+          ),
         ),
       ),
     retryPages,

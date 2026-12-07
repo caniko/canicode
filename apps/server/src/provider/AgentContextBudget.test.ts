@@ -177,10 +177,12 @@ it.effect("agent context matches the committed budget", () =>
         JSON.stringify(
           mcp.tools
             // No agent in a thread is offered these, so they cost no agent any context.
-            .filter(({ annotations }) => {
+            .filter(({ tool, annotations }) => {
               const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
               return (
+                tool.name !== "t3_workflow" && // Toolkit visibility hides it from thread listings.
                 enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+                enabledWhen !== McpInvocationContext.canDiscoverPaperclipLaunch &&
                 enabledWhen !== McpInvocationContext.linkedCallersOnly
               );
             })

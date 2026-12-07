@@ -1,6 +1,7 @@
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -40,6 +41,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
+import * as Paperclip from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -306,6 +308,11 @@ const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const configProvider = yield* ConfigProvider.ConfigProvider;
+  const rejectedAdmission = HttpServerResponse.empty({
+    status: 403,
+    headers: { "cache-control": "no-store", [Paperclip.admissionHeader]: "rejected" },
+  });
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
@@ -324,6 +331,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const advertisesAdmission = (yield* Paperclip.admissionPublicKeyFile).length > 0;
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -367,6 +375,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
+    const admissionToken = request.headers[Paperclip.admissionHeader];
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
     const invocation =
@@ -375,6 +384,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? yield* clients.value.authenticate(request)
         : undefined);
     if (!invocation) {
+      if (admissionToken !== undefined) return rejectedAdmission;
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:
           authorization === undefined
@@ -392,8 +402,28 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       });
     }
     const asked = withModeLimit(withSenderThread(invocation, request), request);
-    if (asked === undefined) return invalidModeLimit;
+    if (asked === undefined)
+      return admissionToken === undefined ? invalidModeLimit : rejectedAdmission;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
+    const paperclipAdmission =
+      admissionToken === undefined ||
+      limited.thread !== undefined ||
+      limited.client === undefined ||
+      limited.client.linked === true ||
+      limited.client.access === "read-only" ||
+      !limited.capabilities.has("orchestration")
+        ? undefined
+        : yield* Paperclip.authenticateAdmission(admissionToken).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, configProvider),
+          );
+    if (
+      admissionToken !== undefined &&
+      (paperclipAdmission === undefined ||
+        (paperclipAdmission.environmentId !== undefined &&
+          paperclipAdmission.environmentId !== limited.environmentId))
+    ) {
+      return rejectedAdmission;
+    }
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
@@ -415,34 +445,47 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       origin,
+      paperclipAdmissionEnabled: advertisesAdmission,
+      ...(paperclipAdmission === undefined ? {} : { paperclipAdmission }),
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
-  return Effect.fnUntraced(function* (httpEffect) {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
-    if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
-    const admitted = yield* authenticateRequest(request);
-    if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
-    if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
-    const linkExpiresAt = admitted.client?.linkExpiresAt;
-    return yield* httpEffect.pipe(
-      Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
-      Effect.map(normalizeMcpHttpResponse),
-      Effect.map((response) => endWithSession(response, request, admitted.client)),
-      Effect.map((response) =>
-        linkExpiresAt === undefined
-          ? response
-          : HttpServerResponse.setHeader(
-              response,
-              McpInvocationContext.LINK_EXPIRES_AT_HEADER,
-              DateTime.formatIso(linkExpiresAt),
-            ),
-      ),
-    );
-  }) satisfies McpAuthMiddleware;
+  return Effect.fnUntraced(
+    function* (httpEffect) {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
+      if (request.headers.origin !== undefined) {
+        return request.headers[Paperclip.admissionHeader] !== undefined
+          ? rejectedAdmission
+          : HttpServerResponse.empty({ status: 403 });
+      }
+      const admitted = yield* authenticateRequest(request);
+      if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
+      if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
+      const linkExpiresAt = admitted.client?.linkExpiresAt;
+      return yield* httpEffect.pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+        Effect.map(normalizeMcpHttpResponse),
+        Effect.map((response) => endWithSession(response, request, admitted.client)),
+        Effect.map((response) =>
+          linkExpiresAt === undefined
+            ? response
+            : HttpServerResponse.setHeader(
+                response,
+                McpInvocationContext.LINK_EXPIRES_AT_HEADER,
+                DateTime.formatIso(linkExpiresAt),
+              ),
+        ),
+      );
+    },
+    Effect.map((response) =>
+      advertisesAdmission && response.headers[Paperclip.admissionHeader] !== "rejected"
+        ? HttpServerResponse.setHeader(response, Paperclip.admissionHeader, "v1")
+        : response,
+    ),
+  ) satisfies McpAuthMiddleware;
 }).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
 
 const layerMcpAuthMiddleware = HttpRouter.middleware<{
@@ -1546,7 +1589,16 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 ).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
-const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
+export const layerWorkflowToolkit = toolkitRegistration(
+  WorkflowToolkit,
+  WorkflowHandlers.layer,
+).pipe(
+  Layer.provide(
+    McpServer.visibility(({ method }) =>
+      Effect.sync(() => method !== "tools/list" || McpInvocationContext.hiddenFromThreads()),
+    ).layer,
+  ),
+);
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
@@ -1688,7 +1740,9 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () =>
+            (tool.name !== "t3_workflow" || McpInvocationContext.hiddenFromThreads()) &&
+            isToolRegistrationEnabled(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );

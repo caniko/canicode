@@ -3447,7 +3447,6 @@
     "."
   ],
   "f1717c61ed32a017": "No se pudo cargar la página.",
-  "c6b699978e3dfc11": "No se pudieron cargar los documentos legales",
   "0b069aa27d11360d": "Intentar de nuevo",
   "ca49803f0ea85df9": "Diagnóstico de conexión",
   "529a904149d3529b": [
@@ -23352,5 +23351,32 @@
       "mode"
     ]
   ],
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "a5ce9748f555f985": "No hay hilos de Paperclip",
+  "971098ac1fd82d34": "Cambia a «Todos los hilos» para ver otros hilos.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Todos los hilos",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Lista de hilos",
+  "51430111149b69c4": [
+    "Lista de hilos: ",
+    [
+      "view"
+    ]
+  ]
 }

@@ -3457,7 +3457,6 @@
     "."
   ],
   "f1717c61ed32a017": "Não foi possível carregar a página.",
-  "c6b699978e3dfc11": "Não foi possível carregar os documentos jurídicos",
   "0b069aa27d11360d": "Tentar novamente",
   "ca49803f0ea85df9": "Diagnóstico de conexão",
   "529a904149d3529b": [
@@ -23337,5 +23336,32 @@
       "mode"
     ]
   ],
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
+  "a5ce9748f555f985": "Nenhuma thread do Paperclip",
+  "971098ac1fd82d34": "Alterne para “Todos os threads” para ver outras threads.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Todos os threads",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Lista de threads",
+  "51430111149b69c4": [
+    "Lista de threads: ",
+    [
+      "view"
+    ]
+  ]
 }

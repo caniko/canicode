@@ -65,6 +65,17 @@ it("stamps authoritative provenance on commands that create threads or messages"
     interactionMode: "default",
     branch: null,
     worktreePath: null,
+    paperclipPolicy: {
+      rootThreadId: ThreadId.make("thread:thread-management:create"),
+      projectId: ProjectId.make("project:thread-management"),
+      projectUpdatedAt: "2026-06-20T00:00:00.000Z",
+      workspaceRoot: "/checkout",
+      primary: {
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        model: "openai-codex/gpt-6.2-sol",
+        options: [{ id: "thinking", value: "high" }],
+      },
+    },
     // A client cannot claim a linked environment's origin, or a parent there.
     linkOrigin: { sessionId: "forged", label: "Somewhere else" },
     delegatedFrom: {
@@ -96,6 +107,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
     creationSource: "web",
   });
   expect(stamped).not.toHaveProperty("linkOrigin");
+  expect(stamped).not.toHaveProperty("paperclipPolicy");
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
@@ -311,6 +323,119 @@ it.effect(
 
       expect(dispatched).toEqual(["message.dispatch"]);
     }).pipe(Effect.provide(layerTest));
+  },
+);
+
+it.effect.each(["accepted", "missing receipt event", "promoted"] as const)(
+  "message replay reports the effective delivery run (%s)",
+  (scenario) => {
+    const projectId = ProjectId.make("project:accepted-send");
+    const threadId = ThreadId.make("thread:accepted-send");
+    const messageId = MessageId.make("message:accepted-send");
+    const original = RunId.make("run:accepted-send");
+    const current = RunId.make("run:current-send");
+    const promoted = scenario === "promoted";
+    let beforePromotion = promoted;
+    const projection = {
+      thread: {
+        id: threadId,
+        projectId,
+        deletedAt: null,
+        archivedAt: null,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+      },
+      runs: [
+        { id: original, status: promoted ? "cancelled" : "queued" },
+        { id: current, status: promoted ? "running" : "queued" },
+      ],
+      providerTurns: [],
+      messages: [{ id: messageId, runId: current }],
+      turnItems: promoted
+        ? [
+            {
+              type: "user_message",
+              messageId,
+              runId: current,
+              inputIntent: "promoted_queued_to_steer",
+            },
+          ]
+        : [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layer = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: () =>
+            Effect.succeed(
+              beforePromotion
+                ? {
+                    ...projection,
+                    runs: [{ ...projection.runs[0]!, status: "queued" }],
+                    messages: [{ ...projection.messages[0]!, runId: original }],
+                    turnItems: [],
+                  }
+                : projection,
+            ),
+          dispatch: () =>
+            Effect.succeed({
+              sequence: 2,
+              ...(beforePromotion ? {} : { replayed: true as const }),
+              storedEvents: [
+                {
+                  event: {
+                    type: "message.updated",
+                    payload: { id: "other-message" },
+                    runId: "other-run",
+                  },
+                },
+                ...(scenario === "missing receipt event"
+                  ? []
+                  : [
+                      {
+                        event: {
+                          type: "message.updated",
+                          payload: { id: messageId },
+                          runId: original,
+                        },
+                      },
+                    ]),
+              ] as unknown as ReadonlyArray<OrchestrationV2StoredEvent>,
+            }),
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const input = {
+        projectId,
+        threadId,
+        messageId,
+        commandId: CommandId.make("command:accepted-send"),
+        text: "Continue",
+        attachments: [],
+        mode: "queue" as const,
+        createdBy: "user" as const,
+        creationSource: "mcp" as const,
+      };
+      if (beforePromotion) {
+        const accepted = yield* threads.sendToThread(input);
+        expect(accepted.originalRunId ?? accepted.run.id).toBe(original);
+        expect(accepted.run).toMatchObject({ id: original, status: "queued" });
+        expect(accepted.delivery).toBe("queued");
+        beforePromotion = false;
+      }
+      const sent = yield* threads.sendToThread(input);
+      expect(sent.run).toMatchObject({
+        id: scenario === "accepted" ? original : current,
+        status: promoted ? "running" : "queued",
+      });
+      expect(sent.delivery).toBe(promoted ? "steered" : "queued");
+      expect(sent.originalRunId ?? sent.run.id).toBe(
+        scenario === "missing receipt event" ? current : original,
+      );
+    }).pipe(Effect.provide(layer));
   },
 );
 

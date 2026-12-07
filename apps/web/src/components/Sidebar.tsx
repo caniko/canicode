@@ -58,8 +58,12 @@ import {
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
+  paperclipNeedsAttention,
+  threadInListView,
+  threadListViewTagFilter,
   threadRuntimeCanArchive,
   type EnvironmentThreadShell,
+  type ThreadListView,
 } from "@t3tools/client-runtime/state/models";
 import {
   parseScopedThreadKey,
@@ -458,6 +462,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly threadListView: ThreadListView;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
@@ -473,6 +478,7 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     threads,
+    threadListView,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -509,15 +515,16 @@ function useSidebarThreads(input: {
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const settledScopeKey = `${threadListView}:${projectScopeKey ?? ""}`;
   const [settledTail, setSettledTail] = useState({
-    scopeKey: projectScopeKey,
+    scopeKey: settledScopeKey,
     count: THREAD_LIST_SETTLED_INITIAL_COUNT,
   });
-  if (settledTail.scopeKey !== projectScopeKey) {
-    setSettledTail({ scopeKey: projectScopeKey, count: THREAD_LIST_SETTLED_INITIAL_COUNT });
+  if (settledTail.scopeKey !== settledScopeKey) {
+    setSettledTail({ scopeKey: settledScopeKey, count: THREAD_LIST_SETTLED_INITIAL_COUNT });
   }
   const settledVisibleCount =
-    settledTail.scopeKey === projectScopeKey
+    settledTail.scopeKey === settledScopeKey
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
@@ -540,6 +547,7 @@ function useSidebarThreads(input: {
     scopes: resolveOlderSettledScopes({
       environmentIds: [...serverConfigs.keys()],
       scopedProjectKeys,
+      threadListView,
     }),
     expanded: settledShelfExpanded,
     visibleCount: settledVisibleCount,
@@ -1160,19 +1168,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const threads = useQuietThreadShells();
-  const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
-  const listedThreads =
-    promotingDraftThreadKeys.length === 0
-      ? threads
-      : threads.map((thread) =>
-          promotingDraftThreadKeys.includes(threadShellKey(thread))
-            ? asLaunchingThread(thread)
-            : thread,
-        );
+  const [threadListView, setThreadListView] = useState<ThreadListView>("threads");
+  const paperclipAttention = threads.reduce(
+    (count, thread) => count + Number(paperclipNeedsAttention(thread)),
+    0,
+  );
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
       : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+  const [viewReveal, setViewReveal] = useState({ routeThreadKey, allowed: true });
+  if (viewReveal.routeThreadKey !== routeThreadKey) {
+    setViewReveal({ routeThreadKey, allowed: true });
+  }
+  const revealedThreadKey =
+    viewReveal.routeThreadKey !== routeThreadKey || viewReveal.allowed ? routeRowThreadKey : null;
+  const viewThreads =
+    threadListView === "all"
+      ? threads
+      : threads.filter((thread) => {
+          if (threadInListView(thread, threadListView)) return true;
+          const key = threadShellKey(thread);
+          return key === revealedThreadKey;
+        });
+  const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
+  const listedThreads =
+    promotingDraftThreadKeys.length === 0
+      ? viewThreads
+      : viewThreads.map((thread) =>
+          promotingDraftThreadKeys.includes(threadShellKey(thread))
+            ? asLaunchingThread(thread)
+            : thread,
+        );
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
@@ -1263,6 +1290,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )
       : undefined;
   const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
+    ...threadListViewTagFilter(threadListView),
     ...(scopedProjectGroups.length === 0
       ? {}
       : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
@@ -1433,6 +1461,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads: listedThreads,
+    threadListView,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -1450,7 +1479,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
   const searchCandidates = isSearchingThreads
-    ? filterSearchableThreads(searchableThreads)
+    ? filterSearchableThreads(searchableThreads).filter((thread) =>
+        threadInListView(thread, threadListView),
+      )
     : searchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
@@ -3534,6 +3565,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <div className="flex flex-wrap gap-1 px-2" role="group" aria-label={gt`Thread list`}>
+              {(
+                [
+                  { view: "threads", label: gt`Threads` },
+                  {
+                    view: "paperclip",
+                    label:
+                      paperclipAttention > 0
+                        ? gt`Paperclip (${{ count: paperclipAttention }})`
+                        : gt`Paperclip`,
+                  },
+                  { view: "all", label: gt`All threads` },
+                ] satisfies ReadonlyArray<{ view: ThreadListView; label: string }>
+              ).map(({ view, label }) => (
+                <Button
+                  key={view}
+                  size="sm"
+                  variant={threadListView === view ? "secondary" : "ghost"}
+                  aria-pressed={threadListView === view}
+                  onClick={() => {
+                    if (threadListView === view) return;
+                    clearSelection();
+                    setSearchHighlightKey(null);
+                    setScrollActiveSearchResult(true);
+                    setThreadListView(view);
+                    setViewReveal({ routeThreadKey, allowed: false });
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
           </SidebarGroup>
         }
       >

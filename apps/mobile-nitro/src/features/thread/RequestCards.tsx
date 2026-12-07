@@ -357,7 +357,7 @@ export function PendingUserInputCard(props: {
       </View>
       {canRespond ? null : (
         <Text fontSize={14} lineHeight={20} color={theme.muted}>
-          {m(NO_LONGER_AVAILABLE)}
+          {(request.dismissible && request.responseUnavailableReason) || m(NO_LONGER_AVAILABLE)}
         </Text>
       )}
       {request.questions.map((question) => {

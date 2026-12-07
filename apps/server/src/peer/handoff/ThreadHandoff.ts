@@ -110,6 +110,7 @@ export class ThreadHandoff extends Context.Service<
 /** A failure the other environment reported, carried as the move's own. */
 const STILL_FENCED =
   "This thread arrived over a limited link. Its user here makes it a normal thread before it can move on.";
+const PAPERCLIP_MOVE_REFUSED = "Paperclip threads cannot move outside their admitted checkout.";
 
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
@@ -176,6 +177,23 @@ const make = Effect.gen(function* () {
           (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
         ),
       );
+
+  const refusePaperclipHandoff = (
+    threadId: ThreadId,
+    handoff: Extract<OrchestrationV2ThreadHandoff, { state: "pending" | "departing" }>,
+  ) =>
+    setHandoff(
+      threadId,
+      handoff.state,
+      {
+        state: "failed",
+        handoffId: handoff.handoffId,
+        environmentId: handoff.environmentId,
+        label: handoff.label,
+        lastError: PAPERCLIP_MOVE_REFUSED,
+      },
+      "failed",
+    );
 
   /**
    * The thread's mode there: its own, lowered to the most its link allows. The other
@@ -504,6 +522,11 @@ const make = Effect.gen(function* () {
       recovering.delete(threadId);
       return handoff;
     }
+    if (thread.paperclipPolicy != null) {
+      yield* refusePaperclipHandoff(threadId, handoff);
+      recovering.delete(threadId);
+      return yield* new ThreadHandoffError({ reason: "refused", message: PAPERCLIP_MOVE_REFUSED });
+    }
     const { handoffId } = handoff;
     if (departing.has(handoffId)) return undefined;
     departing.add(handoffId);
@@ -713,6 +736,12 @@ const make = Effect.gen(function* () {
         .getThreadRecords(input.threadId, ["runs"])
         .pipe(Effect.mapError(notFound));
       const thread = records.thread;
+      if (thread.paperclipPolicy != null) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: PAPERCLIP_MOVE_REFUSED,
+        });
+      }
       if (thread.archivedAt !== null) {
         return yield* new ThreadHandoffError({
           reason: "refused",
@@ -884,6 +913,10 @@ const make = Effect.gen(function* () {
       const shell = yield* threads.getThreadRecords(threadId, []);
       if (shell.thread.handoff === undefined) return;
       if (shell.thread.handoff.state === "pending") {
+        if (shell.thread.paperclipPolicy != null) {
+          yield* refusePaperclipHandoff(threadId, shell.thread.handoff);
+          return;
+        }
         const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
           messageRoles: ["user"],
         });

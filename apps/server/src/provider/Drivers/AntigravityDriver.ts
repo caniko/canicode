@@ -21,6 +21,7 @@ import {
   NodeRuntimeUnavailableError,
   nodeRuntimeUnavailableMessage,
 } from "@t3tools/shared/nodeRuntime";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -52,7 +53,10 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  installPaperclipAntigravityHooks,
   isAntigravitySignInRequiredError,
+  linkAntigravityConfig,
+  mirrorAntigravityUserConfig,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
@@ -343,9 +347,30 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
 
+    const restrictedRuntimeIncompatibility = (version: string | null | undefined) => {
+      // Older runtimes can skip quoted hooks or allow the tool when a hook fails.
+      const release = version?.trim().replace(/^agy_acp_server_/, "");
+      if (!release || !/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(release)) {
+        return new ProviderSetupError({
+          instanceId,
+          operation: "runtime",
+          detail:
+            "Could not verify the Antigravity version required for the Paperclip tool policy. Use Antigravity 1.5.26 or newer, then retry.",
+        });
+      }
+      if (compareSemverVersions(release, "1.5.26") < 0) {
+        return new ProviderSetupError({
+          instanceId,
+          operation: "runtime",
+          detail: `Antigravity ${version} cannot enforce the Paperclip tool policy. Update Antigravity to 1.5.26 or newer, then retry.`,
+        });
+      }
+    };
+
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      disableNativeSubagents = false,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -373,6 +398,10 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      if (disableNativeSubagents && executable.version !== null) {
+        const refused = restrictedRuntimeIncompatibility(executable.version);
+        if (refused) return yield* refused;
+      }
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
@@ -393,6 +422,50 @@ export const AntigravityDriver: ProviderDriver<
             : cause,
         ),
       );
+      const geminiHomeOverride = disableNativeSubagents
+        ? yield* Effect.gen(function* () {
+            const home = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: "antigravity-paperclip-",
+            });
+            const config = path.join(home, "config");
+            yield* fileSystem.makeDirectory(config, { mode: 0o700 });
+            yield* linkAntigravityConfig(
+              profile.acpDirectory,
+              path.join(home, "antigravity-acp"),
+              profile.platform,
+            );
+            yield* installPaperclipAntigravityHooks(
+              config,
+              profile.platform,
+              processEnvironment,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
+            return home;
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: "Could not install the Paperclip Antigravity tool policy.",
+                  cause,
+                }),
+            ),
+          )
+        : undefined;
+      if (geminiHomeOverride !== undefined) {
+        yield* mirrorAntigravityUserConfig({
+          profileDirectory: geminiHomeOverride,
+          sourceDirectory: profile.geminiHome,
+          platform: profile.platform,
+          inheritSkillsManifest: true,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      }
       return {
         executable,
         spawn: buildAntigravityAcpSpawnInput({
@@ -401,6 +474,7 @@ export const AntigravityDriver: ProviderDriver<
           cwd,
           baseEnv,
           auth,
+          ...(geminiHomeOverride === undefined ? {} : { geminiHomeOverride }),
         }),
       };
     });
@@ -465,12 +539,17 @@ export const AntigravityDriver: ProviderDriver<
     > {
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
-      const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
+      const {
+        processEnvironment: threadEnvironment,
+        disableNativeSubagents,
+        ...runtimeInput
+      } = input;
       const { executable, spawn } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
+        disableNativeSubagents,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
@@ -494,6 +573,15 @@ export const AntigravityDriver: ProviderDriver<
         }
         if (refused) {
           return yield* new AcpErrors.AcpTransportError({ detail: refused.detail, cause: refused });
+        }
+        if (disableNativeSubagents) {
+          const restricted = restrictedRuntimeIncompatibility(version ?? executable.version);
+          if (restricted) {
+            return yield* new AcpErrors.AcpTransportError({
+              detail: restricted.detail,
+              cause: restricted,
+            });
+          }
         }
         return yield* runtime.start();
       });

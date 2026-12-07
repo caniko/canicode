@@ -226,6 +226,108 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+it("filters Paperclip threads before search and excludes archived requests from the badge", async () => {
+  using stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  const web = project("web");
+  const ordinary = threadShell(web.id, 0);
+  const automation = {
+    ...threadShell(web.id, 1),
+    hasPendingApprovals: true,
+    tags: ["paperclip"],
+  };
+  vi.mocked(useProjects).mockReturnValue([web]);
+  const otherAutomation = { ...threadShell(web.id, 3), tags: automation.tags };
+  const automationChildren = [4, 5].map((index): EnvironmentThreadShell => ({
+    ...threadShell(web.id, index),
+    lineage: {
+      rootThreadId: automation.id,
+      parentThreadId: automation.id,
+      relationshipToParent: "subagent",
+    },
+    tags: automation.tags,
+  }));
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    ordinary,
+    automation,
+    otherAutomation,
+    ...automationChildren,
+    {
+      ...threadShell(web.id, 2),
+      tags: automation.tags,
+      hasPendingUserInput: true,
+      archivedAt: automation.createdAt,
+    },
+  ]);
+  const ref = scopeThreadRef(ordinary.environmentId, ordinary.id);
+  vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: ref });
+  vi.mocked(useHandleNewThread).mockReturnValue({
+    activeDraftThread: null,
+    activeThread: null,
+    defaultProjectRef: null,
+    defaultProjectFallbackReady: true,
+    handleNewThread: vi.fn(),
+    routeDraftId: null,
+    routeThreadRef: ref,
+  });
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const ordinaryRow = screen.getByText("Thread 0", { exact: true }).first();
+  const paperclipRow = screen.getByText("Thread 1", { exact: true }).first();
+  const views = screen.getByRole("group", { name: "Thread list", exact: true });
+  await expect.element(ordinaryRow).toBeVisible();
+  await expect.element(paperclipRow).not.toBeInTheDocument();
+
+  await userEvent.click(views.getByRole("button", { name: "Paperclip (1)", exact: true }));
+  await expect.element(paperclipRow).toBeVisible();
+  await expect.element(ordinaryRow).not.toBeInTheDocument();
+
+  await userEvent.click(views.getByRole("button", { name: "All threads", exact: true }));
+  await expect.element(ordinaryRow).toBeVisible();
+  await expect.element(paperclipRow).toBeVisible();
+
+  await userEvent.fill(screen.getByRole("combobox", { name: "Search threads" }), "Thread 1");
+  await expect.element(paperclipRow).toBeVisible();
+  await expect.element(ordinaryRow).not.toBeInTheDocument();
+  await userEvent.click(views.getByRole("button", { name: "Threads", exact: true }));
+  await expect.element(paperclipRow).not.toBeInTheDocument();
+
+  await userEvent.fill(screen.getByRole("combobox", { name: "Search threads" }), "");
+  const automationRef = scopeThreadRef(automation.environmentId, automation.id);
+  const childRef = (index: number) =>
+    scopeThreadRef(automation.environmentId, automationChildren[index]!.id);
+  vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: childRef(0) });
+  await screen.rerender(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: scopedThreadKey(ref), pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await expect.element(paperclipRow).toBeVisible();
+  await expect.element(ordinaryRow).toBeVisible();
+  await expect.element(screen.getByText("Thread 3", { exact: true })).not.toBeInTheDocument();
+  await expect
+    .element(views.getByRole("button", { name: "Threads", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+
+  await userEvent.click(views.getByRole("button", { name: "All threads", exact: true }));
+  await userEvent.click(views.getByRole("button", { name: "Threads", exact: true }));
+  await expect.element(paperclipRow).not.toBeInTheDocument();
+
+  vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: childRef(1) });
+  await screen.rerender(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: scopedThreadKey(automationRef), pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await expect.element(paperclipRow).toBeVisible();
+});
+
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {

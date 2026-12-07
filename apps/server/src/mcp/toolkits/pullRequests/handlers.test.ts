@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
+  type OrchestrationV2PaperclipPolicy,
   PullRequestOperationError,
   type OrchestrationProjectShell,
   type PullRequestActionInput,
@@ -20,6 +21,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -28,7 +30,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { McpSchema, type Tool } from "effect/ai";
+import { McpProtocol, McpSchema, McpServer, type Tool } from "effect/ai";
+import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
 import * as GitManager from "../../../git/GitManager.ts";
@@ -43,10 +46,15 @@ import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequest
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import * as McpToolExposure from "../../McpToolExposure.ts";
+import * as ToolSearchHandlers from "../toolSearch/handlers.ts";
+import { ToolSearchToolkit } from "../toolSearch/tools.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
 import { PullRequestsToolkit } from "./tools.ts";
 
@@ -150,6 +158,7 @@ function makeLink(
 
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread | null;
+  readonly paperclipPolicy?: OrchestrationV2PaperclipPolicy;
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
@@ -238,7 +247,15 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
     NodeServices.layer,
     ServerSettings.layerTest({}, options.managedPolicy),
-    McpToolAccessTestkit.liveThreadsLayer,
+    options.paperclipPolicy === undefined
+      ? McpToolAccessTestkit.liveThreadsLayer
+      : Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (threadId) =>
+            Effect.succeed({
+              ...McpToolAccessTestkit.liveThreadShell(threadId),
+              paperclipPolicy: options.paperclipPolicy,
+            }),
+        }),
   );
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(
@@ -261,7 +278,74 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
       Effect.provide(layerDependencies),
     );
-  return { commands, guideRequests, call };
+  const listTools = Effect.gen(function* () {
+    const authenticate = HttpRouter.middleware<{
+      provides: McpInvocationContext.McpInvocationContext;
+    }>()((effect) =>
+      Effect.provideService(
+        effect,
+        McpInvocationContext.McpInvocationContext,
+        invocation(["pull-requests"]),
+      ),
+    ).layer;
+    const guideTools = ["write_pull_request_guides", "read_pull_request_guide"];
+    yield* HttpRouter.serve(
+      McpServer.layerHttp({
+        name: "Guide declaration test",
+        version: "1.0.0",
+        path: "/mcp",
+        protocols: [McpProtocol.v2025_06_18],
+        registrations: Layer.merge(
+          McpHttpServer.toolkitRegistration(PullRequestsToolkit, PullRequestsHandlers.layer),
+          McpHttpServer.toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer).pipe(
+            Layer.provide(
+              Layer.succeed(
+                McpToolExposure.McpToolExposure,
+                McpToolExposure.make(
+                  () => guideTools.map((name) => ({ name, description: "", inputSchema: {} })),
+                  () => Effect.void,
+                ),
+              ),
+            ),
+          ),
+        ).pipe(Layer.provide(layerDependencies)),
+      }).pipe(Layer.provide(authenticate)),
+      { disableListenLog: true, disableLogger: true },
+    ).pipe(Layer.build);
+    const client = yield* HttpClient.HttpClient;
+    const post = (method: string, params: object, headers = {}) =>
+      client.post("/mcp", {
+        headers: { accept: "application/json, text/event-stream", ...headers },
+        body: HttpBody.jsonUnsafe({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+    const initialized = yield* post("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "guide-test", version: "1" },
+    });
+    const headers = {
+      "mcp-session-id": initialized.headers["mcp-session-id"]!,
+      "mcp-protocol-version": "2025-06-18",
+    };
+    const result = yield* post("tools/list", {}, headers);
+    const body = (yield* result.json) as { result: { tools: ReadonlyArray<{ name: string }> } };
+    const search = yield* post(
+      "tools/call",
+      {
+        name: "tool_search",
+        arguments: { query: "guide" },
+      },
+      headers,
+    );
+    const found = (yield* search.json) as {
+      result: { structuredContent: { tools: ReadonlyArray<{ name: string }> } };
+    };
+    return {
+      listed: body.result.tools.map((tool) => tool.name),
+      found: found.result.structuredContent.tools.map((tool) => tool.name),
+    };
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
+  return { commands, guideRequests, call, listTools };
 });
 
 describe("pull request toolkit handlers", () => {
@@ -547,6 +631,43 @@ describe("pull request guide tools", () => {
           ["project-fork", 3],
         ]);
       }),
+  );
+
+  it.effect("denies Paperclip guide generation locally and on peers but permits lookup", () =>
+    Effect.gen(function* () {
+      const thread = makeThread([]);
+      const harness = yield* makeHarness({
+        thread,
+        paperclipPolicy: {
+          rootThreadId: thread.id,
+          projectId: thread.projectId,
+          projectUpdatedAt: thread.updatedAt,
+          workspaceRoot: "/checkout",
+          primary: thread.modelSelection,
+        },
+      });
+      const { listed, found } = yield* harness.listTools;
+      for (const names of [listed, found]) {
+        expect(names).not.toContain("write_pull_request_guides");
+        expect(names).toContain("read_pull_request_guide");
+      }
+      const ordinary = yield* makeHarness({ thread });
+      const ordinaryTools = yield* ordinary.listTools;
+      expect(ordinaryTools.listed).toContain("write_pull_request_guides");
+      expect(ordinaryTools.found).toContain("write_pull_request_guides");
+      const ref = { url: "https://github.com/t3tools/t3code/pull/12" };
+      for (const target of [{}, { environmentId: EnvironmentId.make("linked") }]) {
+        const error = yield* harness
+          .call("write_pull_request_guides", { ...target, pullRequests: [ref] })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("Paperclip"),
+        });
+      }
+      expect(yield* Ref.get(harness.guideRequests)).toEqual([]);
+      expect(yield* harness.call("read_pull_request_guide", ref)).toMatchObject(NO_GUIDE);
+    }),
   );
 });
 

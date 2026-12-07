@@ -2,7 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentId, McpServerName, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 
-import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
+import {
+  acpMcpContext,
+  acpUnnamedTextEndsInsideCode,
+  acpUserInputResponseAnswers,
+} from "./adapter.ts";
 
 describe("acpMcpContext", () => {
   it("reaches gateway-routed servers over the stdio bridge when the agent takes no HTTP", () => {
@@ -63,4 +67,13 @@ describe("acpUnnamedTextEndsInsideCode", () => {
     expect(acpUnnamedTextEndsInsideCode("Checking")).toBe(false);
     expect(acpUnnamedTextEndsInsideCode("")).toBe(false);
   });
+});
+
+it("discards user input on cancellation but keeps accepted answers", () => {
+  const answers = { question: "unsent draft" };
+  expect(acpUserInputResponseAnswers({ decision: "cancel", answers })).toBeNull();
+  expect(acpUserInputResponseAnswers({ decision: "decline", answers })).toBeNull();
+  expect(acpUserInputResponseAnswers({ decision: "cancel" })).toBeNull();
+  expect(acpUserInputResponseAnswers({ decision: "accept", answers })).toEqual(answers);
+  expect(acpUserInputResponseAnswers({ answers })).toEqual(answers);
 });

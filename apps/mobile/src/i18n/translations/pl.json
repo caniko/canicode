@@ -3956,7 +3956,6 @@
     "."
   ],
   "f1717c61ed32a017": "Nie udało się wczytać strony.",
-  "c6b699978e3dfc11": "Couldn't load the legal documents",
   "0b069aa27d11360d": "Spróbuj ponownie",
   "ca49803f0ea85df9": "Diagnostyka połączeń",
   "529a904149d3529b": [
@@ -28461,5 +28460,32 @@
       "mode"
     ]
   ],
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "a5ce9748f555f985": "Brak wątków Paperclip",
+  "971098ac1fd82d34": "Przełącz na „Wszystkie wątki”, aby zobaczyć inne wątki.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Wszystkie wątki",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Lista wątków",
+  "51430111149b69c4": [
+    "Lista wątków: ",
+    [
+      "view"
+    ]
+  ]
 }

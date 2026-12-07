@@ -10,6 +10,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { AuthorizedMessageThread } from "./PaperclipDispatchPolicy.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -129,7 +130,9 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          yield* threads
+            .dispatch(command)
+            .pipe(Effect.provideService(AuthorizedMessageThread, thread.id));
         }
       }).pipe(
         Effect.catchCause((cause) =>

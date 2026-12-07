@@ -5,6 +5,7 @@ import {
   ModelSelection,
   TrimmedNonEmptyString,
   ThreadId,
+  ThreadTag,
   RunId,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
@@ -29,12 +30,15 @@ import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as Paperclip from "../../../orchestration-v2/PaperclipDispatchPolicy.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -132,7 +136,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
-const ThreadLaunchTool = Tool.make("t3_thread_launch", {
+const threadLaunchOptions = {
   ...shared,
   description:
     "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
@@ -146,6 +150,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     title: TrimmedNonEmptyString,
+    tags: Schema.optional(Schema.Array(ThreadTag)),
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(ModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
@@ -190,12 +195,24 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ServerConfig.ServerConfig,
     ServerSettings.ServerSettingsService,
     ProviderRegistry.ProviderRegistry,
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
     DocumentText.DocumentText,
     Digest.Digest,
   ],
-})
+};
+
+const ThreadLaunchTool = Tool.make("t3_thread_launch", threadLaunchOptions)
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
+
+const PaperclipThreadLaunchTool = Tool.make(Paperclip.admittedLaunchTool, {
+  ...threadLaunchOptions,
+  description: "Start a Paperclip-managed thread with a verified signed start admission.",
+  parameters: threadLaunchOptions.parameters.mapFields(Struct.omit(["environmentId"])),
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.canDiscoverPaperclipLaunch);
 
 const ThreadImportTool = Tool.make("t3_thread_import", {
   ...shared,
@@ -219,6 +236,7 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
 
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
+  PaperclipThreadLaunchTool,
   ThreadImportTool,
   ProjectListTool,
   ProjectReadTool,

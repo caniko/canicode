@@ -1396,6 +1396,52 @@ it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   }),
 );
 
+it.effect(
+  "does not reuse a live provider session lacking the requested native-subagent restrictions",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-weak-policy");
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const request = { threadId, providerSessionId, modelSelection, runtimePolicy };
+        yield* manager.open(request);
+        const strict = {
+          ...runtimePolicy,
+          disableNativeSubagents: true,
+          requireExactModelSelection: true,
+        };
+        const rejected = yield* manager
+          .open({ ...request, runtimePolicy: strict })
+          .pipe(Effect.flip);
+        assert.propertyVal(rejected, "_tag", "ProviderSessionOpenError");
+        assert.include(String(rejected.cause), "without the required native-subagent restrictions");
+        const restrictedSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const restricted = {
+          ...request,
+          providerSessionId: restrictedSessionId,
+          runtimePolicy: strict,
+        };
+        const opened = yield* manager.open(restricted);
+        assert.strictEqual(yield* manager.open(restricted), opened);
+        assert.equal((yield* Ref.get(state)).openCount, 2);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

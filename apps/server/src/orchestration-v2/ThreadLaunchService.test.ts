@@ -49,6 +49,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as EventSink from "./EventSink.ts";
+import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import * as RuntimeLayer from "./runtimeLayer.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -61,6 +66,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { AuthorizedMessageThread } from "./PaperclipDispatchPolicy.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -121,6 +127,17 @@ const adapter = {
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
+const paperclipSelection = {
+  instanceId: ProviderInstanceId.make("ohmypi"),
+  model: "openai-codex/gpt-6.2-sol",
+  options: [{ id: "thinking", value: "high" }],
+} as const;
+const paperclipAdapter = {
+  ...adapter,
+  instanceId: paperclipSelection.instanceId,
+  driver: ProviderDriverKind.make("ohmypi"),
+};
+
 const claudeModelSelection = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
   model: "claude-opus-5-5",
@@ -133,7 +150,9 @@ const claudeAdapter = {
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
-interface HarnessOptions {
+interface HarnessOptions<E = never> {
+  readonly projectLayer?: Layer.Layer<ProjectService.ProjectService, E>;
+  readonly workspaceRoot?: string;
   readonly closeTerminal?: TerminalManager.TerminalManager["Service"]["close"];
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
@@ -158,7 +177,7 @@ interface HarnessOptions {
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
 }
 
-function makeHarness(options: HarnessOptions = {}) {
+function makeHarness<E = never>(options: HarnessOptions<E> = {}) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [adapter]);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
@@ -209,26 +228,30 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.mock(CheckpointStore.CheckpointStore)({
       isGitRepository: options.isGitRepository ?? (() => Effect.succeed(true)),
     }),
-    Layer.succeed(ProjectService.ProjectService, {
-      create: () => Effect.die("unused"),
-      bootstrap: () => Effect.die("unused"),
-      update: () => Effect.die("unused"),
-      delete: () => Effect.die("unused"),
-      listPage: () => Effect.die("unused"),
-      getById: (id) =>
-        Effect.succeed(
-          id === projectId
-            ? Option.some(project)
-            : id === otherProjectId
-              ? Option.some(otherProject)
-              : Option.none(),
-        ),
-      getByWorkspaceRoot: () => Effect.succeedSome(project),
-      workspaceScanDirectory: () => Effect.die("unused"),
-      snapshot: Effect.die("unused"),
-      getShell: () => Effect.die("unused"),
-      listShells: () => Effect.die("unused"),
-    }),
+    options.projectLayer ??
+      Layer.succeed(ProjectService.ProjectService, {
+        create: () => Effect.die("unused"),
+        bootstrap: () => Effect.die("unused"),
+        update: () => Effect.die("unused"),
+        delete: () => Effect.die("unused"),
+        listPage: () => Effect.die("unused"),
+        getById: (id) =>
+          Effect.succeed(
+            id === projectId
+              ? Option.some({
+                  ...project,
+                  workspaceRoot: options.workspaceRoot ?? project.workspaceRoot,
+                })
+              : id === otherProjectId
+                ? Option.some(otherProject)
+                : Option.none(),
+          ),
+        getByWorkspaceRoot: () => Effect.succeedSome(project),
+        workspaceScanDirectory: () => Effect.die("unused"),
+        snapshot: Effect.die("unused"),
+        getShell: () => Effect.die("unused"),
+        listShells: () => Effect.die("unused"),
+      }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: () => Effect.succeed(project.workspaceRoot),
       createWorktree,
@@ -284,6 +307,7 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.provide(
       Layer.mergeAll(
         layerExternalServices,
+        layerRegistry,
         layerLaunchThreads,
         layerReceipts,
         layerOrchestrator,
@@ -932,6 +956,425 @@ it.effect("arms durable title generation after accepting the first message", () 
         DateTime.toEpochMillis(renamed.thread.updatedAt),
       );
     }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("rejects Paperclip title regeneration but permits a literal rename", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness({
+      adapters: [paperclipAdapter],
+      workspaceRoot: process.cwd(),
+      generateTitle: () => Effect.succeed({ title: "Wrong title" }),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const rootThreadId = ThreadId.make("paperclip-title");
+      const launched = yield* launches.launch({
+        ...launchInput({
+          command: "paperclip-title-create",
+          thread: rootThreadId,
+          message: "Start",
+        }),
+        title: "Supplied Paperclip title",
+        generateTitle: true,
+        modelSelection: paperclipSelection,
+        paperclipPolicy: {
+          rootThreadId,
+          projectId,
+          primary: paperclipSelection,
+          workspaceRoot: process.cwd(),
+          projectUpdatedAt: project.updatedAt,
+        },
+      });
+      assert.notExists(launched.projection.thread.titleRegeneration);
+      const requestId = CommandId.make("paperclip-title-regeneration");
+      const refused = yield* threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: requestId,
+          threadId: launched.threadId,
+          regenerateTitle: true,
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorCommandRejectedError");
+      const unchanged = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(unchanged.thread.title, "Supplied Paperclip title");
+      assert.notExists(unchanged.thread.titleRegeneration);
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("paperclip-title-rename"),
+        threadId: launched.threadId,
+        title: "Literal Paperclip title",
+      });
+      const { thread } = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(thread.title, "Literal Paperclip title");
+      assert.deepEqual(thread.paperclipPolicy?.primary, paperclipSelection);
+      assert.equal(harness.generateThreadTitle.mock.calls.length, 0);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([false, true])(
+  "rejects a stale Paperclip launch and replays the matching admission (winner sent message: %s)",
+  (winnerSentMessage) => {
+    const losingRevision = "2026-06-21T00:00:00.000Z";
+    const harness = makeHarness({
+      adapters: [paperclipAdapter],
+      workspaceRoot: process.cwd(),
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const rootThreadId = ThreadId.make("paperclip-launch-receipt");
+      const admission = {
+        rootThreadId,
+        projectId,
+        primary: paperclipSelection,
+        workspaceRoot: process.cwd(),
+        projectUpdatedAt: project.updatedAt,
+      };
+      const retry = {
+        ...launchInput({
+          command: "paperclip-launch-receipt",
+          thread: rootThreadId,
+          message: "Start",
+        }),
+        modelSelection: paperclipSelection,
+        paperclipPolicy: admission,
+      };
+      const { initialMessage: _message, ...draft } = retry;
+      const loser = yield* launches
+        .launch({ ...retry, paperclipPolicy: { ...admission, projectUpdatedAt: losingRevision } })
+        .pipe(Effect.flip);
+      assert.include(String(loser.cause), "must match the admitted thread");
+      assert.isNull(yield* threads.getThreadShell(rootThreadId));
+      const winner = yield* launches.launch(winnerSentMessage ? retry : draft);
+      for (const paperclipPolicy of [
+        {
+          ...admission,
+          primary: { ...paperclipSelection, options: [{ id: "thinking", value: "low" }] },
+        },
+        { ...admission, workspaceRoot: "/different-checkout" },
+      ]) {
+        const rejected = yield* launches
+          .launch({
+            ...retry,
+            modelSelection: paperclipPolicy.primary,
+            paperclipPolicy,
+          })
+          .pipe(Effect.flip);
+        assert.include(String(rejected.cause), "must match the admitted thread");
+      }
+      assert.lengthOf(
+        (yield* threads.getThreadProjection(rootThreadId)).runs,
+        winnerSentMessage ? 1 : 0,
+      );
+      const accepted = yield* launches.launch(retry);
+      const replayed = yield* launches.launch(retry);
+      const runId = accepted.projection.runs[0]?.id;
+      assert.isDefined(runId);
+      assert.equal(replayed.projection.runs[0]?.id, runId);
+      if (winnerSentMessage) assert.equal(winner.projection.runs[0]?.id, runId);
+      assert.lengthOf((yield* threads.getThreadProjection(rootThreadId)).runs, 1);
+    }).pipe(Effect.scoped, Effect.provide(harness.layer));
+  },
+);
+
+it.effect("cannot commit an admitted launch across a missing-folder repair", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const replacement = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const workspaceRoot = path.join(replacement, "old");
+    yield* fs.makeDirectory(workspaceRoot);
+    const repairReachedCommit = yield* Deferred.make<void>();
+    const releaseRepair = yield* Deferred.make<void>();
+    const launchReadProject = yield* Deferred.make<void>();
+    const repairId = CommandId.make("paperclip-launch-repair");
+    const gatedSink = Layer.effect(
+      EventSink.EventSinkV2,
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        return {
+          ...sink,
+          commitProjectCommand: (input) =>
+            input.commandId === repairId
+              ? Deferred.succeed(repairReachedCommit, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseRepair)),
+                  Effect.andThen(() => sink.commitProjectCommand(input)),
+                )
+              : sink.commitProjectCommand(input),
+        };
+      }),
+    ).pipe(Layer.provide(RuntimeLayer.layerEventSink));
+    const realProjectLayer = ProjectService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          gatedSink,
+          ProjectStore.layer,
+          ProjectionStore.layer,
+          IdAllocator.layer,
+          Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({}),
+          Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
+            getAvailable: () =>
+              Effect.succeed({
+                repositoryIdentity: null,
+                faviconPath: null,
+                repositoryIdentityResolved: false,
+              }),
+            invalidate: () => Effect.void,
+          }),
+          Layer.mock(WorkspacePaths.WorkspacePaths)({
+            normalizeWorkspaceRoot: (root) => Effect.succeed(root),
+          }),
+          ServerSettings.layerTest(),
+        ),
+      ),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "paperclip-launch-repair-" })),
+      Layer.provide(
+        Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer, NodeCrypto.layer),
+      ),
+    );
+    const projectLayer = Layer.effect(
+      ProjectService.ProjectService,
+      Effect.gen(function* () {
+        const service = yield* ProjectService.ProjectService;
+        return {
+          ...service,
+          getById: (id, options) =>
+            service
+              .getById(id, options)
+              .pipe(Effect.tap(() => Deferred.succeed(launchReadProject, undefined))),
+        };
+      }),
+    ).pipe(Layer.provide(realProjectLayer));
+    const harness = makeHarness({ adapters: [paperclipAdapter], projectLayer });
+    yield* Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const created = yield* projects.create({
+        commandId: CommandId.make("paperclip-launch-repair-create"),
+        projectId,
+        title: "Repair race",
+        workspaceRoot,
+      });
+      yield* fs.remove(workspaceRoot);
+      const repair = yield* projects
+        .update({
+          commandId: repairId,
+          projectId,
+          workspaceRoot: replacement,
+          expectedMissingWorkspaceRoot: workspaceRoot,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(repairReachedCommit);
+      // The old folder is visible again, but repair already passed its missing-folder preflight.
+      yield* fs.makeDirectory(workspaceRoot);
+      const rootThreadId = ThreadId.make("paperclip-launch-repair");
+      const launch = yield* launches
+        .launch({
+          ...launchInput({ command: "paperclip-launch-after-repair", thread: rootThreadId }),
+          modelSelection: paperclipSelection,
+          paperclipPolicy: {
+            rootThreadId,
+            projectId,
+            primary: paperclipSelection,
+            workspaceRoot,
+            projectUpdatedAt: created.updatedAt,
+          },
+        })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(launchReadProject);
+      yield* Deferred.succeed(releaseRepair, undefined);
+      assert.equal((yield* Fiber.join(repair)).workspaceRoot, replacement);
+      const error = yield* Fiber.join(launch);
+      assert.include(String(error.cause), "must match the admitted thread and checkout");
+      assert.isNull(yield* threads.getThreadShell(rootThreadId));
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["unknown", "substituted"] as const)(
+  "refuses to stamp a Paperclip thread when its configured provider is %s",
+  (kind) => {
+    const harness = makeHarness({
+      adapters:
+        kind === "unknown"
+          ? [adapter]
+          : [{ ...adapter, instanceId: paperclipSelection.instanceId }],
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const rootThreadId = ThreadId.make(`paperclip-driver-${kind}`);
+      yield* launches
+        .launch({
+          ...launchInput({ command: `paperclip-driver-${kind}`, thread: rootThreadId }),
+          modelSelection: paperclipSelection,
+          paperclipPolicy: {
+            rootThreadId,
+            projectId,
+            primary: paperclipSelection,
+            workspaceRoot: project.workspaceRoot,
+            projectUpdatedAt: project.updatedAt,
+          },
+        })
+        .pipe(Effect.flip);
+      assert.isNull(yield* threads.getThreadShell(rootThreadId));
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect("refuses external Paperclip messages but accepts trusted wakes and ordinary sends", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness({
+      adapters: [adapter, paperclipAdapter],
+      workspaceRoot: process.cwd(),
+    });
+    const files = ServerConfig.layerTest(process.cwd(), { prefix: "t3-paperclip-intake-" }).pipe(
+      Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    );
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const rootThreadId = ThreadId.make("paperclip-intake");
+      yield* launches.launch({
+        ...launchInput({ command: "paperclip-intake-create", thread: rootThreadId }),
+        modelSelection: paperclipSelection,
+        paperclipPolicy: {
+          rootThreadId,
+          projectId,
+          primary: paperclipSelection,
+          workspaceRoot: process.cwd(),
+          projectUpdatedAt: project.updatedAt,
+        },
+      });
+      const ordinary = yield* launches.launch(
+        launchInput({ command: "ordinary-intake-create", thread: "ordinary-intake" }),
+      );
+      const message = {
+        type: "message.dispatch",
+        threadId: rootThreadId,
+        commandId: CommandId.make("paperclip-intake-external"),
+        messageId: MessageId.make("paperclip-intake-external"),
+        text: "Continue the task",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+      } as const;
+      const refused = yield* dispatchIntakeCommand(message).pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorCommandRejectedError");
+      if (refused._tag === "OrchestratorCommandRejectedError")
+        assert.include(String(refused.cause), "signed continuation admission");
+      assert.lengthOf((yield* threads.getThreadProjection(rootThreadId)).runs, 0);
+
+      const internal = {
+        ...message,
+        commandId: CommandId.make("paperclip-intake-internal"),
+        messageId: MessageId.make("paperclip-intake-internal"),
+        createdBy: "agent",
+        creationSource: "server",
+        dispatchMode: { type: "queue_after_active" },
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "Task completed",
+        },
+      } as const;
+      const spoofed = yield* threads.dispatch(internal).pipe(Effect.flip);
+      assert.equal(spoofed._tag, "OrchestratorCommandRejectedError");
+      const wake = yield* threads
+        .dispatch(internal)
+        .pipe(Effect.provideService(AuthorizedMessageThread, rootThreadId));
+      assert.isTrue(wake.storedEvents.some(({ event }) => event.type === "run.created"));
+      const sendQueued = (key: string) =>
+        threads
+          .dispatch({
+            ...message,
+            commandId: CommandId.make(key),
+            messageId: MessageId.make(key),
+            dispatchMode: { type: "queue_after_active" },
+            explicitQueue: true,
+          })
+          .pipe(Effect.provideService(AuthorizedMessageThread, rootThreadId));
+      yield* sendQueued("paperclip-queue-first");
+      yield* sendQueued("paperclip-queue-second");
+      const queue = (yield* threads.getThreadProjection(rootThreadId)).runs.filter(
+        (run) => run.status === "queued",
+      );
+      const first = queue.find((run) => run.userMessageId === "paperclip-queue-first");
+      const second = queue.find((run) => run.userMessageId === "paperclip-queue-second");
+      assert.isDefined(first);
+      assert.isDefined(second);
+      const replay = yield* threads
+        .dispatch({
+          type: "queued-run.start",
+          commandId: CommandId.make("paperclip-queue-first"),
+          threadId: rootThreadId,
+          runId: second.id,
+        })
+        .pipe(Effect.flip);
+      assert.equal(replay._tag, "OrchestratorCommandRejectedError");
+      const afterReplay = yield* threads.getThreadProjection(rootThreadId);
+      assert.equal(afterReplay.runs.find((run) => run.id === second.id)?.status, "queued");
+      const unsigned = yield* threads
+        .dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("paperclip-queue-untrusted"),
+          threadId: rootThreadId,
+          runId: first.id,
+          text: "Unsigned replacement",
+        })
+        .pipe(Effect.flip);
+      assert.equal(unsigned._tag, "OrchestratorCommandRejectedError");
+      for (const [label, changes] of [
+        ["text", { text: "Unsigned replacement" }],
+        ["attachments", { attachments: [] }],
+        ["context", { context: { version: 1, records: [] } }],
+      ] as const) {
+        const error = yield* threads
+          .dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`paperclip-queue-edit:${label}`),
+            threadId: rootThreadId,
+            runId: first.id,
+            text: message.text,
+            ...changes,
+          })
+          .pipe(Effect.provideService(AuthorizedMessageThread, rootThreadId), Effect.flip);
+        assert.equal(error._tag, "OrchestratorCommandRejectedError");
+        if (error._tag === "OrchestratorCommandRejectedError")
+          assert.include(String(error.cause), "Paperclip queued messages cannot be edited");
+      }
+      yield* threads.dispatch({
+        type: "queued-run.reorder",
+        commandId: CommandId.make("paperclip-queue-reorder"),
+        threadId: rootThreadId,
+        runId: second.id,
+        beforeRunId: first.id,
+      });
+      assert.equal(
+        (yield* threads.getThreadProjection(rootThreadId)).runs.find((run) => run.id === second.id)
+          ?.queuePosition,
+        1,
+      );
+      yield* threads.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("paperclip-queue-cancel"),
+        threadId: rootThreadId,
+        runId: first.id,
+      });
+      assert.equal(
+        (yield* threads.getThreadProjection(rootThreadId)).runs.find((run) => run.id === first.id)
+          ?.status,
+        "cancelled",
+      );
+      const sent = yield* dispatchIntakeCommand({ ...message, threadId: ordinary.threadId });
+      assert.isTrue(sent.storedEvents.some(({ event }) => event.type === "run.created"));
+    }).pipe(Effect.provide(Layer.mergeAll(harness.layer, files)));
   }),
 );
 
@@ -1919,6 +2362,25 @@ it.effect("an agent's launch never starts work above the modes it asks for", () 
     assert.equal(projection.messages.length, 0);
   }).pipe(Effect.provide(harness.layer));
 });
+
+it.effect(
+  "publishes launch tags on the created thread shell before it can appear in the sidebar",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launch = launchInput({
+        command: "command:launch:tags",
+        thread: "thread:launch:tags",
+      });
+      const { threadId } = yield* launches.launch({ ...launch, tags: ["paperclip", "paperclip"] });
+      yield* launches.launch({ ...launch, tags: ["other"] });
+      const shell = yield* threads.getThreadShell(threadId);
+      assert.deepEqual(shell?.tags, ["paperclip"]);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 it.effect("bounds concurrent first launches to one thread per command", () =>
   Effect.gen(function* () {

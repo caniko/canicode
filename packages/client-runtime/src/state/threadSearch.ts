@@ -7,6 +7,7 @@ import {
   type OrchestrationV2SearchThreadsInput,
   type OrchestrationV2SearchThreadsResult,
   type OrchestrationV2ThreadFamily,
+  ThreadTagFilter,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -106,6 +107,7 @@ export function filterSearchableThreads<
  * environments, which its own ranking matches, and whether to skip message search.
  */
 export const ThreadSearchScope = Schema.Struct({
+  ...ThreadTagFilter.fields,
   /** Per-environment project filter; environments absent from this map are skipped. */
   projectIdsByEnvironment: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Array(ProjectId)),
@@ -213,6 +215,8 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
           options.getSearchAtom(environmentId, {
             query,
             ...(envProjectIds === undefined ? {} : { projectIds: envProjectIds }),
+            ...(scope.requiredTag === undefined ? {} : { requiredTag: scope.requiredTag }),
+            ...(scope.excludedTag === undefined ? {} : { excludedTag: scope.excludedTag }),
             ...(before === null
               ? {}
               : {

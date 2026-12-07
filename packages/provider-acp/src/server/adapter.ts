@@ -2033,6 +2033,13 @@ function selectAutoApprovedPermissionOption(
   );
 }
 
+export function acpUserInputResponseAnswers({
+  decision,
+  answers,
+}: Pick<ProviderAdapter.ProviderAdapterV2RuntimeRequestResponseInput, "decision" | "answers">) {
+  return decision === "cancel" || decision === "decline" ? null : (answers ?? null);
+}
+
 const ACP_MAX_ASSISTANT_IMAGES = 16;
 
 const ACP_FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
@@ -10609,6 +10616,45 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         });
 
+        const normalizeSelectionOption = (
+          selection: NonNullable<ModelSelection["options"]>[number],
+        ) =>
+          selection.value === ACP_EMPTY_OPTION_VALUE
+            ? { ...selection, value: "" }
+            : selection.value === ACP_LITERAL_EMPTY_OPTION_VALUE
+              ? { ...selection, value: ACP_EMPTY_OPTION_VALUE }
+              : selection;
+
+        const requiredSelection = (
+          selection: ModelSelection,
+          policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+        ): AcpSessionRuntime.AcpRequiredSelection | undefined =>
+          policy.requireExactModelSelection === true
+            ? {
+                model: flavor.resolveModelId?.(selection) ?? selection.model,
+                options: selection.options?.map(normalizeSelectionOption) ?? [],
+              }
+            : undefined;
+
+        const checkExactSelection = Effect.fnUntraced(function* (
+          required: AcpSessionRuntime.AcpRequiredSelection | undefined,
+        ) {
+          if (required === undefined) return;
+          const error = AcpSessionRuntime.exactSelectionError(
+            yield* runtime.getConfigOptions,
+            required,
+          );
+          if (error !== undefined) return yield* error;
+        });
+
+        const strictPromptOptions = (
+          turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+          selection = turn.modelSelection,
+        ) => {
+          const required = requiredSelection(selection, turn.runtimePolicy);
+          return required === undefined ? {} : { requiredSelection: required };
+        };
+
         const configureSession = Effect.fnUntraced(function* (
           startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           modelSelection: ModelSelection,
@@ -10617,6 +10663,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           yield* Ref.set(activeSelection, null);
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
+          const required = requiredSelection(modelSelection, runtimePolicy);
           // Invalid params is the agent refusing the value, and the runtime
           // raises the same code when the session's model option does not offer
           // it. Other failures, such as sign-in or a lost connection, keep their
@@ -10738,13 +10785,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 return [];
               }
               if (!withinCeiling(selection)) return [];
-              return [
-                selection.value === ACP_EMPTY_OPTION_VALUE
-                  ? { ...selection, value: "" }
-                  : selection.value === ACP_LITERAL_EMPTY_OPTION_VALUE
-                    ? { ...selection, value: ACP_EMPTY_OPTION_VALUE }
-                    : selection,
-              ];
+              return [normalizeSelectionOption(selection)];
             },
           );
           const availableConfigIds = new Set(configOptions.map((option) => option.id));
@@ -10757,45 +10798,55 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const configSelections = hasNativeConfigWithSyntheticModeId
             ? optionSelections
             : optionSelections.filter((selection) => selection.id !== ACP_SESSION_MODE_OPTION_ID);
-          // Probe descriptors union models; skip options absent from the live session and use agent defaults.
-          const unsupportedConfigIds = configSelections
-            .map((selection) => selection.id)
-            .filter((id) => !availableConfigIds.has(id));
-          if (unsupportedConfigIds.length > 0) {
-            yield* Effect.logWarning(
-              "ACP session does not expose requested configuration option(s)",
-              {
-                driver,
-                sessionId: startResult.sessionId,
-                optionIds: unsupportedConfigIds,
-              },
-            );
-          }
+          const unsupportedConfigIds: string[] = [];
           for (const selection of configSelections) {
-            if (!availableConfigIds.has(selection.id)) continue;
-            // Advertised values union models; skip per-model rejections instead of failing session open.
-            const option = configOptions.find((candidate) => candidate.id === selection.id);
-            if (
-              option !== undefined &&
-              option.type === "select" &&
-              typeof selection.value === "string"
-            ) {
+            // A preceding write can replace the catalog, including per-model choices.
+            const option = (
+              required === undefined ? configOptions : yield* runtime.getConfigOptions
+            ).find((candidate) => candidate.id === selection.id);
+            if (option === undefined) {
+              if (required !== undefined) {
+                return yield* rejectedModel(
+                  EffectAcpErrors.AcpRequestError.invalidParams(
+                    `The ACP session did not advertise required option '${selection.id}'.`,
+                  ),
+                );
+              }
+              unsupportedConfigIds.push(selection.id);
+              continue;
+            }
+            if (option.type === "select" && typeof selection.value === "string") {
               const advertisedValues = option.options.flatMap((entry) =>
                 "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
               );
-              if (!advertisedValues.includes(selection.value)) continue;
+              if (!advertisedValues.includes(selection.value)) {
+                if (required !== undefined) {
+                  return yield* rejectedModel(
+                    EffectAcpErrors.AcpRequestError.invalidParams(
+                      `The ACP session did not advertise the required value for option '${selection.id}'.`,
+                    ),
+                  );
+                }
+                continue;
+              }
             }
             yield* runtime.setConfigOption(selection.id, selection.value).pipe(
               Effect.catchTags({
                 AcpRequestError: (error) =>
-                  error.code === -32602
+                  error.code === -32602 && required === undefined
                     ? Effect.logWarning("ACP session rejected a configuration option value", {
                         optionId: selection.id,
                         value: selection.value,
                         detail: error.message,
                       })
-                    : Effect.fail(error),
+                    : Effect.fail(rejectedModel(error)),
               }),
+            );
+          }
+          if (unsupportedConfigIds.length > 0) {
+            yield* Effect.logWarning(
+              "ACP session does not expose requested configuration option(s)",
+              { driver, sessionId: startResult.sessionId, optionIds: unsupportedConfigIds },
             );
           }
           // An option such as a provider switch can change which models the agent offers.
@@ -10901,6 +10952,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           }
           yield* validateModelSelection(modelSelection);
+          yield* checkExactSelection(required).pipe(Effect.mapError(rejectedModel));
           yield* Ref.set(configuredModes, yield* readModes);
           yield* Ref.set(configuredRuntimeMode, runtimePolicy.runtimeMode);
           yield* publishSessionConfiguration(runtime);
@@ -12177,6 +12229,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 reason: "previous_turn_active",
               });
             }
+            if (
+              turnInput.runtimePolicy.disableNativeSubagents === true &&
+              input.runtimePolicy.disableNativeSubagents !== true
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: "The ACP runtime was not opened with native subagents disabled.",
+              });
+            }
             useProviderThreadIdentity(turnInput.providerThread);
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
@@ -12555,6 +12616,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const promptOptions = {
               dispatched: context.promptDispatched,
               released: context.foregroundIdle,
+              ...strictPromptOptions(turnInput),
             };
             context.promptSentAt = yield* Clock.currentTimeMillis;
             if (promptInactivityTimeoutMillis !== undefined) {
@@ -12588,8 +12650,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
                       superseded,
                     )
-                  : Deferred.succeed(context.promptDispatched, undefined).pipe(
-                      Effect.andThen(compactSession.compact(runtime, requestedSessionId)),
+                  : checkExactSelection(promptOptions.requiredSelection).pipe(
+                      Effect.andThen(Deferred.succeed(context.promptDispatched, undefined)),
+                      Effect.andThen(() => compactSession.compact(runtime, requestedSessionId)),
                       Effect.as({
                         stopReason: "end_turn",
                       } satisfies EffectAcpSchema.PromptResponse),
@@ -12766,6 +12829,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // Once the open prompt has settled, the steer goes out as a plain prompt.
                   const steerMeta = previousPromptSettled ? undefined : flavor.steerPromptMeta;
                   const trackedSteer = pendingSteer;
+                  const strict = strictPromptOptions(context.input, turnInput.modelSelection);
                   const runPromptAttempt = Effect.fnUntraced(function* (
                     payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
                   ) {
@@ -12773,6 +12837,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       return yield* runtime.prompt(payload, {
                         dispatched,
                         released: releasedForSteer,
+                        ...strict,
                       });
                     }
                     const attempt = yield* Deferred.make<void, never>();
@@ -12782,7 +12847,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       Effect.forkIn(sessionScope),
                     );
                     return yield* runtime
-                      .prompt(payload, { dispatched: attempt, released: releasedForSteer })
+                      .prompt(payload, {
+                        dispatched: attempt,
+                        released: releasedForSteer,
+                        ...strict,
+                      })
                       .pipe(
                         Effect.ensuring(
                           Deferred.isDone(attempt).pipe(
@@ -13295,10 +13364,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     detail: `ACP turn ${turnInput.providerTurnId} is not active`,
                   });
                 }
-                const response = yield* runtime.request("_session/steering", {
-                  sessionId: context.nativeThreadId,
-                  prompt: blocks,
-                });
+                const response = yield* runtime.request(
+                  "_session/steering",
+                  { sessionId: context.nativeThreadId, prompt: blocks },
+                  strictPromptOptions(context.input, turnInput.modelSelection),
+                );
                 const outcome = decodeAcpSteeringOutcome(response);
                 if (Option.isNone(outcome) || outcome.value.outcome !== "injected") {
                   const reason = Option.isSome(outcome) ? outcome.value.reason : undefined;
@@ -13366,6 +13436,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     : appContextEntries.map(formatAcpAppContextEntry).join("\n");
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
+              yield* checkExactSelection(
+                requiredSelection(
+                  turnInput.modelSelection ?? context.input.modelSelection,
+                  context.input.runtimePolicy,
+                ),
+              );
               const steerId = yield* steering.send(
                 runtime,
                 context.nativeThreadId,
@@ -13912,7 +13988,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   const settled =
                     pending.type === "user_input"
-                      ? yield* Deferred.succeed(pending.answers, requestInput.answers ?? null)
+                      ? yield* Deferred.succeed(
+                          pending.answers,
+                          acpUserInputResponseAnswers(requestInput),
+                        )
                       : requestInput.decision === undefined
                         ? yield* new ProviderAdapter.ProviderAdapterProtocolError({
                             driver,

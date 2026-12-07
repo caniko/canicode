@@ -56,6 +56,7 @@ import { ThreadToolOverrides } from "./agentTools.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
+  ThreadTagFilter,
 } from "./threadSearch.ts";
 import {
   OrchestrationGetFullThreadDiffInput,
@@ -561,6 +562,16 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+/** Server-stamped provenance retained across retries and restarts. */
+export const OrchestrationV2PaperclipPolicy = Schema.Struct({
+  rootThreadId: ThreadId,
+  projectId: ProjectId,
+  projectUpdatedAt: TrimmedNonEmptyString,
+  workspaceRoot: TrimmedNonEmptyString,
+  primary: ModelSelection,
+});
+export type OrchestrationV2PaperclipPolicy = typeof OrchestrationV2PaperclipPolicy.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -580,6 +591,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  paperclipPolicy: Schema.optional(OrchestrationV2PaperclipPolicy),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -2570,6 +2582,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  paperclipPolicy: Schema.optional(OrchestrationV2PaperclipPolicy),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -3480,6 +3493,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     projectId: ProjectId,
     title: TrimmedNonEmptyString,
+    tags: Schema.optional(Schema.Array(ThreadTag)),
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
@@ -3489,6 +3503,8 @@ export const OrchestrationV2Command = Schema.Union([
     toolOverrides: Schema.optional(ThreadToolOverrides),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+    /** Only the server stamps provenance from a verified Paperclip launch. */
+    paperclipPolicy: Schema.optional(OrchestrationV2PaperclipPolicy),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
@@ -4525,6 +4541,7 @@ export const OrchestrationV2OlderSettledCursor = Schema.Struct({
 export type OrchestrationV2OlderSettledCursor = typeof OrchestrationV2OlderSettledCursor.Type;
 
 export const OrchestrationV2GetOlderSettledThreadsInput = Schema.Struct({
+  ...ThreadTagFilter.fields,
   before: OrchestrationV2OlderSettledCursor,
   /** Every project when absent. */
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),

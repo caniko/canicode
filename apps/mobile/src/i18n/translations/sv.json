@@ -3448,7 +3448,6 @@
     "."
   ],
   "f1717c61ed32a017": "Sidan kunde inte läsas in.",
-  "c6b699978e3dfc11": "Kunde inte läsa in de juridiska dokumenten",
   "0b069aa27d11360d": "Försök igen",
   "ca49803f0ea85df9": "Anslutningsdiagnostik",
   "529a904149d3529b": [
@@ -23299,5 +23298,32 @@
       "mode"
     ]
   ],
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "a5ce9748f555f985": "Inga Paperclip-trådar",
+  "971098ac1fd82d34": "Byt till ”Alla trådar” för att se andra trådar.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Alla trådar",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Trådlista",
+  "51430111149b69c4": [
+    "Trådlista: ",
+    [
+      "view"
+    ]
+  ]
 }

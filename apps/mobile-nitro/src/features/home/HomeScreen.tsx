@@ -1,6 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  paperclipNeedsAttention,
+  threadInListView,
+  threadListViewTagFilter,
+  type ThreadListView,
+} from "@t3tools/client-runtime/state/models";
+import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
@@ -82,7 +88,7 @@ import {
 } from "../../state/threadOutbox.ts";
 import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
 import { environmentProjects, environmentThreadShells } from "../../state/threads.ts";
-import { MenuChips } from "../../ui/MenuChips.tsx";
+import { FilterMenuChip, MenuChips } from "../../ui/MenuChips.tsx";
 import {
   type FilterGroup,
   filterGroup,
@@ -311,7 +317,11 @@ function ChatsContent() {
       : null;
   const shells = useAtomValue(environmentThreadShells.navigationThreadShellsAtom);
   const launching = useAtomValue(launchingChatsAtom);
-  const threads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
+  const allThreads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
+  const paperclipAttention = useMemo(
+    () => allThreads.reduce((count, thread) => count + Number(paperclipNeedsAttention(thread)), 0),
+    [allThreads],
+  );
   const allPendingTasks = useAtomValue(pendingTasksAtom);
   const pendingOrder = useAtomValue(pendingThreadOrderAtom);
   const projects = useAtomValue(environmentProjects.projectsAtom);
@@ -323,6 +333,14 @@ function ChatsContent() {
   const connectionStatus = useConnectionStatus();
   const [query, setQuery] = useState("");
   const searchQuery = query.trim();
+  const [threadListView, setThreadListView] = useState<ThreadListView>("threads");
+  const threads = useMemo(
+    () =>
+      threadListView === "all"
+        ? allThreads
+        : allThreads.filter((thread) => threadInListView(thread, threadListView)),
+    [allThreads, threadListView],
+  );
 
   // apps/mobile's list chips: one machine or all, one project group or all, saved across launches.
   const connectedEnvironments = environments.filter(
@@ -416,19 +434,18 @@ function ChatsContent() {
       : connectedEnvironments.some((environment) => environment.environmentId === environmentFilter)
         ? [environmentFilter]
         : [];
-  const threadSearch = useThreadSearch(
-    searchEnvironmentIds,
-    query,
-    projectRefs === null
+  const threadSearch = useThreadSearch(searchEnvironmentIds, query, {
+    ...threadListViewTagFilter(threadListView),
+    ...(projectRefs === null
       ? {}
-      : { projectIdsByEnvironment: groupProjectIdsByEnvironment(projectRefs) },
-  );
+      : { projectIdsByEnvironment: groupProjectIdsByEnvironment(projectRefs) }),
+  });
   const searchMatches = useThreadListSearchMatches(threads, threadSearch);
 
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${environmentFilter}:${projectFilter}:${searchQuery}`;
+  const settledResetKey = `${threadListView}:${environmentFilter}:${projectFilter}:${searchQuery}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -528,6 +545,7 @@ function ChatsContent() {
     ],
   );
   const pendingTasks = useMemo(() => {
+    if (threadListView === "paperclip") return [];
     const scopedProjectKeys =
       projectRefs === null
         ? null
@@ -540,7 +558,7 @@ function ChatsContent() {
           scopedProjectKeys.has(`${task.environmentId}:${task.projectId}`)) &&
         (foldedQuery === "" || task.title.toLocaleLowerCase().includes(foldedQuery)),
     );
-  }, [allPendingTasks, environmentFilter, projectRefs, searchQuery]);
+  }, [allPendingTasks, environmentFilter, projectRefs, searchQuery, threadListView]);
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
   const items = useMemo(
     () =>
@@ -682,23 +700,28 @@ function ChatsContent() {
               title: m(msg("No results")),
               detail: m(msg`No threads matching "${{ query: searchQuery }}".`),
             }
-          : projectScope !== null
+          : threadListView === "paperclip"
             ? {
-                title: m(msg`No threads in ${{ name: projectScope.title }}`),
-                detail: m(msg("Choose another project or create a new task.")),
+                title: m(msg("No Paperclip threads")),
+                detail: m(msg("Switch to All threads to see other threads.")),
               }
-            : environmentFilter !== "all"
+            : projectScope !== null
               ? {
-                  title:
-                    selectedEnvironmentLabel === null
-                      ? m(msg("No threads in this environment"))
-                      : m(msg`No threads in ${{ name: selectedEnvironmentLabel }}`),
-                  detail: m(msg("Choose another environment or create a new task.")),
+                  title: m(msg`No threads in ${{ name: projectScope.title }}`),
+                  detail: m(msg("Choose another project or create a new task.")),
                 }
-              : {
-                  title: m(msg("No threads yet")),
-                  detail: m(msg("Create a task to start a new coding session.")),
-                };
+              : environmentFilter !== "all"
+                ? {
+                    title:
+                      selectedEnvironmentLabel === null
+                        ? m(msg("No threads in this environment"))
+                        : m(msg`No threads in ${{ name: selectedEnvironmentLabel }}`),
+                    detail: m(msg("Choose another environment or create a new task.")),
+                  }
+                : {
+                    title: m(msg("No threads yet")),
+                    detail: m(msg("Create a task to start a new coding session.")),
+                  };
 
   const [rows] = useState(() => createListDataSource<Rows>({ isContentEqualByType: rowContent }));
   const [noticeClearance, setNoticeClearance] = useState(0);
@@ -723,11 +746,18 @@ function ChatsContent() {
     ),
     [rows, insets.left, insets.right, listBottomPadding],
   );
+  const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
 
-  const hasAnyThreads =
-    threads.some((thread) => thread.archivedAt === null) ||
-    allPendingTasks.length > 0 ||
-    layout.settledCount > 0;
+  const showCatalogEmpty =
+    items.length === 0 &&
+    (emptyState.loading ||
+      emptyState.showsAddEnvironment ||
+      !workspaceState.hasLoadedShellSnapshot ||
+      (threadListView !== "paperclip" &&
+        searchQuery === "" &&
+        projectScope === null &&
+        environmentFilter === "all" &&
+        !threads.some((thread) => thread.archivedAt === null)));
 
   const { title: emptyTitle, detail: emptyDetail } = listEmpty;
   const hiddenSettledCount = layout.hiddenSettledCount;
@@ -735,7 +765,7 @@ function ChatsContent() {
 
   // Chats stays mounted under a thread. Submit rows only when Chats is visible.
   useEffect(() => {
-    if (!focused || !hasAnyThreads) return;
+    if (!focused || showCatalogEmpty) return;
     // Android keeps Environment/Project filters in the header's funnel menu like apps/mobile.
     const chips =
       Platform.OS !== "android" && environmentCount > 0
@@ -820,7 +850,7 @@ function ChatsContent() {
     if (includesThread) markFirstThreadRowsSubmitted();
   }, [
     focused,
-    hasAnyThreads,
+    showCatalogEmpty,
     environmentCount,
     chipsKey,
     chipGroups,
@@ -841,9 +871,30 @@ function ChatsContent() {
     openAppLink({ kind: "settings", screen: { name: "Environments" } });
   const openAddEnvironment = () =>
     openAppLink({ kind: "settings", screen: { name: "AddEnvironment" } });
-  const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
   const splitExpanded = useIsSplitExpanded();
   const inSidebar = splitRole === "sidebar" && splitExpanded;
+  const viewLabels = {
+    threads: m(msg("Threads")),
+    paperclip:
+      paperclipAttention > 0
+        ? m(msg`Paperclip (${{ count: paperclipAttention }})`)
+        : m(msg("Paperclip")),
+    all: m(msg("All threads")),
+  };
+  const selectedViewLabel = viewLabels[threadListView];
+  const viewLabel =
+    threadListView !== "paperclip" && paperclipAttention > 0
+      ? m(msg`${{ view: selectedViewLabel }} · ${{ attention: viewLabels.paperclip }}`)
+      : selectedViewLabel;
+  const threadViewMenu = filterGroup<ThreadListView>(
+    m(msg("Thread list")),
+    (["threads", "paperclip", "all"] as const).map((value) => ({
+      value,
+      label: viewLabels[value],
+    })),
+    threadListView,
+    setThreadListView,
+  );
 
   useHardwareKeyboardCommand(THREAD_JUMP_KEYBINDING_COMMANDS, (command) => {
     let index = threadJumpIndex(command);
@@ -897,7 +948,24 @@ function ChatsContent() {
           : {})}
         railCompose
       />
-      {hasAnyThreads ? (
+      <View
+        layout={{
+          flexDirection: "row",
+          paddingLeft: insets.left + 16,
+          paddingRight: insets.right + 16,
+          paddingTop: 6,
+          paddingBottom: 6,
+        }}
+      >
+        <FilterMenuChip
+          label={viewLabel}
+          accessibilityTitle={m(msg`Thread list: ${{ view: viewLabel }}`)}
+          active={threadListView !== "threads"}
+          items={threadViewMenu.items}
+          onSelect={threadViewMenu.select}
+        />
+      </View>
+      {!showCatalogEmpty ? (
         chatsList
       ) : (
         <HomeEmptyState
