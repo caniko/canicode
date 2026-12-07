@@ -17,7 +17,6 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftId,
-  composerFileMatchesReattachMarker,
   composerFileNeedsReattach,
   composerTargetKey,
   useComposerDraftStore,
@@ -30,6 +29,7 @@ import { changeQuestionAttachmentPreparation } from "../../questionAttachments";
 import {
   classifyComposerAttachmentFile,
   composerFileAttachmentMimeType,
+  findComposerReattachMarker,
   composerImageSourceKey,
   readComposerImageBytes,
   normalizeComposerImageFileMimeType,
@@ -48,6 +48,7 @@ import {
 } from "@t3tools/client-runtime/text-paste";
 import {
   inheritComposerImageThumbnail,
+  isJxlImageFile,
   prepareImageForAttachment,
 } from "../../lib/imageCompression";
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -178,25 +179,16 @@ export function useComposerAttachmentIntake(input: {
     let error: string | null = null;
     for (const file of files) {
       const attachmentKind = classifyComposerAttachmentFile(file);
-      const fileMimeType =
-        attachmentKind === "file" ? composerFileAttachmentMimeType(file) : file.type;
       const matchingReattachMarker =
-        attachmentKind === "file"
-          ? reattachMarkers.find(
-              (marker) =>
-                !replacedReattachMarkerIds.has(marker.id) &&
-                composerFileMatchesReattachMarker(marker, {
-                  name: file.name || "file",
-                  mimeType: fileMimeType,
-                  sizeBytes: file.size,
-                }),
-            )
+        attachmentKind === "file" || isJxlImageFile(file)
+          ? findComposerReattachMarker(file, reattachMarkers, replacedReattachMarkerIds)
           : undefined;
+      const kind = matchingReattachMarker ? "file" : attachmentKind;
       if (matchingReattachMarker) {
         replacedReattachMarkerIds.add(matchingReattachMarker.id);
       }
       // Rejected before it reserves a slot that a readable image later in the batch needs.
-      if (attachmentKind === "image" && file.size === 0) {
+      if (kind === "image" && file.size === 0) {
         error = m(msg`'${{ name: file.name }}' could not be read as an image.`);
         continue;
       }
@@ -206,13 +198,13 @@ export function useComposerAttachmentIntake(input: {
         );
         continue;
       }
-      if (attachmentKind === "unsupported-image") {
+      if (kind === "unsupported-image") {
         error = m(
-          msg`'${{ name: file.name }}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`,
+          msg`'${{ name: file.name }}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, JPEG XL, PNG, or WebP images.`,
         );
         continue;
       }
-      if (attachmentKind === "image") {
+      if (kind === "image") {
         acceptedImages.push(normalizeComposerImageFileMimeType(file));
       } else {
         if (fileStagingLimit === null) {
@@ -227,6 +219,10 @@ export function useComposerAttachmentIntake(input: {
           error = fileAttachmentTooLargeMessage(file.name, fileStagingLimit, m);
           continue;
         }
+        const fileMimeType =
+          matchingReattachMarker && isJxlImageFile(file)
+            ? matchingReattachMarker.mimeType
+            : composerFileAttachmentMimeType(file);
         const attachmentFile =
           file.type === fileMimeType
             ? file

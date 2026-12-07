@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   classifyComposerAttachmentFile,
+  findComposerReattachMarker,
   imagesToAttachBesidePastedText,
   shouldHandleComposerAttachmentPaste,
 } from "./composerAttachmentFiles";
@@ -44,6 +45,34 @@ describe("composer attachment files", () => {
       "file",
       "unsupported-image",
     ]);
+  });
+
+  it.each([
+    { name: "photo.JXL", type: "" },
+    { name: "photo.jxl", type: "application/octet-stream" },
+    { name: "photo.jxl", type: "binary/octet-stream" },
+    { name: "photo.jxl", type: "application/unknown" },
+    { name: "photo", type: "image/jxl" },
+    { name: "photo.dng", type: "image/jxl" },
+  ])("intakes $name ($type) as a JPEG XL image", (file) => {
+    expect(classifyComposerAttachmentFile(file)).toBe("image");
+  });
+
+  it("finds a legacy generic JXL marker even when the new pick supplies the image MIME", () => {
+    const file = new File(["jxl"], "photo.jxl", { type: "image/jxl" });
+    const marker = {
+      type: "file",
+      id: "legacy-file",
+      name: file.name,
+      mimeType: "application/octet-stream",
+      sizeBytes: file.size,
+      file: null,
+    } as const;
+    expect(findComposerReattachMarker(file, [marker], new Set())).toBe(marker);
+    expect(findComposerReattachMarker(file, [marker], new Set([marker.id]))).toBeUndefined();
+    expect(
+      findComposerReattachMarker(file, [{ ...marker, sizeBytes: 1 }], new Set()),
+    ).toBeUndefined();
   });
 
   it("attaches a pasted PDF when its filename is the only text", () => {

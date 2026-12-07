@@ -290,8 +290,11 @@ export const prepareQueuedMessageAttachments = Effect.fn("ThreadOutbox.prepareAt
       persistUploadedReferences: Effect.fn("ThreadOutbox.persistUploadedReferences")(function* (
         draftAttachments: ReadonlyArray<DraftComposerAttachment>,
       ) {
-        if (isEditingQueuedMessage(queuedMessage.messageId)) return "abandon" as const;
         const updatedMessage = { ...queuedMessage, attachments: draftAttachments };
+        if (isEditingQueuedMessage(queuedMessage.messageId)) {
+          yield* preserveUploadedAttachmentsForEditor(queuedMessage, updatedMessage);
+          return "abandon" as const;
+        }
         if (!(yield* Effect.promise(() => updateThreadOutboxMessage(updatedMessage, revision)))) {
           return "abandon" as const;
         }
@@ -655,19 +658,27 @@ const preserveUploadedAttachmentsForEditor = Effect.fn(
   let changed = false;
   const nextAttachments = draft.attachments.map((attachment) => {
     const uploaded = uploadedById.get(attachment.id);
+    const descriptor = uploaded?.type === "image" ? uploaded.uploadedDescriptor : undefined;
     if (
       !uploaded?.uploadedAttachmentId ||
       uploaded.uploadEnvironmentId !== originalMessage.environmentId ||
       (attachment.uploadedAttachmentId === uploaded.uploadedAttachmentId &&
-        attachment.uploadEnvironmentId === uploaded.uploadEnvironmentId)
+        attachment.uploadEnvironmentId === uploaded.uploadEnvironmentId &&
+        (attachment.type !== "image" || attachment.uploadedDescriptor === descriptor))
     ) {
       return attachment;
     }
     changed = true;
-    return {
-      ...attachment,
+    const references = {
       uploadedAttachmentId: uploaded.uploadedAttachmentId,
       uploadEnvironmentId: uploaded.uploadEnvironmentId,
+    };
+    if (attachment.type !== "image") return { ...attachment, ...references };
+    const { uploadedDescriptor: _previous, ...image } = attachment;
+    return {
+      ...image,
+      ...references,
+      ...(descriptor === undefined ? {} : { uploadedDescriptor: descriptor }),
     };
   });
   if (!changed) return;

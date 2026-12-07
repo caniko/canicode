@@ -42,6 +42,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal fun isJpegXL(uri: Uri, mime: String): Boolean =
+  mime.substringBefore(';').trim().equals("image/jxl", ignoreCase = true) ||
+    uri.lastPathSegment?.endsWith(".jxl", ignoreCase = true) == true
+
 internal object AttachmentImporter {
   private const val ATTACHMENTS_REL_DIR = "composer-attachments"
   private const val THUMB_EDGE_PX = 256
@@ -77,17 +81,21 @@ internal object AttachmentImporter {
     allowedImageMimes: Set<String>,
     treatImagesOnlyAsImage: Boolean,
   ): PickedAttachment? {
-    val mime = resolveMimeType(context, uri, displayName)
+    val reportedMime = resolveMimeType(context, uri, displayName)
+    val isJxl = isJpegXL(uri, reportedMime) || displayName.endsWith(".jxl", ignoreCase = true)
+    if (isJxl && treatImagesOnlyAsImage && !options.allowRawJxl) return null
+    val mime = if (isJxl) "image/jxl" else reportedMime
     val cacheRoot = File(context.cacheDir, "t3code").apply { mkdirs() }
     val outDir = File(cacheRoot, ATTACHMENTS_REL_DIR).apply { mkdirs() }
 
-    val isImage = mime.startsWith("image/")
+    val isImage = !isJxl && mime.startsWith("image/")
     val isVideo = mime.startsWith("video/")
 
     if (isImage) {
       val rawBytes = readUriBytes(context, uri) ?: return null
       if (rawBytes.isEmpty()) return null
       if (!treatImagesOnlyAsImage && options.maxImageBytes > 0 && rawBytes.size > options.maxImageBytes.toLong() * 8) {
+        if (rawBytes.size.toLong() > options.maxFileBytes.toLong()) return null
         return savePlainFile(rawBytes, outDir, displayName, mime)
       }
       return saveFittedImage(rawBytes, outDir, displayName, mime, options, allowedImageMimes)
@@ -97,7 +105,7 @@ internal object AttachmentImporter {
       val ext = extensionFor(displayName, mime, "mp4")
       val fileName = "${UUID.randomUUID()}.$ext"
       val dest = File(outDir, fileName)
-      copyUriToFile(context, uri, dest)
+      copyUriToFile(context, uri, dest, options.maxFileBytes.toLong())
       if (dest.length() <= 0L) {
         dest.delete()
         return null
@@ -115,10 +123,12 @@ internal object AttachmentImporter {
       )
     }
 
-    val ext = extensionFor(displayName, mime, "bin")
+    val ext = if (isJxl) "jxl" else extensionFor(displayName, mime, "bin")
     val fileName = "${UUID.randomUUID()}.$ext"
     val dest = File(outDir, fileName)
-    copyUriToFile(context, uri, dest)
+    val maxBytes =
+      if (isJxl) max(options.maxFileBytes, options.maxNormalizedImageBytes) else options.maxFileBytes
+    copyUriToFile(context, uri, dest, maxBytes.toLong())
     if (dest.length() <= 0L) {
       dest.delete()
       return null
@@ -141,7 +151,7 @@ internal object AttachmentImporter {
     displayName: String,
     mime: String,
   ): PickedAttachment {
-    val ext = extensionFor(displayName, mime, "bin")
+    val ext = if (mime.equals("image/jxl", ignoreCase = true)) "jxl" else extensionFor(displayName, mime, "bin")
     val fileName = "${UUID.randomUUID()}.$ext"
     val dest = File(outDir, fileName)
     dest.writeBytes(rawBytes)
@@ -336,14 +346,31 @@ internal object AttachmentImporter {
       context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
     }
 
-  private fun copyUriToFile(context: Context, uri: Uri, dest: File) {
-    if (uri.scheme == "file" || uri.scheme == null) {
-      val src = File(uri.path ?: throw IllegalArgumentException("Missing file path"))
-      src.copyTo(dest, overwrite = true)
-    } else {
-      context.contentResolver.openInputStream(uri)?.use { input ->
-        dest.outputStream().use { output -> input.copyTo(output) }
-      } ?: throw IllegalStateException("Could not open URI")
+  private fun copyUriToFile(context: Context, uri: Uri, dest: File, maxBytes: Long) {
+    var complete = false
+    try {
+      check(maxBytes > 0) { "File attachments are not supported" }
+      val source = if (uri.scheme == "file" || uri.scheme == null) {
+        File(uri.path ?: throw IllegalArgumentException("Missing file path")).inputStream()
+      } else {
+        context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Could not open URI")
+      }
+      source.use { input ->
+        dest.outputStream().use { output ->
+          val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+          var remaining = maxBytes
+          while (true) {
+            val read = input.read(buffer, 0, (remaining.coerceAtMost(buffer.lastIndex.toLong()) + 1).toInt())
+            if (read == -1) break
+            check(read <= remaining) { "File exceeds upload size limit" }
+            output.write(buffer, 0, read)
+            remaining -= read
+          }
+        }
+      }
+      complete = true
+    } finally {
+      if (!complete) dest.delete()
     }
   }
 
@@ -410,6 +437,20 @@ internal object SvgRasterizer {
   }
 }
 
+internal fun openCachedFileExternally(activity: FragmentActivity, file: File, name: String) {
+  if (!file.isFile) return
+  val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+  val ext = file.extension.lowercase(Locale.ROOT)
+  val mime =
+    if (ext == "jxl") "image/jxl"
+    else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+  val intent = Intent(Intent.ACTION_VIEW).apply {
+    setDataAndType(uri, mime)
+    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  }
+  runCatching { activity.startActivity(Intent.createChooser(intent, name)) }
+}
+
 internal object CacheFilePreviewer {
   fun show(activity: FragmentActivity, paths: Array<String>, names: Array<String>, startIndex: Int) {
     if (paths.isEmpty()) return
@@ -421,7 +462,7 @@ internal object CacheFilePreviewer {
     val isMedia = initialExt in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mov", "webm", "mkv")
 
     if (!isMedia) {
-      openExternally(activity, initialFile)
+      openCachedFileExternally(activity, initialFile, names.getOrNull(currentIndex) ?: initialFile.name)
       return
     }
 
@@ -534,18 +575,6 @@ internal object CacheFilePreviewer {
     renderCurrent()
     dialog.setContentView(root)
     dialog.show()
-  }
-
-  private fun openExternally(activity: FragmentActivity, file: File) {
-    if (!file.isFile) return
-    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
-    val mime = MimeTypeMap.getSingleton()
-      .getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT)) ?: "*/*"
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-      setDataAndType(uri, mime)
-      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    runCatching { activity.startActivity(Intent.createChooser(intent, file.name)) }
   }
 
   private fun shareExistingFile(activity: FragmentActivity, file: File) {

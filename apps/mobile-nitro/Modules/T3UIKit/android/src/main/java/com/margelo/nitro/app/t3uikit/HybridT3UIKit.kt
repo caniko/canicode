@@ -885,6 +885,13 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     }
   }
 
+  override fun openCacheFile(path: String, name: String) {
+    mainHandler.post {
+      val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return@post
+      openCachedFileExternally(activity, File(File(activity.cacheDir, "t3code"), path), name)
+    }
+  }
+
   override fun impactHaptic() {
     mainHandler.post {
       val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return@post

@@ -9,9 +9,13 @@ import {
 } from "@t3tools/client-runtime/state/attachments";
 import { msg } from "gt-react";
 
-import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import {
+  composerFileMatchesReattachMarker,
+  type ComposerFileAttachment,
+  type ComposerImageAttachment,
+} from "../../composerDraftStore";
 import { m, type MessageResolver } from "../../i18n/messages";
-import { isHeicImageFile } from "../../lib/imageCompression";
+import { isHeicImageFile, isJxlImageFile } from "../../lib/imageCompression";
 import { isVideoAttachment, videoMimeType } from "../../types";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
@@ -155,9 +159,27 @@ export function composerFileAttachmentMimeType(file: Pick<File, "name" | "type">
   );
 }
 
+export function findComposerReattachMarker(
+  file: File,
+  markers: ReadonlyArray<ComposerFileAttachment>,
+  replacedIds: ReadonlySet<string>,
+): ComposerFileAttachment | undefined {
+  const mimeType = composerFileAttachmentMimeType(file);
+  const jxl = isJxlImageFile(file);
+  return markers.find((marker) => {
+    if (replacedIds.has(marker.id)) return false;
+    return composerFileMatchesReattachMarker(marker, {
+      name: file.name || "file",
+      mimeType: jxl && marker.mimeType === "application/octet-stream" ? marker.mimeType : mimeType,
+      sizeBytes: file.size,
+    });
+  });
+}
+
 export function classifyComposerAttachmentFile(
   file: Pick<File, "name" | "type">,
 ): ComposerAttachmentFileKind {
+  if (isJxlImageFile(file)) return "image";
   if (isSvgAttachment({ name: file.name, mimeType: file.type })) return "file";
   if (isDngFile(file)) return "file";
   if (isHeicImageFile(file)) {

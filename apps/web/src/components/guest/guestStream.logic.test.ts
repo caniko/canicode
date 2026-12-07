@@ -1,5 +1,6 @@
 import {
   EventId,
+  GUEST_MESSAGE_MAX_ATTACHMENT_BYTES,
   GuestMessageId,
   GuestShareId,
   MessageId,
@@ -18,9 +19,24 @@ import { makeThreadProjectionFixture } from "../../test-fixtures";
 import {
   applyGuestStreamEvent,
   initialGuestStreamState,
+  prepareGuestFiles,
   unplacedGuestMessages,
   type GuestStreamState,
 } from "./guestStream.logic";
+
+it.each(["application/octet-stream", "binary/octet-stream", "application/unknown"])(
+  "reserves the guest aggregate budget for ordinary picks and JPEG XL labeled %s",
+  async (type) => {
+    const jxl = new File(["not reached"], "photo.JXL", { type });
+    const note = new File(["x"], "notes.txt", { type: "text/plain" });
+    expect(
+      await prepareGuestFiles(
+        [{ size: GUEST_MESSAGE_MAX_ATTACHMENT_BYTES - note.size }],
+        [jxl, note],
+      ),
+    ).toEqual({ problem: "Attached files can total up to 10 MB per message." });
+  },
+);
 
 const view: GuestShareView = {
   shareId: GuestShareId.make("share-1"),

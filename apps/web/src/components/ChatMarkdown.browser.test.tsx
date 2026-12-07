@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
+import { jxlFixture } from "../../test/jxlFixture";
 import "../index.css";
 
 import { filesystemEnvironment } from "../state/filesystem";
@@ -193,6 +194,44 @@ it("loads a host image through the page's own route when there is no environment
   expect(new Set(hostImageUrl.mock.calls.map(([path]) => path))).toEqual(
     new Set(["/work/my shot.png"]),
   );
+});
+
+it("renders a signed JPEG XL workspace image and keeps the original gallery sources", async () => {
+  setup();
+  const signedSrc = "/__jxl-markdown-test__/signed?token=preview";
+  const canvas = document.createElement("canvas");
+  const png = canvas.toDataURL();
+  const expand = vi.fn();
+  const fetchOriginal = window.fetch.bind(window);
+  using fetch = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) =>
+      input === signedSrc
+        ? Promise.resolve(new Response(jxlFixture()))
+        : fetchOriginal(input, init),
+    );
+  await using screen = await render(
+    <HostImageUrlContext value={(path) => (path.endsWith(".jxl") ? signedSrc : png)}>
+      <ChatMarkdown
+        cwd={undefined}
+        text={"![First](/work/source.jxl)\n\n![Second](/work/other.png)"}
+        onImageExpand={expand}
+      />
+    </HostImageUrlContext>,
+  );
+
+  const first = screen.getByRole("button", { name: "Preview First" });
+  await expect.element(first).toHaveAttribute("src", expect.stringMatching(/^blob:/));
+  await expect.element(screen.getByRole("button", { name: "Preview Second" })).toBeVisible();
+  expect(fetch.mock.calls.filter(([input]) => input === signedSrc)).toHaveLength(1);
+  await userEvent.click(first);
+  expect(expand).toHaveBeenCalledWith({
+    index: 0,
+    images: [
+      expect.objectContaining({ src: signedSrc, mimeType: "image/jxl" }),
+      expect.objectContaining({ src: png, mimeType: "image/png" }),
+    ],
+  });
 });
 
 it("reuses the parse of a remounted message that has stable extensions", async () => {

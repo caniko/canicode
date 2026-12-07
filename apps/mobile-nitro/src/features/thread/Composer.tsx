@@ -757,6 +757,7 @@ export function Composer(props: {
       return;
     }
     let references: ReadonlyArray<ChatAttachment> = [];
+    let restored = sending;
     if (sending.length > 0 && props.onSend === undefined) {
       setUploading(true);
       const uploaded = await uploadAttachmentsForSend(environmentId, sending);
@@ -766,11 +767,12 @@ export function Composer(props: {
         return;
       }
       references = uploaded.references;
+      restored = uploaded.draftAttachments;
     }
     const release = takeDraftAttachments(composerKey, environmentId, sending);
     const settle = (failure: string | null, restoreText = true) => {
-      release();
       if (failure === null) {
+        release();
         discardAttachmentFiles(sending);
         return;
       }
@@ -779,7 +781,8 @@ export function Composer(props: {
         replaceDraft(text);
         restoreComposerDraft(composerKey, text, records);
       }
-      restoreDraftAttachments(composerKey, environmentId, sending);
+      restoreDraftAttachments(composerKey, environmentId, restored);
+      release();
     };
     if (queuedEdit !== null) {
       const failure = await saveQueuedRunEdit(props.threadRef, text, references);
@@ -823,15 +826,15 @@ export function Composer(props: {
       const declined = await declineForSend(props.threadRef, approvals, text);
       // Feedback answered the request with the text alone, so the attachments stay for later.
       if (declined === "responded") {
+        restoreDraftAttachments(composerKey, environmentId, restored);
         release();
-        restoreDraftAttachments(composerKey, environmentId, sending);
         return;
       }
       if (!declined) {
-        release();
         replaceDraft(text);
         restoreComposerDraft(composerKey, text, records);
-        restoreDraftAttachments(composerKey, environmentId, sending);
+        restoreDraftAttachments(composerKey, environmentId, restored);
+        release();
         return;
       }
     }
@@ -905,6 +908,12 @@ export function Composer(props: {
       ? { message: compatibility.message, broken: compatibility.status === "broken" }
       : null;
   const editable = !uploading && !savingEdit;
+  const previewDraftAttachment = (id: string) => {
+    if (!editable) return;
+    previewDraftAttachments(attachments, id, environmentId, (image, gallery) =>
+      openAttachment(navigation, props.threadRef, image, gallery),
+    );
+  };
   // apps/mobile's expanded editor: a multi-line draft takes the row and the controls move below.
   const expanded = textSize.expanded && draft !== "" && !capturing;
   const editorHeight = Math.min(
@@ -1237,9 +1246,7 @@ export function Composer(props: {
                 enabled={editable}
                 onRemove={(id) => removeDraftAttachment(composerKey, environmentId, id)}
                 onRemoveQueued={(id) => removeQueuedRunEditAttachment(props.threadRef, id)}
-                onPreview={(id) => {
-                  if (editable) previewDraftAttachments(attachments, id);
-                }}
+                onPreview={previewDraftAttachment}
                 onPreviewQueued={(attachment) => {
                   if (editable) openAttachment(navigation, props.threadRef, attachment);
                 }}
@@ -1392,9 +1399,7 @@ export function Composer(props: {
                             onRemove: (id) => removeDraftAttachment(composerKey, environmentId, id),
                           }
                         : {})}
-                      onPreview={(id) => {
-                        if (editable) previewDraftAttachments(attachments, id);
-                      }}
+                      onPreview={previewDraftAttachment}
                     />
                   ) : null}
                   {trailingControls}

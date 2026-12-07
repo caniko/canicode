@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-outbox";
 import {
   AuthOrchestrationOperateScope,
+  ChatImageAttachment,
   CommandId,
   EnvironmentId,
   MessageId,
@@ -57,6 +58,12 @@ const QueuedAttachment = Schema.Struct({
   width: Schema.Number,
   height: Schema.Number,
   thumbnailPath: Schema.String,
+  normalizedUpload: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      descriptor: ChatImageAttachment,
+    }),
+  ),
 });
 
 const QueuedNewChat = Schema.Struct({
@@ -276,6 +283,24 @@ async function deliver(chat: QueuedNewChat) {
       if (readEnvironmentReady(chat.environmentId)) await fail(chat, uploaded.message);
       else scheduleRetry(chat);
       return;
+    }
+    if (
+      uploaded.draftAttachments.some((attachment, index) => attachment !== chat.attachments[index])
+    ) {
+      try {
+        await replaceChat(chat.messageId, (current) => ({
+          ...current,
+          attachments: uploaded.draftAttachments,
+        }));
+      } catch (error) {
+        await fail(
+          chat,
+          errorDisplayMessage(error, mNow) ?? mNow(msg("The thread could not be started.")),
+        ).catch((writeError: unknown) => {
+          console.warn("[thread-outbox] failed to persist delivery failure", writeError);
+        });
+        return;
+      }
     }
     const workspace = await pullRequestWorkspace(chat);
     if (workspace === null) return;

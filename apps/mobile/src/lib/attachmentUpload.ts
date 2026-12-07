@@ -1,6 +1,9 @@
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
+  fileAttachmentTooLargeMessage,
   isAssetAttachmentNotFoundFailure,
+  normalizedJxlUploadLimit,
+  parseNormalizedImageUpload,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
 } from "@t3tools/client-runtime/state/attachments";
@@ -8,6 +11,7 @@ import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtim
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
 import type {
+  AttachmentCreateUploadUrlInput,
   ChatFileAttachment,
   ChatImageAttachment,
   EnvironmentId,
@@ -19,10 +23,12 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
 import { appAtomRegistry } from "../state/atom-registry";
 import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
+import { serverEnvironment } from "../state/server";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { resolveOwnedComposerAttachmentFileUri } from "./composerAttachmentFiles";
 import { retainComposerAttachmentFileForPreview } from "./composerAttachmentPreviewRetention";
@@ -44,6 +50,8 @@ export type UploadedMobileAttachment =
   | ChatImageAttachment
   | ChatFileAttachment;
 
+export type ComposerUploadResult = string | ChatImageAttachment;
+
 export function withUploadedMobileAttachmentReferences(input: {
   readonly environmentId: EnvironmentId;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -55,10 +63,13 @@ export function withUploadedMobileAttachmentReferences(input: {
     const uploadedAs = isComposerImageAttachment(attachment) ? "image" : attachment.type;
     if (
       !uploaded ||
-      !("id" in uploaded) ||
+      uploaded.id === undefined ||
       uploadedAs !== uploaded.type ||
       (attachment.uploadedAttachmentId === uploaded.id &&
-        attachment.uploadEnvironmentId === input.environmentId)
+        attachment.uploadEnvironmentId === input.environmentId &&
+        (attachment.type !== "image" ||
+          attachment.mimeType !== "image/jxl" ||
+          attachment.uploadedDescriptor === uploaded))
     ) {
       return attachment;
     }
@@ -66,6 +77,12 @@ export function withUploadedMobileAttachmentReferences(input: {
       ...attachment,
       uploadedAttachmentId: uploaded.id,
       uploadEnvironmentId: input.environmentId,
+      ...(attachment.type === "image" &&
+      attachment.mimeType === "image/jxl" &&
+      uploaded.type === "image" &&
+      !("dataUrl" in uploaded)
+        ? { uploadedDescriptor: uploaded }
+        : {}),
     };
   });
 }
@@ -134,6 +151,9 @@ function composerAttachmentWireMimeType(attachment: DraftComposerAttachment): st
 function supportedImageWireMimeType(
   attachment: DraftComposerAttachment,
 ): (typeof PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES)[number] {
+  if (attachment.mimeType.toLowerCase() === "image/jxl") {
+    throw new Error(m(msg`Unsupported image type for '${{ name: attachment.name }}'.`));
+  }
   const inferred = imageMimeType(attachment);
   const mimeType = PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.find(
     (type) => type === attachment.mimeType.toLowerCase() || type === inferred,
@@ -163,11 +183,25 @@ function uploadedReference(
       };
 }
 
-function attachmentUploadInput(attachment: DraftComposerAttachment) {
+function attachmentUploadInput(
+  environmentId: EnvironmentId,
+  attachment: DraftComposerAttachment,
+): AttachmentCreateUploadUrlInput {
   const fields = { name: attachment.name, sizeBytes: attachment.sizeBytes };
+  if (attachment.type === "image" && attachment.mimeType === "image/jxl") {
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+    const maxBytes = normalizedJxlUploadLimit(config?.environment.capabilities);
+    if (maxBytes === undefined || attachment.fileUri === undefined || attachment.sizeBytes <= 0) {
+      throw new Error(m(msg`Unsupported image type for '${{ name: attachment.name }}'.`));
+    }
+    if (attachment.sizeBytes > maxBytes) {
+      throw new Error(fileAttachmentTooLargeMessage(attachment.name, maxBytes, m));
+    }
+    return { type: "normalized-image", ...fields, mimeType: "image/jxl" };
+  }
   return isComposerImageAttachment(attachment)
     ? { ...fields, mimeType: supportedImageWireMimeType(attachment) }
-    : { type: "file" as const, ...fields, mimeType: attachment.mimeType };
+    : { type: "file", ...fields, mimeType: attachment.mimeType };
 }
 
 async function toUploadChatImageAttachments(
@@ -187,6 +221,7 @@ async function toUploadChatImageAttachments(
 async function composerImageAttachmentDataUrl(
   attachment: DraftComposerImageAttachment,
 ): Promise<string> {
+  supportedImageWireMimeType(attachment);
   if (attachment.dataUrl !== undefined) {
     return attachment.dataUrl;
   }
@@ -207,15 +242,26 @@ async function composerImageAttachmentDataUrl(
 }
 
 const UPLOAD_STALL_CHECK_MS = 10_000;
+// Match the server's two decoder slots without changing the general upload limit.
+const normalizedUploadSlots = new Map<EnvironmentId, Semaphore.Semaphore>();
+function normalizedSlotsFor(environmentId: EnvironmentId) {
+  let slots = normalizedUploadSlots.get(environmentId);
+  if (slots === undefined) {
+    slots = Semaphore.makeUnsafe(2);
+    normalizedUploadSlots.set(environmentId, slots);
+  }
+  return slots;
+}
 
 async function uploadFileBytes(
   environmentId: EnvironmentId,
   attachment: DraftComposerAttachment,
+  upload: AttachmentCreateUploadUrlInput,
   url: string,
   signal: AbortSignal,
   onProgress?: (progress: number) => void,
   onTransportFailure?: () => void,
-): Promise<void> {
+): Promise<void | ChatImageAttachment> {
   const { File, Paths, UploadType } = await import("expo-file-system");
   if (signal.aborted) throw new Error("Upload cancelled.");
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
@@ -252,7 +298,7 @@ async function uploadFileBytes(
       result = await file.upload(url, {
         httpMethod: "POST",
         uploadType: UploadType.BINARY_CONTENT,
-        headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
+        headers: { "Content-Type": upload.mimeType },
         signal,
         // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
         onProgress: ({ bytesSent, totalBytes }) => {
@@ -268,6 +314,9 @@ async function uploadFileBytes(
       throw cause;
     } finally {
       clearTimeout(stallTimer);
+    }
+    if (upload.type === "normalized-image") {
+      return parseNormalizedImageUpload(result.status, result.body);
     }
     if (result.status < 200 || result.status >= 300) {
       throw new Error(
@@ -297,13 +346,18 @@ export const uploadComposerAttachment = Effect.fn("uploadComposerAttachment")(fu
   attachment: DraftComposerAttachment,
   onProgress?: (progress: number) => void,
 ) {
-  yield* Effect.try({
-    try: () => requireUploadAccess(environmentId),
+  const upload = yield* Effect.try({
+    try: () => {
+      requireUploadAccess(environmentId);
+      return attachmentUploadInput(environmentId, attachment);
+    },
     catch: attachmentUploadError,
   });
+  const storedDescriptor = attachment.type === "image" ? attachment.uploadedDescriptor : undefined;
   if (
     attachment.uploadEnvironmentId === environmentId &&
-    attachment.uploadedAttachmentId !== undefined
+    attachment.uploadedAttachmentId !== undefined &&
+    (upload.type !== "normalized-image" || storedDescriptor?.id === attachment.uploadedAttachmentId)
   ) {
     const verification = yield* verifyPersistedAttachmentUpload({
       registry: appAtomRegistry,
@@ -314,7 +368,11 @@ export const uploadComposerAttachment = Effect.fn("uploadComposerAttachment")(fu
     if (verification.status === "failed") {
       return yield* attachmentUploadError(verification.error);
     }
-    if (verification.status === "verified") return attachment.uploadedAttachmentId;
+    if (verification.status === "verified") {
+      return upload.type === "normalized-image"
+        ? storedDescriptor!
+        : attachment.uploadedAttachmentId;
+    }
   }
   yield* Effect.try({
     try: () => requireUploadAccess(environmentId),
@@ -333,12 +391,12 @@ export const uploadComposerAttachment = Effect.fn("uploadComposerAttachment")(fu
       reportDefect: false,
     });
   };
-  const result = yield* runAttachmentUploadCycle({
+  const cycle = runAttachmentUploadCycle({
     registry: appAtomRegistry,
     createUploadUrl: attachmentEnvironment.createUploadUrl,
     remove: attachmentEnvironment.remove,
     environmentId,
-    upload: attachmentUploadInput(attachment),
+    upload,
     // Resolve at transfer time; reconnects may change the base URL.
     resolveUploadUrl: (relativeUrl) => {
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return null;
@@ -352,11 +410,22 @@ export const uploadComposerAttachment = Effect.fn("uploadComposerAttachment")(fu
     transport: (url) =>
       Effect.tryPromise({
         try: (signal) =>
-          uploadFileBytes(environmentId, attachment, url, signal, onProgress, checkHttpOrigin),
+          uploadFileBytes(
+            environmentId,
+            attachment,
+            upload,
+            url,
+            signal,
+            onProgress,
+            checkHttpOrigin,
+          ),
         catch: attachmentUploadError,
       }),
   });
-  if (result.status === "uploaded") return result.attachmentId;
+  const result = yield* upload.type === "normalized-image"
+    ? cycle.pipe(Semaphore.withPermits(normalizedSlotsFor(environmentId), 1))
+    : cycle;
+  if (result.status === "uploaded") return result.descriptor ?? result.attachmentId;
   if (result.attachmentId !== null) {
     yield* Effect.promise(() =>
       releaseCreatedUploadsQuietly(environmentId, [result.attachmentId!]),
@@ -384,7 +453,7 @@ export const prepareTurnAttachments = Effect.fn("prepareTurnAttachments")(functi
   readonly supportsImageUploads?: boolean;
   readonly uploadAttachment: (
     attachment: DraftComposerAttachment,
-  ) => Effect.Effect<string, AttachmentUploadError>;
+  ) => Effect.Effect<ComposerUploadResult, AttachmentUploadError>;
   readonly persistUploadedReferences?: (
     draftAttachments: ReadonlyArray<DraftComposerAttachment>,
   ) => Effect.Effect<"persisted" | "abandon">;
@@ -401,7 +470,13 @@ export const prepareTurnAttachments = Effect.fn("prepareTurnAttachments")(functi
       catch: attachmentUploadError,
     });
   const files = input.attachments.filter((attachment) => attachment.type === "file");
-  if (input.attachments.length === 0 || (files.length === 0 && !input.supportsImageUploads)) {
+  const hasNormalized = input.attachments.some(
+    (attachment) => attachment.type === "image" && attachment.mimeType === "image/jxl",
+  );
+  if (
+    input.attachments.length === 0 ||
+    (files.length === 0 && !hasNormalized && !input.supportsImageUploads)
+  ) {
     const imageAttachments = yield* inlineImages(input.attachments);
     return {
       status: "ready",
@@ -418,13 +493,27 @@ export const prepareTurnAttachments = Effect.fn("prepareTurnAttachments")(functi
   const uploadedAttachments: UploadedMobileAttachment[] = [];
   const pendingAttachmentIds: string[] = [];
   for (const attachment of input.attachments) {
-    if (attachment.type === "image" && !input.supportsImageUploads) {
+    const normalized = attachment.type === "image" && attachment.mimeType === "image/jxl";
+    if (attachment.type === "image" && !normalized && !input.supportsImageUploads) {
       uploadedAttachments.push(...(yield* inlineImages([attachment])));
       continue;
     }
-    const uploadedId = yield* input.uploadAttachment(attachment);
-    pendingAttachmentIds.push(uploadedId);
-    uploadedAttachments.push(uploadedReference(attachment, uploadedId));
+    if (normalized) {
+      yield* Effect.try({
+        try: () => attachmentUploadInput(environmentId, attachment),
+        catch: attachmentUploadError,
+      });
+    }
+    const uploaded = yield* input.uploadAttachment(attachment);
+    if (typeof uploaded === "string" && normalized) {
+      return yield* attachmentUploadError(
+        new Error("Normalized upload did not return an image descriptor."),
+      );
+    }
+    const reference =
+      typeof uploaded === "string" ? uploadedReference(attachment, uploaded) : uploaded;
+    pendingAttachmentIds.push(reference.id);
+    uploadedAttachments.push(reference);
   }
 
   const draftAttachments = withUploadedMobileAttachmentReferences({

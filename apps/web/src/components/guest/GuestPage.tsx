@@ -39,6 +39,7 @@ import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
+import { isJxlImageFile } from "~/lib/imageCompression";
 import { cn } from "~/lib/utils";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
 import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
@@ -60,11 +61,11 @@ import {
   guestAttachmentUrl,
   guestMediaUrl,
   createGuestAttachmentUrls,
-  guestFilesProblem,
   initialGuestStreamState,
   inviteShareId,
   type GuestStreamState,
   parseGuestStreamEvent,
+  prepareGuestFiles,
   unplacedGuestMessages,
 } from "./guestStream.logic";
 import { guestTurnItemSource } from "./guestTurnItemSource";
@@ -619,28 +620,47 @@ function GuestComposer({
   const locale = useFormattingLocale();
   const [text, setText] = useState("");
   const [files, setFiles] = useState<ReadonlyArray<StagedFile>>([]);
+  const stagedFilesRef = useRef<ReadonlyArray<StagedFile>>([]);
+  const intakeQueue = useRef(Promise.resolve());
+  const [preparing, setPreparing] = useState(false);
+  const queuedBatches = useRef(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nextFileKey = useRef(0);
   const textEdits = useRef(0);
   const { resolvedTheme } = useTheme();
+  const updateFiles = (next: ReadonlyArray<StagedFile>) => {
+    stagedFilesRef.current = next;
+    setFiles(next);
+  };
   const addFiles = (added: ReadonlyArray<File>) => {
     if (added.length === 0) return;
-    const next = [
-      ...files,
-      ...added.map((file) => ({ key: `staged-${nextFileKey.current++}`, file })),
-    ];
-    const problem = guestFilesProblem(
-      next.map((staged) => staged.file),
-      m,
-    );
-    setError(problem);
-    if (problem === null) setFiles(next);
+    queuedBatches.current += 1;
+    setPreparing(true);
+    intakeQueue.current = intakeQueue.current
+      .then(async () => {
+        const result = await prepareGuestFiles(
+          stagedFilesRef.current.map((staged) => staged.file),
+          added,
+          m,
+        );
+        setError(result.problem);
+        if ("files" in result) {
+          updateFiles([
+            ...stagedFilesRef.current,
+            ...result.files.map((file) => ({ key: `staged-${nextFileKey.current++}`, file })),
+          ]);
+        }
+      })
+      .finally(() => {
+        queuedBatches.current -= 1;
+        if (queuedBatches.current === 0) setPreparing(false);
+      });
   };
   const send = async () => {
     const trimmed = text.trim();
-    if ((trimmed === "" && files.length === 0) || sending) return;
+    if ((trimmed === "" && files.length === 0) || sending || queuedBatches.current > 0) return;
     setSending(true);
     const sentFiles = files;
     const sentTextEdit = textEdits.current;
@@ -658,7 +678,7 @@ function GuestComposer({
     if (failure === null) {
       onSent();
       if (textEdits.current === sentTextEdit) setText("");
-      setFiles((current) => current.filter((staged) => !sentFiles.includes(staged)));
+      updateFiles(stagedFilesRef.current.filter((staged) => !sentFiles.includes(staged)));
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -671,7 +691,7 @@ function GuestComposer({
   // As in the app composer: pasted images attach, and other files attach when no text came along.
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = Array.from(event.clipboardData.files);
-    const hasImage = pasted.some((file) => file.type.startsWith("image/"));
+    const hasImage = pasted.some((file) => file.type.startsWith("image/") || isJxlImageFile(file));
     if (pasted.length === 0 || (!hasImage && event.clipboardData.getData("text/plain") !== "")) {
       return;
     }
@@ -720,7 +740,7 @@ function GuestComposer({
                 aria-label={gt`Remove ${{ name: staged.file.name }}`}
                 onClick={() => {
                   setError(null);
-                  setFiles((current) => current.filter((candidate) => candidate !== staged));
+                  updateFiles(stagedFilesRef.current.filter((candidate) => candidate !== staged));
                 }}
               >
                 <XIcon />
@@ -767,6 +787,10 @@ function GuestComposer({
           <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">
             {error}
           </p>
+        ) : preparing ? (
+          <p role="status" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            <T>Preparing attachments…</T>
+          </p>
         ) : (
           <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             <T>The owner approves each message</T>
@@ -775,7 +799,7 @@ function GuestComposer({
         <button
           type="submit"
           aria-label={gt({ context: "verb, sends the message" })`Send`}
-          disabled={sending || (text.trim() === "" && files.length === 0)}
+          disabled={sending || preparing || (text.trim() === "" && files.length === 0)}
           className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-message-action text-message-action-foreground shadow-xs hover:bg-message-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-64"
         >
           <ArrowUpIcon aria-hidden className="size-4" />

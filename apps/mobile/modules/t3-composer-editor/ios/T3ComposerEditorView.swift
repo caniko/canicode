@@ -106,9 +106,69 @@ private final class ComposerBackGestureBlocker: UIPanGestureRecognizer, UIGestur
   }
 }
 
+private enum PastedImageStorage {
+  private static let directoryName = "t3-composer-paste"
+  private static let staleAge: TimeInterval = 60 * 60
+
+  static func write(_ image: UIImage) -> String? {
+    image.pngData().flatMap { write($0, fileExtension: "png") }
+  }
+
+  static func write(_ data: Data, fileExtension: String) -> String? {
+    write(fileExtension: fileExtension) { url in
+      try data.write(to: url, options: .atomic)
+    }
+  }
+
+  static func write(fileExtension: String, write: (URL) throws -> Void) -> String? {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(directoryName, isDirectory: true)
+    let id = UUID().uuidString
+    let staged = directory.appendingPathComponent(".\(id).tmp")
+    let url = directory.appendingPathComponent("\(id).\(fileExtension)")
+    do {
+      try FileManager.default.createDirectory(
+        at: directory,
+        withIntermediateDirectories: true
+      )
+      removeStale(in: directory)
+      try write(staged)
+      try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: staged.path)
+      try FileManager.default.moveItem(at: staged, to: url)
+      return url.absoluteString
+    } catch {
+      try? FileManager.default.removeItem(at: staged)
+      return nil
+    }
+  }
+
+  private static func removeStale(in directory: URL) {
+    let cutoff = Date().addingTimeInterval(-staleAge)
+    guard let urls = try? FileManager.default.contentsOfDirectory(
+      at: directory,
+      includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+      options: [.skipsHiddenFiles]
+    ) else {
+      return
+    }
+
+    for url in urls {
+      guard
+        let values = try? url.resourceValues(
+          forKeys: [.contentModificationDateKey, .isRegularFileKey]
+        ),
+        values.isRegularFile == true,
+        let modifiedAt = values.contentModificationDate,
+        modifiedAt < cutoff
+      else {
+        continue
+      }
+      try? FileManager.default.removeItem(at: url)
+    }
+  }
+}
+
 private final class ComposerTextView: UITextView {
-  private static let pastedImageDirectoryName = "t3-composer-paste"
-  private static let stalePastedImageAge: TimeInterval = 60 * 60
   private static let readOnlyActions = Set([
     "cut:",
     "delete:",
@@ -231,10 +291,7 @@ private final class ComposerTextView: UITextView {
     }
     if action == #selector(paste(_:)) {
       let pasteboard = UIPasteboard.general
-      if pasteboard.hasImages ||
-        pasteboard.itemProviders.contains(where: {
-          $0.canLoadObject(ofClass: UIImage.self)
-        }) {
+      if pasteboard.itemProviders.contains(where: Self.canLoadImage) || pasteboard.hasImages {
         return true
       }
     }
@@ -245,7 +302,7 @@ private final class ComposerTextView: UITextView {
     guard isEditable, !isReadOnly else { return false }
     // UIKit checks canPaste before forwarding a drag to UITextDropDelegate.
     if !itemProviders.isEmpty,
-       itemProviders.allSatisfy({ $0.canLoadObject(ofClass: UIImage.self) }) {
+       itemProviders.allSatisfy(Self.canLoadImage) {
       return true
     }
     return super.canPaste(itemProviders)
@@ -254,7 +311,7 @@ private final class ComposerTextView: UITextView {
   override func paste(itemProviders: [NSItemProvider]) {
     guard isEditable, !isReadOnly else { return }
     if !itemProviders.isEmpty,
-       itemProviders.allSatisfy({ $0.canLoadObject(ofClass: UIImage.self) }) {
+       itemProviders.allSatisfy(Self.canLoadImage) {
       loadImages(from: itemProviders)
       return
     }
@@ -271,9 +328,7 @@ private final class ComposerTextView: UITextView {
       onPasteContext?(context)
       return
     }
-    let imageProviders = pasteboard.itemProviders.filter {
-      $0.canLoadObject(ofClass: UIImage.self)
-    }
+    let imageProviders = pasteboard.itemProviders.filter(Self.canLoadImage)
     if !imageProviders.isEmpty {
       loadImages(from: imageProviders)
       return
@@ -281,7 +336,7 @@ private final class ComposerTextView: UITextView {
 
     let images = pasteboard.images ?? []
     if !images.isEmpty {
-      let urls = images.compactMap(Self.writeTemporaryImage)
+      let urls = images.compactMap(PastedImageStorage.write)
       if !urls.isEmpty {
         onPasteImages?(urls)
         return
@@ -349,26 +404,37 @@ private final class ComposerTextView: UITextView {
     onPasteImagesPending?(providers.count)
     let group = DispatchGroup()
     let lock = NSLock()
-    var images = [(data: Data, fileExtension: String)?](repeating: nil, count: providers.count)
+    var images = [String?](repeating: nil, count: providers.count)
 
     for (index, provider) in providers.enumerated() {
       group.enter()
-      let store = { (image: (data: Data, fileExtension: String)?) in
+      let store = { (image: String?) in
         lock.lock()
         images[index] = image
         lock.unlock()
         group.leave()
       }
+      // UIImage fallback would decode the full JPEG XL before the attachment size check.
+      if provider.registeredTypeIdentifiers.contains(Self.jpegXLIdentifier) {
+        _ = provider.loadFileRepresentation(forTypeIdentifier: Self.jpegXLIdentifier) { url, _ in
+          store(url.flatMap { source in
+            PastedImageStorage.write(fileExtension: "jxl") { destination in
+              try FileManager.default.copyItem(at: source, to: destination)
+            }
+          })
+        }
+        continue
+      }
       let loadPNG = {
         _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
-          store((object as? UIImage)?.pngData().map { ($0, "png") })
+          store((object as? UIImage).flatMap(PastedImageStorage.write))
         }
       }
       // Re-encoding a photo as PNG inflates it several times and keeps only a GIF's first frame,
       // so pass the provider's own encoding through when it is one the attachment path reads.
       if let original = Self.passthroughImageType(of: provider) {
         _ = provider.loadDataRepresentation(forTypeIdentifier: original.type.identifier) { data, _ in
-          if let data { store((data, original.fileExtension)) } else { loadPNG() }
+          if let data { store(PastedImageStorage.write(data, fileExtension: original.fileExtension)) } else { loadPNG() }
         }
       } else {
         loadPNG()
@@ -383,9 +449,7 @@ private final class ComposerTextView: UITextView {
       guard !self.isReadOnly else {
         return
       }
-      let urls = images.compactMap { $0 }.compactMap {
-        Self.writeTemporaryImage($0.data, fileExtension: $0.fileExtension)
-      }
+      let urls = images.compactMap { $0 }
       if !urls.isEmpty {
         self.onPasteImages?(urls)
       }
@@ -462,6 +526,13 @@ private final class ComposerTextView: UITextView {
     return sourceOffset
   }
 
+  private static let jpegXLIdentifier = "public.jpeg-xl"
+
+  static func canLoadImage(_ provider: NSItemProvider) -> Bool {
+    provider.registeredTypeIdentifiers.contains(jpegXLIdentifier)
+      || provider.canLoadObject(ofClass: UIImage.self)
+  }
+
   private static let passthroughImageTypes: [(type: UTType, fileExtension: String)] = [
     (.gif, "gif"), (.jpeg, "jpg"), (.heic, "heic"), (.png, "png"), (.webP, "webp"),
   ]
@@ -477,52 +548,6 @@ private final class ComposerTextView: UITextView {
       }
     }
     return nil
-  }
-
-  private static func writeTemporaryImage(_ image: UIImage) -> String? {
-    image.pngData().flatMap { writeTemporaryImage($0, fileExtension: "png") }
-  }
-
-  private static func writeTemporaryImage(_ data: Data, fileExtension: String) -> String? {
-    let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent(pastedImageDirectoryName, isDirectory: true)
-    do {
-      try FileManager.default.createDirectory(
-        at: directory,
-        withIntermediateDirectories: true
-      )
-      removeStaleTemporaryImages(in: directory)
-      let url = directory.appendingPathComponent("\(UUID().uuidString).\(fileExtension)")
-      try data.write(to: url, options: .atomic)
-      return url.absoluteString
-    } catch {
-      return nil
-    }
-  }
-
-  private static func removeStaleTemporaryImages(in directory: URL) {
-    let cutoff = Date().addingTimeInterval(-stalePastedImageAge)
-    guard let urls = try? FileManager.default.contentsOfDirectory(
-      at: directory,
-      includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-      options: [.skipsHiddenFiles]
-    ) else {
-      return
-    }
-
-    for url in urls {
-      guard
-        let values = try? url.resourceValues(
-          forKeys: [.contentModificationDateKey, .isRegularFileKey]
-        ),
-        values.isRegularFile == true,
-        let modifiedAt = values.contentModificationDate,
-        modifiedAt < cutoff
-      else {
-        continue
-      }
-      try? FileManager.default.removeItem(at: url)
-    }
   }
 }
 
@@ -1002,7 +1027,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private func droppedImageProviders(in drop: UITextDropRequest) -> [NSItemProvider]? {
     let providers = drop.dropSession.items.map(\.itemProvider)
     guard !providers.isEmpty,
-          providers.allSatisfy({ $0.canLoadObject(ofClass: UIImage.self) }) else {
+          providers.allSatisfy(ComposerTextView.canLoadImage) else {
       return nil
     }
     return providers

@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { EnvironmentId, PastedTextAttachmentSource } from "@t3tools/contracts";
+import { ChatImageAttachment, EnvironmentId, PastedTextAttachmentSource } from "@t3tools/contracts";
 
 export const DraftComposerImageAttachmentSchema = Schema.Struct({
   id: Schema.String,
@@ -13,6 +13,7 @@ export const DraftComposerImageAttachmentSchema = Schema.Struct({
   contentDigest: Schema.optional(Schema.String),
   uploadedAttachmentId: Schema.optional(Schema.String),
   uploadEnvironmentId: Schema.optional(EnvironmentId),
+  uploadedDescriptor: Schema.optional(ChatImageAttachment),
 }).check(
   Schema.makeFilter(
     ({ fileUri, dataUrl }) =>
@@ -38,3 +39,13 @@ export const DraftComposerAttachmentSchema = Schema.Union([
   DraftComposerImageAttachmentSchema,
   DraftComposerFileAttachmentSchema,
 ]);
+
+export function stageComposerJxlFile(
+  file: Pick<
+    typeof DraftComposerFileAttachmentSchema.Type,
+    "id" | "name" | "sizeBytes" | "fileUri"
+  >,
+): typeof DraftComposerImageAttachmentSchema.Type {
+  const { id, name, sizeBytes, fileUri } = file;
+  return { id, name, sizeBytes, fileUri, type: "image", mimeType: "image/jxl", previewUri: "" };
+}

@@ -1,6 +1,6 @@
 {
-  "x86_64-linux": "sha256-UGA0NfYnphq3z1ifje5N25q+TK5e37/kmJDMpdmwtCw=",
-  "aarch64-linux": "sha256-UGA0NfYnphq3z1ifje5N25q+TK5e37/kmJDMpdmwtCw=",
-  "x86_64-darwin": "sha256-UGA0NfYnphq3z1ifje5N25q+TK5e37/kmJDMpdmwtCw=",
-  "aarch64-darwin": "sha256-UGA0NfYnphq3z1ifje5N25q+TK5e37/kmJDMpdmwtCw="
+  "x86_64-linux": "sha256-kuD1ki0NU5my5nBmcjyBo4u1own4arIhMffmL6qfyX8=",
+  "aarch64-linux": "sha256-kuD1ki0NU5my5nBmcjyBo4u1own4arIhMffmL6qfyX8=",
+  "x86_64-darwin": "sha256-kuD1ki0NU5my5nBmcjyBo4u1own4arIhMffmL6qfyX8=",
+  "aarch64-darwin": "sha256-kuD1ki0NU5my5nBmcjyBo4u1own4arIhMffmL6qfyX8="
 }

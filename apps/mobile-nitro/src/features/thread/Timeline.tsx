@@ -70,7 +70,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
 import { alert, prompt } from "../../ui/uikit.ts";
-import { openAttachment } from "../files/openAttachment.ts";
+import { isAttachmentImagePreview as isImage, openAttachment } from "../files/openAttachment.ts";
 import { AgentRequestCard, isAgentRequestActivityGroup } from "./AgentRequestCards.tsx";
 import {
   openAssistantCitationSheet,
@@ -423,10 +423,6 @@ function AttachmentFile(props: {
       </Text>
     </Pressable>
   );
-}
-
-function isImage(attachment: ChatAttachment): boolean {
-  return attachment.type === "image" || attachment.mimeType.startsWith("image/");
 }
 
 const UserMessage = memo(function UserMessage(props: {

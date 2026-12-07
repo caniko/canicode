@@ -3,28 +3,35 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import type { DetailRoutes } from "../../routes.ts";
 import type { ImageGalleryItem } from "./FilePreviews.tsx";
+import { isAndroidRawJxl } from "./rawJxlDownload.ts";
+
+export function isAttachmentImagePreview(attachment: ChatAttachment): boolean {
+  return (
+    (attachment.type === "image" || attachment.mimeType.startsWith("image/")) &&
+    !isAndroidRawJxl(attachment)
+  );
+}
+
+function isGalleryImage(attachment: ChatAttachment): boolean {
+  return (
+    isAttachmentImagePreview(attachment) &&
+    attachment.mimeType !== "image/svg+xml" &&
+    !/\.svg$/i.test(attachment.name)
+  );
+}
 
 /**
  * Opens a message attachment like apps/mobile: images open in the full-screen pinch-zoom gallery
  * (swiping across all sibling images when `gallery` is given), other files in their rich viewer.
  */
 export function openAttachment(
-  navigation: StackNavigationProp<DetailRoutes>,
+  navigation: Pick<StackNavigationProp<DetailRoutes>, "push">,
   threadRef: ScopedThreadRef,
   attachment: ChatAttachment,
   gallery?: ReadonlyArray<ChatAttachment>,
 ): void {
-  const isImage =
-    (attachment.type === "image" || attachment.mimeType.startsWith("image/")) &&
-    attachment.mimeType !== "image/svg+xml" &&
-    !/\.svg$/i.test(attachment.name);
-  if (isImage) {
-    const siblings = (gallery ?? [attachment]).filter(
-      (candidate) =>
-        (candidate.type === "image" || candidate.mimeType.startsWith("image/")) &&
-        candidate.mimeType !== "image/svg+xml" &&
-        !/\.svg$/i.test(candidate.name),
-    );
+  if (isGalleryImage(attachment)) {
+    const siblings = (gallery ?? [attachment]).filter(isGalleryImage);
     if (siblings.length > 1) {
       const items: ReadonlyArray<ImageGalleryItem> = siblings.map((item) => ({
         title: item.name,

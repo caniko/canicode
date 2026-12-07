@@ -9,7 +9,7 @@ import {
 import { verifyPersistedAttachmentUpload } from "@t3tools/client-runtime/state/attachments";
 import { Atom } from "effect/reactivity";
 
-import { uploadComposerAttachment } from "../lib/attachmentUpload";
+import { uploadComposerAttachment, type ComposerUploadResult } from "../lib/attachmentUpload";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 import {
   isFileBackedComposerAttachment,
@@ -204,13 +204,14 @@ const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
 /** Saves a finished upload's id on every draft and queued message holding the attachment. */
 const recordComposerAttachmentUpload = Effect.fn("ComposerAttachments.recordUpload")(function* (
   request: ComposerAttachmentUploadRequest,
-  uploadedId: string,
+  result: ComposerUploadResult,
 ) {
   const { environmentId, attachment } = request;
   const uploaded: DraftComposerAttachment = {
     ...attachment,
-    uploadedAttachmentId: uploadedId,
+    uploadedAttachmentId: typeof result === "string" ? result : result.id,
     uploadEnvironmentId: environmentId,
+    ...(typeof result === "string" ? {} : { uploadedDescriptor: result }),
   };
   const queued = flattenQueuedThreadMessages(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
@@ -243,7 +244,7 @@ const recordComposerAttachmentUpload = Effect.fn("ComposerAttachments.recordUplo
 });
 
 const createComposerUploadRegistry = () =>
-  createAttachmentUploadRegistry<ComposerAttachmentUploadRequest>({
+  createAttachmentUploadRegistry<ComposerAttachmentUploadRequest, ComposerUploadResult>({
     key: (request) => composerAttachmentUploadKey(request.environmentId, request.attachment.id),
     environmentId: (request) => request.environmentId,
     concurrencyPerEnvironment: 3,
@@ -275,15 +276,15 @@ export const uploadComposerAttachmentShared = Effect.fn("ComposerAttachments.upl
     const key = composerAttachmentUploadKey(environmentId, attachment.id);
     // An upload that finished earlier can outlive the server's pending-upload sweep.
     const finishedEarlier = uploads.status(key)?.status === "ready";
-    const uploadedId = yield* uploads.upload(request);
-    if (!finishedEarlier) return uploadedId;
+    const result = yield* uploads.upload(request);
+    if (!finishedEarlier) return result;
     const verification = yield* verifyPersistedAttachmentUpload({
       registry: appAtomRegistry,
       createAssetUrl: assetEnvironment.createUrl,
       environmentId,
-      attachmentId: uploadedId,
+      attachmentId: typeof result === "string" ? result : result.id,
     });
-    if (verification.status === "verified") return uploadedId;
+    if (verification.status === "verified") return result;
     if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
     // Starting over verifies the saved id again and uploads the bytes when it is gone.
     uploads.restart(key);

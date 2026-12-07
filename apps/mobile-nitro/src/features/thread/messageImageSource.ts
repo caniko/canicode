@@ -7,6 +7,7 @@ import {
 } from "@t3tools/shared/markdownLinks";
 import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { fileBasename } from "@t3tools/shared/path";
+import { Platform } from "nitro-ui-core";
 
 import type { ImageGalleryItem } from "../files/FilePreviews.tsx";
 import { forgeMediaSource } from "../forge/forgeMediaSource.ts";
@@ -105,7 +106,10 @@ export function resolveMessageMedia(
     const basename = fileBasename(classified.path);
     const dot = basename.lastIndexOf(".");
     const ext = dot >= 0 ? basename.slice(dot).toLowerCase() : "";
-    if (ext.length > 0 && mediaMimeTypeFromExtension(ext) === null) {
+    if (
+      ext.length > 0 &&
+      (mediaMimeTypeFromExtension(ext) === null || (Platform.OS === "android" && ext === ".jxl"))
+    ) {
       return { kind: "file-link", href: normalized, label: alt || basename };
     }
   }

@@ -60,20 +60,20 @@ class UploadKey<Request> implements Equal.Equal {
  * needs its result joins the running upload instead of starting another. An upload is
  * interrupted once nothing holds it.
  */
-export function createAttachmentUploadRegistry<Request>(options: {
+export function createAttachmentUploadRegistry<Request, Result = string>(options: {
   readonly key: (request: Request) => string;
   readonly environmentId: (request: Request) => EnvironmentId;
   /** Uploads running at once against one environment; the rest wait their turn. */
   readonly concurrencyPerEnvironment: number;
-  /** Uploads one attachment and returns its uploaded id; interrupting it cancels the transfer. */
+  /** Interrupting the upload cancels the transfer. */
   readonly upload: (
     request: Request,
     reportProgress: (progress: number) => void,
-  ) => Effect.Effect<string, AttachmentUploadError>;
-  /** Saves a finished upload's id; the upload is ready once this succeeds. */
+  ) => Effect.Effect<Result, AttachmentUploadError>;
+  /** The upload is ready once its result has been recorded. */
   readonly onUploaded?: (
     request: Request,
-    uploadedId: string,
+    result: Result,
   ) => Effect.Effect<void, AttachmentUploadError>;
   readonly onChange?: (statuses: Readonly<Record<string, AttachmentUploadStatus>>) => void;
 }) {
@@ -104,7 +104,7 @@ export function createAttachmentUploadRegistry<Request>(options: {
     }
     return semaphore;
   };
-  const running = new Map<string, Fiber.Fiber<string, AttachmentUploadError>>();
+  const running = new Map<string, Fiber.Fiber<Result, AttachmentUploadError>>();
   // The entry that owns each key's status: an invalidated entry finishing or closing late must
   // not overwrite or clear the status of the entry that replaced it.
   const owners = new Map<string, object>();
@@ -220,7 +220,7 @@ export function createAttachmentUploadRegistry<Request>(options: {
      * Uploads the request, joining its running or finished upload. A failed one starts again,
      * so a retrying send never just rejoins the failure.
      */
-    upload(request: Request): Effect.Effect<string, AttachmentUploadError> {
+    upload(request: Request): Effect.Effect<Result, AttachmentUploadError> {
       return Effect.suspend(() => {
         if (disposed) return Effect.fail(attachmentUploadError(new Error("Upload cancelled.")));
         const key = options.key(request);
@@ -237,7 +237,7 @@ export function createAttachmentUploadRegistry<Request>(options: {
       if (statuses[key]?.status === "failed") restart(key);
     },
     /** The key's running upload, to await it without holding it. */
-    current(key: string): Fiber.Fiber<string, AttachmentUploadError> | undefined {
+    current(key: string): Fiber.Fiber<Result, AttachmentUploadError> | undefined {
       return running.get(key);
     },
     status(key: string): AttachmentUploadStatus | undefined {

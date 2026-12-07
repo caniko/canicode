@@ -1,5 +1,6 @@
 import AVFoundation
 import ExpoModulesCore
+import ImageIO
 import Photos
 import Security
 import UIKit
@@ -160,6 +161,44 @@ public final class T3NativeControlsModule: Module {
     AsyncFunction("saveToMediaLibrary") { (url: URL, mimeType: String, name: String, promise: Promise) in
       Self.saveToMediaLibrary(url: url, mimeType: mimeType, name: name, promise: promise)
     }
+
+    AsyncFunction("normalizeJpegXL") { (url: URL, maxEdge: Int, maxBytes: Int) in
+      try Self.normalizeJpegXL(url, maxEdge: maxEdge, maxBytes: maxBytes)
+    }
+  }
+
+  private static func normalizeJpegXL(_ url: URL, maxEdge: Int, maxBytes: Int) throws -> String {
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard #available(iOS 17, *), url.isFileURL,
+      let source = CGImageSourceCreateWithURL(url as CFURL, options),
+      CGImageSourceGetType(source) == ("public.jpeg-xl" as CFString),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Double,
+      let height = properties[kCGImagePropertyPixelHeight] as? Double,
+      width > 0, height > 0, max(width, height) <= 16_384, width * height <= 64_000_000,
+      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+      ] as CFDictionary),
+      CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+    else { throw URLError(.cannotDecodeContentData) }
+
+    let output = FileManager.default.temporaryDirectory
+      .appendingPathComponent("\(UUID().uuidString).jpg")
+    let destination = CGImageDestinationCreateWithURL(output as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+    if let destination {
+      CGImageDestinationAddImage(destination, image, [
+        kCGImageDestinationLossyCompressionQuality: 0.85,
+      ] as CFDictionary)
+      if CGImageDestinationFinalize(destination),
+         let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+         size > 0, size <= maxBytes {
+        return output.absoluteString
+      }
+    }
+    try? FileManager.default.removeItem(at: output)
+    throw URLError(.cannotDecodeContentData)
   }
 
   // UIKit presenters are main-actor isolated rather than run on the JS thread

@@ -7,6 +7,7 @@ import {
   MAX_STASH_IMAGE_DATA_URL_CHARS,
   prepareImageForAttachment,
 } from "./imageCompression";
+import { decodeJxlToPng, readJxlSize } from "./jxlDecoder";
 
 import type { SnapShotSource } from "@t3tools/contracts";
 import { hydrateImagesFromPersisted } from "../composerDraftStore";
@@ -112,8 +113,10 @@ function stubCanvasPipeline(
       getContext() {
         return {
           fillStyle: "",
+          globalCompositeOperation: "source-over",
           fillRect,
           drawImage: vi.fn(),
+          getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([0, 0, 0, 255]) })),
         };
       }
       async convertToBlob({ type, quality }: { type: string; quality: number }) {
@@ -212,6 +215,279 @@ describe("compressImageForStash", () => {
 
     expect(result).toEqual({ ok: false, reason: "too-large" });
     expect(bitmapSpy).not.toHaveBeenCalled();
+  });
+});
+
+function jxlSizePrefix(width: number, height: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(11);
+  bytes.set([0xff, 0x0a]);
+  let bit = 16;
+  const write = (value: number, count: number) => {
+    for (let i = 0; i < count; i++, bit++) {
+      bytes[bit >>> 3]! |= ((value >>> i) & 1) << (bit & 7);
+    }
+  };
+  write(0, 1); // Not the small (multiple of eight) encoding.
+  write(3, 2);
+  write(height - 1, 30);
+  write(0, 3); // Explicit width, not an aspect ratio.
+  write(3, 2);
+  write(width - 1, 30);
+  return bytes;
+}
+
+function box(
+  type: string,
+  payload: BlobPart[],
+  sizeType: "normal" | "extended" | "eof" = "normal",
+) {
+  const body = new Blob(payload);
+  const bytes = new Uint8Array(sizeType === "extended" ? 16 : 8);
+  const header = new DataView(bytes.buffer);
+  const size = bytes.length + body.size;
+  header.setUint32(0, sizeType === "extended" ? 1 : sizeType === "eof" ? 0 : size);
+  bytes.set(new TextEncoder().encode(type), 4);
+  if (sizeType === "extended") header.setBigUint64(8, BigInt(size));
+  return new Blob([bytes, body]);
+}
+
+describe("JPEG XL size guard", () => {
+  const signature = new Uint8Array([0, 0, 0, 12, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a]);
+  const raw = jxlSizePrefix(3840, 2160);
+  const fragmented = (lastIndex: number) =>
+    new Blob([
+      signature,
+      box("jxlp", [new Uint8Array([0, 0, 0, 0]), raw.subarray(0, 1)], "extended"),
+      box("free", [new Uint8Array(30)]),
+      box("jxlp", [new Uint8Array([0x80, 0, 0, lastIndex]), raw.subarray(1)], "eof"),
+    ]);
+
+  it.each([
+    ["raw codestream", new Blob([raw])],
+    ["jxlc box", new Blob([signature, box("jxlc", [raw], "extended")])],
+    ["split signature and size header", fragmented(1)],
+  ])("accepts a bounded image: %s", async (_, source) => {
+    expect(await readJxlSize(source)).toEqual({ ok: true, width: 3840, height: 2160 });
+  });
+
+  it.each([
+    ["truncated SizeHeader", new Blob([raw.subarray(0, 4)])],
+    ["fragment gap", fragmented(2)],
+    ["truncated box", new Blob([signature, box("jxlc", [raw]).slice(0, 12)])],
+    [
+      "unbounded box scan",
+      new Blob([
+        signature,
+        ...Array.from({ length: 256 }, () => box("free", [])),
+        box("jxlc", [raw]),
+      ]),
+    ],
+  ])("rejects malformed input before decoding: %s", async (_, source) => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    expect(await prepareImageForAttachment(new File([source], "bad.jxl"), 1024)).toEqual({
+      ok: false,
+      reason: "unreadable",
+    });
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [16_385, 1],
+    [10_000, 7_000],
+  ])("rejects %ix%i before allocating a native decoded image", async (width, height) => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    expect(
+      await prepareImageForAttachment(new File([jxlSizePrefix(width, height)], "huge.jxl"), 1024),
+    ).toEqual({
+      ok: false,
+      reason: "too-large",
+    });
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("allows a 4000x3000 photo to decode natively and rejects >12.5 MP before WASM fallback", async () => {
+    const { close } = stubCanvasPipeline(() => 4);
+    const nativeBitmap = vi.fn(async () => ({ width: 4000, height: 3000, close }));
+    vi.stubGlobal("createImageBitmap", nativeBitmap);
+    const photo = await prepareImageForAttachment(
+      new File([jxlSizePrefix(4000, 3000)], "photo.jxl", { type: "image/jxl" }),
+      1024,
+    );
+    expect(photo.ok && photo.file.type).toBe("image/jpeg");
+    expect(nativeBitmap).toHaveBeenCalledTimes(1);
+
+    nativeBitmap.mockRejectedValueOnce(new Error("JXL not supported natively"));
+    const oversizedForWasm = await prepareImageForAttachment(
+      new File([jxlSizePrefix(4500, 3000)], "large.jxl", { type: "image/jxl" }),
+      1024,
+    );
+    expect(oversizedForWasm).toEqual({ ok: false, reason: "too-large" });
+  });
+
+  it("serializes JPEG XL worker lifetimes and cancels queued reads on abort", async () => {
+    vi.stubGlobal("window", { setTimeout });
+    const firstRead = Promise.withResolvers<ArrayBuffer>();
+    const firstPosted = Promise.withResolvers<() => void>();
+    const readSecond = vi.fn(async () => new ArrayBuffer(1));
+    const readAborted = vi.fn();
+    const events: string[] = [];
+    vi.stubGlobal("FileReader", function () {
+      readAborted();
+    });
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onmessage?: (event: { data: ArrayBuffer }) => void;
+        constructor() {
+          events.push("start");
+        }
+        postMessage() {
+          const reply = () => this.onmessage?.({ data: new ArrayBuffer(1) });
+          if (events.length === 1) firstPosted.resolve(reply);
+          else reply();
+        }
+        terminate() {
+          events.push("stop");
+        }
+      },
+    );
+
+    const first = decodeJxlToPng(
+      Object.assign(new Blob(), {
+        arrayBuffer: () => firstRead.promise,
+      }),
+    );
+    const controller = new AbortController();
+    const aborted = decodeJxlToPng(new Blob(), { signal: controller.signal });
+    const second = decodeJxlToPng(Object.assign(new Blob(), { arrayBuffer: readSecond }));
+    controller.abort();
+    expect(await aborted).toBeNull();
+    expect(readAborted).not.toHaveBeenCalled();
+    expect(readSecond).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+
+    firstRead.resolve(new ArrayBuffer(1));
+    const finishFirst = await firstPosted.promise;
+    expect(readSecond).not.toHaveBeenCalled();
+    expect(events).toEqual(["start"]);
+    finishFirst();
+    expect((await first)?.type).toBe("image/png");
+    expect((await second)?.type).toBe("image/png");
+    expect(events).toEqual(["start", "stop", "start", "stop"]);
+  });
+
+  it("terminates a stalled JPEG XL worker at the 30-second decode deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("window", { setTimeout });
+      const posted = Promise.withResolvers<void>();
+      const terminate = vi.fn();
+      vi.stubGlobal(
+        "Worker",
+        class {
+          postMessage() {
+            posted.resolve();
+          }
+          terminate = terminate;
+        },
+      );
+      const decode = decodeJxlToPng(new Blob([jxlSizePrefix(100, 100)]));
+      await posted.promise;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(terminate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await decode).toBeNull();
+      expect(terminate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries oversized transparent JPEG XL as PNG then JPEG rather than WebP", async () => {
+    const mimes: string[] = [];
+    const close = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 100, height: 100, close })),
+    );
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return {
+            fillStyle: "",
+            globalCompositeOperation: "source-over",
+            fillRect: vi.fn(),
+            drawImage: vi.fn(),
+            getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([0, 0, 0, 128]) })),
+          };
+        }
+        async convertToBlob(options?: { type?: string }) {
+          const type = options?.type ?? "image/png";
+          mimes.push(type);
+          // Initial and retried PNGs exceed 100 bytes; JPEG fallback fits.
+          return new Blob([new Uint8Array(type === "image/png" ? 200 : 40)], { type });
+        }
+      },
+    );
+
+    const result = await prepareImageForAttachment(
+      new File([jxlSizePrefix(100, 100)], "alpha.jxl", { type: "image/jxl" }),
+      100,
+    );
+
+    expect(result.ok && result.file.type).toBe("image/jpeg");
+    expect(result.ok && result.file.name).toBe("alpha.jpg");
+    expect(mimes).not.toContain("image/webp");
+  });
+
+  it("keeps a transparent JPEG XL as PNG when downscaled PNG fits the byte limit", async () => {
+    const close = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 100, height: 100, close })),
+    );
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return {
+            fillStyle: "",
+            globalCompositeOperation: "source-over",
+            fillRect: vi.fn(),
+            drawImage: vi.fn(),
+            getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([0, 0, 0, 128]) })),
+          };
+        }
+        async convertToBlob(options?: { type?: string }) {
+          const type = options?.type ?? "image/png";
+          // Full-size PNG overflows 100 bytes; downscaled PNG (width < 100) fits.
+          return new Blob([new Uint8Array(this.width < 100 ? 40 : 200)], { type });
+        }
+      },
+    );
+
+    const result = await prepareImageForAttachment(
+      new File([jxlSizePrefix(100, 100)], "alpha.jxl", { type: "image/jxl" }),
+      100,
+    );
+
+    expect(result.ok && result.file.type).toBe("image/png");
+    expect(result.ok && result.file.name).toBe("alpha.png");
   });
 });
 

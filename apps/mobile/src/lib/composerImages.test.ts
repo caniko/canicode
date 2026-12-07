@@ -3,7 +3,7 @@ import type { ComposerAttachmentUploadState } from "./composerAttachmentUploadQu
 
 const files = new Map<
   string,
-  { base64: string; deleted: boolean; text?: string; mimeType?: string }
+  { base64: string; deleted: boolean; text?: string; mimeType?: string; size?: number }
 >();
 
 const manipulator = vi.hoisted(() => {
@@ -29,6 +29,10 @@ const manipulator = vi.hoisted(() => {
   });
   return { state, manipulate };
 });
+
+const jxl = vi.hoisted(() => ({ platform: { OS: "ios" }, normalizeJpegXL: vi.fn() }));
+vi.mock("react-native", () => ({ Platform: jxl.platform }));
+vi.mock("expo", () => ({ requireNativeModule: () => ({ normalizeJpegXL: jxl.normalizeJpegXL }) }));
 
 vi.mock("expo-image-manipulator", () => ({
   ImageManipulator: { manipulate: manipulator.manipulate },
@@ -58,9 +62,21 @@ vi.mock("expo-file-system", () => ({
 
     get size(): number | null {
       const entry = files.get(this.uri);
-      return entry && !entry.deleted
-        ? Math.floor((entry.base64.replace(/=+$/, "").length * 3) / 4)
-        : null;
+      if (!entry || entry.deleted) return null;
+      return entry.size ?? Math.floor((entry.base64.replace(/=+$/, "").length * 3) / 4);
+    }
+
+    open() {
+      const uri = this.uri;
+      return {
+        async readBytes(count: number): Promise<Uint8Array> {
+          const entry = files.get(uri);
+          if (!entry || entry.deleted) throw new Error("missing file");
+          const decoded = Uint8Array.from(atob(entry.base64), (byte) => byte.charCodeAt(0));
+          return decoded.subarray(0, count);
+        },
+        close() {},
+      };
     }
 
     async copy(destination: { readonly uri: string }): Promise<void> {
@@ -110,6 +126,11 @@ vi.mock("expo-file-system", () => ({
   },
   FileMode: { ReadOnly: "r", WriteOnly: "w" },
   Paths: { document: "file:///documents" },
+}));
+
+vi.mock("expo-image-picker", () => ({
+  UIImagePickerPreferredAssetRepresentationMode: { Current: "current" },
+  launchImageLibraryAsync: vi.fn(),
 }));
 
 vi.mock("expo-crypto", () => ({
@@ -175,6 +196,119 @@ describe("native pasted image cleanup", () => {
     expect(files.get("file:///cache/rendered.jpeg")?.deleted).toBe(true);
     expect(files.get(uri)?.deleted).toBe(false);
   });
+
+  it.each(["ios", "android"])("preserves JPEG XL paste metadata on %s", async (platform) => {
+    jxl.platform.OS = platform;
+    jxl.normalizeJpegXL.mockReset();
+    const uri = "file:///tmp/t3-composer-paste/asset.JXL";
+    const output = "file:///cache/normalized.jpg";
+    files.set(uri, { base64: "/wpBQkM=", deleted: false, mimeType: "application/octet-stream" });
+    files.set(output, { base64: "/9j/2Q==", deleted: false });
+    jxl.normalizeJpegXL.mockResolvedValue(output);
+
+    const result = await convertPastedImagesToAttachments({
+      uris: [uri],
+      previewNames: ["paste.JXL"],
+    });
+    if (platform === "ios") {
+      expect(result).toEqual({
+        attachments: [
+          expect.objectContaining({
+            name: "paste.jpg",
+            mimeType: "image/jpeg",
+            sizeBytes: 4,
+            contentDigest: "sha256:/9j/2Q==",
+          }),
+        ],
+        error: null,
+      });
+      expect(files.get(`${STORED}-paste.jpg`)?.base64).toBe("/9j/2Q==");
+      expect(files.get(output)?.deleted).toBe(true);
+    } else {
+      expect(result).toEqual({ attachments: [], error: "Could not read a pasted image." });
+      expect(jxl.normalizeJpegXL).not.toHaveBeenCalled();
+    }
+    expect(files.get(uri)?.deleted).toBe(true);
+  });
+
+  it("stages raw Android JPEG XL only within the server limit", async () => {
+    jxl.platform.OS = "android";
+    jxl.normalizeJpegXL.mockClear();
+    const uri = "file:///cache/copy.jxl";
+    files.set(uri, { base64: "/wpBQkM=", deleted: false, size: 12 * 1024 * 1024 });
+    const result = await convertPastedImagesToAttachments({
+      uris: [uri],
+      maxNormalizedJxlBytes: 12 * 1024 * 1024,
+    });
+    expect(result).toEqual({
+      attachments: [
+        expect.objectContaining({
+          type: "image",
+          name: "pasted-image.jxl",
+          mimeType: "image/jxl",
+          sizeBytes: 12 * 1024 * 1024,
+          previewUri: "",
+          fileUri: `${STORED}-pasted-image.jxl`,
+        }),
+      ],
+      error: null,
+    });
+    expect(files.get(`${STORED}-pasted-image.jxl`)?.base64).toBe("/wpBQkM=");
+    expect(jxl.normalizeJpegXL).not.toHaveBeenCalled();
+    expect(
+      await convertPastedImagesToAttachments({ uris: [uri], maxNormalizedJxlBytes: 8 }),
+    ).toEqual({ attachments: [], error: "Could not read a pasted image." });
+  });
+
+  it.each([
+    ["ios", 4],
+    ["ios", 12 * 1024 * 1024],
+    ["android", 4],
+    ["android", 12 * 1024 * 1024],
+  ])(
+    "detects JXL bytes even when the photo picker labels them image/jpeg (%s, %i bytes)",
+    async (platform, size) => {
+      jxl.platform.OS = platform;
+      jxl.normalizeJpegXL.mockReset();
+      manipulator.manipulate.mockClear();
+      const { launchImageLibraryAsync } = await import("expo-image-picker");
+      const { pickComposerMedia } = await import("./composerImages");
+      const uri = "file:///cache/IMG_0001.jpg";
+      const output = "file:///cache/normalized.jpg";
+      files.set(uri, { base64: "/wpBQkM=", deleted: false, mimeType: "image/jpeg", size });
+      files.set(output, { base64: "/9j/2Q==", deleted: false });
+      jxl.normalizeJpegXL.mockResolvedValue(output);
+      vi.mocked(launchImageLibraryAsync).mockResolvedValueOnce({
+        canceled: false,
+        assets: [{ uri, type: "image", mimeType: "image/jpeg", fileName: "IMG_0001.jpg" } as never],
+      });
+
+      const result = await pickComposerMedia({ existingCount: 0 });
+
+      expect(manipulator.manipulate).not.toHaveBeenCalled();
+      if (platform === "ios") {
+        expect(jxl.normalizeJpegXL).toHaveBeenCalledWith(
+          uri,
+          expect.any(Number),
+          expect.any(Number),
+        );
+        expect(result).toEqual({
+          attachments: [
+            expect.objectContaining({
+              type: "image",
+              name: "IMG_0001.jpg",
+              mimeType: "image/jpeg",
+              sizeBytes: 4,
+            }),
+          ],
+          error: null,
+        });
+      } else {
+        expect(jxl.normalizeJpegXL).not.toHaveBeenCalled();
+        expect(result).toEqual({ attachments: [], error: "Failed to read 'IMG_0001.jpg'." });
+      }
+    },
+  );
 
   it("stores owned pastes in an attachment file and deletes the source", async () => {
     const uri =

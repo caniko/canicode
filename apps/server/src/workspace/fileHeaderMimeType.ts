@@ -1,8 +1,10 @@
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import { jxlSignature } from "../assets/jxlHeader.ts";
 
 export function fileHeaderMimeType(bytes: Uint8Array): string | undefined {
   const imageMimeType = imageMimeTypeFromBytes(bytes);
   if (imageMimeType) return imageMimeType;
+  if (jxlSignature(bytes)) return "image/jxl";
   const startsWith = (signature: readonly number[], offset = 0) =>
     signature.every((byte, index) => bytes[offset + index] === byte);
   if (startsWith([0x50, 0x4b, 0x03, 0x04]) || startsWith([0x50, 0x4b, 0x05, 0x06]))

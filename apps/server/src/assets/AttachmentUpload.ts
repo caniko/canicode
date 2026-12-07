@@ -5,6 +5,9 @@ import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type AttachmentCreateUploadUrlInput,
   AttachmentUploadSigningKeyError,
+  ChatAttachmentId,
+  type ChatImageAttachment,
+  NORMALIZED_IMAGE_UPLOAD_MAX_BYTES,
 } from "@t3tools/contracts";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import * as Clock from "effect/Clock";
@@ -32,16 +35,19 @@ import * as AssetSigner from "./AssetSigner.ts";
 import * as ServerConfig from "../config.ts";
 import { inferImageExtension } from "../imageMime.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import { normalizeJxl } from "./jxlNormalize.ts";
 
 export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
 
 const PENDING_ATTACHMENT_SWEEP_INTERVAL_MS = 15 * 60_000;
 const lastPendingSweepByDirectory = new Map<string, number>();
+const MAX_NORMALIZED_UPLOAD_STAGING_BYTES = 3 * NORMALIZED_IMAGE_UPLOAD_MAX_BYTES;
+let normalizedUploadStagingBytes = 0;
 
 const AttachmentUploadClaims = Schema.Struct({
   version: Schema.Literal(1),
   kind: Schema.Literal("attachment-upload"),
-  type: Schema.Literals(["image", "file"]).pipe(
+  type: Schema.Literals(["image", "file", "normalized-image"]).pipe(
     Schema.withDecodingDefault(Effect.succeed("image" as const)),
   ),
   attachmentId: Schema.String,
@@ -62,6 +68,14 @@ function decodeClaims(encodedPayload: string): AttachmentUploadClaims | null {
   } catch {
     return null;
   }
+}
+
+function normalizedPngName(name: string): string {
+  const stem = name
+    .replace(/\.jxl$/i, "")
+    .slice(0, 251)
+    .replace(/[\uD800-\uDBFF]$/u, "");
+  return `${stem}.png`;
 }
 
 export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
@@ -86,9 +100,11 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
 
   const attachmentType = input.type ?? "image";
   const name =
-    attachmentType === "file" && isSvgAttachment(input) && !/\.svg$/i.test(input.name)
-      ? `${input.name}.svg`
-      : input.name;
+    attachmentType === "normalized-image"
+      ? normalizedPngName(input.name)
+      : attachmentType === "file" && isSvgAttachment(input) && !/\.svg$/i.test(input.name)
+        ? `${input.name}.svg`
+        : input.name;
   const attachmentId = createPendingAttachmentId(
     attachmentType === "file" ? attachmentFileExtension(name) : undefined,
   );
@@ -144,7 +160,7 @@ export const validateAttachmentUploadToken = Effect.fn("AttachmentUpload.validat
 });
 
 export type StoreAttachmentUploadResult =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly attachment?: ChatImageAttachment }
   | { readonly ok: false; readonly status: number; readonly detail: string };
 
 export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(function* (
@@ -161,9 +177,11 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
 
   const config = yield* ServerConfig.ServerConfig;
   const extension =
-    claims.type === "file"
-      ? attachmentFileExtension(claims.name)
-      : inferImageExtension({ mimeType: claims.mimeType, fileName: claims.name });
+    claims.type === "normalized-image"
+      ? ".png"
+      : claims.type === "file"
+        ? attachmentFileExtension(claims.name)
+        : inferImageExtension({ mimeType: claims.mimeType, fileName: claims.name });
   const relativePath = `${claims.attachmentId}${extension}`;
   const finalPath = resolveAttachmentRelativePath({
     attachmentsDir: config.attachmentsDir,
@@ -173,17 +191,23 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
   const partId = yield* random.uuidV4();
   const partPath = resolveAttachmentRelativePath({
     attachmentsDir: config.attachmentsDir,
-    relativePath: `${relativePath}.${partId}.part`,
+    relativePath:
+      claims.type === "normalized-image"
+        ? `${claims.attachmentId}.${partId}.png.part`
+        : `${relativePath}.${partId}.part`,
   });
   if (!finalPath || !partPath) {
     return { ok: false, status: 500, detail: "Failed to resolve attachment path." };
   }
 
+  const uploadPath =
+    claims.type === "normalized-image" ? `${finalPath.slice(0, -4)}.${partId}.jxl.part` : partPath;
+
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   let receivedBytes = 0;
   const bodyStream = body instanceof Uint8Array ? Stream.make(body) : body;
-  return yield* Effect.gen(function* () {
+  const store = Effect.gen(function* () {
     yield* fileSystem.makeDirectory(path.dirname(finalPath), { recursive: true });
     yield* Stream.run(
       bodyStream.pipe(
@@ -192,7 +216,7 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
           return receivedBytes <= claims.sizeBytes;
         }),
       ),
-      fileSystem.sink(partPath),
+      fileSystem.sink(uploadPath),
     );
     if (receivedBytes !== claims.sizeBytes) {
       return {
@@ -200,6 +224,38 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
         status: 400,
         detail: `Body was ${receivedBytes} bytes, expected ${claims.sizeBytes}.`,
       } satisfies StoreAttachmentUploadResult;
+    }
+    let attachment: ChatImageAttachment | undefined;
+    if (claims.type === "normalized-image") {
+      const normalized = yield* normalizeJxl(uploadPath);
+      if ("error" in normalized) {
+        switch (normalized.error) {
+          case "busy":
+            return { ok: false, status: 503, detail: "JPEG XL decoder is busy. Try again." };
+          case "invalid":
+            return { ok: false, status: 400, detail: "Invalid or incomplete JPEG XL image." };
+          case "dimensions":
+            return {
+              ok: false,
+              status: 413,
+              detail: "JPEG XL dimensions exceed the decoder limits.",
+            };
+          case "output":
+            return {
+              ok: false,
+              status: 413,
+              detail: "Normalized PNG exceeds the 10 MiB attachment limit.",
+            };
+        }
+      }
+      yield* fileSystem.writeFile(partPath, normalized.png);
+      attachment = {
+        type: "image",
+        id: ChatAttachmentId.make(claims.attachmentId),
+        name: claims.name,
+        mimeType: "image/png",
+        sizeBytes: normalized.png.byteLength,
+      };
     }
     // Publishing without replacement keeps an upload and its cached text immutable.
     const published = yield* fileSystem.link(partPath, finalPath).pipe(
@@ -229,7 +285,10 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
       }),
     );
     if (!published) {
-      if (Number((yield* fileSystem.stat(finalPath)).size) !== receivedBytes) {
+      if (
+        Number((yield* fileSystem.stat(finalPath)).size) !==
+        (attachment?.sizeBytes ?? receivedBytes)
+      ) {
         return { ok: false, status: 409, detail: "Attachment already uploaded." };
       }
       const hashes = yield* Effect.forEach([partPath, finalPath], (file) =>
@@ -245,6 +304,7 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
         return { ok: false, status: 409, detail: "Attachment already uploaded." };
       }
     }
+    if (attachment) return { ok: true, attachment } satisfies StoreAttachmentUploadResult;
     const documents = yield* DocumentText.DocumentText;
     yield* documents.ensure(finalPath);
     return { ok: true } satisfies StoreAttachmentUploadResult;
@@ -262,9 +322,32 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
       ),
     ),
     Effect.ensuring(
-      fileSystem.remove(partPath, { force: true }).pipe(Effect.orElseSucceed(() => undefined)),
+      Effect.forEach(
+        uploadPath === partPath ? [partPath] : [uploadPath, partPath],
+        (file) => fileSystem.remove(file, { force: true }).pipe(Effect.ignore),
+        { discard: true },
+      ),
     ),
   );
+  if (claims.type !== "normalized-image") return yield* store;
+  return yield* Effect.uninterruptibleMask((restore) => {
+    const { sizeBytes } = claims;
+    if (normalizedUploadStagingBytes + sizeBytes > MAX_NORMALIZED_UPLOAD_STAGING_BYTES) {
+      return Effect.succeed({
+        ok: false,
+        status: 503,
+        detail: "JPEG XL upload staging is busy. Try again.",
+      } satisfies StoreAttachmentUploadResult);
+    }
+    normalizedUploadStagingBytes += sizeBytes;
+    return restore(store).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          normalizedUploadStagingBytes -= sizeBytes;
+        }),
+      ),
+    );
+  });
 });
 
 export const deletePendingAttachment = Effect.fn("AttachmentUpload.deletePending")(function* (

@@ -106,7 +106,9 @@ export const sourceControlMediaResponse = Effect.fn(
     response.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   const contentType = MEDIA_CONTENT_TYPE_PATTERN.test(upstreamType)
     ? upstreamType
-    : Option.getOrElse(Mime.getType(media.fileName), () => "").toLowerCase();
+    : /\.jxl$/i.test(media.fileName)
+      ? "image/jxl"
+      : Option.getOrElse(Mime.getType(media.fileName), () => "").toLowerCase();
   if (!MEDIA_CONTENT_TYPE_PATTERN.test(contentType)) {
     return HttpServerResponse.empty({ status: 415, headers });
   }

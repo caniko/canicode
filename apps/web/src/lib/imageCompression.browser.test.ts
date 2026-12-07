@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createComposerImageThumbnail, prepareImageForAttachment } from "./imageCompression";
+import workerUrl from "./jxlDecode.worker.ts?worker&url";
+
+const opaqueJxl = "/woAcLASCAgQAGAASxKlQoUkloGNGwAMAA6eDwDKxT9jRswX";
+const alphaJxl = "/woAcLASCAgQAGAASxKlQoUkloGNAwAGAIXHB0CV4Z85EYD6";
+// Red/blue first frame, then green; the still image has orientation 6 (90° clockwise).
+const animatedJxl = "/woAcEETAIgJCAABADQASxiLFcJB4AUCAEAAAQgABQAoAEsYixXCSUEO/QE=";
+const orientedJxl = "/woAcAvEBAgAAQA0AEsYixXCQeAFAgBAAAE=";
 
 async function makeImage(
   colorSpace: PredefinedColorSpace,
@@ -37,6 +44,107 @@ function expectNear(actual: number[], expected: number[]) {
     expect(Math.abs(actual[index]! - channel)).toBeLessThanOrEqual(2),
   );
 }
+
+describe("JPEG XL attachment fallback", () => {
+  it.each([
+    ["opaque", opaqueJxl, "image/jpeg", "photo.jpg", 255, 2, 1],
+    ["transparent", alphaJxl, "image/png", "photo.png", 64, 2, 1],
+    ["animated", animatedJxl, "image/jpeg", "photo.jpg", 255, 2, 1],
+    ["oriented", orientedJxl, "image/jpeg", "photo.jpg", 255, 1, 2],
+  ] as const)(
+    "converts %s JPEG XL when native decode rejects it",
+    async (kind, encoded, mime, name, alpha, width, height) => {
+      const source = new File(
+        [Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))],
+        "photo.jxl",
+      );
+      const createBitmap = window.createImageBitmap.bind(window);
+      using native = vi
+        .spyOn(window, "createImageBitmap")
+        .mockImplementation((input) =>
+          input === source ? Promise.reject(new Error("No native JPEG XL")) : createBitmap(input),
+        );
+      const [result, thumbnail] = await Promise.all([
+        prepareImageForAttachment(source, 1_000),
+        createComposerImageThumbnail(source),
+      ]);
+      expect(native).toHaveBeenCalledWith(source);
+      expect(thumbnail).toMatch(/^data:image\/png;base64,/);
+      if (!result.ok) throw new Error(result.reason);
+      expect(result.file.name).toBe(name);
+      expect(result.file.type).toBe(mime);
+      const bitmap = await createBitmap(result.file);
+      try {
+        expect([bitmap.width, bitmap.height]).toEqual([width, height]);
+        const context = new OffscreenCanvas(width, height).getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        const pixel = context.getImageData(0, 0, 1, 1).data;
+        expect(pixel[3]).toBe(alpha);
+        if (kind === "animated") {
+          expect(pixel[0]).toBeGreaterThan(100);
+          expect(pixel[1]).toBeLessThan(64);
+        }
+      } finally {
+        bitmap.close();
+      }
+    },
+  );
+
+  it("uses only a local WASM asset under the desktop content security policy", async () => {
+    const frame = document.createElement("iframe");
+    frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:">`;
+    const loaded = Promise.withResolvers<void>();
+    frame.addEventListener("load", () => loaded.resolve(), { once: true });
+    document.body.append(frame);
+    try {
+      await loaded.promise;
+      const realm = frame.contentWindow as Window & typeof globalThis;
+      const url = realm.URL.createObjectURL(
+        new realm.Blob(
+          [
+            `import ${JSON.stringify(new URL(workerUrl, location.href).href)};
+            const fetchAsset = self.fetch.bind(self);
+            self.fetch = (input, options) => {
+              self.postMessage({ request: String(input) });
+              return fetchAsset(input, options);
+            };
+            self.addEventListener("securitypolicyviolation", (event) => {
+              self.postMessage({ violation: event.violatedDirective });
+            });`,
+          ],
+          { type: "text/javascript" },
+        ),
+      );
+      const worker = new realm.Worker(url, { type: "module" });
+      try {
+        const requests: string[] = [];
+        const violations: string[] = [];
+        const result = Promise.withResolvers<ArrayBuffer | null>();
+        worker.onmessage = ({
+          data,
+        }: MessageEvent<ArrayBuffer | null | { request?: string; violation?: string }>) => {
+          if (data === null || data instanceof ArrayBuffer || data instanceof realm.ArrayBuffer) {
+            result.resolve(data);
+          } else if (data.request) requests.push(data.request);
+          else if (data.violation) violations.push(data.violation);
+        };
+        worker.onerror = (error) => result.reject(new Error(error.message));
+        const bytes = Uint8Array.from(atob(opaqueJxl), (char) => char.charCodeAt(0));
+        worker.postMessage(bytes.buffer, [bytes.buffer]);
+        const png = await result.promise;
+        expect(png).not.toBeNull();
+        expect(requests.map((request) => new URL(request).origin)).toEqual([location.origin]);
+        expect(new URL(requests[0]!).pathname).toContain(".wasm");
+        expect(violations).toEqual([]);
+      } finally {
+        worker.terminate();
+        realm.URL.revokeObjectURL(url);
+      }
+    } finally {
+      frame.remove();
+    }
+  });
+});
 
 describe("prepareImageForAttachment encoding", () => {
   // Main-thread canvas encodes are idle tasks and Blob reads wait behind busy frames.

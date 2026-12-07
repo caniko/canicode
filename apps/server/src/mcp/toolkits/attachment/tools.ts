@@ -34,11 +34,12 @@ const shared = {
 const AttachmentUploadTool = Tool.make("t3_attachment_prepare_upload", {
   ...shared,
   description:
-    "Get an upload URL. POST the file's exact bytes to `uploadUrl` (else this server's `relativeUrl`), then send via `t3_thread_send_attachments` with the returned `attachmentId`.",
+    "Get an upload URL and POST the file's exact bytes to `uploadUrl` (else this server's `relativeUrl`). For JPEG XL, set `type: normalized-image` and `mimeType: image/jxl`. A 200 JSON response contains `{ attachment }`: pass that PNG descriptor to `t3_thread_send_attachments`. For a 204 response, send the original descriptor with the returned `attachmentId`.",
   parameters: Schema.Struct({ upload: AttachmentCreateUploadUrlInput }),
   success: Schema.Struct({
     ...AttachmentCreateUploadUrlResult.fields,
     uploadUrl: Schema.optionalKey(Schema.String),
+    uploadResponseStatus: Schema.Literals([200, 204]),
   }),
 }).annotate(Tool.Destructive, true);
 const AttachmentDiscardTool = Tool.make("t3_attachment_discard", {

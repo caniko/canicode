@@ -5,6 +5,8 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "@cursor/sdk",
   // Playwright reads package.json and browsers.json beside its runtime modules.
   "playwright-core",
+  // The decoder loads its WASM from the installed package.
+  "jxl-oxide-wasm",
   "ffi-rs",
   "@yuuang/",
   "@ff-labs/",

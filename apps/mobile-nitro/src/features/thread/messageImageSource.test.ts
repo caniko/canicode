@@ -1,8 +1,10 @@
 import { EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { decodeDataImageUri, decodeInlineSvgDataUrl } from "../../ui/dataImageUri.ts";
 import { buildMessageImageGallery, resolveMessageMedia } from "./messageImageSource.ts";
+
+vi.mock("nitro-ui-core", () => ({ Platform: { OS: "android" } }));
 
 const baseContext = {
   environmentId: EnvironmentId.make("env-1"),
@@ -11,6 +13,15 @@ const baseContext = {
 };
 
 describe("resolveMessageMedia", () => {
+  it("keeps raw workspace JPEG XL embeds out of the Android gallery", () => {
+    const url = "./assets/photo.JXL";
+    expect(resolveMessageMedia(url, "Photo", baseContext)).toEqual({
+      kind: "file-link",
+      href: url,
+      label: "Photo",
+    });
+    expect(buildMessageImageGallery([{ url, alt: "Photo" }], baseContext).items).toEqual([]);
+  });
   it("resolves absolute host paths outside the workspace, even when workspaceRoot is null", () => {
     const path = "/Users/julius/.t3/userdata/scratch/before.png";
     expect(

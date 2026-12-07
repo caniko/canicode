@@ -155,21 +155,47 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     id: String, url: String, path: String, contentType: String,
     onProgress: any Callback<(Double), Void>
   ) throws -> any Promise<Double> {
+    let task = try startCacheUpload(id: id, url: url, path: path, contentType: contentType, onProgress: onProgress, readBody: false)
+    return .async { try await task.value.status }
+  }
+
+  func uploadCacheFileWithResponse(
+    id: String, url: String, path: String, contentType: String,
+    onProgress: any Callback<(Double), Void>
+  ) throws -> any Promise<CacheUploadResponse> {
+    let task = try startCacheUpload(id: id, url: url, path: path, contentType: contentType, onProgress: onProgress, readBody: true)
+    return .async {
+      let response = try await task.value
+      return CacheUploadResponse(status: response.status, body: response.body)
+    }
+  }
+
+  private func startCacheUpload(
+    id: String, url: String, path: String, contentType: String,
+    onProgress: any Callback<(Double), Void>, readBody: Bool
+  ) throws -> Task<UploadResponse, Error> {
     let file = try Self.cacheURL(path)
     guard let target = URL(string: url) else { throw RuntimeError("Invalid upload URL") }
     var request = URLRequest(url: target)
     request.httpMethod = "POST"
+    if readBody { request.timeoutInterval = 60 }
     request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-    // Streams the file from disk, so a large video never passes through JS.
-    let task = Task { () throws -> Double in
-      let (_, response) = try await URLSession.shared.upload(
-        for: request, fromFile: file, delegate: UploadProgress(onProgress))
-      return Double((response as? HTTPURLResponse)?.statusCode ?? 0)
+    let upload = CacheFileUpload(onProgress, readBody: readBody)
+    let session = URLSession(configuration: .default, delegate: upload, delegateQueue: nil)
+    let task = session.uploadTask(with: request, fromFile: file)
+    let (results, continuation) = AsyncThrowingStream<UploadResponse, Error>.makeStream()
+    upload.complete = { result in
+      Uploads.shared.finish(id, task)
+      session.finishTasksAndInvalidate()
+      continuation.yield(with: result)
+      continuation.finish()
     }
     Uploads.shared.set(id, task)
-    return .async {
-      defer { Uploads.shared.finish(id, task) }
-      return try await task.value
+    task.resume()
+    return Task {
+      var iterator = results.makeAsyncIterator()
+      guard let result = try await iterator.next() else { throw CancellationError() }
+      return result
     }
   }
 
@@ -441,13 +467,13 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 private final class Uploads: @unchecked Sendable {
   static let shared = Uploads()
   private let lock = NSLock()
-  private var tasks: [String: Task<Double, Error>] = [:]
+  private var tasks: [String: URLSessionUploadTask] = [:]
 
-  func set(_ id: String, _ task: Task<Double, Error>) {
+  func set(_ id: String, _ task: URLSessionUploadTask) {
     lock.withLock { tasks[id] = task }
   }
 
-  func finish(_ id: String, _ task: Task<Double, Error>) {
+  func finish(_ id: String, _ task: URLSessionUploadTask) {
     lock.withLock { if tasks[id] == task { tasks[id] = nil } }
   }
 
@@ -456,10 +482,49 @@ private final class Uploads: @unchecked Sendable {
   }
 }
 
-private final class UploadProgress: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  private let onProgress: any Callback<(Double), Void>
+private struct UploadResponse: Sendable {
+  let status: Double
+  let body: String
+}
 
-  init(_ onProgress: any Callback<(Double), Void>) { self.onProgress = onProgress }
+private final class CacheFileUpload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  private let onProgress: any Callback<(Double), Void>
+  private let readBody: Bool
+  // Set before the task is resumed; the delegate queue owns all access once it runs.
+  var complete: (@Sendable (Result<UploadResponse, Error>) -> Void)?
+  private var body = Data()
+  private var exceededLimit = false
+
+  init(_ onProgress: any Callback<(Double), Void>, readBody: Bool) {
+    self.onProgress = onProgress
+    self.readBody = readBody
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard readBody, let status = (dataTask.response as? HTTPURLResponse)?.statusCode,
+      (200..<300).contains(status), !exceededLimit else { return }
+    guard data.count <= 64 * 1024 - body.count else {
+      exceededLimit = true
+      dataTask.cancel()
+      return
+    }
+    body.append(data)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    let completion = complete
+    complete = nil
+    if exceededLimit {
+      completion?(.failure(RuntimeError("Upload response exceeds 64 KiB")))
+    } else if let error {
+      completion?(.failure(error))
+    } else {
+      completion?(.success(UploadResponse(
+        status: Double((task.response as? HTTPURLResponse)?.statusCode ?? 0),
+        body: String(decoding: body, as: UTF8.self)
+      )))
+    }
+  }
 
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,

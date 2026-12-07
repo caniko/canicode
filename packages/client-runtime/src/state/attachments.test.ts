@@ -10,7 +10,7 @@ import * as Fiber from "effect/Fiber";
 import { AtomRegistry } from "effect/reactivity";
 
 import type { AtomCommand } from "./runtime.ts";
-import { runAttachmentUploadCycle } from "./attachments.ts";
+import { parseNormalizedImageUpload, runAttachmentUploadCycle } from "./attachments.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const registry = {} as AtomRegistry.AtomRegistry;
@@ -56,6 +56,55 @@ const uploadInput: AttachmentCreateUploadUrlInput = {
 };
 
 describe("runAttachmentUploadCycle", () => {
+  it.effect("returns the canonical PNG for a 200 and only the id for a legacy 204", () =>
+    Effect.gen(function* () {
+      const attachment = {
+        type: "image",
+        id: "pending",
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 47,
+      };
+      const cycle = {
+        registry,
+        createUploadUrl: makeCreateUploadUrl("pending"),
+        remove,
+        environmentId,
+        resolveUploadUrl: () => "https://environment.test/upload",
+      };
+      const normalized = {
+        type: "normalized-image",
+        name: "photo.jxl",
+        mimeType: "image/jxl",
+        sizeBytes: 12,
+      } as const;
+      const transport = (id: string) =>
+        Effect.sync(() =>
+          parseNormalizedImageUpload(200, JSON.stringify({ attachment: { ...attachment, id } })),
+        );
+      expect(
+        yield* runAttachmentUploadCycle({
+          ...cycle,
+          upload: uploadInput,
+          transport: () => Effect.void,
+        }),
+      ).toEqual({ status: "uploaded", attachmentId: "pending" });
+      expect(
+        yield* runAttachmentUploadCycle({
+          ...cycle,
+          upload: normalized,
+          transport: () => transport("pending"),
+        }),
+      ).toEqual({ status: "uploaded", attachmentId: "pending", descriptor: attachment });
+      expect(
+        yield* runAttachmentUploadCycle({
+          ...cycle,
+          upload: normalized,
+          transport: () => transport("other"),
+        }),
+      ).toMatchObject({ status: "failed", step: "transfer", attachmentId: "pending" });
+    }),
+  );
   it.effect("aborts the transfer and deletes the fresh mint when interrupted", () =>
     Effect.gen(function* () {
       removeCalls.length = 0;

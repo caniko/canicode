@@ -10,6 +10,8 @@ import {
   createAttachmentEnvironmentAtoms,
   deletePendingAttachmentUpload,
   fileAttachmentTooLargeMessage,
+  normalizedJxlUploadLimit,
+  parseNormalizedImageUpload,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
 } from "@t3tools/client-runtime/state/attachments";
@@ -17,6 +19,7 @@ import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import {
+  type AttachmentCreateUploadUrlInput,
   AuthOrchestrationOperateScope,
   type ChatFileAttachment,
   type ChatImageAttachment,
@@ -30,10 +33,13 @@ import {
 import { T3UIKit, type PickedAttachment } from "app-t3uikit";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
+import { Platform } from "nitro-ui-core";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
+import { isAndroidRawJxl } from "../features/files/rawJxlDownload.ts";
 import { type MessageResolver, m as mNow } from "../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
 import { showAlert } from "../ui/uikit.ts";
@@ -50,12 +56,20 @@ import {
 export type DraftAttachment = PickedAttachment & {
   readonly id: string;
   readonly kind: "image" | "video" | "file";
+  readonly normalizedUpload?: {
+    readonly environmentId: EnvironmentId;
+    readonly descriptor: ChatImageAttachment;
+  };
 };
 
 type Draft = {
   readonly environmentId: EnvironmentId;
   readonly attachments: ReadonlyArray<DraftAttachment>;
 };
+type UploadResult = string | ChatImageAttachment;
+
+// Uploads held by a send can finish while the draft is empty.
+const normalizedUploads = new Map<string, ChatImageAttachment>();
 type UploadRequest = {
   readonly environmentId: EnvironmentId;
   readonly attachment: DraftAttachment;
@@ -77,6 +91,17 @@ const attachmentCommands = createAttachmentEnvironmentAtoms(connectionAtomRuntim
 const uploadKey = (environmentId: EnvironmentId, attachmentId: string) =>
   `${environmentId}:${attachmentId}`;
 
+// Match the server's two decoder slots without changing the general upload limit.
+const normalizedUploadSlots = new Map<EnvironmentId, Semaphore.Semaphore>();
+function normalizedSlotsFor(environmentId: EnvironmentId) {
+  let slots = normalizedUploadSlots.get(environmentId);
+  if (slots === undefined) {
+    slots = Semaphore.makeUnsafe(2);
+    normalizedUploadSlots.set(environmentId, slots);
+  }
+  return slots;
+}
+
 export function useDraftAttachments(key: string): ReadonlyArray<DraftAttachment> {
   return useAtomValue(draftAttachmentsAtom(key));
 }
@@ -90,10 +115,23 @@ export function useAttachmentUploadStatus(
 
 type UploadConfig = Pick<ServerConfig, "environment"> | null;
 
+function shouldNormalizeJxl(attachment: PickedAttachment, config: UploadConfig): boolean {
+  const limit = normalizedJxlUploadLimit(config?.environment.capabilities);
+  return (
+    Platform.OS === "android" &&
+    attachment.kind === "file" &&
+    (attachment.mimeType.toLowerCase() === "image/jxl" || /\.jxl$/i.test(attachment.name)) &&
+    limit !== undefined &&
+    attachment.sizeBytes > 0 &&
+    attachment.sizeBytes <= limit
+  );
+}
+
 /** apps/mobile's canUploadComposerAttachment: images need an upload-capable host, files its file cap. */
 function canUpload(attachment: DraftAttachment, config: UploadConfig): boolean {
   const capabilities = config?.environment.capabilities;
   if (capabilities === undefined) return false;
+  if (shouldNormalizeJxl(attachment, config)) return true;
   if (attachment.kind === "image") return true;
   return (
     capabilities.fileAttachments !== undefined &&
@@ -110,8 +148,14 @@ function imageMimeType(attachment: DraftAttachment) {
   return mimeType;
 }
 
-function uploadInput(attachment: DraftAttachment) {
+function uploadInput(
+  attachment: DraftAttachment,
+  config: UploadConfig,
+): AttachmentCreateUploadUrlInput {
   const fields = { name: attachment.name, sizeBytes: attachment.sizeBytes };
+  if (shouldNormalizeJxl(attachment, config)) {
+    return { type: "normalized-image", ...fields, mimeType: "image/jxl" };
+  }
   return attachment.kind === "image"
     ? { ...fields, mimeType: imageMimeType(attachment) }
     : { type: "file" as const, ...fields, mimeType: attachment.mimeType };
@@ -133,10 +177,12 @@ const UPLOAD_STALL_CHECK_MS = 10_000;
 async function transfer(
   url: string,
   attachment: DraftAttachment,
+  upload: AttachmentCreateUploadUrlInput,
   signal: AbortSignal,
   onProgress: (progress: number) => void,
   onTransportFailure: () => void,
-): Promise<void> {
+): Promise<void | ChatImageAttachment> {
+  signal.throwIfAborted();
   const id = randomUUID();
   const cancel = () => t3Platform().cancelUpload(id);
   signal.addEventListener("abort", cancel);
@@ -150,18 +196,22 @@ async function transfer(
     }, UPLOAD_STALL_CHECK_MS);
   };
   armStallCheck();
-  let status: number;
+  const progress = (fraction: number) => {
+    armStallCheck();
+    onProgress(fraction);
+  };
+  let response: number | { status: number; body: string };
   try {
-    status = await t3Platform().uploadCacheFile(
-      id,
-      url,
-      attachment.path,
-      attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType,
-      (progress) => {
-        armStallCheck();
-        onProgress(progress);
-      },
-    );
+    response =
+      upload.type === "normalized-image"
+        ? await t3Platform().uploadCacheFileWithResponse(
+            id,
+            url,
+            attachment.path,
+            upload.mimeType,
+            progress,
+          )
+        : await t3Platform().uploadCacheFile(id, url, attachment.path, upload.mimeType, progress);
   } catch (cause) {
     if (!signal.aborted) {
       onTransportFailure();
@@ -171,8 +221,10 @@ async function transfer(
     clearTimeout(stallTimer);
     signal.removeEventListener("abort", cancel);
   }
-  if (status < 200 || status >= 300) {
-    throw new Error(`Upload failed for '${attachment.name}' (${status}).`);
+  if (typeof response !== "number")
+    return parseNormalizedImageUpload(response.status, response.body);
+  if (response < 200 || response >= 300) {
+    throw new Error(`Upload failed for '${attachment.name}' (${response}).`);
   }
 }
 
@@ -184,17 +236,35 @@ const uploadAttachment = Effect.fn("ComposerAttachments.upload")(function* (
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
     return yield* attachmentUploadError(new Error("This connection cannot upload attachments."));
   }
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+  if (!canUpload(attachment, config)) {
+    return yield* attachmentUploadError(
+      new Error("This server does not support these attachments."),
+    );
+  }
   const upload = yield* Effect.try({
-    try: () => uploadInput(attachment),
+    try: () => uploadInput(attachment, config),
     catch: attachmentUploadError,
   });
+  const saved = attachment.normalizedUpload;
+  if (upload.type === "normalized-image" && saved?.environmentId === environmentId) {
+    const verification = yield* verifyPersistedAttachmentUpload({
+      registry: appAtomRegistry,
+      createAssetUrl: assetEnvironment.createUrl,
+      environmentId,
+      attachmentId: saved.descriptor.id,
+    });
+    if (verification.status === "verified") return saved.descriptor;
+    if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
+    recordNormalizedUpload(request);
+  }
   const checkHttpOrigin = () => {
     void runAtomCommand(appAtomRegistry, attachmentCommands.checkHttpOrigin, environmentId, {
       reportFailure: false,
       reportDefect: false,
     });
   };
-  const result = yield* runAttachmentUploadCycle({
+  const cycle = runAttachmentUploadCycle({
     registry: appAtomRegistry,
     createUploadUrl: attachmentCommands.createUploadUrl,
     remove: attachmentCommands.remove,
@@ -211,11 +281,14 @@ const uploadAttachment = Effect.fn("ComposerAttachments.upload")(function* (
     },
     transport: (url) =>
       Effect.tryPromise({
-        try: (signal) => transfer(url, attachment, signal, onProgress, checkHttpOrigin),
+        try: (signal) => transfer(url, attachment, upload, signal, onProgress, checkHttpOrigin),
         catch: attachmentUploadError,
       }),
   });
-  if (result.status === "uploaded") return result.attachmentId;
+  const result = yield* upload.type === "normalized-image"
+    ? cycle.pipe(Semaphore.withPermits(normalizedSlotsFor(environmentId), 1))
+    : cycle;
+  if (result.status === "uploaded") return result.descriptor ?? result.attachmentId;
   if (result.attachmentId !== null) {
     deletePendingAttachmentUpload({
       registry: appAtomRegistry,
@@ -251,14 +324,47 @@ const uploadRequestsAtom = Atom.make((get) =>
   }),
 ).pipe(Atom.withLabel("nitro:composer-attachment-upload-requests"));
 
+function recordNormalizedUpload(request: UploadRequest, descriptor?: ChatImageAttachment): void {
+  const { environmentId, attachment } = request;
+  const key = uploadKey(environmentId, attachment.id);
+  if (descriptor === undefined) normalizedUploads.delete(key);
+  else normalizedUploads.set(key, descriptor);
+  const drafts = appAtomRegistry.get(draftsAtom);
+  for (const [draftKey, draft] of Object.entries(drafts)) {
+    if (draft.environmentId !== environmentId) continue;
+    const current = draft.attachments.find((candidate) => candidate.id === attachment.id);
+    if (current === undefined || current.normalizedUpload?.descriptor === descriptor) continue;
+    appAtomRegistry.set(draftsAtom, {
+      ...appAtomRegistry.get(draftsAtom),
+      [draftKey]: {
+        ...draft,
+        attachments: draft.attachments.map((candidate) =>
+          candidate === current
+            ? { ...candidate, normalizedUpload: descriptor && { environmentId, descriptor } }
+            : candidate,
+        ),
+      },
+    });
+  }
+}
+
 let registry: ReturnType<typeof createRegistry> | null = null;
 function createRegistry() {
-  const uploads = createAttachmentUploadRegistry<UploadRequest>({
+  const uploads = createAttachmentUploadRegistry<UploadRequest, UploadResult>({
     key: (request) => uploadKey(request.environmentId, request.attachment.id),
     environmentId: (request) => request.environmentId,
     concurrencyPerEnvironment: 3,
     upload: uploadAttachment,
-    onChange: (statuses) => appAtomRegistry.set(uploadStatusesAtom, statuses),
+    onUploaded: (request, result) =>
+      Effect.sync(() =>
+        recordNormalizedUpload(request, typeof result === "string" ? undefined : result),
+      ),
+    onChange: (statuses) => {
+      for (const key of normalizedUploads.keys()) {
+        if (statuses[key] === undefined) normalizedUploads.delete(key);
+      }
+      appAtomRegistry.set(uploadStatusesAtom, statuses);
+    },
   });
   appAtomRegistry.subscribe(uploadRequestsAtom, (requests) => uploads.sync(requests), {
     immediate: true,
@@ -281,9 +387,21 @@ function setDraft(
 ) {
   uploads();
   const { [key]: _previous, ...rest } = appAtomRegistry.get(draftsAtom);
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+  const scoped = attachments.map((attachment) => {
+    if (attachment.normalizedUpload === undefined) return attachment;
+    if (
+      attachment.normalizedUpload.environmentId === environmentId &&
+      (config === null || shouldNormalizeJxl(attachment, config))
+    ) {
+      return attachment;
+    }
+    const { normalizedUpload: _reference, ...local } = attachment;
+    return local;
+  });
   appAtomRegistry.set(
     draftsAtom,
-    attachments.length === 0 ? rest : { ...rest, [key]: { environmentId, attachments } },
+    scoped.length === 0 ? rest : { ...rest, [key]: { environmentId, attachments: scoped } },
   );
 }
 
@@ -329,7 +447,12 @@ export function restoreDraftAttachments(
 ): void {
   const ids = new Set(attachments.map((attachment) => attachment.id));
   setDraft(key, environmentId, [
-    ...attachments,
+    ...attachments.map((attachment) => {
+      const descriptor = normalizedUploads.get(uploadKey(environmentId, attachment.id));
+      return descriptor === undefined
+        ? attachment
+        : { ...attachment, normalizedUpload: { environmentId, descriptor } };
+    }),
     ...readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id)),
   ]);
 }
@@ -386,18 +509,31 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   const key = uploadKey(request.environmentId, request.attachment.id);
   // An upload that finished earlier can outlive the server's pending-upload sweep.
   const finishedEarlier = queue.status(key)?.status === "ready";
-  const uploadedId = yield* queue.upload(request);
-  if (!finishedEarlier) return uploadedId;
+  const result = yield* queue.upload(request);
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(request.environmentId));
+  if ((typeof result !== "string") !== shouldNormalizeJxl(request.attachment, config)) {
+    recordNormalizedUpload(request);
+    queue.restart(key);
+    return yield* queue.upload({
+      ...request,
+      attachment: { ...request.attachment, normalizedUpload: undefined },
+    });
+  }
+  if (!finishedEarlier) return result;
   const verification = yield* verifyPersistedAttachmentUpload({
     registry: appAtomRegistry,
     createAssetUrl: assetEnvironment.createUrl,
     environmentId: request.environmentId,
-    attachmentId: uploadedId,
+    attachmentId: typeof result === "string" ? result : result.id,
   });
-  if (verification.status === "verified") return uploadedId;
+  if (verification.status === "verified") return result;
   if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
+  if (typeof result !== "string") recordNormalizedUpload(request);
   queue.restart(key);
-  return yield* queue.upload(request);
+  return yield* queue.upload({
+    ...request,
+    attachment: { ...request.attachment, normalizedUpload: undefined },
+  });
 });
 
 /** Uploads the attachments in order and resolves their message references, or an error to show. */
@@ -408,10 +544,12 @@ export async function uploadAttachmentsForSend(
   | {
       readonly _tag: "Ready";
       readonly references: ReadonlyArray<ChatImageAttachment | ChatFileAttachment>;
+      readonly draftAttachments: ReadonlyArray<DraftAttachment>;
     }
   | { readonly _tag: "Failed"; readonly message: string }
 > {
-  if (attachments.length === 0) return { _tag: "Ready", references: [] };
+  if (attachments.length === 0)
+    return { _tag: "Ready", references: [], draftAttachments: attachments };
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
   const unsupported = attachments.find((attachment) => !canUpload(attachment, config));
   if (unsupported !== undefined) {
@@ -424,13 +562,28 @@ export async function uploadAttachmentsForSend(
     };
   }
   return Effect.runPromise(
-    Effect.forEach(attachments, (attachment) =>
-      uploadForSend({ environmentId, attachment }).pipe(
-        Effect.map((id) => attachmentReference(attachment, id)),
-      ),
-    ).pipe(
+    Effect.forEach(attachments, (attachment) => uploadForSend({ environmentId, attachment })).pipe(
       Effect.match({
-        onSuccess: (references) => ({ _tag: "Ready" as const, references }),
+        onSuccess: (results) => ({
+          _tag: "Ready" as const,
+          references: results.map((result, index) =>
+            typeof result === "string" ? attachmentReference(attachments[index]!, result) : result,
+          ),
+          draftAttachments: attachments.map((attachment, index) => {
+            const result = results[index]!;
+            if (typeof result !== "string") {
+              if (
+                attachment.normalizedUpload?.environmentId === environmentId &&
+                attachment.normalizedUpload.descriptor === result
+              )
+                return attachment;
+              return { ...attachment, normalizedUpload: { environmentId, descriptor: result } };
+            }
+            if (attachment.normalizedUpload === undefined) return attachment;
+            const { normalizedUpload: _reference, ...local } = attachment;
+            return local;
+          }),
+        }),
         onFailure: (error) => ({ _tag: "Failed" as const, message: error.message }),
       }),
     ),
@@ -439,10 +592,19 @@ export async function uploadAttachmentsForSend(
 
 let picker: T3UIKit | undefined;
 
-function pickerOptions(selectionLimit: number, includeVideos: boolean) {
+function pickerOptions(selectionLimit: number, includeVideos: boolean, config: UploadConfig) {
+  const capabilities = config?.environment.capabilities;
+  const maxNormalizedImageBytes =
+    Platform.OS === "android" ? (normalizedJxlUploadLimit(capabilities) ?? 0) : 0;
   return {
     selectionLimit,
     includeVideos,
+    allowRawJxl: maxNormalizedImageBytes > 0,
+    maxNormalizedImageBytes,
+    maxFileBytes: clampFileAttachmentUploadBytes(
+      capabilities?.fileAttachments?.maxUploadBytes ??
+        (config === null ? PROVIDER_SEND_TURN_MAX_FILE_BYTES : 0),
+    ),
     maxImageBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
     maxImageEdge: IMAGE_ATTACHMENT_MAX_EDGE,
     imageMimeTypes: [...PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES],
@@ -458,6 +620,7 @@ export async function addPastedImages(input: {
   readonly fileURLs: ReadonlyArray<string>;
 }): Promise<void> {
   const title = mNow(msg("Could not paste images"));
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(input.environmentId));
   const remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
   if (remaining <= 0) {
     void showAlert(title, mNow(ATTACHMENT_LIMIT_MESSAGE));
@@ -468,23 +631,39 @@ export async function addPastedImages(input: {
   try {
     result = await picker.importAttachmentFiles(
       input.fileURLs.slice(0, remaining),
-      pickerOptions(remaining, false),
+      pickerOptions(remaining, false, config),
     );
   } catch {
     void showAlert(title, mNow(msg("Try again.")));
     return;
   }
-  const accepted = result.attachments.map((picked): DraftAttachment => ({
-    ...picked,
-    kind: picked.kind === "image" ? "image" : "file",
-    id: randomUUID(),
-  }));
+  const accepted: DraftAttachment[] = [];
+  const rejected: DraftAttachment[] = [];
+  for (const picked of result.attachments) {
+    const attachment: DraftAttachment = {
+      ...picked,
+      kind: picked.kind === "image" ? "image" : "file",
+      id: randomUUID(),
+    };
+    if (
+      Platform.OS === "android" &&
+      picked.mimeType === "image/jxl" &&
+      !canUpload(attachment, config)
+    ) {
+      rejected.push(attachment);
+    } else {
+      accepted.push(attachment);
+    }
+  }
+  discardAttachmentFiles(rejected);
   if (accepted.length > 0) {
     setDraft(input.key, input.environmentId, [...readDraftAttachments(input.key), ...accepted]);
   }
   const problems = [
     ...(input.fileURLs.length > remaining ? [mNow(ATTACHMENT_LIMIT_MESSAGE)] : []),
-    ...(result.failedNames.length > 0 ? [mNow(msg("Some images could not be read."))] : []),
+    ...(result.failedNames.length > 0 || rejected.length > 0
+      ? [mNow(msg("Some images could not be read."))]
+      : []),
   ];
   if (problems.length > 0) void showAlert(title, problems.join("\n\n"));
 }
@@ -539,19 +718,39 @@ export async function addPastedTextAttachment(input: {
   return true;
 }
 
-/** apps/mobile's draft attachment preview: Quick Look over the draft's files, from `id`. */
 export function previewDraftAttachments(
   attachments: ReadonlyArray<DraftAttachment>,
   id: string,
+  environmentId: EnvironmentId,
+  openUploaded: (image: ChatImageAttachment, gallery: ChatImageAttachment[]) => void,
 ): void {
+  const selected = attachments.find((attachment) => attachment.id === id);
+  if (selected === undefined) return;
+  const uploaded = selected.normalizedUpload;
+  if (uploaded?.environmentId === environmentId) {
+    openUploaded(
+      uploaded.descriptor,
+      attachments.flatMap(({ normalizedUpload }) =>
+        normalizedUpload?.environmentId === environmentId ? [normalizedUpload.descriptor] : [],
+      ),
+    );
+    return;
+  }
+  const isRawJxl = (attachment: DraftAttachment) =>
+    isAndroidRawJxl(attachment) || isAndroidRawJxl({ name: attachment.path });
   picker ??= new T3UIKit();
+  if (isRawJxl(selected)) {
+    picker.openCacheFile(selected.path, selected.name);
+    return;
+  }
+  const local =
+    Platform.OS === "android"
+      ? attachments.filter((attachment) => !isRawJxl(attachment))
+      : attachments;
   picker.previewCacheFiles(
-    attachments.map((attachment) => attachment.path),
-    attachments.map((attachment) => attachment.name),
-    Math.max(
-      0,
-      attachments.findIndex((attachment) => attachment.id === id),
-    ),
+    local.map((attachment) => attachment.path),
+    local.map((attachment) => attachment.name),
+    local.indexOf(selected),
   );
 }
 
@@ -571,7 +770,10 @@ export async function pickDraftAttachments(input: {
       : mNow(msg("Could not attach file"));
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
   const maxUploadBytes = config?.environment.capabilities.fileAttachments?.maxUploadBytes;
-  if (source === "files" && maxUploadBytes === undefined) {
+  const allowRawJxl =
+    Platform.OS === "android" &&
+    normalizedJxlUploadLimit(config?.environment.capabilities) !== undefined;
+  if (source === "files" && maxUploadBytes === undefined && !allowRawJxl) {
     void showAlert(title, mNow(msg("This server does not support file attachments.")));
     return;
   }
@@ -581,7 +783,7 @@ export async function pickDraftAttachments(input: {
     return;
   }
   picker ??= new T3UIKit();
-  const options = pickerOptions(remaining, maxUploadBytes !== undefined);
+  const options = pickerOptions(remaining, maxUploadBytes !== undefined, config);
   let result: Awaited<ReturnType<T3UIKit["pickMedia"]>>;
   try {
     result =
@@ -608,8 +810,12 @@ export async function pickDraftAttachments(input: {
         ? mNow(ATTACHMENT_LIMIT_MESSAGE)
         : kind === "video" && source === "media" && maxUploadBytes === undefined
           ? mNow(msg("Video attachments are unavailable here."))
-          : kind !== "image" && picked.sizeBytes > fileLimit
-            ? fileAttachmentTooLargeMessage(picked.name, fileLimit, mNow)
+          : kind !== "image" && !shouldNormalizeJxl(picked, config)
+            ? maxUploadBytes === undefined && config !== null
+              ? mNow(msg("This server does not support file attachments."))
+              : picked.sizeBytes > fileLimit
+                ? fileAttachmentTooLargeMessage(picked.name, fileLimit, mNow)
+                : null
             : null;
     if (problem === null) {
       accepted.push({ ...picked, kind, id: randomUUID() });
@@ -651,10 +857,10 @@ export async function addSharedAttachmentFiles(input: {
   picker ??= new T3UIKit();
   let result: Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>;
   try {
-    result = await picker.importAttachmentFiles(
-      input.fileURLs.slice(0, remaining),
-      pickerOptions(remaining, true),
-    );
+    result = await picker.importAttachmentFiles(input.fileURLs.slice(0, remaining), {
+      ...pickerOptions(remaining, true, config),
+      allowRawJxl: true,
+    });
   } catch {
     return {
       addedCount: 0,
@@ -673,11 +879,16 @@ export async function addSharedAttachmentFiles(input: {
         ? mNow(ATTACHMENT_LIMIT_MESSAGE)
         : picked.sizeBytes <= 0
           ? mNow(msg`'${{ name: picked.name }}' is empty or could not be read.`)
-          : kind !== "image" && config !== null && maxUploadBytes === undefined
+          : kind !== "image" &&
+              !shouldNormalizeJxl(picked, config) &&
+              config !== null &&
+              maxUploadBytes === undefined
             ? mNow(
                 msg`'${{ name: picked.name }}' was skipped because this server does not support files.`,
               )
-            : kind !== "image" && picked.sizeBytes > fileLimit
+            : kind !== "image" &&
+                !shouldNormalizeJxl(picked, config) &&
+                picked.sizeBytes > fileLimit
               ? fileAttachmentTooLargeMessage(picked.name, fileLimit, mNow)
               : null;
     if (problem === null) {

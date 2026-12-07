@@ -3,6 +3,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  type NormalizedAttachmentUploadResponse,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -645,9 +646,11 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
     // Keep the request stream in the route scope until the response is sent.
     const bodyPull = yield* Stream.toPull(request.stream);
     const stored = yield* storeAttachmentUpload(claims, Stream.fromPull(Effect.succeed(bodyPull)));
-    return stored.ok
-      ? HttpServerResponse.empty({ status: 204 })
-      : HttpServerResponse.text(stored.detail, { status: stored.status });
+    if (!stored.ok) return HttpServerResponse.text(stored.detail, { status: stored.status });
+    if (!stored.attachment) return HttpServerResponse.empty({ status: 204 });
+    return HttpServerResponse.jsonUnsafe({
+      attachment: stored.attachment,
+    } satisfies NormalizedAttachmentUploadResponse);
   }),
   SIGNED_URL_ROUTE_OPTIONS,
 );

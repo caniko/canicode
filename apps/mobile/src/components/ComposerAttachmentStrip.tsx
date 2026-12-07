@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 import { FilePreviewGallery, useFilePreviewGallery } from "./ui/FilePreviewGallery";
-import { composerImageGallery } from "../lib/composerImageGallery";
+import { composerImageGallery, normalizedComposerImageSource } from "../lib/composerImageGallery";
+import { useAssetUrl } from "../state/assets";
 import { SymbolView } from "./ui/AppSymbol";
 import { wholeUploadPercent } from "@t3tools/client-runtime/upload-progress";
 import { imageMimeType } from "@t3tools/shared/image";
@@ -148,25 +149,31 @@ function ComposerImageAttachment(
   const { attachment } = props;
   const withGallery = useFilePreviewGallery();
   const style = { width: props.size, height: props.size, borderRadius: props.borderRadius };
-  const previewUri = useComposerImagePreviewUri(attachment);
+  const localPreviewUri = useComposerImagePreviewUri(attachment);
+  const normalized = attachment.mimeType === "image/jxl";
+  const remote = normalizedComposerImageSource(attachment, props.environmentId);
+  const remoteUrl = useAssetUrl(remote?.environmentId ?? null, remote?.resource ?? null);
+  const previewUri = normalized ? remoteUrl : localPreviewUri;
   const sourceIdentifier = `draft-image:${attachment.id}`;
   return (
     <PresentationSource identifier={sourceIdentifier}>
       <Pressable
         accessibilityRole="imagebutton"
         accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
-        disabled={!props.onPressPreview}
+        disabled={!props.onPressPreview || (normalized && remoteUrl === null)}
         onPress={() =>
           props.onPressPreview?.(
             withGallery(
-              isFileBackedComposerAttachment(attachment)
-                ? { kind: "image", attachment, name: attachment.name, sourceIdentifier }
-                : {
-                    kind: "image",
-                    uri: attachment.dataUrl ?? attachment.previewUri,
-                    name: attachment.name,
-                    sourceIdentifier,
-                  },
+              remote
+                ? { ...remote, sourceIdentifier }
+                : isFileBackedComposerAttachment(attachment)
+                  ? { kind: "image", attachment, name: attachment.name, sourceIdentifier }
+                  : {
+                      kind: "image",
+                      uri: attachment.dataUrl ?? attachment.previewUri,
+                      name: attachment.name,
+                      sourceIdentifier,
+                    },
             ),
           )
         }
@@ -296,7 +303,7 @@ function ComposerVideoAttachment(props: {
 
 export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
   const gt = useGT();
-  const gallery = composerImageGallery(props.attachments);
+  const gallery = composerImageGallery(props.attachments, props.environmentId);
   const size = props.imageSize ?? 72;
   const radius = props.imageBorderRadius ?? 16;
   const removeButtonPlacement = props.removeButtonPlacement ?? "overlay";

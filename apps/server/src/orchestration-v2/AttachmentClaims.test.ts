@@ -61,6 +61,7 @@ describe("AttachmentClaims", () => {
       const attachment = claimed.attachments[0]!;
       expect(attachmentIsPendingUpload(attachment)).toBe(false);
       expect(parseThreadSegmentFromAttachmentId(attachment.id)).toBe("thread-claims-1");
+      expect(attachment).toEqual({ ...pending, id: attachment.id });
       expect(claimed.claimedPaths).toHaveLength(1);
       expect(NodeFS.existsSync(claimed.claimedPaths[0]!)).toBe(true);
       const pendingFiles = NodeFS.readdirSync(config.attachmentsDir).filter((entry) =>

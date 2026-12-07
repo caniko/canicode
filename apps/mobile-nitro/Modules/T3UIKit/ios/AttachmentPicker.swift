@@ -25,12 +25,13 @@ extension HybridT3UIKit {
     -> any Promise<AttachmentPickResult>
   {
     let picks = fileURLs.compactMap(URL.init(string:)).filter(\.isFileURL).map { url in
-      PendingPick(name: url.lastPathComponent) { destination in
-        try FileManager.default.copyItem(at: url, to: destination)
+      PendingPick(name: url.lastPathComponent) { destination, maxBytes in
+        try AttachmentPicker.copyBounded(from: url, to: destination, maxBytes: maxBytes)
       }
     }
     return .async {
-      await AttachmentPicker.copy(picks, options: options, fromDocuments: false)
+      await AttachmentPicker.copy(
+        picks, options: options, fromDocuments: false, allowsJxlFileFallback: options.allowRawJxl)
     }
   }
 }
@@ -38,7 +39,7 @@ extension HybridT3UIKit {
 /// A pick still in the picker's hands: copies it to `destination` while its file is readable.
 private struct PendingPick: Sendable {
   let name: String
-  let copy: @Sendable (_ destination: URL) async throws -> Void
+  let copy: @Sendable (_ destination: URL, _ maxBytes: Double?) async throws -> Void
 }
 
 private enum AttachmentPicker {
@@ -47,6 +48,7 @@ private enum AttachmentPicker {
 
   static let thumbnailEdge: Double = 216
   static let jpegQuality: CGFloat = 0.85
+  static let jpegXLIdentifier = "public.jpeg-xl"
 
   @MainActor
   static func presentPhotos(_ options: AttachmentPickerOptions) async -> [PendingPick] {
@@ -78,8 +80,8 @@ private enum AttachmentPicker {
         delegate = nil
         continuation.resume(
           returning: urls.map { url in
-            PendingPick(name: url.lastPathComponent) { destination in
-              try FileManager.default.copyItem(at: url, to: destination)
+            PendingPick(name: url.lastPathComponent) { destination, maxBytes in
+              try copyBounded(from: url, to: destination, maxBytes: maxBytes)
             }
           })
       }
@@ -94,14 +96,15 @@ private enum AttachmentPicker {
     let isVideo = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
     let typeIdentifier =
       provider.registeredTypeIdentifiers.first { identifier in
+        if !isVideo && identifier == jpegXLIdentifier { return true }
         guard let type = UTType(identifier) else { return false }
         return type.conforms(to: isVideo ? .movie : .image)
       } ?? (isVideo ? UTType.movie : UTType.image).identifier
-    let ext = UTType(typeIdentifier)?.preferredFilenameExtension
+    let ext = typeIdentifier == jpegXLIdentifier ? "jxl" : UTType(typeIdentifier)?.preferredFilenameExtension
     let base = provider.suggestedName ?? (isVideo ? "video" : "image")
     let name = ext.map { base.hasSuffix(".\($0)") ? base : "\(base).\($0)" } ?? base
     nonisolated(unsafe) let unsafeProvider = provider
-    return PendingPick(name: name) { destination in
+    return PendingPick(name: name) { destination, maxBytes in
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
         // Downloads iCloud originals; the file only exists until the handler returns.
         _ = unsafeProvider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
@@ -110,7 +113,7 @@ private enum AttachmentPicker {
             return
           }
           do {
-            try FileManager.default.copyItem(at: url, to: destination)
+            try copyBounded(from: url, to: destination, maxBytes: maxBytes)
             continuation.resume()
           } catch {
             continuation.resume(throwing: error)
@@ -120,9 +123,37 @@ private enum AttachmentPicker {
     }
   }
 
+  static func copyBounded(from source: URL, to destination: URL, maxBytes: Double?) throws {
+    if let maxBytes {
+      let size = fileSize(source)
+      guard maxBytes > 0, Double(size) <= maxBytes else {
+        throw RuntimeError("\(source.lastPathComponent) is too large.")
+      }
+    }
+    try FileManager.default.copyItem(at: source, to: destination)
+  }
+
+  /// Bounds the pre-copy check for files and videos kept as-is without blocking image fitting.
+  private static func preCopyLimit(
+    for fileName: String, options: AttachmentPickerOptions, fromDocuments: Bool
+  ) -> Double? {
+    let ext = (fileName as NSString).pathExtension.lowercased()
+    let type = UTType(filenameExtension: ext)
+    if type?.conforms(to: .movie) == true { return options.maxFileBytes }
+    let isJxl = ext == "jxl" || type?.identifier == jpegXLIdentifier
+    let isImage = isJxl || type?.conforms(to: .image) == true
+    if !isImage { return options.maxFileBytes }
+    let mimeType = isJxl ? "image/jxl" : type?.preferredMIMEType ?? "application/octet-stream"
+    if fromDocuments && !isJxl && !options.imageMimeTypes.contains(mimeType) {
+      return options.maxFileBytes
+    }
+    return nil
+  }
+
   /// Copies each pick under Caches/t3code/composer-attachments, fitting images to the options.
   static func copy(
-    _ picks: [PendingPick], options: AttachmentPickerOptions, fromDocuments: Bool
+    _ picks: [PendingPick], options: AttachmentPickerOptions, fromDocuments: Bool,
+    allowsJxlFileFallback: Bool = false
   ) async -> AttachmentPickResult {
     guard !picks.isEmpty, let directory = try? attachmentDirectory() else {
       return AttachmentPickResult(attachments: [], failedNames: picks.map(\.name))
@@ -133,12 +164,13 @@ private enum AttachmentPicker {
       let id = UUID().uuidString.lowercased()
       let safeName = safeFileName(pick.name)
       let destination = directory.appendingPathComponent("\(id)-\(safeName)")
+      let copyLimit = preCopyLimit(for: safeName, options: options, fromDocuments: fromDocuments)
       do {
-        try await pick.copy(destination)
+        try await pick.copy(destination, copyLimit)
         attachments.append(
           try describe(
             destination, name: pick.name, id: id, directory: directory, options: options,
-            fromDocuments: fromDocuments))
+            fromDocuments: fromDocuments, allowsJxlFileFallback: fromDocuments || allowsJxlFileFallback))
       } catch {
         try? FileManager.default.removeItem(at: destination)
         failedNames.append(pick.name)
@@ -149,14 +181,16 @@ private enum AttachmentPicker {
 
   private static func describe(
     _ file: URL, name: String, id: String, directory: URL, options: AttachmentPickerOptions,
-    fromDocuments: Bool
+    fromDocuments: Bool, allowsJxlFileFallback: Bool
   ) throws -> PickedAttachment {
     let type = UTType(filenameExtension: file.pathExtension)
-    let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
+    let isJxl = file.pathExtension.lowercased() == "jxl" || type?.identifier == jpegXLIdentifier
+    let mimeType = isJxl ? "image/jxl" : type?.preferredMIMEType ?? "application/octet-stream"
     let size = fileSize(file)
     guard size > 0 else { throw RuntimeError("\(name) is empty.") }
     let thumbnail = directory.appendingPathComponent("\(id)-thumbnail.jpg")
     if type?.conforms(to: .movie) == true {
+      guard Double(size) <= options.maxFileBytes else { throw RuntimeError("\(name) is too large.") }
       let dimensions = videoSize(file)
       let thumbnailPath = writeVideoThumbnail(file, to: thumbnail) ? relativePath(thumbnail) : ""
       return PickedAttachment(
@@ -164,21 +198,25 @@ private enum AttachmentPicker {
         kind: "video", width: dimensions.width,
         height: dimensions.height, thumbnailPath: thumbnailPath)
     }
-    let isImage = type?.conforms(to: .image) == true
-    let keepsFormat = options.imageMimeTypes.contains(mimeType)
-    // The document picker keeps an unsupported or oversized picture a plain file, like apps/mobile.
-    if !isImage || (fromDocuments && (!keepsFormat || Double(size) > options.maxImageBytes)) {
-      return PickedAttachment(
-        path: relativePath(file), name: name, mimeType: mimeType, sizeBytes: Double(size),
-        kind: "file", width: 0, height: 0, thumbnailPath: "")
+    let isImage = isJxl || type?.conforms(to: .image) == true
+    let keepsFormat = !isJxl && options.imageMimeTypes.contains(mimeType)
+    if isImage && (isJxl || !fromDocuments || (keepsFormat && Double(size) <= options.maxImageBytes)) {
+      do {
+        let fitted = try fitImage(
+          file, name: name, mimeType: mimeType, keepsFormat: keepsFormat, options: options)
+        let thumbnailPath = writeImageThumbnail(fitted.url, to: thumbnail) ? relativePath(thumbnail) : ""
+        return PickedAttachment(
+          path: relativePath(fitted.url), name: fitted.name, mimeType: fitted.mimeType,
+          sizeBytes: Double(fileSize(fitted.url)), kind: "image", width: fitted.width,
+          height: fitted.height, thumbnailPath: thumbnailPath)
+      } catch where isJxl && allowsJxlFileFallback {
+        // Keep the original file if this device cannot read the JPEG XL.
+      }
     }
-    let fitted = try fitImage(
-      file, name: name, mimeType: mimeType, keepsFormat: keepsFormat, options: options)
-    let thumbnailPath = writeImageThumbnail(fitted.url, to: thumbnail) ? relativePath(thumbnail) : ""
+    guard Double(size) <= options.maxFileBytes else { throw RuntimeError("\(name) is too large.") }
     return PickedAttachment(
-      path: relativePath(fitted.url), name: fitted.name, mimeType: fitted.mimeType,
-      sizeBytes: Double(fileSize(fitted.url)), kind: "image", width: fitted.width,
-      height: fitted.height, thumbnailPath: thumbnailPath)
+      path: relativePath(file), name: name, mimeType: mimeType, sizeBytes: Double(size),
+      kind: "file", width: 0, height: 0, thumbnailPath: "")
   }
 
   private struct FittedImage {
@@ -189,17 +227,25 @@ private enum AttachmentPicker {
     let height: Double
   }
 
-  /// apps/mobile's composer image fit: a supported original under the byte cap keeps its bytes
-  /// unless a PNG or JPEG edge is over the limit; anything else renders as JPEG until it fits.
+  /// Keep supported originals when they fit; render other images to a provider format.
   private static func fitImage(
     _ file: URL, name: String, mimeType: String, keepsFormat: Bool,
     options: AttachmentPickerOptions
   ) throws -> FittedImage {
-    guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else {
+    let isJxl = mimeType == "image/jxl"
+    if isJxl {
+      guard #available(iOS 17, *) else { throw RuntimeError("Failed to read \(name).") }
+    }
+    guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
       throw RuntimeError("Failed to read \(name).")
     }
     let size = orientedSize(source)
     let longest = max(size.width, size.height)
+    if isJxl {
+      guard CGImageSourceGetType(source) == (jpegXLIdentifier as CFString),
+        size.width > 0, size.height > 0, longest <= 16_384, size.width * size.height <= 64_000_000
+      else { throw RuntimeError("Failed to read \(name).") }
+    }
     let maxEdge = options.maxImageEdge
     let fitsBytes = keepsFormat && Double(fileSize(file)) <= options.maxImageBytes
     let downscalable = mimeType == "image/png" || mimeType == "image/jpeg"
@@ -209,25 +255,40 @@ private enum AttachmentPicker {
     }
     // An oversized edge rescales in its own format; anything else becomes a JPEG.
     let sameFormat = fitsBytes && downscalable
-    let png = sameFormat && mimeType == "image/png"
-    let outputMime = sameFormat ? mimeType : "image/jpeg"
-    let outputName =
-      sameFormat
-        || name.range(of: #"\.jpe?g$"#, options: [.regularExpression, .caseInsensitive]) != nil
-      ? name : "\((name as NSString).deletingPathExtension).jpg"
-    let output = file.deletingLastPathComponent()
-      .appendingPathComponent("\(UUID().uuidString.lowercased())-\(safeFileName(outputName))")
+    let sourceHasAlpha = isJxl
+      ? (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])?[kCGImagePropertyHasAlpha] as? Bool
+      : nil
+    var jpegOnly = false
     var edge = longest > 0 ? min(longest, maxEdge) : maxEdge
     // Encoded size tracks pixel count, so each retry scales the edge by the square root.
     for attempt in 0...3 {
-      guard let image = render(source, maxEdge: edge),
-        let data = encode(image, png: png)
-      else { throw RuntimeError("Failed to read \(name).") }
+      guard let image = render(source, maxEdge: edge) else {
+        throw RuntimeError("Failed to read \(name).")
+      }
+      if isJxl && CGImageSourceGetStatusAtIndex(source, 0) != .statusComplete {
+        throw RuntimeError("Failed to read \(name).")
+      }
+      var png = (sameFormat && mimeType == "image/png")
+        || (isJxl && !jpegOnly && (sourceHasAlpha ?? hasAlpha(image)))
+      guard var data = encode(image, png: png) else { throw RuntimeError("Failed to read \(name).") }
+      if isJxl && png && Double(data.count) > options.maxImageBytes {
+        jpegOnly = true
+        png = false
+        guard let jpeg = encode(image, png: false) else { throw RuntimeError("Failed to read \(name).") }
+        data = jpeg
+      }
       let bytes = Double(data.count)
       if bytes <= options.maxImageBytes || attempt == 3 {
         guard bytes <= options.maxImageBytes else {
           throw RuntimeError("\(name) exceeds the attachment limit.")
         }
+        let outputMime = png ? "image/png" : "image/jpeg"
+        let ext = png ? "png" : "jpg"
+        let outputName = sameFormat
+          || (!isJxl && name.range(of: #"\.jpe?g$"#, options: [.regularExpression, .caseInsensitive]) != nil)
+          ? name : "\((name as NSString).deletingPathExtension).\(ext)"
+        let output = file.deletingLastPathComponent()
+          .appendingPathComponent("\(UUID().uuidString.lowercased())-\(safeFileName(outputName))")
         try data.write(to: output, options: .atomic)
         try? FileManager.default.removeItem(at: file)
         return FittedImage(
@@ -237,6 +298,13 @@ private enum AttachmentPicker {
       edge = max(1, floor(edge * sqrt(options.maxImageBytes / bytes) * 0.9))
     }
     throw RuntimeError("\(name) exceeds the attachment limit.")
+  }
+
+  private static func hasAlpha(_ image: CGImage) -> Bool {
+    switch image.alphaInfo {
+    case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: return true
+    default: return false
+    }
   }
 
   private static func render(_ source: CGImageSource, maxEdge: Double) -> CGImage? {

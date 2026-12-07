@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.text.Editable
 import android.text.InputType
@@ -867,9 +868,7 @@ internal class SelectionAwareEditText(
       // Keep the activity-scoped grant while JavaScript asynchronously reads the dropped images.
       activity.requestDragAndDropPermissions(event)
       (0 until clip.itemCount).mapNotNull { index ->
-        clip.getItemAt(index).uri?.takeIf { uri ->
-          context.contentResolver.getType(uri)?.startsWith("image/") == true
-        }?.toString()
+        clip.getItemAt(index).uri?.takeIf(::isComposerImageUri)?.toString()
       }
     } catch (_: SecurityException) {
       emptyList()
@@ -931,16 +930,17 @@ internal class SelectionAwareEditText(
     return true
   }
 
+  private fun isComposerImageUri(uri: Uri): Boolean =
+    context.contentResolver.getType(uri)?.startsWith("image/", ignoreCase = true) == true ||
+      uri.lastPathSegment?.endsWith(".jxl", ignoreCase = true) == true
+
   private fun pasteImagesOrInterceptedText(): Boolean {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val clip = clipboard?.primaryClip
     val imageUris = buildList {
       if (clip != null) {
         for (index in 0 until clip.itemCount) {
-          clip.getItemAt(index).uri?.let { uri ->
-            val mimeType = context.contentResolver.getType(uri)
-            if (mimeType?.startsWith("image/") == true) add(uri.toString())
-          }
+          clip.getItemAt(index).uri?.takeIf(::isComposerImageUri)?.let { add(it.toString()) }
         }
       }
     }

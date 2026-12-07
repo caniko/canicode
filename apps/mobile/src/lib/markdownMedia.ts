@@ -16,6 +16,7 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { normalizeNativeMarkdownUrl, resolveMarkdownLinkPresentation } from "./markdownLinks";
 import { resolveMobileMarkdownMediaSource } from "./markdownMediaSource";
+import { supportsRawJxlPreview } from "./rawJxlPreview";
 
 import type { FilePreviewSource } from "../components/ui/FilePreviewModal";
 import type { MediaVideoPreviewSource } from "./videoPreviewSource";
@@ -60,11 +61,13 @@ export function resolveMarkdownMediaPreview(
         : mediaFileReference(path, input.workspaceRoot);
     const name = reference && mediaReferenceFileName(reference);
     const extension = name?.slice(name.lastIndexOf(".")).toLowerCase() ?? "";
+    const rawJxl =
+      !supportsRawJxlPreview && classified._tag === "WorkspaceFile" && extension === ".jxl";
     const isFile = classified._tag === "WorkspaceFile" || /^\.[a-z0-9]+$/i.test(extension);
     if (
       name &&
       isFile &&
-      mediaMimeTypeFromExtension(extension) === null &&
+      (rawJxl || mediaMimeTypeFromExtension(extension) === null) &&
       (classified._tag !== "Direct" ||
         Object.hasOwn(DOCUMENT_MIME_TYPES, extension) ||
         audioMimeTypeFromExtension(extension) !== null)
@@ -77,10 +80,11 @@ export function resolveMarkdownMediaPreview(
           : classified._tag === "WorkspaceFile"
             ? "file"
             : "document";
-      const mimeType =
-        audioMimeType ??
-        (kind === "file" ? "text/plain" : DOCUMENT_MIME_TYPES[extension]) ??
-        "application/octet-stream";
+      const mimeType = rawJxl
+        ? "image/jxl"
+        : (audioMimeType ??
+          (kind === "file" ? "text/plain" : DOCUMENT_MIME_TYPES[extension]) ??
+          "application/octet-stream");
       const common = {
         kind: kind === "pdf" ? ("pdf" as const) : ("document" as const),
         name,
@@ -173,7 +177,11 @@ export function markdownFileEmbedLabel(
   }
   const file = resolveMarkdownLinkPresentation(href);
   if (file.kind === "file" && file.line === undefined) {
-    if (mediaMimeTypeFromExtension(file.path.slice(file.path.lastIndexOf("."))) !== null)
+    const extension = file.path.slice(file.path.lastIndexOf(".")).toLowerCase();
+    if (
+      (supportsRawJxlPreview || extension !== ".jxl") &&
+      mediaMimeTypeFromExtension(extension) !== null
+    )
       return null;
   }
   return file.kind === "file" ? file.label : null;

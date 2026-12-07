@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   executeAtomQuery: vi.fn(),
   removeUpload: Symbol("remove-upload"),
   preparedConnection: Symbol("prepared-connection"),
+  serverConfig: Symbol("server-config"),
   runAtomCommand: vi.fn(),
   readAtom: vi.fn(),
   upload: vi.fn(),
@@ -78,6 +79,10 @@ vi.mock("../state/session", () => ({
   environmentSession: {
     preparedConnectionValueAtom: () => mocks.preparedConnection,
   },
+}));
+
+vi.mock("../state/server", () => ({
+  serverEnvironment: { configValueAtom: () => mocks.serverConfig },
 }));
 
 // Cuts the expo-crypto -> react-native import chain out of the test graph.
@@ -201,7 +206,11 @@ describe("prepareTurnAttachments", () => {
     mocks.deleteFile.mockReset();
     mocks.readBase64.mockReset();
     mocks.readBase64.mockResolvedValue("YWJj");
-    mocks.readAtom.mockReturnValue(Option.some({ httpBaseUrl: "https://environment.example/" }));
+    mocks.readAtom.mockImplementation((atom: unknown) =>
+      atom === mocks.serverConfig
+        ? null
+        : Option.some({ httpBaseUrl: "https://environment.example/" }),
+    );
     mocks.runAtomCommand.mockImplementation(async (_registry: unknown, command: unknown) =>
       command === mocks.createUploadUrl
         ? {
@@ -216,6 +225,90 @@ describe("prepareTurnAttachments", () => {
     );
     mocks.upload.mockResolvedValue({ status: 204, body: "", headers: {} });
   });
+
+  it.effect(
+    "sends the canonical PNG, reuses it on restore, and uploads raw bytes again after expiry",
+    () =>
+      Effect.gen(function* () {
+        mocks.readAtom.mockImplementation((atom: unknown) =>
+          atom === mocks.serverConfig
+            ? {
+                environment: {
+                  capabilities: {
+                    normalizedImageUploads: { maxUploadBytes: 42, mimeTypes: ["image/jxl"] },
+                  },
+                },
+              }
+            : Option.some({ httpBaseUrl: "https://environment.example/" }),
+        );
+        const source = {
+          ...fileBackedImage,
+          name: "photo.jxl",
+          mimeType: "image/jxl",
+          sizeBytes: 42,
+          previewUri: "",
+          fileUri: "file:///documents/t3-composer-attachments/photo.jxl",
+        };
+        const canonical = {
+          type: "image",
+          id: MINTED_ID,
+          name: "photo.png",
+          mimeType: "image/png",
+          sizeBytes: 1024,
+        };
+        mocks.upload.mockResolvedValue({
+          status: 200,
+          body: JSON.stringify({ attachment: canonical }),
+        });
+
+        const uploaded = yield* prepare({ environmentId, attachments: [source] });
+        if (uploaded.status !== "ready") throw new Error("Upload was abandoned");
+        expect(uploaded.attachments).toEqual([canonical]);
+        expect(uploaded.draftAttachments).toEqual([
+          {
+            ...source,
+            uploadedAttachmentId: canonical.id,
+            uploadEnvironmentId: environmentId,
+            uploadedDescriptor: canonical,
+          },
+        ]);
+        expect(mocks.runAtomCommand).toHaveBeenCalledWith(
+          expect.anything(),
+          mocks.createUploadUrl,
+          {
+            environmentId,
+            input: {
+              type: "normalized-image",
+              mimeType: "image/jxl",
+              name: source.name,
+              sizeBytes: 42,
+            },
+          },
+        );
+        expect(mocks.upload).toHaveBeenCalledWith(
+          source.fileUri,
+          expect.any(String),
+          expect.objectContaining({ headers: { "Content-Type": "image/jxl" } }),
+        );
+        const restored = yield* prepare({ environmentId, attachments: uploaded.draftAttachments });
+        expect(restored).toMatchObject({ status: "ready", attachments: [canonical] });
+        expect(mocks.upload).toHaveBeenCalledTimes(1);
+
+        mocks.executeAtomQuery.mockResolvedValueOnce({
+          _tag: "Failure",
+          error: { _tag: "AssetAttachmentNotFoundError" },
+        });
+        const refreshed = yield* prepare({ environmentId, attachments: uploaded.draftAttachments });
+        expect(refreshed).toMatchObject({ status: "ready", attachments: [canonical] });
+        expect(mocks.upload).toHaveBeenCalledTimes(2);
+
+        const overLimit = yield* Effect.flip(
+          prepare({ environmentId, attachments: [{ ...source, sizeBytes: 43 }] }),
+        );
+        expect(overLimit.message).toContain("photo.jxl");
+        expect(mocks.upload).toHaveBeenCalledTimes(2);
+      }),
+  );
 
   it.effect("does not mint or transfer attachments without task operation access", () =>
     Effect.gen(function* () {
@@ -232,6 +325,27 @@ describe("prepareTurnAttachments", () => {
       expect(mocks.runAtomCommand).not.toHaveBeenCalled();
       expect(mocks.upload).not.toHaveBeenCalled();
     }),
+  );
+
+  it.effect(
+    "rejects a raw JPEG XL draft rather than sending it through the legacy image path",
+    () =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          prepare({
+            environmentId,
+            attachments: [
+              {
+                ...image,
+                name: "art.jxl",
+                mimeType: "image/jxl",
+                dataUrl: "data:image/jxl;base64,/wpBQkM=",
+              },
+            ],
+          }),
+        );
+        expect(error.message).toContain("Unsupported image type");
+      }),
   );
 
   it.effect("inlines a file-backed image lazily when the server lacks image uploads", () =>

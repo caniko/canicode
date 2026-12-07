@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import {
+  ChatImageAttachment,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
@@ -108,6 +109,8 @@ export const AssetCreateUrlResult = Schema.Struct({
 export type AssetCreateUrlResult = typeof AssetCreateUrlResult.Type;
 
 export const ATTACHMENT_UPLOAD_URL_TTL_MS = 10 * 60_000;
+export const NORMALIZED_IMAGE_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+export const NORMALIZED_IMAGE_UPLOAD_MIME_TYPES = ["image/jxl"] as const;
 
 const ImageAttachmentCreateUploadUrlInput = Schema.Struct({
   type: Schema.optionalKey(Schema.Literal("image")),
@@ -129,9 +132,20 @@ const FileAttachmentCreateUploadUrlInput = Schema.Struct({
   ),
 });
 
+const NormalizedImageAttachmentCreateUploadUrlInput = Schema.Struct({
+  type: Schema.Literal("normalized-image"),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  mimeType: Schema.Literals(NORMALIZED_IMAGE_UPLOAD_MIME_TYPES),
+  sizeBytes: NonNegativeInt.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(NORMALIZED_IMAGE_UPLOAD_MAX_BYTES),
+  ),
+});
+
 export const AttachmentCreateUploadUrlInput = Schema.Union([
   ImageAttachmentCreateUploadUrlInput,
   FileAttachmentCreateUploadUrlInput,
+  NormalizedImageAttachmentCreateUploadUrlInput,
 ]);
 export type AttachmentCreateUploadUrlInput = typeof AttachmentCreateUploadUrlInput.Type;
 
@@ -144,6 +158,11 @@ export const AttachmentCreateUploadUrlResult = Schema.Struct({
   expiresAt: Schema.Number,
 });
 export type AttachmentCreateUploadUrlResult = typeof AttachmentCreateUploadUrlResult.Type;
+
+export const NormalizedAttachmentUploadResponse = Schema.Struct({
+  attachment: ChatImageAttachment,
+});
+export type NormalizedAttachmentUploadResponse = typeof NormalizedAttachmentUploadResponse.Type;
 
 export const AttachmentDeleteInput = Schema.Struct({
   attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),

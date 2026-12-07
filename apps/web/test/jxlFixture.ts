@@ -1,0 +1,50 @@
+const codestream = "/woAcLASCAgQAGAASxKlQoUkloGNGwAMAA6eDwDKxT9jRswX";
+
+// A 2×1 image, with an optional JPEG XL container around the same codestream.
+export function jxlFixture(container = false): Uint8Array<ArrayBuffer> {
+  const bytes = Uint8Array.from(atob(codestream), (char) => char.charCodeAt(0));
+  if (!container) return bytes;
+  return Uint8Array.of(
+    0,
+    0,
+    0,
+    12,
+    0x4a,
+    0x58,
+    0x4c,
+    0x20,
+    0x0d,
+    0x0a,
+    0x87,
+    0x0a,
+    0,
+    0,
+    0,
+    20,
+    0x66,
+    0x74,
+    0x79,
+    0x70,
+    0x6a,
+    0x78,
+    0x6c,
+    0x20,
+    0,
+    0,
+    0,
+    0,
+    0x6a,
+    0x78,
+    0x6c,
+    0x20,
+    0,
+    0,
+    0,
+    bytes.length + 8,
+    0x6a,
+    0x78,
+    0x6c,
+    0x63,
+    ...bytes,
+  );
+}

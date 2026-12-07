@@ -2,12 +2,14 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
+  normalizedJxlUploadLimit,
 } from "@t3tools/client-runtime/state/attachments";
 import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ExecutionEnvironmentCapabilities,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type { ResolvedSharePayload, SharePayload } from "expo-sharing";
@@ -15,8 +17,11 @@ import { msg, plural, part } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 
-import { DraftComposerAttachmentSchema } from "../../lib/composer-image-schema";
-import { fitComposerImage } from "../../lib/composerImageFit";
+import {
+  DraftComposerAttachmentSchema,
+  stageComposerJxlFile,
+} from "../../lib/composer-image-schema";
+import { fitComposerImage, isJxlSource, withNormalizedJxl } from "../../lib/composerImageFit";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { estimateBase64ByteSize } from "../../lib/base64";
 
@@ -164,11 +169,13 @@ export function selectIncomingShareAttachments(input: {
 
 export function selectIncomingShareAttachmentsForServer(input: {
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  readonly allowNormalizedJxl?: boolean;
   readonly serverConfig: {
     readonly environment: {
-      readonly capabilities: {
-        readonly fileAttachments?: { readonly maxUploadBytes: number };
-      };
+      readonly capabilities: Pick<
+        ExecutionEnvironmentCapabilities,
+        "fileAttachments" | "normalizedImageUploads"
+      >;
     };
   } | null;
 }):
@@ -184,10 +191,24 @@ export function selectIncomingShareAttachmentsForServer(input: {
   }
   const capabilities = input.serverConfig?.environment.capabilities;
   const maxFileAttachmentBytes = capabilities?.fileAttachments?.maxUploadBytes ?? null;
+  const normalizedLimit = input.allowNormalizedJxl
+    ? normalizedJxlUploadLimit(capabilities)
+    : undefined;
+  const attachments =
+    normalizedLimit === undefined
+      ? input.attachments
+      : input.attachments.map((attachment): DraftComposerAttachment =>
+          attachment.type === "file" &&
+          attachment.mimeType === "image/jxl" &&
+          attachment.sizeBytes > 0 &&
+          attachment.sizeBytes <= normalizedLimit
+            ? stageComposerJxlFile(attachment)
+            : attachment,
+        );
   return {
     status: "ready",
     ...selectIncomingShareAttachments({
-      attachments: input.attachments,
+      attachments,
       maxFileAttachmentBytes,
     }),
   };
@@ -323,16 +344,74 @@ export async function buildIncomingShareDraft(input: {
       continue;
     }
 
-    const mimeType = (
-      resolved?.contentMimeType ??
-      payload.mimeType ??
-      (payload.shareType === "image" ? "image/png" : "application/octet-stream")
-    ).toLowerCase();
-    const name =
-      nonBlankName(resolved?.originalName) ??
-      nonBlankName(payload.originalName) ??
-      fallbackName(uri, index, mimeType);
-    if (payload.shareType !== "image") {
+    const originalName = nonBlankName(resolved?.originalName) ?? nonBlankName(payload.originalName);
+    const jxl =
+      isJxlSource(
+        resolved?.contentMimeType,
+        originalName,
+        payload.originalName,
+        uri,
+        payload.value,
+      ) || isJxlSource(payload.mimeType);
+    const mimeType = jxl
+      ? "image/jxl"
+      : (
+          nonBlankName(resolved?.contentMimeType) ??
+          nonBlankName(payload.mimeType) ??
+          (payload.shareType === "image" ? "image/png" : "application/octet-stream")
+        ).toLowerCase();
+    const name = originalName ?? fallbackName(uri, index, mimeType);
+    if (jxl) {
+      let persistedUri: string | undefined;
+      try {
+        const { persistFile, readBase64, readSize } = input.fileReader;
+        const attachment = uri
+          ? await withNormalizedJxl(uri, name, async (image) => {
+              const identity = {
+                id: `${input.id}-image-${index}`,
+                type: "image" as const,
+                name: image.name,
+                mimeType: image.mimeType,
+              };
+              if (persistFile) {
+                persistedUri = await persistFile(image.uri, image.name);
+                const sizeBytes = (await readSize?.(persistedUri)) ?? 0;
+                if (sizeBytes > 0 && sizeBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+                  return {
+                    ...identity,
+                    sizeBytes,
+                    fileUri: persistedUri,
+                    previewUri: persistedUri,
+                  };
+                }
+              } else {
+                const base64 = await readBase64(image.uri);
+                const sizeBytes = estimateBase64ByteSize(base64);
+                if (sizeBytes > 0 && sizeBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+                  const dataUrl = `data:${image.mimeType};base64,${base64}`;
+                  return { ...identity, sizeBytes, dataUrl, previewUri: dataUrl };
+                }
+              }
+              throw new Error("Invalid normalized JPEG XL size.");
+            })
+          : null;
+        if (attachment !== null) {
+          attachments.push(attachment);
+          await releaseOwnedFiles(input.fileReader, [uri, payload.value]);
+          continue;
+        }
+      } catch {
+        await releaseOwnedFiles(input.fileReader, [persistedUri]);
+      }
+      // The inbox retains raw Android files before it knows their destination.
+      const { Platform } = await import("react-native");
+      if (payload.shareType === "image" && Platform.OS !== "android") {
+        warnings.push(m(msg`Could not read '${{ name }}'.`));
+        await releaseOwnedFiles(input.fileReader, [uri, payload.value]);
+        continue;
+      }
+    }
+    if (payload.shareType !== "image" || jxl) {
       if (!uri) {
         warnings.push(m(msg("One shared file could not be read.")));
         continue;

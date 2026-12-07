@@ -246,7 +246,7 @@ export async function fitImageToMaxEdge(
 }
 
 export async function renderThumbnailFromBitmap(
-  bitmap: ImageBitmap,
+  bitmap: ImageBitmap | OffscreenCanvas | HTMLCanvasElement,
   colorSpace: PredefinedColorSpace,
   encode: EncodeCanvas,
 ): Promise<Blob | null> {
