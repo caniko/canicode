@@ -37,6 +37,18 @@
     // lib.optionalAttrs (cfg.fleetixPeers != []) {
       CANICODE_PEER_MESH_PEERS = lib.concatStringsSep "," cfg.fleetixPeers;
     };
+  placementEnvironment = lib.optionalAttrs cfg.fleetixPlacement.enable ({
+      CANICODE_FLEETIX_PLACEMENT = "1";
+      CANICODE_FLEETIX_CLAIM_TTL_SECS = toString cfg.fleetixPlacement.claimTtlSecs;
+    }
+    // lib.optionalAttrs (cfg.fleetixPlacement.claimMemory != null) {
+      CANICODE_FLEETIX_CLAIM_MEMORY = cfg.fleetixPlacement.claimMemory;
+    }
+    // lib.optionalAttrs (cfg.fleetixPlacement.hostMap != {}) {
+      CANICODE_FLEETIX_HOST_MAP = lib.concatStringsSep "," (
+        lib.mapAttrsToList (peer: host: "${peer}=${host}") cfg.fleetixPlacement.hostMap
+      );
+    });
   systemdEnvironment = lib.mapAttrsToList (name: value: ''"${name}=${lib.escape ["\\" "\""] value}"'');
 in {
   options.programs.canicode = {
@@ -68,6 +80,24 @@ in {
       type = lib.types.listOf (lib.types.strMatching "[1-9A-HJ-NP-Za-km-z]+");
       default = [];
       description = "Allowed libp2p peer IDs. The peer mesh still requires a private key.";
+    };
+    fleetixPlacement = {
+      enable = lib.mkEnableOption "opt-in Fleetix Hub compute placement and scoped claims for remote delegation";
+      claimTtlSecs = lib.mkOption {
+        type = lib.types.ints.between 30 300;
+        default = 90;
+        description = "Lifetime of a Fleetix compute claim in seconds between renewals.";
+      };
+      claimMemory = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[0-9]+([KMGT]i?B)?");
+        default = null;
+        description = "Optional memory reservation requested for each remote task.";
+      };
+      hostMap = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.strMatching "[a-z0-9][a-z0-9-]*");
+        default = {};
+        description = "Map linked environment IDs or labels to Fleetix host names.";
+      };
     };
     service.enable = lib.mkEnableOption "the Canicode systemd user service (Linux only)";
     port = lib.mkOption {
@@ -148,6 +178,10 @@ in {
           assertion = !edgeEnabled || (cfg.service.enable && isLinux);
           message = "programs.canicode.wireguard.edgePort requires programs.canicode.service.enable on Linux.";
         }
+        {
+          assertion = !cfg.fleetixPlacement.enable || lib.all (peer: builtins.match "[^,=\r\n]+" peer != null) (lib.attrNames cfg.fleetixPlacement.hostMap);
+          message = "programs.canicode.fleetixPlacement.hostMap keys must be nonempty and cannot contain commas, equals signs, or line breaks.";
+        }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;
       home.sessionVariables = privacyEnvironment // workspaceEnvironment // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;};
@@ -161,6 +195,7 @@ in {
             privacyEnvironment
             // {CANICODE_HOME = serviceHome;}
             // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) workspaceEnvironment
+            // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) placementEnvironment
             // wireguardEnvironment
             // lib.optionalAttrs (cfg.wireguard.trustedCidrs != []) {
               CANICODE_WG_CIDRS = lib.replaceStrings ["%"] ["%%"] (lib.concatStringsSep "," cfg.wireguard.trustedCidrs);

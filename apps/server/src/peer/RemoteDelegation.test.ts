@@ -66,6 +66,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as FleetixPlacement from "./FleetixPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -155,6 +156,7 @@ interface BoxThread {
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
+  readonly launchFailure: Ref.Ref<boolean>;
   /** Once set, the box's thread calls go to this real orchestration. */
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
 }
@@ -199,6 +201,7 @@ const makeBoxThread = Effect.gen(function* () {
     releaseStop: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
+    launchFailure: yield* Ref.make(false),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
   } satisfies BoxThread;
 });
@@ -597,7 +600,19 @@ const boxToolkitLayer = (thread: BoxThread) => {
   });
   const layerBoxLaunches = Layer.mock(ThreadLaunch.ThreadLaunchService)({
     launch: (input) =>
-      Ref.get(thread.runless).pipe(
+      Ref.get(thread.launchFailure).pipe(
+        Effect.flatMap((failing) =>
+          failing
+            ? Effect.fail(
+                new ThreadLaunch.ThreadLaunchError({
+                  operation: "create-thread",
+                  commandId: input.commandId,
+                  projectId: input.projectId,
+                  cause: new Error("Launch refused by the box"),
+                }),
+              )
+            : Ref.get(thread.runless),
+        ),
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
@@ -756,6 +771,7 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  placement: Layer.Layer<FleetixPlacement.FleetixPlacement> | typeof Layer.empty = Layer.empty,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -784,6 +800,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provide(placement),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -1054,6 +1071,75 @@ const captureThreadReads = (nativeFetch: typeof globalThis.fetch) => {
   };
   return { reads, fetch };
 };
+
+it.effect.each(["busy", "launch failed", "completed"] as const)(
+  "Fleetix admission for a remote task: %s",
+  (outcome) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        yield* Ref.set(thread.launchFailure, outcome === "launch failed");
+        const boxEnv = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const released = yield* Deferred.make<void>();
+        const claim = { id: "claim", host: "nomad", holder: "laptop" };
+        let acquisitions = 0;
+        const placement = Layer.succeed(FleetixPlacement.FleetixPlacement, {
+          enabled: Effect.succeed(true),
+          status: Effect.succeedNone,
+          resolveTargetHost: (peer) =>
+            Effect.succeed(peer.environmentId === box.environmentId ? "nomad" : undefined),
+          acquireClaim: ({ targetHost }) =>
+            outcome === "busy"
+              ? Effect.fail(
+                  new FleetixPlacement.FleetixPlacementBusyError({
+                    targetHost,
+                    reason: "busy",
+                    message: "No Fleetix capacity on nomad.",
+                  }),
+                )
+              : Effect.acquireRelease(
+                  Effect.sync(() => {
+                    acquisitions++;
+                    return Option.some(claim);
+                  }),
+                  () => Deferred.succeed(released, undefined),
+                ),
+        });
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, placement);
+        yield* linkTo(a.links, boxEnv, "full-access");
+        yield* seedParent(a);
+        if (outcome !== "completed") {
+          const refused = yield* a.call("delegate_task", {
+            task: "Run the suite.",
+            target: { environmentId: box.environmentId, projectId: boxProject },
+            mode: "async",
+            clientRequestId: "fleetix-test",
+          });
+          expect(refused.isError).toBe(true);
+          expect(yield* Ref.get(thread.launched)).toBeNull();
+          if (outcome === "busy") {
+            expect(JSON.stringify(refused.content)).toContain("No Fleetix capacity on nomad");
+          }
+          expect(yield* Deferred.isDone(released)).toBe(outcome === "launch failed");
+          return;
+        }
+
+        const delegated = yield* delegateToBox(a);
+        expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
+        expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
+        expect(acquisitions).toBe(1);
+        expect(yield* Deferred.isDone(released)).toBe(false);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "completed" });
+        yield* Deferred.await(released);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
   Effect.scoped(
