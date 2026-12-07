@@ -88,6 +88,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
 const decodeServerProvider = Schema.decodeSync(ServerProvider);
 const encodeServerProvider = Schema.encodeSync(ServerProvider);
+const encodeServerProviderEffect = Schema.encodeEffect(ServerProvider);
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodedDefaultServerSettings = encodeServerSettings(DEFAULT_SERVER_SETTINGS);
@@ -2759,7 +2760,7 @@ it.layer(
             "getProviders should hold the enriched snapshot, not the stale pending one refresh returned",
           ).toEqual([expect.objectContaining(enriched)]);
           expect(returned).toEqual([expect.objectContaining(enriched)]);
-          const wire = yield* Schema.encodeEffect(ServerProvider)(returned[0]!);
+          const wire = yield* encodeServerProviderEffect(returned[0]!);
           expect(wire).not.toHaveProperty("iconUrl");
           expect(yield* readProviderStatusCache(filePath)).toEqual(
             expect.objectContaining(enriched),

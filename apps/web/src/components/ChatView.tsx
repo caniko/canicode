@@ -150,7 +150,6 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useMemo,
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
@@ -586,10 +585,7 @@ export default function ChatView(props: ChatViewProps) {
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
-  const routeThreadRef = useMemo(
-    () => scopeThreadRef(environmentId, threadId),
-    [environmentId, threadId],
-  );
+  const routeThreadRef = scopeThreadRef(environmentId, threadId);
   const routeThreadKey = scopedThreadKey(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -1299,10 +1295,10 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelOpen = rightPanelState.isOpen;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
-  const rightPanelPresenceValue = useMemo(
-    () => ({ activeSurface: activeRightPanelSurface, surfaces: rightPanelState.surfaces }),
-    [activeRightPanelSurface, rightPanelState.surfaces],
-  );
+  const rightPanelPresenceValue = {
+    activeSurface: activeRightPanelSurface,
+    surfaces: rightPanelState.surfaces,
+  };
   const rightPanelPresence = usePanelPresence(
     rightPanelOpen && activeThreadRef !== null,
     rightPanelPresenceValue,
@@ -1846,17 +1842,13 @@ export default function ChatView(props: ChatViewProps) {
     blobPreviews: optimisticBlobPreviews,
     setOptimisticUserMessages: setHeldOptimisticUserMessages,
   });
-  const anchoredTimelineMessages = useMemo(
-    () =>
-      feedbackSubmissions.flatMap((submission) =>
-        submission.status === "interrupted"
-          ? []
-          : [
-              { ...codexFeedbackMessage(submission, "user", messages), runId: null },
-              { ...codexFeedbackMessage(submission, "assistant", messages), runId: null },
-            ],
-      ),
-    [feedbackSubmissions, messages],
+  const anchoredTimelineMessages = feedbackSubmissions.flatMap((submission) =>
+    submission.status === "interrupted"
+      ? []
+      : [
+          { ...codexFeedbackMessage(submission, "user", messages), runId: null },
+          { ...codexFeedbackMessage(submission, "assistant", messages), runId: null },
+        ],
   );
   const timelineEntriesInput = {
     optimisticMessages: optimisticUserMessages,
@@ -1873,10 +1865,7 @@ export default function ChatView(props: ChatViewProps) {
   // The structure has no assistant or reasoning text, so those rows stay out of
   // ChatView's own entries (anchoring, rewind, prompt history); ThreadTimeline
   // renders every row from the live turn items.
-  const serverTimelineRows = useMemo(
-    () => serverVisibleTurnItems.filter(isCompleteTurnItemRow),
-    [serverVisibleTurnItems],
-  );
+  const serverTimelineRows = serverVisibleTurnItems.filter(isCompleteTurnItemRow);
   const hasStreamedTimelineRows =
     isServerThread && serverTimelineRows.length !== serverVisibleTurnItems.length;
   const serverTimelineEntries = useIncrementalTimelineEntries(activeThreadKey, {
@@ -3749,6 +3738,10 @@ export default function ChatView(props: ChatViewProps) {
     runShellCommand: runSideChatShellCommandStable,
   };
 
+  const openAgentHub = useStableCallback(() => {
+    useRightPanelStore.getState().open(routeThreadRef, "agent-hub");
+  });
+
   if (!activeThread) {
     return embedded ? null : <NoActiveThreadState />;
   }
@@ -3827,9 +3820,6 @@ export default function ChatView(props: ChatViewProps) {
     keybindings,
     "rightPanel.toggleMaximized",
   );
-  const openAgentHub = useStableCallback(() => {
-    useRightPanelStore.getState().open(routeThreadRef, "agent-hub");
-  });
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}

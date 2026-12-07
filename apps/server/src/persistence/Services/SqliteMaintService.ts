@@ -42,7 +42,7 @@ export const makeNativeSqliteMaintBridge = Effect.fn("makeNativeSqliteMaintBridg
   >,
 ) {
   const capabilities = yield* Effect.cached(
-    native.health().pipe(Effect.catchTag("NativeError", () => Effect.undefined)),
+    native.health().pipe(Effect.catchTags({ NativeError: () => Effect.undefined })),
   );
   return SqliteMaintBridge.of({
     hardDelete: Effect.fn("SqliteMaintBridge.hardDelete")(

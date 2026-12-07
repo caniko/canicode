@@ -17,7 +17,9 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
 
+import { m, type MessageResolver } from "../../i18n/messages";
 import { workEntrySignalsSevereFailure, type WorkLogEntry } from "../../session-logic";
 
 export const AGENT_HUB_GRID_LOG_LIMIT = 40;
@@ -31,11 +33,11 @@ export const AGENT_ACTIVITY_FILTERS: ReadonlyArray<{
   readonly id: AgentActivityFilter;
   readonly label: string;
 }> = [
-  { id: "all", label: "All" },
-  { id: "tools", label: "Tools" },
-  { id: "thinking", label: "Thinking" },
-  { id: "errors", label: "Errors" },
-  { id: "replies", label: "Replies" },
+  { id: "all", label: msg("All") },
+  { id: "tools", label: msg("Tools") },
+  { id: "thinking", label: msg("Thinking") },
+  { id: "errors", label: msg("Errors") },
+  { id: "replies", label: msg("Replies") },
 ];
 
 export interface AgentActivityEntry {
@@ -181,6 +183,7 @@ function hostsLiveAgents(shell: ShellForLiveAgents): boolean {
 export function collectLiveAgentParents(
   shells: ReadonlyArray<ShellForLiveAgents>,
   scope: LiveAgentParentScope,
+  resolve: MessageResolver = m,
 ): ReadonlyArray<LiveAgentParent> {
   const byKey = new Map<string, ShellForLiveAgents>();
   for (const shell of shells) byKey.set(`${shell.environmentId}:${shell.id}`, shell);
@@ -194,7 +197,7 @@ export function collectLiveAgentParents(
       environmentId: shell.environmentId,
       projectId: shell.projectId,
       threadId,
-      title: byKey.get(key)?.title ?? "Thread",
+      title: byKey.get(key)?.title ?? resolve(msg("Thread")),
     });
   };
   for (const shell of shells) {

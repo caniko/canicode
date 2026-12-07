@@ -5,6 +5,9 @@ import {
 import type { OmpLoginPrompt, OmpLoginProvider, OmpLoginState } from "@t3tools/contracts";
 import { parseLocalhostAuthRedirect } from "@t3tools/shared/localhostAuthRedirect";
 import { isLoopbackHost } from "@t3tools/shared/preview";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 
 /** The providers most people sign in to, in the order they are offered. */
 const POPULAR_LOGIN_PROVIDER_IDS: ReadonlyArray<string> = [
@@ -232,14 +235,14 @@ export function chooseLoginWay(
 }
 
 /** What a non-primary way is called in the "Other ways to sign in" list. */
-export function loginWayLabel(way: OmpLoginProvider): string {
+export function loginWayLabel(way: OmpLoginProvider, resolve: MessageResolver = m): string {
   switch (way.flow) {
     case "device_code":
-      return "Approve with a device code";
+      return resolve(msg("Approve with a device code"));
     case "localhost_redirect":
-      return "Browser sign-in (via localhost)";
+      return resolve(msg("Browser sign-in (via localhost)"));
     default:
-      return "Sign in another way";
+      return resolve(msg("Sign in another way"));
   }
 }
 

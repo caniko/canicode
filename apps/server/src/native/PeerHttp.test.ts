@@ -1,13 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Sign the fixture's real socket challenge.
-import { createHmac } from "node:crypto";
-import { once } from "node:events";
+import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics nodeBuiltinImport:off -- Exercise streaming over a real loopback socket.
-import { createServer, type RequestListener } from "node:http";
+import * as NodeHttp from "node:http";
+import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { expect, it, onTestFinished, vi } from "vite-plus/test";
+import { onTestFinished, vi } from "vite-plus/test";
 
 import { CanicodeNativeClient, NativeError } from "./CanicodeNativeClient.ts";
 import { peerFetch, peerHttpClient } from "./PeerHttp.ts";
@@ -17,15 +17,15 @@ const url = `${route.url}/mcp?test=1`;
 
 const proxyToken = "0123456789abcdef";
 
-async function openProxy(handler: RequestListener, authenticate = true) {
-  const server = createServer((request, response) => {
+async function openProxy(handler: NodeHttp.RequestListener, authenticate = true) {
+  const server = NodeHttp.createServer((request, response) => {
     if (authenticate && request.method === "OPTIONS" && request.url === "/__canicode_proxy_auth") {
       const nonce = request.headers["x-canicode-proxy-nonce"];
       if (typeof nonce !== "string") {
         response.writeHead(400).end();
         return;
       }
-      const proof = createHmac("sha256", proxyToken).update(nonce).digest("hex");
+      const proof = NodeCrypto.createHmac("sha256", proxyToken).update(nonce).digest("hex");
       response.writeHead(200, { "x-canicode-proxy-proof": proof, "content-length": "0" }).end();
       return;
     }
@@ -36,7 +36,10 @@ async function openProxy(handler: RequestListener, authenticate = true) {
     await server[Symbol.asyncDispose]();
   });
   server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  await new Promise<void>((resolve, reject) => {
+    server.once("listening", resolve);
+    server.once("error", reject);
+  });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing proxy address");
   const proxyUrl = `http://127.0.0.1:${address.port}`;
@@ -45,76 +48,71 @@ async function openProxy(handler: RequestListener, authenticate = true) {
   };
 }
 
-it("proxies binary requests with the verified route, not caller-supplied proxy headers", async () => {
-  const received = Promise.withResolvers<{
-    method: string | undefined;
-    path: string | undefined;
-    headers: Record<string, string | string[] | undefined>;
-    body: Buffer;
-  }>();
-  const proxy = await openProxy((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      received.resolve({
-        method: request.method,
-        path: request.url,
-        headers: request.headers,
-        body: Buffer.concat(chunks),
-      });
-      response.writeHead(201, { "content-type": "application/octet-stream" });
-      response.end(Buffer.from([0, 255]));
-    });
-  });
-  const result = await Effect.runPromise(
-    Effect.gen(function* () {
-      const client = yield* HttpClient.HttpClient;
-      const native = yield* CanicodeNativeClient;
-      const response = yield* peerHttpClient(client, route)
-        .execute(
-          HttpClientRequest.post(url).pipe(
-            HttpClientRequest.setHeaders({
-              authorization: "Bearer fixture",
-              "X-Canicode-Proxy-Auth": "ignored",
-              "X-Canicode-Peer-Target": "ignored",
-              "X-Canicode-Wg-Interface": "ignored",
-              "X-Canicode-Wg-Cidrs": "ignored",
-            }),
-            HttpClientRequest.bodyUint8Array(new Uint8Array([0, 254])),
-          ),
-        )
-        .pipe(
-          Effect.provideService(CanicodeNativeClient, {
-            ...native,
-            ...proxy,
-            allowedCidrs: ["192.0.2.0/24", "2001:db8::/32"],
+it.live("proxies binary requests with the verified route, not caller-supplied proxy headers", () =>
+  Effect.gen(function* () {
+    const received = Promise.withResolvers<{
+      method: string | undefined;
+      path: string | undefined;
+      headers: Record<string, string | string[] | undefined>;
+      body: Buffer;
+    }>();
+    const proxy = yield* Effect.promise(() =>
+      openProxy((request, response) => {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          received.resolve({
+            method: request.method,
+            path: request.url,
+            headers: request.headers,
+            body: Buffer.concat(chunks),
+          });
+          response.writeHead(201, { "content-type": "application/octet-stream" });
+          response.end(Buffer.from([0, 255]));
+        });
+      }),
+    );
+    const client = yield* HttpClient.HttpClient;
+    const native = yield* CanicodeNativeClient;
+    const response = yield* peerHttpClient(client, route)
+      .execute(
+        HttpClientRequest.post(url).pipe(
+          HttpClientRequest.setHeaders({
+            authorization: "Bearer fixture",
+            "X-Canicode-Proxy-Auth": "ignored",
+            "X-Canicode-Peer-Target": "ignored",
+            "X-Canicode-Wg-Interface": "ignored",
+            "X-Canicode-Wg-Cidrs": "ignored",
           }),
-        );
-      return {
-        status: response.status,
-        headers: response.headers,
-        body: yield* response.arrayBuffer,
-      };
-    }).pipe(Effect.provide([FetchHttpClient.layer, CanicodeNativeClient.layerDisabled])),
-  );
-  expect(await received.promise).toEqual({
-    method: "POST",
-    path: "/mcp?test=1",
-    headers: expect.objectContaining({
-      authorization: "Bearer fixture",
-      "content-length": "2",
-      "content-type": "application/octet-stream",
-      "x-canicode-proxy-auth": proxyToken,
-      "x-canicode-peer-target": url,
-      "x-canicode-wg-interface": route.wgInterface,
-      "x-canicode-wg-cidrs": "192.0.2.0/24,2001:db8::/32",
-    }),
-    body: Buffer.from([0, 254]),
-  });
-  expect(result.status).toBe(201);
-  expect(result.headers["content-type"]).toBe("application/octet-stream");
-  expect(new Uint8Array(result.body)).toEqual(new Uint8Array([0, 255]));
-});
+          HttpClientRequest.bodyUint8Array(new Uint8Array([0, 254])),
+        ),
+      )
+      .pipe(
+        Effect.provideService(CanicodeNativeClient, {
+          ...native,
+          ...proxy,
+          allowedCidrs: ["192.0.2.0/24", "2001:db8::/32"],
+        }),
+      );
+    expect(yield* Effect.promise(() => received.promise)).toEqual({
+      method: "POST",
+      path: "/mcp?test=1",
+      headers: expect.objectContaining({
+        authorization: "Bearer fixture",
+        "content-length": "2",
+        "content-type": "application/octet-stream",
+        "x-canicode-proxy-auth": proxyToken,
+        "x-canicode-peer-target": url,
+        "x-canicode-wg-interface": route.wgInterface,
+        "x-canicode-wg-cidrs": "192.0.2.0/24,2001:db8::/32",
+      }),
+      body: Buffer.from([0, 254]),
+    });
+    expect(response.status).toBe(201);
+    expect(response.headers["content-type"]).toBe("application/octet-stream");
+    expect(new Uint8Array(yield* response.arrayBuffer)).toEqual(new Uint8Array([0, 255]));
+  }).pipe(Effect.provide([FetchHttpClient.layer, CanicodeNativeClient.layerDisabled])),
+);
 
 it("delivers an SSE event before the upstream ends", async () => {
   const finish = Promise.withResolvers<void>();
@@ -214,24 +212,31 @@ it.each([false, true])("closes the proxy on abort (headers received: %s)", async
   await closed.promise;
 });
 
-it("fails closed when the native service is missing, disabled, or rejects proxy acquisition", async () => {
-  using nodeFetch = vi
-    .spyOn(globalThis, "fetch")
-    .mockRejectedValue(new Error("Unexpected Node fetch"));
-  await expect(peerFetch(route, url)).rejects.toThrow("require the native WireGuard transport");
-  const disabled = await Effect.runPromise(
-    CanicodeNativeClient.pipe(Effect.provide(CanicodeNativeClient.layerDisabled)),
-  );
-  await expect(peerFetch(route, url, undefined, disabled)).rejects.toThrow(
-    "canicode-native wg.peerProxy: unavailable",
-  );
-  await expect(
-    peerFetch(route, url, undefined, {
-      wgPeerProxy: () => Effect.fail(new NativeError({ op: "wg.peerProxy", reason: "native" })),
-    }),
-  ).rejects.toThrow("canicode-native wg.peerProxy: native");
-  expect(nodeFetch).not.toHaveBeenCalled();
-});
+it.live(
+  "fails closed when the native service is missing, disabled, or rejects proxy acquisition",
+  () =>
+    Effect.gen(function* () {
+      using nodeFetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("Unexpected Node fetch"));
+      yield* Effect.promise(() =>
+        expect(peerFetch(route, url)).rejects.toThrow("require the native WireGuard transport"),
+      );
+      const disabled = yield* CanicodeNativeClient;
+      yield* Effect.promise(async () => {
+        await expect(peerFetch(route, url, undefined, disabled)).rejects.toThrow(
+          "canicode-native wg.peerProxy: unavailable",
+        );
+        await expect(
+          peerFetch(route, url, undefined, {
+            wgPeerProxy: () =>
+              Effect.fail(new NativeError({ op: "wg.peerProxy", reason: "native" })),
+          }),
+        ).rejects.toThrow("canicode-native wg.peerProxy: native");
+        expect(nodeFetch).not.toHaveBeenCalled();
+      });
+    }).pipe(Effect.provide(CanicodeNativeClient.layerDisabled)),
+);
 
 it.each([307, 308])("rejects proxy HTTP %i redirects without following them", async (status) => {
   let requests = 0;

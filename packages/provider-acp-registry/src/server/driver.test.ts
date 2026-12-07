@@ -33,6 +33,7 @@ import {
 import { normalizeAcpRegistryLiveConfiguration } from "./probe.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
+const encodeServerProvider = Schema.encodeSync(ServerProvider);
 const identity = {
   instanceId: ProviderInstanceId.make("acpRegistry_test"),
   displayName: "Test ACP",
@@ -127,7 +128,7 @@ describe("acpRegistrySnapshotReadiness", () => {
       },
     });
 
-    const wire = Schema.encodeSync(ServerProvider)(snapshot);
+    const wire = encodeServerProvider(snapshot);
     expect(wire.iconDataUrl).toBe(iconDataUrl);
     expect(wire).not.toHaveProperty("iconUrl");
   });

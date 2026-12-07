@@ -13,9 +13,11 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { msg, part, plural } from "gt-react";
 
 import { openResumeSessionDialog } from "../components/resumeSessionDialogState";
 import { toastManager } from "../components/ui/toast";
+import { m } from "../i18n/messages";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../state/server";
@@ -49,7 +51,7 @@ export function useResumableSessionInstances(
 export function acpFailureMessage(result: AtomCommandResult<unknown, unknown>): string | null {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return null;
   const error = squashAtomCommandFailure(result);
-  return error instanceof Error ? error.message : "The ACP operation failed.";
+  return error instanceof Error ? error.message : m(msg("The ACP operation failed."));
 }
 
 export function reportAcpFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
@@ -107,10 +109,20 @@ export function useOfferSessionResume() {
     if (count === 0) return;
     const toastId = toastManager.add({
       type: "info",
-      title: `${count}${hasMore ? "+" : ""} earlier ${count === 1 && !hasMore ? "session" : "sessions"} in ${projectTitle}`,
-      description: "Pick one up where the agent left off.",
+      title: hasMore
+        ? m(msg`${{ count }}+ earlier sessions in ${{ projectTitle }}`)
+        : m(
+            msg`${plural(
+              { count },
+              {
+                one: part`${{ count }} earlier session in ${{ projectTitle }}`,
+                other: part`${{ count }} earlier sessions in ${{ projectTitle }}`,
+              },
+            )}`,
+          ),
+      description: m(msg("Pick one up where the agent left off.")),
       actionProps: {
-        children: "Resume session…",
+        children: m(msg("Resume session…")),
         onClick: () => {
           toastManager.close(toastId);
           openResumeSessionDialog(projectRef);

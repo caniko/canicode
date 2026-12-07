@@ -7,9 +7,11 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import type { AtomRegistry } from "effect/reactivity";
+import { msg } from "gt-react";
 
 import { isElectron } from "./env";
 import { getClientSettings } from "./hooks/useSettings";
+import { m } from "./i18n/messages";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "./state/primaryEnvironment";
 import { environmentShell } from "./state/shell";
@@ -55,9 +57,9 @@ function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
 
 function commandError(result: AtomCommandResult<unknown, unknown>): string | null {
   if (result._tag === "Success") return null;
-  if (isAtomCommandInterrupted(result)) return "The request was interrupted.";
+  if (isAtomCommandInterrupted(result)) return m(msg("The request was interrupted."));
   const error = squashAtomCommandFailure(result);
-  return error instanceof Error ? error.message : "The server rejected the request.";
+  return error instanceof Error ? error.message : m(msg("The server rejected the request."));
 }
 
 function sameKey(current: ArrayBuffer | null, expected: Uint8Array): boolean {
@@ -73,7 +75,9 @@ async function registerSubscription(
   const json = subscription.toJSON();
   const p256dh = json.keys?.p256dh;
   const auth = json.keys?.auth;
-  if (!json.endpoint || !p256dh || !auth) return "The browser returned an incomplete subscription.";
+  if (!json.endpoint || !p256dh || !auth) {
+    return m(msg("The browser returned an incomplete subscription."));
+  }
   const result = await runAtomCommand(
     appAtomRegistry,
     webPushSubscribe,

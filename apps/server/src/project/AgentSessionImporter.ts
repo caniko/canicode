@@ -451,11 +451,12 @@ const make = Effect.gen(function* () {
                 yield* maintenance.purgeDeletedThread(threadId);
                 const retained = yield* orchestrator.getThreadRecords(threadId, []).pipe(
                   Effect.as(true),
-                  Effect.catchTag("OrchestratorProjectionError", (cause) =>
-                    isProjectionStoreThreadNotFoundError(cause.cause)
-                      ? Effect.succeed(false)
-                      : Effect.fail(cause),
-                  ),
+                  Effect.catchTags({
+                    OrchestratorProjectionError: (cause) =>
+                      isProjectionStoreThreadNotFoundError(cause.cause)
+                        ? Effect.succeed(false)
+                        : Effect.fail(cause),
+                  }),
                 );
                 if (retained) return null;
               }

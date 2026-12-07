@@ -130,7 +130,15 @@ const NOTICE_TEXT_EXTENSIONS = new Set([
   ".txt",
   ".unlicense",
 ]);
-const FIRST_PARTY_PACKAGE_PREFIX = "@t3tools/";
+const FIRST_PARTY_PACKAGE_PREFIXES = ["@t3tools/", "@canicode/"];
+const FIRST_PARTY_PACKAGE_NAMES = new Set(["effect-acp"]);
+
+function isFirstPartyPackage(name: string): boolean {
+  return (
+    FIRST_PARTY_PACKAGE_NAMES.has(name) ||
+    FIRST_PARTY_PACKAGE_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
+}
 
 function isNoticeTextFile(fileName: string): boolean {
   return (
@@ -601,7 +609,7 @@ async function collectProductionDependencyPackages(
         typeof resolved.packageJson.name === "string" ? resolved.packageJson.name : dependencyName;
       // Type-only packages ship nothing, but what they depend on may, so the walk goes on below.
       if (
-        !name.startsWith(FIRST_PARTY_PACKAGE_PREFIX) &&
+        !isFirstPartyPackage(name) &&
         !(await isTypeOnlyPackage(resolved.packageJson, resolved.packageRoot))
       ) {
         const identity = packageIdentity(resolved.packageJson, resolved.packageRoot);
@@ -659,7 +667,7 @@ async function addBundledModulePackages(
       throw error;
     }
     if (!found || typeof found.packageJson.name !== "string") continue;
-    if (found.packageJson.name.startsWith(FIRST_PARTY_PACKAGE_PREFIX)) continue;
+    if (isFirstPartyPackage(found.packageJson.name)) continue;
     const identity = packageIdentity(found.packageJson, found.packageRoot);
     const existing = collection.byIdentity.get(identity);
     if (existing) {

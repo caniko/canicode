@@ -1,3 +1,4 @@
+import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
 
 import { vite as gtCompiler } from "@generaltranslation/compiler";
@@ -432,8 +433,6 @@ export default defineConfig(({ command, mode }) => {
     ],
     optimizeDeps: {
       include: [
-        "@clerk/clerk-js",
-        "@clerk/react/internal",
         "@pierre/diffs",
         "@pierre/diffs/edit",
         "@pierre/diffs/react",
@@ -458,6 +457,15 @@ export default defineConfig(({ command, mode }) => {
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
     },
     resolve: {
+      ...(mode === "test"
+        ? {}
+        : {
+            alias: {
+              "@clerk/react": NodeURL.fileURLToPath(
+                new URL("./src/cloud/clerkDisabledShim.tsx", import.meta.url),
+              ),
+            },
+          }),
       tsconfigPaths: true,
       dedupe: ["react", "react-dom"],
     },

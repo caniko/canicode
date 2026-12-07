@@ -1,15 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A standalone CI check with no workspace dependencies.
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseArgs } from "node:util";
-import { fileURLToPath } from "node:url";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+import * as NodeURL from "node:url";
 
 const baselineCommit = "c0eed7328db2609e5a535be704e90638aef1c111";
 const tag = "v0.1.14";
 const baselineDigest = "c989e8b345ce216285fb64d2ff61e5801ff25446fc3d3153b190cc8b37454fbb";
-const defaultRoot = fileURLToPath(new URL("../..", import.meta.url));
+const defaultRoot = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
 const snapshotPath = "packages/contracts/contract-snapshot.v0.1.14.json";
 const terminalMethods = ["Open", "Attach", "Observe", "Write", "Resize", "Clear", "Close"];
 const rpcNames = [
@@ -519,7 +519,7 @@ function compare(
 }
 
 try {
-  const { values } = parseArgs({
+  const { values } = NodeUtil.parseArgs({
     options: {
       root: { type: "string", default: defaultRoot },
       snapshot: { type: "string" },
@@ -529,26 +529,33 @@ try {
   const root = values.root!;
   if (values["capture-baseline"]) {
     const read = (path: string) =>
-      execFileSync("git", ["show", `${baselineCommit}:${path}`], {
+      NodeChildProcess.execFileSync("git", ["show", `${baselineCommit}:${path}`], {
         cwd: root,
         encoding: "utf8",
         maxBuffer: 8 * 1024 * 1024,
       });
-    const hasLock = execFileSync("git", ["ls-tree", baselineCommit, "--", "pnpm-lock.yaml"], {
-      cwd: root,
-      encoding: "utf8",
-    });
+    const hasLock = NodeChildProcess.execFileSync(
+      "git",
+      ["ls-tree", baselineCommit, "--", "pnpm-lock.yaml"],
+      {
+        cwd: root,
+        encoding: "utf8",
+      },
+    );
     const captured = capture(read, hasLock ? read("pnpm-lock.yaml") : undefined);
     console.log(JSON.stringify(captured, null, 2));
   } else {
-    const snapshotText = readFileSync(values.snapshot ?? join(root, snapshotPath), "utf8");
+    const snapshotText = NodeFS.readFileSync(
+      values.snapshot ?? NodePath.join(root, snapshotPath),
+      "utf8",
+    );
     const snapshot = JSON.parse(snapshotText) as Shape;
-    const digest = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+    const digest = NodeCrypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
     if (digest !== baselineDigest) throw new Error("invalid or incomplete v0.1.14 snapshot");
-    const read = (path: string) => readFileSync(join(root, path), "utf8");
+    const read = (path: string) => NodeFS.readFileSync(NodePath.join(root, path), "utf8");
     const current = capture(
       read,
-      existsSync(join(root, "pnpm-lock.yaml")) ? read("pnpm-lock.yaml") : undefined,
+      NodeFS.existsSync(NodePath.join(root, "pnpm-lock.yaml")) ? read("pnpm-lock.yaml") : undefined,
     );
     const failures = compare(snapshot, current, "contract");
     if (failures.length) throw new Error(failures.join("\n"));

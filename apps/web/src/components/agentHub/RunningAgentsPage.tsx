@@ -1,4 +1,4 @@
-import { T } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ProjectId, ServerProvider } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -29,6 +29,7 @@ function ParentAgentGroup(props: {
   readonly filter: AgentGridFilter;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
 }) {
+  const gt = useGT();
   const { parent } = props;
   const navigate = useNavigate();
   const hub = useThreadAgentHub(scopeThreadRef(parent.environmentId, parent.threadId));
@@ -77,7 +78,7 @@ function ParentAgentGroup(props: {
           environmentId={parent.environmentId}
           agents={agents}
           providers={props.providers}
-          focusLabel="Open thread"
+          focusLabel={gt`Open thread`}
           fill={false}
           onFocus={(agentId) => {
             const childThreadId = agents.find((agent) => agent.id === agentId)?.childThreadId;
@@ -93,13 +94,15 @@ export function RunningAgentsPage(props: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly projectId?: ProjectId | undefined;
 }) {
+  const gt = useGT();
+  const resolve = useMessages();
   const { environmentId, projectId } = props;
   const navigate = useNavigate();
   const shells = useThreadShells();
   const projects = useProjects();
   const providersByEnvironment = useEnvironmentProviders();
   const [filter, setFilter] = useState<AgentGridFilter>("live");
-  const parents = collectLiveAgentParents(shells, { environmentId, projectId });
+  const parents = collectLiveAgentParents(shells, { environmentId, projectId }, resolve);
   const projectNames = new Map(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project.title]),
   );
@@ -116,7 +119,7 @@ export function RunningAgentsPage(props: {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <WorkspacePageHeader electron={isElectron} className="bg-background">
-        <WorkspaceBreadcrumb ariaLabel="Running agents breadcrumb">
+        <WorkspaceBreadcrumb ariaLabel={gt`Running agents breadcrumb`}>
           <WorkspaceBreadcrumbItem current>
             <h1 className="truncate">
               <T>Running agents</T>
@@ -145,7 +148,7 @@ export function RunningAgentsPage(props: {
         </div>
       </WorkspacePageHeader>
       <div
-        {...workspaceAreaProps("running-agents", 1, "Running agents")}
+        {...workspaceAreaProps("running-agents", 1, gt`Running agents`)}
         className="@container/agent-grid min-h-0 flex-1 overflow-y-auto p-3 sm:p-4"
       >
         {parents.length === 0 ? (

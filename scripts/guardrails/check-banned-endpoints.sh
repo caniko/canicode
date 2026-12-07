@@ -17,7 +17,7 @@ cd -- "$root"
 root=$PWD
 if ((${#paths[@]} == 0)); then paths=(apps/server apps/web apps/desktop apps/mobile apps/mobile-nitro packages native); fi
 
-pattern='(?:[a-z0-9-]+\.)*clerk\.(?:dev|com|accounts\.dev)(?:[^a-z0-9.-]|$)|https?://(?:[a-z0-9-]+\.)*clerk\.[a-z][a-z0-9.-]*|(?:[a-z0-9-]+\.)*clerk\.[a-z0-9-]+\.[a-z]{2,}(?:[^a-z0-9.(-]|$)|\bposthog\b|axiom\.co|/api/oauth/usage|t3\.codes|kcode\.agentbox\.io\.vn'
+pattern='(?:[a-z0-9-]+\.)*clerk\.(?:dev|com|accounts\.dev)(?:[^a-z0-9.-]|$)|https?://(?:[a-z0-9-]+\.)*clerk\.[a-z][a-z0-9.-]*|(?:[a-z0-9-]+\.)*clerk\.[a-z0-9-]+\.[a-z]{2,}(?:[^a-z0-9.(-]|$)|clerk\.browser\.js|\bposthog\b|axiom\.co|/api/oauth/usage|t3\.codes|kcode\.agentbox\.io\.vn'
 
 allowed() {
   case /${1#./} in
@@ -26,8 +26,6 @@ allowed() {
     */apps/server/schema/expo.graphql|*/packages/issue-tracker-linear/schema/linear.graphql) return 0 ;;
     # ACP integration test fixture, launched by AcpAdapterV2.test.ts.
     */apps/server/scripts/acp-mock-agent.ts) return 0 ;;
-    # Its published URL is the JSON Schema $id, not a destination used by the server.
-    */packages/contracts/src/t3ProjectFile.ts) return 0 ;;
   esac
   return 1
 }

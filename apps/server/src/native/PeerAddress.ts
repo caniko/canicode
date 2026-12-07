@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { isIP } from "node:net";
+import * as NodeNet from "node:net";
 
 export function canonicalizeIpLiteral(host: string): string | undefined {
   const ip = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  const family = isIP(ip);
+  const family = NodeNet.isIP(ip);
   if (family === 4) return ip;
   if (family !== 6 || ip.includes("%")) return undefined;
   const normalized = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
@@ -25,11 +25,13 @@ export const isCanonicalLoopbackHost = (host: string) => canonicalLoopbackIp(hos
 export function parsePeerUrl(input: string): URL | null {
   const authority = /^https?:\/\/([^/?#\\\s]+)(?=[/?#]|$)/iu.exec(input)?.[1];
   if (!authority) return null;
-  const host = /^(\[[^\]]+\]|[^:]+)(?::\d*)?$/u.exec(authority.slice(authority.lastIndexOf("@") + 1))?.[1];
+  const host = /^(\[[^\]]+\]|[^:]+)(?::\d*)?$/u.exec(
+    authority.slice(authority.lastIndexOf("@") + 1),
+  )?.[1];
   const url = URL.parse(input);
   if (!host || !url) return null;
   // WHATWG URL parsing erases shortened, octal, hex, and escaped IPv4 spellings.
-  if (isIP(url.hostname) === 4 && isIP(host) !== 4) return null;
+  if (NodeNet.isIP(url.hostname) === 4 && NodeNet.isIP(host) !== 4) return null;
   if (url.hostname === "localhost" && host.toLowerCase() !== "localhost") return null;
   return url;
 }

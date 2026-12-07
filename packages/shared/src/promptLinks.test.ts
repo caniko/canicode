@@ -123,23 +123,23 @@ describe("link round trips", () => {
     expect(promptLinkAppPath(deepLink)).toBe(path);
   });
 
-  it("maps app scheme and hosted links to in-app paths, and nothing else", () => {
+  it("maps app links and only HTTP links from the supplied origin", () => {
     expect(promptLinkAppPath("t3code://new?prompt=hi")).toBe("/new?prompt=hi");
     expect(promptLinkAppPath("t3code-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
-    expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1?prompt=go")).toBe(
+    const origin = "https://canicode.example";
+    const hosted = `${origin}/threads/env-1/thread-1?prompt=go`;
+    expect(promptLinkAppPath(hosted)).toBeNull();
+    expect(promptLinkAppPath(hosted, "")).toBeNull();
+    expect(promptLinkAppPath("http://canicode.example/new?prompt=hi")).toBeNull();
+    expect(promptLinkAppPath("https://app.t3.codes/new?prompt=hi", origin)).toBeNull();
+    expect(promptLinkAppPath(hosted, origin)).toBe("/env-1/thread-1?prompt=go");
+    expect(promptLinkAppPath(`${origin}/threads/env-1/thread-1`, origin)).toBe("/env-1/thread-1");
+    expect(promptLinkAppPath(`${origin}/env-1/thread-1?prompt=go`, origin)).toBe(
       "/env-1/thread-1?prompt=go",
     );
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1")).toBe(
-      "/env-1/thread-1",
-    );
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1?prompt=go")).toBe(
-      "/env-1/thread-1?prompt=go",
-    );
-    // The web app's own thread route, reloaded, is no link.
-    expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1")).toBeNull();
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1")).toBeNull();
-    expect(promptLinkAppPath("https://app.t3.codes/settings/general")).toBeNull();
-    expect(promptLinkAppPath("https://evil.test/new?prompt=hi")).toBeNull();
+    expect(promptLinkAppPath(`${origin}/env-1/thread-1`, origin)).toBeNull();
+    expect(promptLinkAppPath(`${origin}/threads/env-1`, origin)).toBeNull();
+    expect(promptLinkAppPath(`${origin}/settings/general`, origin)).toBeNull();
     expect(promptLinkAppPath("t3code://app/index.html")).toBeNull();
   });
 
@@ -147,8 +147,9 @@ describe("link round trips", () => {
     const canParse = URL.canParse;
     Reflect.deleteProperty(URL, "canParse");
     try {
-      expect(promptLinkAppPath("https://app.t3.codes/new?prompt=hi")).toBe("/new?prompt=hi");
-      expect(promptLinkAppPath("https://app.t3.codes/")).toBeNull();
+      const origin = "https://canicode.example";
+      expect(promptLinkAppPath(`${origin}/new?prompt=hi`, origin)).toBe("/new?prompt=hi");
+      expect(promptLinkAppPath(`${origin}/`, origin)).toBeNull();
       expect(promptLinkAppPath("not a url")).toBeNull();
     } finally {
       URL.canParse = canParse;

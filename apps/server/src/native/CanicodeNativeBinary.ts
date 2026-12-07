@@ -1,38 +1,47 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { constants, promises as fs } from "node:fs";
+import * as NodeFS from "node:fs";
 // @effect-diagnostics nodeBuiltinImport:off
-import { dirname, join, resolve } from "node:path";
+import * as NodePath from "node:path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
 export const resolveBinary = Effect.fn("CanicodeNativeBinary.resolve")(function* (
-  env: NodeJS.ProcessEnv = process.env,
+  environment?: NodeJS.ProcessEnv,
 ) {
-  const name = process.platform === "win32" ? "canicode-native.exe" : "canicode-native";
+  const env = environment ?? (yield* HostProcess.Environment);
+  const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
+  const name = platform === "win32" ? "canicode-native.exe" : "canicode-native";
   const dir = import.meta.dirname;
-  const executableDir = dirname(process.execPath);
+  const executableDir = NodePath.dirname(yield* HostProcess.ExecutablePath);
   const cargoDir = env.CARGO_BUILD_BUILD_DIR;
   const profilePaths = (target: string) => [
-    join(target, "release", name),
-    join(target, "debug", name),
+    NodePath.join(target, "release", name),
+    NodePath.join(target, "debug", name),
   ];
   const override = env.CANICODE_NATIVE_BIN?.trim();
   const candidates = [
-    ...(override ? [resolve(override)] : []),
-    join(dir, name),
-    join(dir, "bin", name),
-    join(dir, "canicode-native", `${process.platform}-${process.arch}`, name),
-    join(dir, "..", name),
-    join(executableDir, name),
-    join(executableDir, "..", "Resources", name),
-    ...profilePaths(resolve(dir, "../../../../target")),
-    ...profilePaths(resolve(dir, "../../../target")),
-    ...(cargoDir ? [...profilePaths(resolve(cargoDir)), resolve(cargoDir, name)] : []),
+    ...(override ? [NodePath.resolve(override)] : []),
+    NodePath.join(dir, name),
+    NodePath.join(dir, "bin", name),
+    NodePath.join(dir, "canicode-native", `${platform}-${architecture}`, name),
+    NodePath.join(dir, "..", name),
+    NodePath.join(executableDir, name),
+    NodePath.join(executableDir, "..", "Resources", name),
+    ...profilePaths(NodePath.resolve(dir, "../../../../target")),
+    ...profilePaths(NodePath.resolve(dir, "../../../target")),
+    ...(cargoDir
+      ? [...profilePaths(NodePath.resolve(cargoDir)), NodePath.resolve(cargoDir, name)]
+      : []),
   ];
   for (const candidate of candidates) {
     const executable = yield* Effect.promise(async () => {
       try {
-        await fs.access(candidate, process.platform === "win32" ? constants.F_OK : constants.X_OK);
-        return (await fs.stat(candidate)).isFile();
+        await NodeFS.promises.access(
+          candidate,
+          platform === "win32" ? NodeFS.constants.F_OK : NodeFS.constants.X_OK,
+        );
+        return (await NodeFS.promises.stat(candidate)).isFile();
       } catch {
         return false;
       }

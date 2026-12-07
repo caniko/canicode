@@ -1,4 +1,4 @@
-import { useGT, T, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
@@ -91,6 +91,7 @@ function McpAuthPanel(props: {
   readonly onDismiss: () => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const { environmentId, instanceId, state, startedFlowId } = props;
   const environment = useEnvironment(environmentId);
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
@@ -207,7 +208,7 @@ function McpAuthPanel(props: {
             state.phase === "failed" && "text-destructive-foreground",
           )}
         >
-          {mcpAuthSummary(state)}
+          {mcpAuthSummary(state, resolve)}
         </span>
       </div>
       {active && authorizationUrl !== null ? (
@@ -384,6 +385,7 @@ function AddServerForm(props: {
             value={draft.commandLine}
             spellCheck={false}
             autoComplete="off"
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
             placeholder="npx -y @modelcontextprotocol/server-everything"
             disabled={props.submitting}
             onChange={(event) => props.onChange({ ...draft, commandLine: event.target.value })}
@@ -795,7 +797,12 @@ function OmpMcpBody(props: {
     });
     setBusyKey(null);
     if (result._tag !== "Success") {
-      reportAcpFailure(`Could not ${enabled ? "enable" : "disable"} ${server.name}`, result);
+      reportAcpFailure(
+        enabled
+          ? gt`Could not enable ${{ name: server.name }}`
+          : gt`Could not disable ${{ name: server.name }}`,
+        result,
+      );
       return;
     }
     toastManager.add({ type: "success", title: result.value.message });
@@ -813,7 +820,7 @@ function OmpMcpBody(props: {
     setTests((current) =>
       Object.fromEntries(Object.entries(current).filter(([existing]) => existing !== key)),
     );
-    reportAcpFailure(`Could not test ${server.name}`, result);
+    reportAcpFailure(gt`Could not test ${{ name: server.name }}`, result);
   };
 
   const authorize = async (server: OmpMcpServer) => {
@@ -824,12 +831,14 @@ function OmpMcpBody(props: {
       setStartedFlowId(result.value.flowId);
       return;
     }
-    reportAcpFailure(`Could not start authorizing ${server.name}`, result);
+    reportAcpFailure(gt`Could not start authorizing ${{ name: server.name }}`, result);
   };
 
   const remove = async (server: OmpMcpServer) => {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      `Remove MCP server "${server.name}" from the ${server.scope} configuration?`,
+      server.scope === "project"
+        ? gt`Remove MCP server "${{ name: server.name }}" from the project configuration?`
+        : gt`Remove MCP server "${{ name: server.name }}" from the user configuration?`,
       { variant: "destructive" },
     );
     if (!confirmed) return;
@@ -840,7 +849,7 @@ function OmpMcpBody(props: {
     });
     setBusyKey(null);
     if (result._tag !== "Success") {
-      reportAcpFailure(`Could not remove ${server.name}`, result);
+      reportAcpFailure(gt`Could not remove ${{ name: server.name }}`, result);
       return;
     }
     toastManager.add({ type: "success", title: result.value.message });

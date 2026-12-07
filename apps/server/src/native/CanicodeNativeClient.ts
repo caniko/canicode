@@ -1,8 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { execFile, spawn } from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics nodeBuiltinImport:off
-import { createConnection } from "node:net";
-import type { Readable, Writable } from "node:stream";
+import * as NodeNet from "node:net";
+import type * as NodeStream from "node:stream";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -64,7 +65,7 @@ const verifyWithBinary = Effect.fn("CanicodeNativeClient.verifyWithBinary")(func
     const args = ["wg-verify-url", "--url", input.url];
     if (input.wgInterface) args.push("--wg", input.wgInterface);
     for (const cidr of input.allowedCidrs ?? []) args.push("--wg-cidr", cidr);
-    execFile(
+    NodeChildProcess.execFile(
       binary,
       args,
       { signal, timeout: 1_500, killSignal: "SIGKILL", maxBuffer: 64 * 1024 },
@@ -95,12 +96,12 @@ function makeTransport(
   let nextId = 0;
 
   function open() {
-    let input: Writable;
-    let output: Readable;
+    let input: NodeStream.Writable;
+    let output: NodeStream.Readable;
     let stop: () => void;
     let onError: (listener: (error?: unknown) => void) => void;
     if (socketPath) {
-      const socket = createConnection(socketPath);
+      const socket = NodeNet.createConnection(socketPath);
       input = output = socket;
       stop = () => {
         socket.destroy();
@@ -109,7 +110,7 @@ function makeTransport(
         socket.on("error", listener);
       };
     } else if (binary) {
-      const child = spawn(binary, ["ipc"], {
+      const child = NodeChildProcess.spawn(binary, ["ipc"], {
         detached: platform !== "win32",
         env,
         stdio: ["pipe", "pipe", "ignore"],
@@ -490,11 +491,11 @@ function makeClient(
 
 const make = Effect.fn("CanicodeNativeClient.make")(function* (
   options?: NativeRuntimeOptions,
-  platform = process.platform,
+  platformOverride?: NodeJS.Platform,
 ) {
+  const platform = platformOverride ?? (yield* HostProcess.Platform);
   const binary = yield* resolveBinary();
-  // @effect-diagnostics processEnvInEffect:off -- Preserve the invoking environment for the native child.
-  const env = { ...process.env };
+  const env = { ...(yield* HostProcess.Environment) };
   const config = options ?? optionsFromEnvironment(env);
   const socketPath = env.CANICODE_NATIVE_SOCKET?.trim() || undefined;
   if (config.wgInterface !== undefined) env.CANICODE_WG_INTERFACE = config.wgInterface;

@@ -167,7 +167,7 @@ function RootRouteBranch() {
   const exportTraces = primaryEnvironmentAuthenticated && tracesEnabled;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes the exporter with the live server configuration
   useEffect(() => {
-    void configureClientTracing(exportTraces);
+    void configureClientTracing(exportTraces && primaryEnvironmentId !== null);
     return () => {
       void configureClientTracing(false);
     };

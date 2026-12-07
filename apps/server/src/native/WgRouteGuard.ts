@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { isIP } from "node:net";
+import * as NodeNet from "node:net";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -16,7 +16,7 @@ export interface VerifiedPeerRoute {
 }
 
 function pin(url: URL, ip: string): string {
-  url.hostname = isIP(ip) === 6 ? `[${ip}]` : ip;
+  url.hostname = NodeNet.isIP(ip) === 6 ? `[${ip}]` : ip;
   return url.origin;
 }
 

@@ -1,4 +1,4 @@
-import { useGT, T } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { formatSubagentUsage } from "@t3tools/client-runtime/state/thread-subagents";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
@@ -166,6 +166,7 @@ export function AgentGridPanes(props: {
   /** The grid has a bounded height to fill; otherwise a maximized pane takes a viewport share. */
   readonly fill: boolean;
 }) {
+  const gt = useGT();
   const [maximizedId, setMaximizedId] = useState<string | null>(null);
   const panes = resolveGridPanes(props.agents, maximizedId);
   const maximized = maximizedId !== null && panes.length === 1 && panes[0]?.id === maximizedId;
@@ -184,7 +185,7 @@ export function AgentGridPanes(props: {
           environmentId={props.environmentId}
           agent={agent}
           providers={props.providers}
-          focusLabel={props.focusLabel ?? "Focus"}
+          focusLabel={props.focusLabel ?? gt({ context: "verb, focuses an agent" })`Focus`}
           maximized={maximized}
           fill={props.fill}
           onFocus={props.onFocus}
@@ -259,6 +260,7 @@ export function AgentActivity(props: {
   readonly onFocus: (agentId: string) => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const { environmentId } = props;
   const [filter, setFilter] = useState<AgentActivityFilter>("all");
   const [entriesByAgentId, setEntriesByAgentId] = useState<
@@ -308,7 +310,7 @@ export function AgentActivity(props: {
             aria-pressed={filter === option.id}
             onClick={() => setFilter(option.id)}
           >
-            {option.label}
+            {resolve(option.label)}
           </Button>
         ))}
       </div>
@@ -328,7 +330,7 @@ export function AgentActivity(props: {
               <AgentLogRow
                 entry={entry}
                 timestampFormat={timestampFormat}
-                agentTitle={titlesById.get(agentId) ?? "Agent"}
+                agentTitle={titlesById.get(agentId) ?? gt`Agent`}
               />
             </button>
           ))

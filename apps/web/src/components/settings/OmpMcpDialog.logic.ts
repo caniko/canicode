@@ -9,7 +9,9 @@ import type {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { parseLocalhostAuthRedirect } from "@t3tools/shared/localhostAuthRedirect";
+import { msg, part, plural } from "gt-react";
 
+import { m, type MessageResolver } from "../../i18n/messages";
 import type { LoginLocality } from "./OmpModelLoginSection.logic";
 
 const OMP_MCP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -56,9 +58,11 @@ export function splitCommandLine(line: string): CommandLineSplit {
     current += char;
     started = true;
   }
-  if (quote !== null) return { ok: false, reason: "A quote is not closed." };
+  if (quote !== null) return { ok: false, reason: m(msg("A quote is not closed.")) };
   if (started) {
-    if (current === "") return { ok: false, reason: "Empty quoted arguments are not allowed." };
+    if (current === "") {
+      return { ok: false, reason: m(msg("Empty quoted arguments are not allowed.")) };
+    }
     tokens.push(current);
   }
   return { ok: true, tokens };
@@ -105,12 +109,15 @@ export function buildAddServerInput(
   if (!isValidMcpServerName(name)) {
     return {
       ok: false,
-      reason:
-        "Use letters, numbers, dots, dashes, or underscores, starting with a letter or number.",
+      reason: m(
+        msg(
+          "Use letters, numbers, dots, dashes, or underscores, starting with a letter or number.",
+        ),
+      ),
     };
   }
   if (draft.scope === "project" && target.projectId === null) {
-    return { ok: false, reason: "Choose a project to add a project server." };
+    return { ok: false, reason: m(msg("Choose a project to add a project server.")) };
   }
   const base = {
     instanceId: target.instanceId,
@@ -121,16 +128,20 @@ export function buildAddServerInput(
   if (draft.transport === "stdio") {
     const split = splitCommandLine(draft.commandLine);
     if (!split.ok) return split;
-    if (split.tokens.length === 0) return { ok: false, reason: "Enter the command to run." };
+    if (split.tokens.length === 0)
+      return { ok: false, reason: m(msg("Enter the command to run.")) };
     if (split.tokens.length > MAX_COMMAND_ARGUMENTS) {
-      return { ok: false, reason: `Use at most ${MAX_COMMAND_ARGUMENTS} arguments.` };
+      return {
+        ok: false,
+        reason: m(msg`Use at most ${{ limit: MAX_COMMAND_ARGUMENTS }} arguments.`),
+      };
     }
     return { ok: true, input: { ...base, transport: "stdio", command: split.tokens } };
   }
   const url = draft.url.trim();
-  if (!validUrl(url)) return { ok: false, reason: "Enter an http(s) URL." };
+  if (!validUrl(url)) return { ok: false, reason: m(msg("Enter an http(s) URL.")) };
   const token = draft.token.trim();
-  if (/\s/.test(token)) return { ok: false, reason: "A token cannot contain spaces." };
+  if (/\s/.test(token)) return { ok: false, reason: m(msg("A token cannot contain spaces.")) };
   return {
     ok: true,
     input: {
@@ -205,21 +216,28 @@ export function mcpAuthBridgeUrl(
     : state.authorizationUrl;
 }
 
-export function mcpAuthSummary(state: OmpMcpAuthState): string {
-  const server = state.server ?? "the server";
+export function mcpAuthSummary(state: OmpMcpAuthState, resolve: MessageResolver = m): string {
+  const server = state.server ?? resolve(msg("the server"));
   switch (state.phase) {
     case "starting":
-      return `Starting authorization for ${server}…`;
+      return resolve(msg`Starting authorization for ${{ server }}…`);
     case "waiting":
-      return `Waiting for you to authorize ${server}…`;
-    case "succeeded":
-      return state.toolCount === null
-        ? `Authorized ${server}`
-        : `Authorized ${server} · ${state.toolCount} ${state.toolCount === 1 ? "tool" : "tools"}`;
+      return resolve(msg`Waiting for you to authorize ${{ server }}…`);
+    case "succeeded": {
+      const count = state.toolCount;
+      return count === null
+        ? resolve(msg`Authorized ${{ server }}`)
+        : resolve(
+            msg`Authorized ${{ server }} · ${plural(
+              { count },
+              { one: part`${{ count }} tool`, other: part`${{ count }} tools` },
+            )}`,
+          );
+    }
     case "failed":
-      return state.message ?? `Could not authorize ${server}`;
+      return state.message ?? resolve(msg`Could not authorize ${{ server }}`);
     case "cancelled":
-      return `Authorization of ${server} was cancelled`;
+      return resolve(msg`Authorization of ${{ server }} was cancelled`);
     case "idle":
       return "";
   }

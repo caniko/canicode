@@ -1,4 +1,4 @@
-import { useGT, T, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
@@ -24,9 +24,9 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const SOURCE_LEVEL_LABEL = {
-  user: "User",
-  project: "Project",
-  native: "Built-in",
+  user: msg("User"),
+  project: msg("Project"),
+  native: msg("Built-in"),
 } as const;
 
 interface ExtensionSourceGroup {
@@ -101,7 +101,7 @@ export function AcpExtensionSourcesSection(props: {
         (extension) => extension.state === "active",
       ).length;
       const confirmed = await ensureLocalApi().dialogs.confirm(
-        `Stop loading ${activeCount} extensions from ${group.sourceName}? New Oh My Pi sessions start without them.`,
+        gt`Stop loading ${{ activeCount }} extensions from ${{ sourceName: group.sourceName }}? New Oh My Pi sessions start without them.`,
         { variant: "destructive" },
       );
       if (!confirmed) return;
@@ -174,6 +174,7 @@ function ExtensionSourceRow(props: {
   readonly onToggle: (enabled: boolean) => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const { group } = props;
   const [open, setOpen] = useState(false);
   const activeCount = group.extensions.filter((extension) => extension.state === "active").length;
@@ -194,7 +195,7 @@ function ExtensionSourceRow(props: {
           <span className="truncate text-xs font-medium text-foreground">{group.sourceName}</span>
           {group.levels.map((level) => (
             <Badge key={level} size="sm" variant="outline">
-              {SOURCE_LEVEL_LABEL[level]}
+              {resolve(SOURCE_LEVEL_LABEL[level])}
             </Badge>
           ))}
           <span className="truncate text-xs text-muted-foreground">

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import * as NodeFS from "node:fs";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 // Keep config parsing independent of local env files and build credentials.
@@ -59,7 +59,7 @@ it.each([
     config.android?.adaptiveIcon?.monochromeImage,
   ]) {
     expect(asset).toMatch(/^\.\/assets\/canicode-.*\.png$/);
-    expect(existsSync(new URL(asset!, import.meta.url))).toBe(true);
+    expect(NodeFS.existsSync(new URL(asset!, import.meta.url))).toBe(true);
   }
 });
 

@@ -1,10 +1,10 @@
+import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
-import { expect, it } from "vite-plus/test";
 
 import { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
 import type { NativeEvent } from "../native/NativeProtocol.ts";
@@ -17,7 +17,7 @@ const exited = (pty: PtyAdapter.PtyProcess) =>
     return Effect.sync(stop);
   });
 
-it.each([
+it.effect.each([
   {
     chunks: ["\u001b[?25l\u001b[", "2", "Jprompt", "\u001b[2Jlater"],
     expected: "\u001b[?25l\u001b[22Jprompt\u001b[2Jlater",
@@ -55,85 +55,81 @@ it.each([
         };
       }),
     ).pipe(Layer.provide(CanicodeNativeClient.layerDisabled));
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const adapter = yield* PtyAdapter.PtyAdapter;
-        const pty = yield* adapter.spawn(spawnInput);
-        yield* exited(pty);
-        let output = "";
-        pty.onData((chunk) => {
-          output += chunk;
-        });
-        expect(output).toBe(expected);
-        expect(yield* exited(pty)).toEqual({ exitCode: 7, signal: null });
-      }).pipe(
-        Effect.provide(
-          NodePtyAdapter.layer.pipe(
-            Layer.provide(Layer.merge(testNative, Layer.succeed(HostProcess.Platform, "win32"))),
-          ),
+    return Effect.gen(function* () {
+      const adapter = yield* PtyAdapter.PtyAdapter;
+      const pty = yield* adapter.spawn(spawnInput);
+      yield* exited(pty);
+      let output = "";
+      pty.onData((chunk) => {
+        output += chunk;
+      });
+      expect(output).toBe(expected);
+      expect(yield* exited(pty)).toEqual({ exitCode: 7, signal: null });
+    }).pipe(
+      Effect.provide(
+        NodePtyAdapter.layer.pipe(
+          Layer.provide(Layer.merge(testNative, Layer.succeed(HostProcess.Platform, "win32"))),
         ),
       ),
     );
   },
 );
 
-const itNative = it.runIf(process.env.CANICODE_TEST_NATIVE === "1" && process.platform !== "win32");
-const shellEnv = { PATH: process.env.PATH };
+const itNative = it.live.runIf(
+  HostProcess.Environment.defaultValue().CANICODE_TEST_NATIVE === "1" &&
+    HostProcess.Platform.defaultValue() !== "win32",
+);
 const nativePtyLayer = NodePtyAdapter.layer.pipe(Layer.provide(CanicodeNativeClient.layer()));
 
 itNative("streams real PTY data through the sidecar, resizes, writes bytes and exits", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const adapter = yield* PtyAdapter.PtyAdapter;
-      const pty = yield* adapter.spawn({
-        ...spawnInput,
-        env: shellEnv,
-        args: [
-          "-c",
-          "stty -echo; printf 'ready €\\n'; IFS= read -r line; stty size; printf 'reply:%s\\n' \"$line\"; exit 7",
-        ],
+  Effect.gen(function* () {
+    const adapter = yield* PtyAdapter.PtyAdapter;
+    const pty = yield* adapter.spawn({
+      ...spawnInput,
+      env: { PATH: (yield* HostProcess.Environment).PATH },
+      args: [
+        "-c",
+        "stty -echo; printf 'ready €\\n'; IFS= read -r line; stty size; printf 'reply:%s\\n' \"$line\"; exit 7",
+      ],
+    });
+    let output = "";
+    yield* Effect.callback<void>((resume) => {
+      const stop = pty.onData((chunk) => {
+        output += chunk;
+        if (output.includes("ready €")) resume(Effect.void);
       });
-      let output = "";
-      yield* Effect.callback<void>((resume) => {
-        const stop = pty.onData((chunk) => {
-          output += chunk;
-          if (output.includes("ready €")) resume(Effect.void);
-        });
-        // Keep reading until the exit event, which follows the final output.
-        pty.onExit(stop);
-      });
-      pty.resize(97, 33);
-      pty.write(Buffer.from("terminal\n"));
-      expect(yield* exited(pty)).toEqual({ exitCode: 7, signal: null });
-      expect(output).toContain("33 97");
-      expect(output).toContain("reply:terminal");
-      expect(pty.pid).toBeGreaterThan(0);
-    }).pipe(Effect.provide(nativePtyLayer)),
-  ),
+      // Keep reading until the exit event, which follows the final output.
+      pty.onExit(stop);
+    });
+    pty.resize(97, 33);
+    pty.write(Buffer.from("terminal\n"));
+    expect(yield* exited(pty)).toEqual({ exitCode: 7, signal: null });
+    expect(output).toContain("33 97");
+    expect(output).toContain("reply:terminal");
+    expect(pty.pid).toBeGreaterThan(0);
+  }).pipe(Effect.provide(nativePtyLayer)),
 );
 
 itNative("signals and closes real PTYs without losing the exit event", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const adapter = yield* PtyAdapter.PtyAdapter;
-      for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-        const pty = yield* adapter.spawn({
-          ...spawnInput,
-          args: ["-c", "trap 'exit 9' TERM; printf 'ready\\n'; read -r line"],
+  Effect.gen(function* () {
+    const adapter = yield* PtyAdapter.PtyAdapter;
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      const pty = yield* adapter.spawn({
+        ...spawnInput,
+        args: ["-c", "trap 'exit 9' TERM; printf 'ready\\n'; read -r line"],
+      });
+      yield* Effect.callback<void>((resume) => {
+        let output = "";
+        const stop = pty.onData((chunk) => {
+          output += chunk;
+          if (output.includes("ready")) resume(Effect.void);
         });
-        yield* Effect.callback<void>((resume) => {
-          let output = "";
-          const stop = pty.onData((chunk) => {
-            output += chunk;
-            if (output.includes("ready")) resume(Effect.void);
-          });
-          return Effect.sync(stop);
-        });
-        pty.kill(signal);
-        const { exitCode } = yield* exited(pty);
-        if (signal === "SIGTERM") expect(exitCode).toBe(9);
-        else expect(exitCode).not.toBe(0);
-      }
-    }).pipe(Effect.provide(nativePtyLayer)),
-  ),
+        return Effect.sync(stop);
+      });
+      pty.kill(signal);
+      const { exitCode } = yield* exited(pty);
+      if (signal === "SIGTERM") expect(exitCode).toBe(9);
+      else expect(exitCode).not.toBe(0);
+    }
+  }).pipe(Effect.provide(nativePtyLayer)),
 );

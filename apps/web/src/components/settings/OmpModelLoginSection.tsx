@@ -1,4 +1,4 @@
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type { OmpServiceAccount } from "@t3tools/client-runtime/ompLoginAccounts";
 import type {
@@ -57,6 +57,7 @@ function ProviderRow(props: {
   readonly onSignIn: (provider: OmpLoginProvider) => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const { provider, signedIn } = props;
   const [othersOpen, setOthersOpen] = useState(false);
   const others = props.others ?? [];
@@ -107,7 +108,7 @@ function ProviderRow(props: {
                   disabled={props.disabled}
                   onClick={() => props.onSignIn(way)}
                 >
-                  {loginWayLabel(way)}
+                  {loginWayLabel(way, resolve)}
                 </Button>
               ))}
             </div>
@@ -383,7 +384,7 @@ export function OmpModelLoginSection(props: {
       setBridgeFailedFlowId(delivery.flowId);
       reportAcpFailure(gt`Could not pass the sign-in on to Oh My Pi`, result);
     });
-  }, [delivery, caught, environmentId, instanceId, respondLogin]);
+  }, [delivery, caught, environmentId, instanceId, respondLogin, gt]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the provider list from the server when the panel mounts
   useEffect(() => {
@@ -418,7 +419,7 @@ export function OmpModelLoginSection(props: {
       setStartedFlowId(result.value.flowId);
       return;
     }
-    reportAcpFailure(`Could not start signing in to ${provider.name}`, result);
+    reportAcpFailure(gt`Could not start signing in to ${{ name: provider.name }}`, result);
   };
 
   const submitPrompt = async (state: OmpLoginState) => {
@@ -457,7 +458,7 @@ export function OmpModelLoginSection(props: {
       });
       if (result._tag !== "Success") {
         setBusyProviderId(null);
-        reportAcpFailure(`Could not sign out of ${provider.name}`, result);
+        reportAcpFailure(gt`Could not sign out of ${{ name: provider.name }}`, result);
         return;
       }
       if (remainingSource === undefined) remainingSource = result.value.remainingSource;
@@ -468,7 +469,7 @@ export function OmpModelLoginSection(props: {
       toastManager.add({ type: "success", title: gt`Signed out of ${{ value1: provider.name }}` });
       setSignOutNote(null);
     } else {
-      setSignOutNote(`${provider.name} is still signed in via ${remainingSource}.`);
+      setSignOutNote(gt`${{ name: provider.name }} is still signed in via ${{ remainingSource }}.`);
     }
     refreshAfterSignIn();
   };
@@ -488,7 +489,7 @@ export function OmpModelLoginSection(props: {
     setBusyProviderId(null);
     setBusyCredentialId(null);
     if (result._tag !== "Success") {
-      reportAcpFailure(`Could not sign out of ${provider.name}`, result);
+      reportAcpFailure(gt`Could not sign out of ${{ name: provider.name }}`, result);
       return;
     }
     toastManager.add({

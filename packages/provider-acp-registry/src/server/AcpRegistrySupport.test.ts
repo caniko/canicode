@@ -31,6 +31,7 @@ const registryUrl = "https://registry.test/registry.json";
 const archiveUrl = "https://registry.test/example-agent.bin";
 const decodeAcpRegistrySettings = Schema.decodeSync(AcpRegistrySettings);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeSearchResult = Schema.encodeEffect(AcpRegistrySearchResult);
 
 function makeAgent(
   distribution: AcpRegistrySupport.AcpRegistryAgent["distribution"],
@@ -974,9 +975,7 @@ describe("AcpRegistrySupport", () => {
         toolsDir: `${cacheDir}/tools`,
         registryUrl,
       }).pipe(Effect.provideService(SpawnExecutableResolution, async () => "/bin/npm"));
-      const result = yield* Schema.encodeEffect(AcpRegistrySearchResult)(
-        yield* catalog.search({ query: "" }),
-      );
+      const result = yield* encodeSearchResult(yield* catalog.search({ query: "" }));
       const inline = `data:image/svg+xml;base64,${Buffer.from(overlaySvg).toString("base64")}`;
       expect(inline.length).toBeGreaterThan(2_048);
       expect(

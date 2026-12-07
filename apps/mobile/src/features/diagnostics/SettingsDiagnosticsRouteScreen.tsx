@@ -74,6 +74,7 @@ export function SettingsDiagnosticsRouteScreen() {
   const [copied, setCopied] = useState(false);
 
   const records = state.status === "ready" ? state.records : [];
+  const recordOccurrences = new Map<string, number>();
   const copyReport = async () => {
     const ok = await tryCopyTextWithHaptic(formatStartupCrashReport(records, appIdentity()), {
       target: "crash report",
@@ -111,9 +112,14 @@ export function SettingsDiagnosticsRouteScreen() {
               detail={gt`No JavaScript crashes were recorded in the last 7 days.`}
             />
           ) : (
-            records.map((record, index) => (
-              <CrashRow key={`${record.timestamp}:${index}`} record={record} first={index === 0} />
-            ))
+            records.map((record, index) => {
+              const identity = `${record.timestamp}:${record.detail}`;
+              const occurrence = (recordOccurrences.get(identity) ?? 0) + 1;
+              recordOccurrences.set(identity, occurrence);
+              return (
+                <CrashRow key={`${occurrence}:${identity}`} record={record} first={index === 0} />
+              );
+            })
           )}
         </SettingsSection>
 

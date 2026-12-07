@@ -1,4 +1,4 @@
-import { useGT, T } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   findProjectByPath,
@@ -25,6 +25,7 @@ import {
   useAcpNativeSessionCommands,
   useResumableSessionInstances,
 } from "../hooks/useAcpNativeSessions";
+import type { MessageResolver } from "../i18n/messages";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
@@ -64,12 +65,16 @@ type InstanceProjects =
 const SHORT_SESSION_ID_LENGTH = 8;
 const MAX_NATIVE_PROJECTS = 20;
 
-function sessionDescription(session: AcpRegistrySession): string {
+function sessionDescription(session: AcpRegistrySession, resolve: MessageResolver): string {
   const shortId = session.sessionId.slice(0, SHORT_SESSION_ID_LENGTH);
   const count = session.messageCount;
-  return count === undefined
-    ? shortId
-    : `${shortId} · ${count} ${count === 1 ? "message" : "messages"}`;
+  if (count === undefined) return shortId;
+  return resolve(
+    msg`${{ shortId }} · ${plural(
+      { count },
+      { one: part`${{ count }} message`, other: part`${{ count }} messages` },
+    )}`,
+  );
 }
 
 function sessionUpdatedAtMs(session: AcpRegistrySession): number {
@@ -82,15 +87,15 @@ type SessionScope = "project" | "all";
 const sessionsKey = (scope: SessionScope, instanceId: string) =>
   scope === "all" ? `all:${instanceId}` : instanceId;
 
-function sessionTitle(session: AcpRegistrySession): string {
+function sessionTitle(session: AcpRegistrySession, resolve: MessageResolver): string {
   if (session.title !== null) return session.title;
   const updatedAtMs = Date.parse(session.updatedAt ?? "");
-  return Number.isNaN(updatedAtMs)
-    ? "Untitled session"
-    : `Untitled · ${new Date(updatedAtMs).toLocaleTimeString(undefined, {
-        hour: "2-digit",
-        minute: "2-digit",
-      })}`;
+  if (Number.isNaN(updatedAtMs)) return resolve(msg("Untitled session"));
+  const time = new Date(updatedAtMs).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return resolve(msg`Untitled · ${{ time }}`);
 }
 
 function ResumeSessionContent(props: {
@@ -100,6 +105,7 @@ function ResumeSessionContent(props: {
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const { environmentId, projectId } = props;
   const instances = useResumableSessionInstances(environmentId);
   const canImport = useAtomValue(
@@ -277,7 +283,7 @@ function ResumeSessionContent(props: {
       instanceId,
       projectId: targetProjectId,
       sessionId: session.sessionId,
-      title: sessionTitle(session),
+      title: sessionTitle(session, resolve),
       updatedAt: session.updatedAt,
     });
     setResuming(false);
@@ -333,7 +339,7 @@ function ResumeSessionContent(props: {
       continue;
     }
     const items = state.sessions
-      .map((session) => ({ session, title: sessionTitle(session) }))
+      .map((session) => ({ session, title: sessionTitle(session, resolve) }))
       .filter(
         ({ session, title }) =>
           normalizedQuery.length === 0 ||
@@ -349,6 +355,7 @@ function ResumeSessionContent(props: {
           scope === "all" &&
           session.projectId == null &&
           findProjectByPath(environmentProjects, session.cwd) === undefined;
+        const description = sessionDescription(session, resolve);
         return {
           kind: "action",
           value: `resume-session:${entry.instanceId}:${session.sessionId}`,
@@ -356,8 +363,8 @@ function ResumeSessionContent(props: {
           title,
           description:
             scope === "all"
-              ? gt`${{ value1: inferProjectTitleFromPath(session.cwd) }} · ${{ value2: sessionDescription(session) }}`
-              : sessionDescription(session),
+              ? gt`${{ value1: inferProjectTitleFromPath(session.cwd) }} · ${{ value2: description }}`
+              : description,
           disabled:
             session.importedThreadId === null &&
             (!canImport || (needsProject && !canCreateProject)),
@@ -443,8 +450,8 @@ function ResumeSessionContent(props: {
     <CommandPaletteContent
       aria-label={gt`Resume session`}
       autoHighlight="always"
-      escapeLabel="Close"
-      footerActionLabel="Resume"
+      escapeLabel={gt`Close`}
+      footerActionLabel={gt`Resume`}
       footerTrailing={
         hasMore || canListAll ? (
           <>

@@ -1,14 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Authenticate the loopback peer proxy before sending credentials.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics nodeBuiltinImport:off -- Open a direct socket to the native loopback proxy.
-import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import * as NodeHttp from "node:http";
 // @effect-diagnostics nodeBuiltinImport:off
-import { createRequire } from "node:module";
+import * as NodeModule from "node:module";
 // @effect-diagnostics nodeBuiltinImport:off -- Pin challenge and request to the exact same connected TCP socket.
-import { createConnection } from "node:net";
+import * as NodeNet from "node:net";
 // @effect-diagnostics nodeBuiltinImport:off -- Bridge Node HTTP and Web streams with backpressure.
-import { pipeline, Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import * as NodeStream from "node:stream";
+import type * as NodeStreamWeb from "node:stream/web";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -19,7 +19,7 @@ import { CanicodeNativeClient } from "./CanicodeNativeClient.ts";
 import { canonicalizeIpLiteral, isCanonicalLoopbackHost, parsePeerUrl } from "./PeerAddress.ts";
 import type { VerifiedPeerRoute } from "./WgRouteGuard.ts";
 
-const requireUndici = createRequire(import.meta.url);
+const requireUndici = NodeModule.createRequire(import.meta.url);
 type NodeDispatcher = NonNullable<RequestInit["dispatcher"]>;
 let loopbackDispatcher: NodeDispatcher | undefined;
 
@@ -40,11 +40,11 @@ async function openAuthenticatedProxyAgent(
   port: number,
   proxyToken: string,
   signal: AbortSignal | undefined,
-): Promise<HttpAgent> {
-  const socket = createConnection({ host: "127.0.0.1", port });
+): Promise<NodeHttp.Agent> {
+  const socket = NodeNet.createConnection({ host: "127.0.0.1", port });
   let used = false;
-  const agent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
-  const typedAgent = agent as HttpAgent & { createConnection: () => typeof socket };
+  const agent = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+  const typedAgent = agent as NodeHttp.Agent & { createConnection: () => typeof socket };
   typedAgent.createConnection = () => {
     if (used) {
       throw new Error("Refused to open a second unauthenticated connection to the peer proxy.");
@@ -52,14 +52,14 @@ async function openAuthenticatedProxyAgent(
     used = true;
     return socket;
   };
-  const nonce = randomBytes(16).toString("hex");
+  const nonce = NodeCrypto.randomBytes(16).toString("hex");
   const expected = Buffer.from(
-    createHmac("sha256", proxyToken).update(nonce).digest("hex"),
+    NodeCrypto.createHmac("sha256", proxyToken).update(nonce).digest("hex"),
     "utf8",
   );
   try {
     await new Promise<void>((resolve, reject) => {
-      const challenge = httpRequest(
+      const challenge = NodeHttp.request(
         {
           agent,
           host: "127.0.0.1",
@@ -80,7 +80,7 @@ async function openAuthenticatedProxyAgent(
             incoming.statusCode === 200 &&
             proof !== undefined &&
             proof.length === expected.length &&
-            timingSafeEqual(proof, expected);
+            NodeCrypto.timingSafeEqual(proof, expected);
           incoming.resume();
           incoming.once("end", () => {
             if (!valid) {
@@ -167,7 +167,7 @@ async function fetchThroughPeerProxy(
     agent.destroy();
     reject(cause);
   };
-  const outgoing = httpRequest(
+  const outgoing = NodeHttp.request(
     proxy,
     { agent, method: request.method, path, headers: proxyHeaders, signal },
     (incoming) => {
@@ -189,7 +189,7 @@ async function fetchThroughPeerProxy(
         resolve(
           new Response(
             hasBody
-              ? (Readable.toWeb(incoming, {
+              ? (NodeStream.Readable.toWeb(incoming, {
                   strategy: {
                     highWaterMark: incoming.readableHighWaterMark,
                     size: (chunk: Uint8Array) => chunk.byteLength,
@@ -209,8 +209,8 @@ async function fetchThroughPeerProxy(
   if (fixed) {
     outgoing.end(body);
   } else if (request.body) {
-    pipeline(
-      Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>),
+    NodeStream.pipeline(
+      NodeStream.Readable.fromWeb(request.body as NodeStreamWeb.ReadableStream<Uint8Array>),
       outgoing,
       (error) => {
         if (error) fail(error);

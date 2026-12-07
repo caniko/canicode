@@ -1,4 +1,4 @@
-import { StringDecoder } from "node:string_decoder";
+import * as NodeStringDecoder from "node:string_decoder";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
@@ -84,7 +84,7 @@ function createWindowsInitialClearRewriter() {
 }
 
 class TerminalEvents {
-  private readonly decoder = new StringDecoder("utf8");
+  private readonly decoder = new NodeStringDecoder.StringDecoder("utf8");
   private readonly clear;
   private readonly dataListeners = new Set<(data: string) => void>();
   private readonly exitListeners = new Set<(event: PtyAdapter.PtyExitEvent) => void>();

@@ -48,6 +48,8 @@ const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.mcpOAuth)
   .annotateMerge(EnvironmentHttpApi.annotations);
 
+const isPeerLinkError = Schema.is(PeerLinkError);
+
 /** The redirect registered for a link. Nothing ever listens there: the code comes back in the response. */
 const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
 /**
@@ -789,7 +791,7 @@ const make = Effect.gen(function* () {
               ),
             ).pipe(Effect.result);
       if (answered === undefined || Result.isFailure(answered)) {
-        if (Schema.is(PeerLinkError)(answered?.failure)) return yield* answered.failure;
+        if (isPeerLinkError(answered?.failure)) return yield* answered.failure;
         return yield* new PeerLinkError({
           reason: "unreachable",
           message: `${link.label} did not answer at ${link.urls.join(", ")}.`,

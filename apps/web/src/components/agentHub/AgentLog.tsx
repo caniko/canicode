@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
@@ -95,7 +95,7 @@ export const AgentLogRow = memo(function AgentLogRow(props: {
             </span>
           ) : (
             <span className="text-muted-foreground">
-              {entry.itemType === "user_message" ? "Prompt" : "Reply"}
+              {entry.itemType === "user_message" ? <T>Prompt</T> : <T>Reply</T>}
             </span>
           )}
         </div>
