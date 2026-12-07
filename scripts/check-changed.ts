@@ -481,7 +481,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
+  const runI18n = ["@canicode/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
     affected.includes(app),
   );
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);

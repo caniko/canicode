@@ -58,7 +58,7 @@ import {
   openTabDetail,
 } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
-import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
+import { beginNewChat, selectNewChatProject } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
@@ -73,8 +73,6 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { useCanMoveThreadWorkspace } from "../thread/useThreadWorkspace.ts";
-import { pickTriageEnvironment } from "../triage/triageTarget.ts";
-import { startTriage } from "../triage/useStartTriage.ts";
 import {
   type CommandPaletteItem,
   type CommandPaletteResult,
@@ -268,7 +266,6 @@ function CommandPaletteContent() {
   const presentations = [...useAtomValue(environmentPresentations.presentationsAtom).values()];
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
-  const draft = useAtomValue(newChatDraftAtom);
 
   const selection = useAtomValue(selectionAtom);
   const inputRef = useRef<TextInputRef | null>(null);
@@ -319,22 +316,6 @@ function CommandPaletteContent() {
     environmentLabels ? { environmentLabels } : {},
   );
 
-  const draftEnvironmentId = activeRoute.name === "NewChat" ? (draft?.environmentId ?? null) : null;
-  const triageEnvironmentId = pickTriageEnvironment({
-    onScreen: activeThreadRef?.environmentId ?? draftEnvironmentId,
-    connected: searchEnvironmentIds,
-    supportsTriage: (environmentId) =>
-      appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.environment
-        .capabilities.triage === true,
-  });
-  const triagePermitted = useAtomValue(
-    serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId),
-  );
-  const triageCapable =
-    triageEnvironmentId !== null &&
-    appAtomRegistry.get(serverEnvironment.configValueAtom(triageEnvironmentId))?.environment
-      .capabilities.triage === true;
-  const canTriage = triagePermitted && triageCapable;
   const activeServerConfig = useAtomValue(
     serverEnvironment.configValueAtom(activeThreadRef?.environmentId ?? null),
   );
@@ -433,18 +414,6 @@ function CommandPaletteContent() {
         title: m(msg("Toggle sidebar")),
         searchTerms: ["sidebar", "pane", "left", "split", "list"],
         run: () => runCommand("toggleSidebar"),
-      });
-    }
-
-    if (canTriage && triageEnvironmentId !== null) {
-      const label = labelByEnvironmentId.get(triageEnvironmentId);
-      actions.push({
-        key: "triage",
-        kind: "action",
-        title: m(msg("Triage an issue")),
-        detail: label ? m(msg`On ${{ environment: label }}`) : m(msg("On this machine")),
-        searchTerms: ["triage", "bug", "issue", "report", "broken", "debug", "help", "support"],
-        run: () => void startTriage(triageEnvironmentId),
       });
     }
 
@@ -579,13 +548,11 @@ function CommandPaletteContent() {
     activeThreadRef,
     canMoveWorkspace,
     shareWithGuestAllowed,
-    canTriage,
     labelByEnvironmentId,
     m,
     presentations.length,
     projects,
     threads,
-    triageEnvironmentId,
   ]);
 
   const rankedMessageKeys = useMemo(() => {

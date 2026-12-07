@@ -1495,14 +1495,6 @@
   "3ef2f40a87c9dfca": "Archivierte Threads",
   "2ea232f9a98b7594": "Inspektor ein-/ausblenden",
   "674a06a6b0479a5a": "Seitenleiste ein-/ausblenden",
-  "9a9813c9ac981d18": "Ein Issue einordnen",
-  "6c4164f24180e0ec": [
-    "Auf ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "Auf diesem Rechner",
   "abd95723403df0ca": [
     "Neuer Thread in ",
     [
@@ -3379,7 +3371,6 @@
   "b6d8055f0ebe5dbc": "Client-Speicher",
   "eca8f0f5e82dca02": "Diagnose",
   "52057c74d550af7f": "Open-Source-Lizenzen",
-  "4caaafb5bd6e5556": "Rechtliches",
   "db330a304b3c7a17": "Nicht verbunden",
   "f642a2c310cf519a": "Geleert.",
   "cb3de01825167957": "Der Cache konnte nicht geleert werden.",
@@ -3413,16 +3404,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Der Server hat Status ",
-    [
-      "status"
-    ],
-    " zurückgegeben."
-  ],
-  "f1717c61ed32a017": "Die Seite konnte nicht geladen werden.",
-  "c6b699978e3dfc11": "Die rechtlichen Dokumente konnten nicht geladen werden",
-  "0b069aa27d11360d": "Erneut versuchen",
   "ca49803f0ea85df9": "Verbindungsdiagnose",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4571,9 +4552,6 @@
   "1cccc8d7714fb9e6": "diagnose",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "rechtliches",
-  "fcb54082db0cc3b1": "datenschutz",
-  "d6707b91ee1c9dbe": "nutzungsbedingungen",
   "580025218a9dbc7d": "open-source-lizenzen",
   "3da73251e71a30f9": "Archivieren",
   "298e2b4f7b736140": "archiviert",
@@ -4595,7 +4573,6 @@
   "24c9086f53cbbcf3": "Issue-Tracker",
   "7fb67bd2033ffe8f": "Geplante Aufgabe",
   "91f39260b17d267c": "Lizenzhinweis",
-  "49cdf81a7cacba8c": "Rechtliches",
   "7ab6ee084822c3f4": [
     [
       "product"
@@ -6332,20 +6309,6 @@
   "efb476970bebe324": "Unterbrochen",
   "9e54267112d61252": "Sonstige",
   "4c363d865e9f082e": "Projekt auswählen",
-  "5d3ec9d6b326fe06": "Einordnung konnte nicht gestartet werden",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Führe stattdessen ",
-    [
-      "command"
-    ],
-    " in einem Terminal auf diesem Rechner aus."
-  ],
-  "53aa3165c34a2082": "Befehl kopieren",
-  "6e01e12de3f3f856": "Dieser Rechner kann keine Threads ohne Projekt starten.",
-  "94a98eaedcb11fe4": "Der Server konnte es nicht vorbereiten.",
   "00820760aab71c06": "Zurücksetzung angewendet. Deine Zeitfenster wurden geleert.",
   "4a026afae5f2ff86": "Gerade gibt es nichts zurückzusetzen.",
   "31f9b9adac633168": "Kein Reset-Guthaben mehr.",
@@ -17920,6 +17883,7 @@
   "e16a5f04ad34bea6": "Geplante Aufgabe bearbeiten",
   "fc4d22d805be5987": "Konto",
   "62a91d7d9601d676": "UI-Komponenten",
+  "4caaafb5bd6e5556": "Rechtliches",
   "2fbd421139ce3c29": "Zurück",
   "515074fe681f38bb": "Zur Startseite",
   "ca91bde751481f6e": "Route nicht gefunden",
@@ -20531,6 +20495,7 @@
     " gedrückt."
   ],
   "06cd6b2977eca575": "Gilt für das Eingabefeld, wenn eine Hardware-Tastatur verbunden ist.",
+  "49cdf81a7cacba8c": "Rechtliches",
   "594e7e2af13a8e52": "Smartphones zeigen die ersten vier aktivierten Bereiche; Android-Tablet-Leisten zeigen alle aktivierten Bereiche. Übrige Bereiche erscheinen oben in den Einstellungen. Ausgeblendete Bereiche erscheinen nur hier. Einstellungen bleibt immer zuletzt. Auf diesem Gerät gespeichert.",
   "e4ae57e5f7524e2b": "Wähle die Links für die Navigation. Einstellungen bleibt immer sichtbar. Auf diesem Gerät gespeichert.",
   "36c7621ada1896ee": "Navigationseinträge",
@@ -20993,6 +20958,9 @@
   "b97458947ebf9019": "in host-ordner klonen",
   "a9030c9eba6d00fd": "rechner verknüpfen",
   "1760c55a7a195c2c": "klon-cache",
+  "73672a131f583005": "rechtliches",
+  "fcb54082db0cc3b1": "datenschutz",
+  "d6707b91ee1c9dbe": "nutzungsbedingungen",
   "e35396ecf826c594": "Geteilte Inhalte konnten nicht importiert werden",
   "e081de9587c0d7b0": "Die geteilten Inhalte konnten nicht gespeichert werden.",
   "d7bbfa130e6339e5": "Import abbrechen",
@@ -22228,7 +22196,6 @@
   ],
   "3156e97be5954f86": "Aktueller Worktree",
   "f7f2709e6c390635": "Rechner konnte nicht gewechselt werden",
-  "432b9348e3be0d06": "Der Server konnte die Triage nicht vorbereiten.",
   "d709f5b9ca38b7d9": "Wird gesendet…",
   "55122b5dbc32e6d1": "Anbietererkennung fehlgeschlagen.",
   "346e42415ac6d374": "Frühere Ausgabe nicht angezeigt",
@@ -22554,15 +22521,6 @@
   "dccefaab6417df17": "Ausgabe des Setup-Skripts",
   "b90e87f4b7125237": "Details",
   "6f4b0e797341e214": "Einrichtung im Hintergrund",
-  "96e3b0357ff09b65": [
-    "Gib stattdessen ",
-    [
-      "command"
-    ],
-    " ein."
-  ],
-  "bd3eb121e41826a9": "Entwürfe konnten nicht geladen werden.",
-  "2fb50136186574af": "Triage",
   "ca910cc23088a216": "Das Update konnte nicht heruntergeladen werden.",
   "2c04f3c4fc32a199": "Ausstehender Zustand konnte nicht gespeichert werden.",
   "e73066565ec617af": "Heruntergeladen, aber die App konnte nicht neu gestartet werden.",
@@ -23084,6 +23042,15 @@
       "document"
     ],
     " konnte nicht geladen werden"
+  ],
+  "0b069aa27d11360d": "Erneut versuchen",
+  "f1717c61ed32a017": "Die Seite konnte nicht geladen werden.",
+  "e2b627ac127b8f23": [
+    "Der Server hat Status ",
+    [
+      "status"
+    ],
+    " zurückgegeben."
   ],
   "7ea577074766295f": "Im Browser öffnen",
   "84dd53f770598d36": "Umgebungsstandards für dieses Projekt verwenden",

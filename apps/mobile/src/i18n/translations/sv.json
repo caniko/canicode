@@ -1491,14 +1491,6 @@
   "3ef2f40a87c9dfca": "Arkiverade trådar",
   "2ea232f9a98b7594": "Växla inspektör",
   "674a06a6b0479a5a": "Växla sidopanel",
-  "9a9813c9ac981d18": "Triagera ett ärende",
-  "6c4164f24180e0ec": [
-    "På ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "På den här datorn",
   "abd95723403df0ca": [
     "Ny tråd i ",
     [
@@ -3407,7 +3399,6 @@
   "b6d8055f0ebe5dbc": "Klientlagring",
   "eca8f0f5e82dca02": "Diagnostik",
   "52057c74d550af7f": "Licenser för öppen källkod",
-  "4caaafb5bd6e5556": "Juridiskt",
   "db330a304b3c7a17": "Inte ansluten",
   "f642a2c310cf519a": "Rensad.",
   "cb3de01825167957": "Kunde inte rensa cachen.",
@@ -3440,16 +3431,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Servern returnerade status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "Sidan kunde inte läsas in.",
-  "c6b699978e3dfc11": "Kunde inte läsa in de juridiska dokumenten",
-  "0b069aa27d11360d": "Försök igen",
   "ca49803f0ea85df9": "Anslutningsdiagnostik",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4598,9 +4579,6 @@
   "1cccc8d7714fb9e6": "diagnostik",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "juridiskt",
-  "fcb54082db0cc3b1": "integritet",
-  "d6707b91ee1c9dbe": "villkor",
   "580025218a9dbc7d": "licenser för öppen källkod",
   "3da73251e71a30f9": "Arkiv",
   "298e2b4f7b736140": "arkiverade",
@@ -4622,7 +4600,6 @@
   "24c9086f53cbbcf3": "Ärendehanterare",
   "7fb67bd2033ffe8f": "Schemalagd uppgift",
   "91f39260b17d267c": "Licensmeddelande",
-  "49cdf81a7cacba8c": "Juridiskt",
   "7ab6ee084822c3f4": [
     "Konfigurera ",
     [
@@ -6374,20 +6351,6 @@
   "efb476970bebe324": "Avbruten",
   "9e54267112d61252": "Övrigt",
   "4c363d865e9f082e": "Välj ett projekt",
-  "5d3ec9d6b326fe06": "Kunde inte starta felsökningen",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Kör ",
-    [
-      "command"
-    ],
-    " i en terminal på den datorn i stället."
-  ],
-  "53aa3165c34a2082": "Kopiera kommando",
-  "6e01e12de3f3f856": "Den här datorn kan inte starta trådar utan ett projekt.",
-  "94a98eaedcb11fe4": "Servern kunde inte förbereda det.",
   "00820760aab71c06": "Återställningen tillämpades. Dina fönster har nollställts.",
   "4a026afae5f2ff86": "Inget att återställa just nu.",
   "31f9b9adac633168": "Ingen återställningskredit kvar.",
@@ -18047,6 +18010,7 @@
   "e16a5f04ad34bea6": "Redigera schemalagd uppgift",
   "fc4d22d805be5987": "Konto",
   "62a91d7d9601d676": "UI-komponenter",
+  "4caaafb5bd6e5556": "Juridiskt",
   "2fbd421139ce3c29": "Gå tillbaka",
   "515074fe681f38bb": "Gå till start",
   "ca91bde751481f6e": "Sidan hittades inte",
@@ -20616,6 +20580,7 @@
     " när du skickar."
   ],
   "06cd6b2977eca575": "Gäller inmatningsfältet när ett fysiskt tangentbord är anslutet.",
+  "49cdf81a7cacba8c": "Juridiskt",
   "594e7e2af13a8e52": "Telefoner visar de fyra första aktiverade avsnitten; Android-surfplattors sidolist visar alla aktiverade avsnitt. Återstående avsnitt visas överst i Inställningar. Dolda avsnitt visas bara här. Inställningar ligger alltid sist. Sparas på den här enheten.",
   "e4ae57e5f7524e2b": "Välj länkarna i navigeringen. Inställningar visas alltid. Sparas på den här enheten.",
   "36c7621ada1896ee": "Navigeringsposter",
@@ -21078,6 +21043,9 @@
   "b97458947ebf9019": "klona till värdmappar",
   "a9030c9eba6d00fd": "länka dator",
   "1760c55a7a195c2c": "klonings-cache",
+  "73672a131f583005": "juridiskt",
+  "fcb54082db0cc3b1": "integritet",
+  "d6707b91ee1c9dbe": "villkor",
   "e35396ecf826c594": "Kunde inte importera delat innehåll",
   "e081de9587c0d7b0": "Det delade innehållet kunde inte sparas.",
   "d7bbfa130e6339e5": "Avbryt importen",
@@ -22274,7 +22242,6 @@
   ],
   "3156e97be5954f86": "Aktuell worktree",
   "f7f2709e6c390635": "Kunde inte byta dator",
-  "432b9348e3be0d06": "Servern kunde inte förbereda triage.",
   "d709f5b9ca38b7d9": "Skickar…",
   "55122b5dbc32e6d1": "Identifieringen av leverantörer misslyckades.",
   "346e42415ac6d374": "Tidigare utdata visas inte",
@@ -22603,15 +22570,6 @@
   "dccefaab6417df17": "Utdata från konfigurationsskriptet",
   "b90e87f4b7125237": "Detaljer",
   "6f4b0e797341e214": "Konfiguration i bakgrunden",
-  "96e3b0357ff09b65": [
-    "Skriv ",
-    [
-      "command"
-    ],
-    " i stället."
-  ],
-  "bd3eb121e41826a9": "Utkasten kunde inte läsas in.",
-  "2fb50136186574af": "Triage",
   "ca910cc23088a216": "Kunde inte ladda ned uppdateringen.",
   "2c04f3c4fc32a199": "Kunde inte spara väntande tillstånd.",
   "e73066565ec617af": "Nedladdad, men appen kunde inte startas om.",
@@ -23118,6 +23076,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Försök igen",
+  "f1717c61ed32a017": "Sidan kunde inte läsas in.",
+  "e2b627ac127b8f23": [
+    "Servern returnerade status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Öppna i webbläsaren",
   "84dd53f770598d36": "Använd miljöns standardvärden för det här projektet",

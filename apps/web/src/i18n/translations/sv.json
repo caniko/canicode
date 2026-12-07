@@ -12100,8 +12100,6 @@
   ],
   "7ad1ff3a368cfe88": "Ny tråd i...",
   "571ffaa4bc0b1432": "Ny tråd utan projekt",
-  "9a9813c9ac981d18": "Triagera ett ärende",
-  "e11e974339bb75ad": "En agent undersöker ett problem i T3 Code och hjälper till att skapa ett ärende",
   "47e8077dd643906c": "Dölj fullständig transkription",
   "e866545f6fd1a112": "Visa fullständig transkription",
   "e90bcb181cc81a1b": "Expand reasoning and tool calls with their full input and output",
@@ -13104,14 +13102,6 @@
   "0bafdf01b3799538": "Committa",
   "2d786f6466f42ba1": "Avbryt",
   "809d74fd98dd8b0f": "Checka ut funktionsgren och fortsätt",
-  "cfb1a85746fe42a4": "Stjärnmärker…",
-  "567b7f461cf778d0": "Tack för stjärnan!",
-  "db949852ac5b4c41": "Det hjälper verkligen T3 Code att växa.",
-  "3c5be802ccc64b05": "Öppna GitHub",
-  "dd3a8796f47ecdb8": "Gillar du T3 Code?",
-  "99020a2649fd8ba8": "Ge oss en stjärna på GitHub och berätta det!",
-  "0bd1b8f50cb4b363": "Stjärnmärk på GitHub",
-  "a9c009ddc444e832": "Stäng",
   "6df5a5badc04a75a": "Den här datorn är avstängd",
   "ae659281075cedc6": "Ingen dator ansluten",
   "3ad17519c118edf8": "Slå på den igen eller anslut en annan dator.",
@@ -13195,6 +13185,7 @@
   ],
   "84e3d9146dd3e79f": "Den här anslutningen använder fortfarande de gamla behörigheterna, så vissa åtgärder kanske inte längre är tillgängliga. Parkoppla igen med en ny länk med de behörigheter du behöver.",
   "0456cc6a5159b7f9": "Öppna Delning och åtkomst",
+  "a9c009ddc444e832": "Stäng",
   "5f1f54e42cd5b57a": "Föregående worktree",
   "68b22e747355ffc4": [
     "Klonar ",
@@ -15924,27 +15915,6 @@
     "."
   ],
   "5ddd22b70b76ed3e": "Öppna i sidopanelen",
-  "8d739f39efade9eb": [
-    "Kunde inte kopiera. Skriv ",
-    [
-      "command"
-    ],
-    " i stället."
-  ],
-  "5d3ec9d6b326fe06": "Kunde inte starta felsökningen",
-  "39c2d2c7b54388eb": [
-    [
-      "description"
-    ],
-    " Kör ",
-    [
-      "command"
-    ],
-    " i en terminal på den datorn i stället."
-  ],
-  "540d71acaee1e158": "T3 Code kunde inte öppna en ny tråd.",
-  "6e01e12de3f3f856": "Den här datorn kan inte starta trådar utan ett projekt.",
-  "2154e532c4f5d9e7": "Startar felsökning…",
   "73a5d7d37a9886ae": "Trådåtgärder är inte tillgängliga",
   "26510fdbb3f18bcb": "Den här tråden har inte lästs in än.",
   "bc7f37aa902e403d": "Kan inte arkivera medan leverantören är aktiv.",
@@ -19847,22 +19817,6 @@
   "72c2bd3bc227aba3": "Normal",
   "75cdbffdefbbae3a": "Ultrasnabbt läge på",
   "79c3a186139f8c86": "Snabbläge på",
-  "a772b49a38a3db40": "Vad gick fel?",
-  "0cb5a221e9e13a4e": "Agenten läser T3 Codes loggar och källkod här och frågar innan den tillämpar en åtgärd eller publicerar något.",
-  "b29e1856c4aab31f": "Den här datorn",
-  "275a97b4af3c6482": "Kopiera kommando, för en terminal",
-  "e7588632064e0364": "Kopierat",
-  "b5d49146d29126c6": [
-    "eller kör",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": [
     "Återupptas ",
     [
@@ -23530,6 +23484,7 @@
   "2053d7c11214c657": "Fortsätt här",
   "5765f408ae142259": "Skaffa T3 Code",
   "d2e48075c05360e5": "Kom ihåg mitt val",
+  "540d71acaee1e158": "T3 Code kunde inte öppna en ny tråd.",
   "f3498c9e655a4498": [
     "Länken bad om ",
     [
@@ -24103,6 +24058,7 @@
   "23185f14edb9c8ae": "Kasta väntande radkommentarer",
   "9864e63ca4ff358a": "Stäng inmatningsfältet",
   "29fb3b6df867952f": "Kommentar",
+  "e7588632064e0364": "Kopierat",
   "ea920c951eb5d3d8": "Lös konflikter",
   "d5c847f276c0b2f0": [
     [

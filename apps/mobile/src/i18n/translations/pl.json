@@ -1779,14 +1779,6 @@
   "3ef2f40a87c9dfca": "Zarchiwizowane wątki",
   "2ea232f9a98b7594": "Przełącz inspektor",
   "674a06a6b0479a5a": "Przełącz pasek boczny",
-  "9a9813c9ac981d18": "Triage zgłoszenia",
-  "6c4164f24180e0ec": [
-    "Na ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "Na tej maszynie",
   "abd95723403df0ca": [
     "Nowy wątek w ",
     [
@@ -3914,7 +3906,6 @@
   "b6d8055f0ebe5dbc": "Pamięć klienta",
   "eca8f0f5e82dca02": "Diagnostyka",
   "52057c74d550af7f": "Licencje open source",
-  "4caaafb5bd6e5556": "Informacje prawne",
   "db330a304b3c7a17": "Nie połączono",
   "f642a2c310cf519a": "Cleared.",
   "cb3de01825167957": "Could not clear the cache.",
@@ -3948,16 +3939,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Serwer zwrócił status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "Nie udało się wczytać strony.",
-  "c6b699978e3dfc11": "Couldn't load the legal documents",
-  "0b069aa27d11360d": "Spróbuj ponownie",
   "ca49803f0ea85df9": "Diagnostyka połączeń",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -5117,9 +5098,6 @@
   "1cccc8d7714fb9e6": "diagnostyka",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "informacje prawne",
-  "fcb54082db0cc3b1": "prywatność",
-  "d6707b91ee1c9dbe": "warunki",
   "580025218a9dbc7d": "licencje open source",
   "3da73251e71a30f9": "Archiwum",
   "298e2b4f7b736140": "zarchiwizowane",
@@ -5141,7 +5119,6 @@
   "24c9086f53cbbcf3": "Tracker zgłoszeń",
   "7fb67bd2033ffe8f": "Zaplanowane zadanie",
   "91f39260b17d267c": "Nota licencyjna",
-  "49cdf81a7cacba8c": "Informacje prawne",
   "7ab6ee084822c3f4": [
     "Skonfiguruj ",
     [
@@ -6999,20 +6976,6 @@
   "efb476970bebe324": "Przerwano",
   "9e54267112d61252": "Inne",
   "4c363d865e9f082e": "Wybierz projekt",
-  "5d3ec9d6b326fe06": "Nie udało się uruchomić triage",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Uruchom ",
-    [
-      "command"
-    ],
-    " w terminalu na tej maszynie."
-  ],
-  "53aa3165c34a2082": "Kopiuj polecenie",
-  "6e01e12de3f3f856": "Ta maszyna nie może uruchamiać wątków bez projektu.",
-  "94a98eaedcb11fe4": "Serwer nie mógł tego przygotować.",
   "00820760aab71c06": "Zastosowano reset. Twoje okna zostały wyczyszczone.",
   "4a026afae5f2ff86": "Nie ma teraz czego resetować.",
   "31f9b9adac633168": "Brak kredytów resetu.",
@@ -22446,6 +22409,7 @@
   "e16a5f04ad34bea6": "Edytuj zaplanowane zadanie",
   "fc4d22d805be5987": "Konto",
   "62a91d7d9601d676": "Komponenty UI",
+  "4caaafb5bd6e5556": "Informacje prawne",
   "2fbd421139ce3c29": "Wróć",
   "515074fe681f38bb": "Wróć na stronę główną",
   "ca91bde751481f6e": "Nie znaleziono trasy",
@@ -25523,6 +25487,7 @@
     " podczas wysyłania."
   ],
   "06cd6b2977eca575": "Dotyczy kompozytora, gdy podłączona jest klawiatura sprzętowa.",
+  "49cdf81a7cacba8c": "Informacje prawne",
   "594e7e2af13a8e52": "Telefony pokazują pierwsze cztery włączone sekcje; paski tabletów Android pokazują wszystkie włączone sekcje. Pozostałe sekcje pojawiają się na górze Ustawień. Ukryte sekcje pojawiają się tylko tutaj. Ustawienia zawsze są na końcu. Zapisane na tym urządzeniu.",
   "e4ae57e5f7524e2b": "Wybierz linki widoczne w nawigacji. Ustawienia są zawsze widoczne. Zapisano na tym urządzeniu.",
   "36c7621ada1896ee": "Elementy nawigacji",
@@ -25995,6 +25960,9 @@
   "b97458947ebf9019": "klonuj do folderów hosta",
   "a9030c9eba6d00fd": "połącz maszynę",
   "1760c55a7a195c2c": "pamięć podręczna klonów",
+  "73672a131f583005": "informacje prawne",
+  "fcb54082db0cc3b1": "prywatność",
+  "d6707b91ee1c9dbe": "warunki",
   "e35396ecf826c594": "Nie udało się zaimportować udostępnionej treści",
   "e081de9587c0d7b0": "Nie udało się zapisać udostępnionej treści.",
   "d7bbfa130e6339e5": "Anuluj import",
@@ -27259,7 +27227,6 @@
   ],
   "3156e97be5954f86": "Bieżący worktree",
   "f7f2709e6c390635": "Nie udało się przełączyć maszyny",
-  "432b9348e3be0d06": "Serwer nie mógł przygotować triage.",
   "d709f5b9ca38b7d9": "Wysyłanie…",
   "55122b5dbc32e6d1": "Wykrywanie dostawców nie powiodło się.",
   "346e42415ac6d374": "Wcześniejsze wyjście niewyświetlone",
@@ -27692,15 +27659,6 @@
   "dccefaab6417df17": "Wyjście skryptu konfiguracji",
   "b90e87f4b7125237": "Szczegóły",
   "6f4b0e797341e214": "Konfiguracja w tle",
-  "96e3b0357ff09b65": [
-    "Wpisz ",
-    [
-      "command"
-    ],
-    " zamiast tego."
-  ],
-  "bd3eb121e41826a9": "Nie udało się załadować szkiców.",
-  "2fb50136186574af": "Triage",
   "ca910cc23088a216": "Nie udało się pobrać aktualizacji.",
   "2c04f3c4fc32a199": "Nie udało się zapisać stanu oczekujących.",
   "e73066565ec617af": "Pobrano, ale nie udało się ponownie uruchomić aplikacji.",
@@ -28257,6 +28215,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Spróbuj ponownie",
+  "f1717c61ed32a017": "Nie udało się wczytać strony.",
+  "e2b627ac127b8f23": [
+    "Serwer zwrócił status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Otwórz w przeglądarce",
   "84dd53f770598d36": "Użyj domyślnych środowiska dla tego projektu",

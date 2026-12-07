@@ -6,12 +6,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { FetchHttpClient } from "effect/http";
 
-import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-native-client.ts";
+import { NativeClientError, resolveArtifact } from "./mobile-native-client.ts";
 
 const fingerprint = "b".repeat(40);
-// No PATH and no shared cache: a build or Blacksmith dispatch that slips through fails fast.
+// No PATH: any unexpected native build fails before it runs a tool.
 const isolatedHome = (environment: Record<string, string> = {}, marker = false) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -21,41 +20,26 @@ const isolatedHome = (environment: Record<string, string> = {}, marker = false) 
       yield* fs.makeDirectory(path.join(home, ".config/t3-task-cache"), { recursive: true });
       yield* fs.writeFileString(path.join(home, ".config/t3-task-cache/remote-only"), "");
     }
-    const env = { HOME: home, PATH: "", T3_NATIVE_CLIENT_CACHE: "off", ...environment };
+    const env = { HOME: home, PATH: "", ...environment };
     return { fs, path, home, env };
   });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer))(
-  "remote-only builds",
-  (it) => {
-    it.effect("the marker wins over T3_NATIVE_CLIENT_BUILD=local", () =>
-      Effect.gen(function* () {
-        const mode = (environment: Record<string, string>, marker: boolean) =>
-          isolatedHome(environment, marker).pipe(
-            Effect.flatMap(({ home, env }) =>
-              nativeBuildMode(home).pipe(Effect.provideService(HostProcess.Environment, env)),
-            ),
-            Effect.map((result) => result.mode),
-          );
-        assert.strictEqual(yield* mode({ T3_NATIVE_CLIENT_BUILD: "local" }, true), "remote");
-        assert.strictEqual(yield* mode({ T3_NATIVE_CLIENT_BUILD: "remote" }, false), "remote");
-        assert.strictEqual(yield* mode({ T3_NATIVE_CLIENT_BUILD: "local" }, false), "local");
-        assert.strictEqual(yield* mode({}, false), "default");
-      }),
-    );
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("local build cache", (it) => {
 
     it.effect("keeps local builds off if the marker cannot be checked", () =>
       Effect.gen(function* () {
         const { home, env, fs, path } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" });
         yield* fs.writeFileString(path.join(home, ".config"), "not a directory");
-        const result = yield* nativeBuildMode(home).pipe(
+        const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
           Effect.provideService(HostProcess.Environment, env),
+          Effect.flip,
         );
-        assert.strictEqual(result.mode, "remote");
+        assert.instanceOf(error, NativeClientError);
+        assert.include(error.message, "could not check");
       }),
     );
 
-    it.effect("fails with next steps instead of building after a miss", () =>
+    it.effect("keeps local builds off when the existing marker overrides the environment", () =>
       Effect.gen(function* () {
         const { env, home } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" }, true);
         const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
@@ -64,7 +48,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.la
         );
         assert.instanceOf(error, NativeClientError);
         assert.include(error.message, "never builds one (~/.config/t3-task-cache/remote-only");
-        assert.include(error.message, "bash infra/task-cache/install.sh");
         assert.include(error.message, "vp run mobile:install android --prepare --abi arm64-v8a");
       }),
     );
@@ -85,5 +68,4 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.la
         assert.strictEqual(artifact.source, "local");
       }),
     );
-  },
-);
+});

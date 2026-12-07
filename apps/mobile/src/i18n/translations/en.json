@@ -1490,14 +1490,6 @@
   "3ef2f40a87c9dfca": "Archived threads",
   "2ea232f9a98b7594": "Toggle inspector",
   "674a06a6b0479a5a": "Toggle sidebar",
-  "9a9813c9ac981d18": "Triage an issue",
-  "6c4164f24180e0ec": [
-    "On ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "On this machine",
   "abd95723403df0ca": [
     "New thread in ",
     [
@@ -3399,7 +3391,6 @@
   "b6d8055f0ebe5dbc": "Client Storage",
   "eca8f0f5e82dca02": "Diagnostics",
   "52057c74d550af7f": "Open source licenses",
-  "4caaafb5bd6e5556": "Legal",
   "db330a304b3c7a17": "Not connected",
   "f642a2c310cf519a": "Cleared.",
   "cb3de01825167957": "Could not clear the cache.",
@@ -3433,16 +3424,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "The server returned status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "The page could not be loaded.",
-  "c6b699978e3dfc11": "Couldn't load the legal documents",
-  "0b069aa27d11360d": "Try Again",
   "ca49803f0ea85df9": "Connection diagnostics",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4592,9 +4573,6 @@
   "1cccc8d7714fb9e6": "diagnostics",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "legal",
-  "fcb54082db0cc3b1": "privacy",
-  "d6707b91ee1c9dbe": "terms",
   "580025218a9dbc7d": "open source licenses",
   "3da73251e71a30f9": "Archive",
   "298e2b4f7b736140": "archived",
@@ -4616,7 +4594,6 @@
   "24c9086f53cbbcf3": "Issue tracker",
   "7fb67bd2033ffe8f": "Scheduled task",
   "91f39260b17d267c": "License notice",
-  "49cdf81a7cacba8c": "Legal",
   "7ab6ee084822c3f4": [
     "Set up ",
     [
@@ -6349,20 +6326,6 @@
   "efb476970bebe324": "Interrupted",
   "9e54267112d61252": "Other",
   "4c363d865e9f082e": "Choose a project",
-  "5d3ec9d6b326fe06": "Could not start triage",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Run ",
-    [
-      "command"
-    ],
-    " in a terminal on that machine instead."
-  ],
-  "53aa3165c34a2082": "Copy command",
-  "6e01e12de3f3f856": "This machine cannot start threads without a project.",
-  "94a98eaedcb11fe4": "The server could not prepare it.",
   "00820760aab71c06": "Reset applied. Your windows have cleared.",
   "4a026afae5f2ff86": "Nothing to reset right now.",
   "31f9b9adac633168": "No reset credit left.",
@@ -18025,6 +17988,7 @@
   "e16a5f04ad34bea6": "Edit scheduled task",
   "fc4d22d805be5987": "Account",
   "62a91d7d9601d676": "UI components",
+  "4caaafb5bd6e5556": "Legal",
   "2fbd421139ce3c29": "Go back",
   "515074fe681f38bb": "Return home",
   "ca91bde751481f6e": "Route not found",
@@ -20632,6 +20596,7 @@
     " while sending."
   ],
   "06cd6b2977eca575": "Applies to the composer when a hardware keyboard is connected.",
+  "49cdf81a7cacba8c": "Legal",
   "594e7e2af13a8e52": "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "e4ae57e5f7524e2b": "Choose which links appear in navigation. Settings always stays visible. Saved on this device.",
   "36c7621ada1896ee": "Navigation entries",
@@ -21089,6 +21054,9 @@
   "b97458947ebf9019": "clone into host folders",
   "a9030c9eba6d00fd": "link machine",
   "1760c55a7a195c2c": "clone cache",
+  "73672a131f583005": "legal",
+  "fcb54082db0cc3b1": "privacy",
+  "d6707b91ee1c9dbe": "terms",
   "e35396ecf826c594": "Could not import shared content",
   "e081de9587c0d7b0": "The shared content could not be saved.",
   "d7bbfa130e6339e5": "Cancel import",
@@ -22277,7 +22245,6 @@
   ],
   "3156e97be5954f86": "Current worktree",
   "f7f2709e6c390635": "Could not switch machine",
-  "432b9348e3be0d06": "The server could not prepare triage.",
   "d709f5b9ca38b7d9": "Sending…",
   "55122b5dbc32e6d1": "Provider discovery failed.",
   "346e42415ac6d374": "Earlier output not shown",
@@ -22606,15 +22573,6 @@
   "dccefaab6417df17": "Setup script output",
   "b90e87f4b7125237": "Details",
   "6f4b0e797341e214": "Background setup",
-  "96e3b0357ff09b65": [
-    "Type ",
-    [
-      "command"
-    ],
-    " instead."
-  ],
-  "bd3eb121e41826a9": "Drafts could not be loaded.",
-  "2fb50136186574af": "Triage",
   "ca910cc23088a216": "Could not download the update.",
   "2c04f3c4fc32a199": "Could not save pending state.",
   "e73066565ec617af": "Downloaded, but could not restart the app.",
@@ -23137,6 +23095,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Try Again",
+  "f1717c61ed32a017": "The page could not be loaded.",
+  "e2b627ac127b8f23": [
+    "The server returned status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Open in Browser",
   "84dd53f770598d36": "Use environment defaults for this project",

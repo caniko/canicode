@@ -12115,8 +12115,6 @@
   ],
   "7ad1ff3a368cfe88": "New thread in...",
   "571ffaa4bc0b1432": "New thread without a project",
-  "9a9813c9ac981d18": "Triage an issue",
-  "e11e974339bb75ad": "An agent investigates a T3 Code problem and helps file an issue",
   "47e8077dd643906c": "Hide full transcript",
   "e866545f6fd1a112": "Show full transcript",
   "e90bcb181cc81a1b": "Expand reasoning and tool calls with their full input and output",
@@ -13124,14 +13122,6 @@
   "0bafdf01b3799538": "Commit",
   "2d786f6466f42ba1": "Abort",
   "809d74fd98dd8b0f": "Check out feature branch & continue",
-  "cfb1a85746fe42a4": "Starring…",
-  "567b7f461cf778d0": "Thanks for the star!",
-  "db949852ac5b4c41": "It really helps T3 Code grow.",
-  "3c5be802ccc64b05": "Open GitHub",
-  "dd3a8796f47ecdb8": "Enjoying T3 Code?",
-  "99020a2649fd8ba8": "Give us a star on GitHub to let us know!",
-  "0bd1b8f50cb4b363": "Star on GitHub",
-  "a9c009ddc444e832": "Dismiss",
   "6df5a5badc04a75a": "This computer is off",
   "ae659281075cedc6": "No computer connected",
   "3ad17519c118edf8": "Turn it back on, or connect a different computer.",
@@ -13215,6 +13205,7 @@
   ],
   "84e3d9146dd3e79f": "This connection still uses the old permissions, so some actions may no longer be available. Pair again using a new link with the permissions you need.",
   "0456cc6a5159b7f9": "Open Sharing & access",
+  "a9c009ddc444e832": "Dismiss",
   "5f1f54e42cd5b57a": "Previous worktree",
   "68b22e747355ffc4": [
     "Cloning ",
@@ -15938,27 +15929,6 @@
     "."
   ],
   "5ddd22b70b76ed3e": "Open in side panel",
-  "8d739f39efade9eb": [
-    "Could not copy. Type ",
-    [
-      "command"
-    ],
-    " instead."
-  ],
-  "5d3ec9d6b326fe06": "Could not start triage",
-  "39c2d2c7b54388eb": [
-    [
-      "description"
-    ],
-    " Run ",
-    [
-      "command"
-    ],
-    " in a terminal on that machine instead."
-  ],
-  "540d71acaee1e158": "T3 Code could not open a new thread.",
-  "6e01e12de3f3f856": "This machine cannot start threads without a project.",
-  "2154e532c4f5d9e7": "Starting triage…",
   "73a5d7d37a9886ae": "Thread actions unavailable",
   "26510fdbb3f18bcb": "This thread has not loaded yet.",
   "bc7f37aa902e403d": "Cannot archive while the provider is active.",
@@ -19869,22 +19839,6 @@
   "72c2bd3bc227aba3": "Normal",
   "75cdbffdefbbae3a": "Ultrafast mode on",
   "79c3a186139f8c86": "Fast mode on",
-  "a772b49a38a3db40": "What went wrong?",
-  "0cb5a221e9e13a4e": "The agent reads T3 Code's logs and source here, and asks before it applies a fix or posts anything.",
-  "b29e1856c4aab31f": "This machine",
-  "275a97b4af3c6482": "Copy command, for a terminal",
-  "e7588632064e0364": "Copied",
-  "b5d49146d29126c6": [
-    "or run",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": [
     "Resumes ",
     [
@@ -23553,6 +23507,7 @@
   "2053d7c11214c657": "Continue here",
   "5765f408ae142259": "Get T3 Code",
   "d2e48075c05360e5": "Remember my choice",
+  "540d71acaee1e158": "T3 Code could not open a new thread.",
   "f3498c9e655a4498": [
     "The link asked for ",
     [
@@ -24129,6 +24084,7 @@
   "23185f14edb9c8ae": "Discard pending line comments",
   "9864e63ca4ff358a": "Close composer",
   "29fb3b6df867952f": "Comment",
+  "e7588632064e0364": "Copied",
   "ea920c951eb5d3d8": "Resolve conflicts",
   "d5c847f276c0b2f0": [
     [

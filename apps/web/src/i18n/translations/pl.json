@@ -16110,8 +16110,6 @@
   ],
   "7ad1ff3a368cfe88": "Nowy wątek w...",
   "571ffaa4bc0b1432": "Nowy wątek bez projektu",
-  "9a9813c9ac981d18": "Klasyfikuj zgłoszenie",
-  "e11e974339bb75ad": "Agent bada problem z T3 Code i pomaga utworzyć zgłoszenie",
   "47e8077dd643906c": "Ukryj pełny zapis",
   "e866545f6fd1a112": "Pokaż pełny zapis",
   "e90bcb181cc81a1b": "Expand reasoning and tool calls with their full input and output",
@@ -17182,14 +17180,6 @@
   "0bafdf01b3799538": "Commit",
   "2d786f6466f42ba1": "Przerwij",
   "809d74fd98dd8b0f": "Checkoutnij gałąź funkcjonalności i kontynuuj",
-  "cfb1a85746fe42a4": "Dodawanie gwiazdki…",
-  "567b7f461cf778d0": "Dzięki za gwiazdkę!",
-  "db949852ac5b4c41": "To naprawdę pomaga T3 Code rosnąć.",
-  "3c5be802ccc64b05": "Otwórz GitHuba",
-  "dd3a8796f47ecdb8": "Podoba Ci się T3 Code?",
-  "99020a2649fd8ba8": "Daj nam gwiazdkę na GitHubie, żebyśmy wiedzieli!",
-  "0bd1b8f50cb4b363": "Daj gwiazdkę na GitHubie",
-  "a9c009ddc444e832": "Zamknij",
   "6df5a5badc04a75a": "Ten komputer jest wyłączony",
   "ae659281075cedc6": "Brak podłączonego komputera",
   "3ad17519c118edf8": "Włącz go ponownie lub podłącz inny komputer.",
@@ -17288,6 +17278,7 @@
   ],
   "84e3d9146dd3e79f": "To połączenie nadal używa starych uprawnień, więc niektóre działania mogą już być niedostępne. Sparuj ponownie, używając nowego linku z potrzebnymi uprawnieniami.",
   "0456cc6a5159b7f9": "Otwórz Udostępnianie i dostęp",
+  "a9c009ddc444e832": "Zamknij",
   "5f1f54e42cd5b57a": "Poprzedni katalog roboczy",
   "68b22e747355ffc4": [
     "Klonowanie ",
@@ -20470,27 +20461,6 @@
     "."
   ],
   "5ddd22b70b76ed3e": "Otwórz w panelu bocznym",
-  "8d739f39efade9eb": [
-    "Nie udało się skopiować. Wpisz zamiast tego ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "5d3ec9d6b326fe06": "Nie udało się rozpocząć triażu",
-  "39c2d2c7b54388eb": [
-    [
-      "description"
-    ],
-    " Uruchom zamiast tego ",
-    [
-      "command"
-    ],
-    " w terminalu na tym komputerze."
-  ],
-  "540d71acaee1e158": "T3 Code nie mógł otworzyć nowego wątku.",
-  "6e01e12de3f3f856": "Ten komputer nie może rozpoczynać wątków bez projektu.",
-  "2154e532c4f5d9e7": "Rozpoczynanie triażu…",
   "73a5d7d37a9886ae": "Działania na wątkach niedostępne",
   "26510fdbb3f18bcb": "Ten wątek nie został jeszcze wczytany.",
   "bc7f37aa902e403d": "Nie można archiwizować, gdy dostawca jest aktywny.",
@@ -24748,22 +24718,6 @@
   "72c2bd3bc227aba3": "Normalny",
   "75cdbffdefbbae3a": "Tryb ultraszybki włączony",
   "79c3a186139f8c86": "Tryb szybki włączony",
-  "a772b49a38a3db40": "Co poszło nie tak?",
-  "0cb5a221e9e13a4e": "Agent czyta tutaj logi i kod T3 Code i pyta, zanim zastosuje poprawkę albo coś opublikuje.",
-  "b29e1856c4aab31f": "Ten komputer",
-  "275a97b4af3c6482": "Skopiuj polecenie, do terminala",
-  "e7588632064e0364": "Skopiowano",
-  "b5d49146d29126c6": [
-    "albo uruchom",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": [
     "Wznawia się ",
     [
@@ -28898,6 +28852,7 @@
   "2053d7c11214c657": "Kontynuuj tutaj",
   "5765f408ae142259": "Pobierz T3 Code",
   "d2e48075c05360e5": "Zapamiętaj mój wybór",
+  "540d71acaee1e158": "T3 Code nie mógł otworzyć nowego wątku.",
   "f3498c9e655a4498": [
     "Ten link prosi o ",
     [
@@ -29553,6 +29508,7 @@
   "23185f14edb9c8ae": "Odrzuć oczekujące komentarze do wierszy",
   "9864e63ca4ff358a": "Zamknij edytor",
   "29fb3b6df867952f": "Skomentuj",
+  "e7588632064e0364": "Skopiowano",
   "ea920c951eb5d3d8": "Rozwiąż konflikty",
   "d5c847f276c0b2f0": [
     [

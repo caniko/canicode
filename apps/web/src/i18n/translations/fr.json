@@ -11992,8 +11992,6 @@
   ],
   "7ad1ff3a368cfe88": "Nouveau fil dans...",
   "571ffaa4bc0b1432": "Nouveau fil sans projet",
-  "9a9813c9ac981d18": "Trier un ticket",
-  "e11e974339bb75ad": "Un agent examine un problème de T3 Code et vous aide à ouvrir un ticket",
   "47e8077dd643906c": "Masquer la transcription complète",
   "e866545f6fd1a112": "Afficher la transcription complète",
   "e90bcb181cc81a1b": "Expand reasoning and tool calls with their full input and output",
@@ -12992,14 +12990,6 @@
   "0bafdf01b3799538": "Commiter",
   "2d786f6466f42ba1": "Abandonner",
   "809d74fd98dd8b0f": "Basculer sur une branche de fonctionnalité et continuer",
-  "cfb1a85746fe42a4": "Ajout de l’étoile…",
-  "567b7f461cf778d0": "Merci pour l’étoile !",
-  "db949852ac5b4c41": "Ça aide vraiment T3 Code à grandir.",
-  "3c5be802ccc64b05": "Ouvrir GitHub",
-  "dd3a8796f47ecdb8": "Vous aimez T3 Code ?",
-  "99020a2649fd8ba8": "Donnez-nous une étoile sur GitHub pour nous le faire savoir !",
-  "0bd1b8f50cb4b363": "Mettre une étoile sur GitHub",
-  "a9c009ddc444e832": "Ignorer",
   "6df5a5badc04a75a": "Cet ordinateur est éteint",
   "ae659281075cedc6": "Aucun ordinateur connecté",
   "3ad17519c118edf8": "Rallumez-le ou connectez un autre ordinateur.",
@@ -13084,6 +13074,7 @@
   ],
   "84e3d9146dd3e79f": "Cette connexion utilise encore les anciennes autorisations ; certaines actions peuvent donc ne plus être disponibles. Appairez-la à nouveau avec un nouveau lien qui a les autorisations nécessaires.",
   "0456cc6a5159b7f9": "Ouvrir Partage et accès",
+  "a9c009ddc444e832": "Ignorer",
   "5f1f54e42cd5b57a": "Worktree précédent",
   "68b22e747355ffc4": [
     "Clonage de ",
@@ -15800,27 +15791,6 @@
     "."
   ],
   "5ddd22b70b76ed3e": "Ouvrir dans le panneau latéral",
-  "8d739f39efade9eb": [
-    "Copie impossible. Saisissez plutôt ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "5d3ec9d6b326fe06": "Impossible de lancer le tri",
-  "39c2d2c7b54388eb": [
-    [
-      "description"
-    ],
-    " Exécutez plutôt ",
-    [
-      "command"
-    ],
-    " dans un terminal sur cette machine."
-  ],
-  "540d71acaee1e158": "T3 Code n’a pas pu ouvrir de nouveau fil.",
-  "6e01e12de3f3f856": "Cette machine ne peut pas démarrer de fils sans projet.",
-  "2154e532c4f5d9e7": "Lancement du tri…",
   "73a5d7d37a9886ae": "Actions sur le fil indisponibles",
   "26510fdbb3f18bcb": "Ce fil n’est pas encore chargé.",
   "bc7f37aa902e403d": "Impossible d’archiver tant que le fournisseur est actif.",
@@ -19718,22 +19688,6 @@
   "72c2bd3bc227aba3": "Normale",
   "75cdbffdefbbae3a": "Mode Ultrafast activé",
   "79c3a186139f8c86": "Mode Fast activé",
-  "a772b49a38a3db40": "Qu’est-ce qui n’a pas marché ?",
-  "0cb5a221e9e13a4e": "L’agent lit ici les journaux et le code source de T3 Code, et demande avant d’appliquer un correctif ou de publier quoi que ce soit.",
-  "b29e1856c4aab31f": "Cette machine",
-  "275a97b4af3c6482": "Copier la commande, pour un terminal",
-  "e7588632064e0364": "Copié",
-  "b5d49146d29126c6": [
-    "ou exécutez",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": [
     "Reprise ",
     [
@@ -23391,6 +23345,7 @@
   "2053d7c11214c657": "Continuer ici",
   "5765f408ae142259": "Obtenir T3 Code",
   "d2e48075c05360e5": "Mémoriser mon choix",
+  "540d71acaee1e158": "T3 Code n’a pas pu ouvrir de nouveau fil.",
   "f3498c9e655a4498": [
     "Le lien demandait ",
     [
@@ -23960,6 +23915,7 @@
   "23185f14edb9c8ae": "Abandonner les commentaires de ligne en attente",
   "9864e63ca4ff358a": "Fermer la zone de saisie",
   "29fb3b6df867952f": "Commentaire",
+  "e7588632064e0364": "Copié",
   "ea920c951eb5d3d8": "Résoudre les conflits",
   "d5c847f276c0b2f0": [
     [

@@ -12012,8 +12012,6 @@
   ],
   "7ad1ff3a368cfe88": "Neuer Thread in...",
   "571ffaa4bc0b1432": "Neuer Thread ohne Projekt",
-  "9a9813c9ac981d18": "Ein Issue einordnen",
-  "e11e974339bb75ad": "Ein Agent untersucht ein Problem mit T3 Code und hilft beim Erstellen eines Issues",
   "47e8077dd643906c": "Vollständigen Verlauf ausblenden",
   "e866545f6fd1a112": "Vollständigen Verlauf anzeigen",
   "e90bcb181cc81a1b": "Expand reasoning and tool calls with their full input and output",
@@ -13023,14 +13021,6 @@
   "0bafdf01b3799538": "Committen",
   "2d786f6466f42ba1": "Abbrechen",
   "809d74fd98dd8b0f": "Feature-Branch auschecken & fortfahren",
-  "cfb1a85746fe42a4": "Stern wird vergeben…",
-  "567b7f461cf778d0": "Danke für den Stern!",
-  "db949852ac5b4c41": "Das hilft T3 Code wirklich beim Wachsen.",
-  "3c5be802ccc64b05": "GitHub öffnen",
-  "dd3a8796f47ecdb8": "Gefällt dir T3 Code?",
-  "99020a2649fd8ba8": "Gib uns einen Stern auf GitHub und lass es uns wissen!",
-  "0bd1b8f50cb4b363": "Stern auf GitHub",
-  "a9c009ddc444e832": "Verwerfen",
   "6df5a5badc04a75a": "Dieser Computer ist aus",
   "ae659281075cedc6": "Kein Computer verbunden",
   "3ad17519c118edf8": "Schalte ihn wieder ein oder verbinde einen anderen Computer.",
@@ -13113,6 +13103,7 @@
   ],
   "84e3d9146dd3e79f": "Diese Verbindung verwendet noch die alten Berechtigungen, daher sind einige Aktionen möglicherweise nicht mehr verfügbar. Kopple erneut über einen neuen Link mit den benötigten Berechtigungen.",
   "0456cc6a5159b7f9": "Freigabe & Zugriff öffnen",
+  "a9c009ddc444e832": "Verwerfen",
   "5f1f54e42cd5b57a": "Vorheriger Worktree",
   "68b22e747355ffc4": [
     [
@@ -15908,27 +15899,6 @@
     "."
   ],
   "5ddd22b70b76ed3e": "In Seitenleiste öffnen",
-  "8d739f39efade9eb": [
-    "Kopieren fehlgeschlagen. Gib stattdessen ",
-    [
-      "command"
-    ],
-    " ein."
-  ],
-  "5d3ec9d6b326fe06": "Einordnung konnte nicht gestartet werden",
-  "39c2d2c7b54388eb": [
-    [
-      "description"
-    ],
-    " Führe stattdessen ",
-    [
-      "command"
-    ],
-    " in einem Terminal auf diesem Rechner aus."
-  ],
-  "540d71acaee1e158": "T3 Code konnte keinen neuen Thread öffnen.",
-  "6e01e12de3f3f856": "Dieser Rechner kann keine Threads ohne Projekt starten.",
-  "2154e532c4f5d9e7": "Einordnung wird gestartet…",
   "73a5d7d37a9886ae": "Thread-Aktionen nicht verfügbar",
   "26510fdbb3f18bcb": "Dieser Thread wurde noch nicht geladen.",
   "bc7f37aa902e403d": "Archivieren ist nicht möglich, während der Anbieter aktiv ist.",
@@ -19876,22 +19846,6 @@
   "72c2bd3bc227aba3": "Normal",
   "75cdbffdefbbae3a": "Ultrafast-Modus an",
   "79c3a186139f8c86": "Fast-Modus an",
-  "a772b49a38a3db40": "Was ist schiefgelaufen?",
-  "0cb5a221e9e13a4e": "Der Agent liest hier die Logs und den Quellcode von T3 Code und fragt nach, bevor er eine Korrektur anwendet oder etwas veröffentlicht.",
-  "b29e1856c4aab31f": "Dieser Rechner",
-  "275a97b4af3c6482": "Befehl für ein Terminal kopieren",
-  "e7588632064e0364": "Kopiert",
-  "b5d49146d29126c6": [
-    "oder führe aus:",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": [
     "Wird ",
     [
@@ -23554,6 +23508,7 @@
   "2053d7c11214c657": "Hier fortfahren",
   "5765f408ae142259": "T3 Code holen",
   "d2e48075c05360e5": "Meine Auswahl merken",
+  "540d71acaee1e158": "T3 Code konnte keinen neuen Thread öffnen.",
   "f3498c9e655a4498": [
     "Der Link verlangte ",
     [
@@ -24117,6 +24072,7 @@
   "23185f14edb9c8ae": "Ausstehende Zeilenkommentare verwerfen",
   "9864e63ca4ff358a": "Eingabefeld schließen",
   "29fb3b6df867952f": "Kommentar",
+  "e7588632064e0364": "Kopiert",
   "ea920c951eb5d3d8": "Konflikte auflösen",
   "d5c847f276c0b2f0": [
     [

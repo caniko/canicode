@@ -1,5 +1,4 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -48,7 +47,6 @@ import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import {
   useProjects,
-  useServerConfigs,
   useThreadShell,
   useVisibleThreadShells,
 } from "../../state/entities";
@@ -61,15 +59,10 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { serverEnvironment } from "../../state/server";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadSearchMatchExcerpt } from "../threads/thread-search-match";
-import { pickTriageEnvironment } from "../triage/triageTarget";
-import { useStartTriage } from "../triage/useStartTriage";
-import { useNewTaskFlow } from "../threads/new-task-flow-provider";
-import { useActiveNewTask } from "../../state/active-new-task";
 import {
   filterCommandPaletteItems,
   nextPaletteIndex,
@@ -289,22 +282,6 @@ export function CommandPalette(props: {
     query.startsWith(">") ? "" : query,
     environmentLabels === undefined ? {} : { environmentLabels },
   );
-  const serverConfigs = useServerConfigs();
-  const startTriage = useStartTriage();
-  const newTaskFlow = useNewTaskFlow();
-  const draftEnvironmentId =
-    useActiveNewTask() === null ? null : (newTaskFlow.selectedProject?.environmentId ?? null);
-  const triageEnvironmentId = pickTriageEnvironment({
-    // The route names the machine even before the thread shell loads.
-    onScreen: activeThreadRef?.environmentId ?? draftEnvironmentId,
-    connected: searchEnvironmentIds,
-    supportsTriage: (environmentId) =>
-      serverConfigs.get(environmentId)?.environment.capabilities.triage === true,
-  });
-  const canTriage =
-    useAtomValue(serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId)) &&
-    triageEnvironmentId !== null &&
-    serverConfigs.get(triageEnvironmentId)?.environment.capabilities.triage === true;
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
@@ -388,21 +365,6 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
-    if (canTriage) {
-      const triageEnvironmentLabel = savedConnectionsById[triageEnvironmentId]?.environmentLabel;
-      actions.push({
-        key: "triage",
-        kind: "action",
-        title: gt`Triage an issue`,
-        // Mobile has no triage hero, so name the machine before it starts.
-        detail:
-          triageEnvironmentLabel !== undefined
-            ? gt`On ${{ environment: triageEnvironmentLabel }}`
-            : gt`On this machine`,
-        searchTerms: ["triage", "bug", "issue", "report", "broken", "debug", "help", "support"],
-        run: () => void startTriage(triageEnvironmentId),
-      });
-    }
     const projectByKey = new Map(
       projects.map((project) => [scopedProjectKey(project.environmentId, project.id), project]),
     );
@@ -548,7 +510,6 @@ export function CommandPalette(props: {
     activeThread,
     activeThreadRef,
     environments.length,
-    canTriage,
     canShareWithGuest,
     canMoveThreads,
     canMoveWorkspace,
@@ -558,9 +519,7 @@ export function CommandPalette(props: {
     runCommand,
     savedConnectionsById,
     selectDetail,
-    startTriage,
     threads,
-    triageEnvironmentId,
     gt,
   ]);
   const rankedMessageKeys = useMemo(() => {

@@ -1491,14 +1491,6 @@
   "3ef2f40a87c9dfca": "Threads arquivadas",
   "2ea232f9a98b7594": "Alternar inspetor",
   "674a06a6b0479a5a": "Alternar barra lateral",
-  "9a9813c9ac981d18": "Fazer a triagem de um problema",
-  "6c4164f24180e0ec": [
-    "Em ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "Nesta máquina",
   "abd95723403df0ca": [
     "Nova thread em ",
     [
@@ -3416,7 +3408,6 @@
   "b6d8055f0ebe5dbc": "Armazenamento do cliente",
   "eca8f0f5e82dca02": "Diagnóstico",
   "52057c74d550af7f": "Licenças de código aberto",
-  "4caaafb5bd6e5556": "Jurídico",
   "db330a304b3c7a17": "Não conectado",
   "f642a2c310cf519a": "Limpo.",
   "cb3de01825167957": "Não foi possível limpar o cache.",
@@ -3449,16 +3440,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "O servidor retornou o status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "Não foi possível carregar a página.",
-  "c6b699978e3dfc11": "Não foi possível carregar os documentos jurídicos",
-  "0b069aa27d11360d": "Tentar novamente",
   "ca49803f0ea85df9": "Diagnóstico de conexão",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4605,9 +4586,6 @@
   "1cccc8d7714fb9e6": "diagnóstico",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "jurídico",
-  "fcb54082db0cc3b1": "privacidade",
-  "d6707b91ee1c9dbe": "termos",
   "580025218a9dbc7d": "licenças de código aberto",
   "3da73251e71a30f9": "Arquivar",
   "298e2b4f7b736140": "arquivadas",
@@ -4629,7 +4607,6 @@
   "24c9086f53cbbcf3": "Rastreador de issues",
   "7fb67bd2033ffe8f": "Tarefa agendada",
   "91f39260b17d267c": "Aviso de licença",
-  "49cdf81a7cacba8c": "Jurídico",
   "7ab6ee084822c3f4": [
     "Configurar ",
     [
@@ -6375,20 +6352,6 @@
   "efb476970bebe324": "Interrompido",
   "9e54267112d61252": "Outros",
   "4c363d865e9f082e": "Escolha um projeto",
-  "5d3ec9d6b326fe06": "Não foi possível iniciar a triagem",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Execute ",
-    [
-      "command"
-    ],
-    " em um terminal naquela máquina."
-  ],
-  "53aa3165c34a2082": "Copiar comando",
-  "6e01e12de3f3f856": "Esta máquina não pode iniciar threads sem projeto.",
-  "94a98eaedcb11fe4": "O servidor não conseguiu prepará-la.",
   "00820760aab71c06": "Redefinição aplicada. Suas janelas foram zeradas.",
   "4a026afae5f2ff86": "Nada para redefinir no momento.",
   "31f9b9adac633168": "Nenhum crédito de redefinição restante.",
@@ -18041,6 +18004,7 @@
   "e16a5f04ad34bea6": "Editar tarefa agendada",
   "fc4d22d805be5987": "Conta",
   "62a91d7d9601d676": "Componentes de interface",
+  "4caaafb5bd6e5556": "Jurídico",
   "2fbd421139ce3c29": "Voltar",
   "515074fe681f38bb": "Voltar ao início",
   "ca91bde751481f6e": "Rota não encontrada",
@@ -20647,6 +20611,7 @@
     " ao enviar."
   ],
   "06cd6b2977eca575": "Vale para o editor de mensagens quando um teclado físico está conectado.",
+  "49cdf81a7cacba8c": "Jurídico",
   "594e7e2af13a8e52": "Os celulares mostram as quatro primeiras seções ativadas; as barras laterais dos tablets Android mostram todas as seções ativadas. As seções restantes aparecem no topo de Configurações. As seções ocultas aparecem só aqui. Configurações sempre fica por último. Salvo neste dispositivo.",
   "e4ae57e5f7524e2b": "Escolha os links de navegação. Configurações fica sempre visível. Salvo neste dispositivo.",
   "36c7621ada1896ee": "Itens de navegação",
@@ -21105,6 +21070,9 @@
   "b97458947ebf9019": "clonar em pastas por host",
   "a9030c9eba6d00fd": "vincular máquina",
   "1760c55a7a195c2c": "cache de clones",
+  "73672a131f583005": "jurídico",
+  "fcb54082db0cc3b1": "privacidade",
+  "d6707b91ee1c9dbe": "termos",
   "e35396ecf826c594": "Não foi possível importar o conteúdo compartilhado",
   "e081de9587c0d7b0": "Não foi possível salvar o conteúdo compartilhado.",
   "d7bbfa130e6339e5": "Cancelar importação",
@@ -22299,7 +22267,6 @@
   ],
   "3156e97be5954f86": "Worktree atual",
   "f7f2709e6c390635": "Não foi possível trocar de máquina",
-  "432b9348e3be0d06": "O servidor não conseguiu preparar a triagem.",
   "d709f5b9ca38b7d9": "Enviando…",
   "55122b5dbc32e6d1": "A descoberta de provedores falhou.",
   "346e42415ac6d374": "Saída anterior não mostrada",
@@ -22626,15 +22593,6 @@
   "dccefaab6417df17": "Saída do script de setup",
   "b90e87f4b7125237": "Detalhes",
   "6f4b0e797341e214": "Configuração em segundo plano",
-  "96e3b0357ff09b65": [
-    "Digite ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "bd3eb121e41826a9": "Não foi possível carregar os rascunhos.",
-  "2fb50136186574af": "Triagem",
   "ca910cc23088a216": "Não foi possível baixar a atualização.",
   "2c04f3c4fc32a199": "Não foi possível salvar o estado pendente.",
   "e73066565ec617af": "Baixado, mas não foi possível reiniciar o app.",
@@ -23157,6 +23115,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Tentar novamente",
+  "f1717c61ed32a017": "Não foi possível carregar a página.",
+  "e2b627ac127b8f23": [
+    "O servidor retornou o status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Abrir no navegador",
   "84dd53f770598d36": "Usar os padrões do ambiente neste projeto",

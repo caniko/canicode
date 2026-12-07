@@ -12097,8 +12097,6 @@
   ],
   "7ad1ff3a368cfe88": "Nova thread em...",
   "571ffaa4bc0b1432": "Nova thread sem projeto",
-  "9a9813c9ac981d18": "Fazer a triagem de um problema",
-  "e11e974339bb75ad": "Um agente investiga um problema do T3 Code e ajuda a abrir uma issue",
   "47e8077dd643906c": "Ocultar transcrição completa",
   "e866545f6fd1a112": "Mostrar transcrição completa",
   "e90bcb181cc81a1b": "Expand reasoning and tool calls with their full input and output",
@@ -13096,14 +13094,6 @@
   "0bafdf01b3799538": "Fazer commit",
   "2d786f6466f42ba1": "Abortar",
   "809d74fd98dd8b0f": "Fazer checkout do branch de feature e continuar",
-  "cfb1a85746fe42a4": "Dando estrela…",
-  "567b7f461cf778d0": "Obrigado pela estrela!",
-  "db949852ac5b4c41": "Isso ajuda muito o T3 Code a crescer.",
-  "3c5be802ccc64b05": "Abrir o GitHub",
-  "dd3a8796f47ecdb8": "Está gostando do T3 Code?",
-  "99020a2649fd8ba8": "Dê uma estrela no GitHub para nos contar!",
-  "0bd1b8f50cb4b363": "Dar estrela no GitHub",
-  "a9c009ddc444e832": "Dispensar",
   "6df5a5badc04a75a": "Este computador está desligado",
   "ae659281075cedc6": "Nenhum computador conectado",
   "3ad17519c118edf8": "Ligue-o novamente ou conecte outro computador.",
@@ -13188,6 +13178,7 @@
   ],
   "84e3d9146dd3e79f": "Esta conexão ainda usa as permissões antigas, então algumas ações podem não estar mais disponíveis. Pareie novamente usando um novo link com as permissões de que você precisa.",
   "0456cc6a5159b7f9": "Abrir Compartilhamento e acesso",
+  "a9c009ddc444e832": "Dispensar",
   "5f1f54e42cd5b57a": "Worktree anterior",
   "68b22e747355ffc4": [
     "Clonando ",
@@ -15938,27 +15929,6 @@
     "."
   ],
   "5ddd22b70b76ed3e": "Abrir no painel lateral",
-  "8d739f39efade9eb": [
-    "Não foi possível copiar. Digite ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "5d3ec9d6b326fe06": "Não foi possível iniciar a triagem",
-  "39c2d2c7b54388eb": [
-    [
-      "description"
-    ],
-    " Execute ",
-    [
-      "command"
-    ],
-    " em um terminal naquela máquina."
-  ],
-  "540d71acaee1e158": "O T3 Code não conseguiu abrir uma nova thread.",
-  "6e01e12de3f3f856": "Esta máquina não pode iniciar threads sem projeto.",
-  "2154e532c4f5d9e7": "Iniciando a triagem…",
   "73a5d7d37a9886ae": "Ações de thread indisponíveis",
   "26510fdbb3f18bcb": "Esta thread ainda não foi carregada.",
   "bc7f37aa902e403d": "Não é possível arquivar enquanto o provedor está ativo.",
@@ -19851,22 +19821,6 @@
   "72c2bd3bc227aba3": "Normal",
   "75cdbffdefbbae3a": "Modo Ultrafast ativado",
   "79c3a186139f8c86": "Modo Fast ativado",
-  "a772b49a38a3db40": "O que deu errado?",
-  "0cb5a221e9e13a4e": "O agente lê os logs e o código-fonte do T3 Code aqui e pergunta antes de aplicar uma correção ou publicar qualquer coisa.",
-  "b29e1856c4aab31f": "Esta máquina",
-  "275a97b4af3c6482": "Copiar comando para um terminal",
-  "e7588632064e0364": "Copiado",
-  "b5d49146d29126c6": [
-    "ou execute",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": [
     "Retoma ",
     [
@@ -23534,6 +23488,7 @@
   "2053d7c11214c657": "Continuar aqui",
   "5765f408ae142259": "Obter o T3 Code",
   "d2e48075c05360e5": "Lembrar minha escolha",
+  "540d71acaee1e158": "O T3 Code não conseguiu abrir uma nova thread.",
   "f3498c9e655a4498": [
     "O link pediu ",
     [
@@ -24102,6 +24057,7 @@
   "23185f14edb9c8ae": "Descartar comentários de linha pendentes",
   "9864e63ca4ff358a": "Fechar o editor",
   "29fb3b6df867952f": "Comentário",
+  "e7588632064e0364": "Copiado",
   "ea920c951eb5d3d8": "Resolver conflitos",
   "d5c847f276c0b2f0": [
     [

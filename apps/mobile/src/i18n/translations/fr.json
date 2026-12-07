@@ -1487,14 +1487,6 @@
   "3ef2f40a87c9dfca": "Fils archivés",
   "2ea232f9a98b7594": "Afficher/masquer l’inspecteur",
   "674a06a6b0479a5a": "Afficher/masquer la barre latérale",
-  "9a9813c9ac981d18": "Trier un ticket",
-  "6c4164f24180e0ec": [
-    "Sur ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "Sur cette machine",
   "abd95723403df0ca": [
     "Nouveau fil dans ",
     [
@@ -3403,7 +3395,6 @@
   "b6d8055f0ebe5dbc": "Stockage du client",
   "eca8f0f5e82dca02": "Diagnostics",
   "52057c74d550af7f": "Licences open source",
-  "4caaafb5bd6e5556": "Mentions légales",
   "db330a304b3c7a17": "Non connecté",
   "f642a2c310cf519a": "Vidé.",
   "cb3de01825167957": "Impossible de vider le cache.",
@@ -3436,16 +3427,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Le serveur a renvoyé le statut ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "La page n’a pas pu être chargée.",
-  "c6b699978e3dfc11": "Impossible de charger les documents juridiques",
-  "0b069aa27d11360d": "Réessayer",
   "ca49803f0ea85df9": "Diagnostic de connexion",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4592,9 +4573,6 @@
   "1cccc8d7714fb9e6": "diagnostics",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "mentions légales",
-  "fcb54082db0cc3b1": "confidentialité",
-  "d6707b91ee1c9dbe": "conditions",
   "580025218a9dbc7d": "licences open source",
   "3da73251e71a30f9": "Archives",
   "298e2b4f7b736140": "archivés",
@@ -4616,7 +4594,6 @@
   "24c9086f53cbbcf3": "Gestionnaire de tickets",
   "7fb67bd2033ffe8f": "Tâche planifiée",
   "91f39260b17d267c": "Mention de licence",
-  "49cdf81a7cacba8c": "Mentions légales",
   "7ab6ee084822c3f4": [
     "Configurer ",
     [
@@ -6361,20 +6338,6 @@
   "efb476970bebe324": "Interrompu",
   "9e54267112d61252": "Autres",
   "4c363d865e9f082e": "Choisir un projet",
-  "5d3ec9d6b326fe06": "Impossible de lancer le tri",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Lancez plutôt ",
-    [
-      "command"
-    ],
-    " dans un terminal sur cette machine."
-  ],
-  "53aa3165c34a2082": "Copier la commande",
-  "6e01e12de3f3f856": "Cette machine ne peut pas démarrer de fils sans projet.",
-  "94a98eaedcb11fe4": "Le serveur n’a pas pu le préparer.",
   "00820760aab71c06": "Réinitialisation appliquée. Vos fenêtres ont été remises à zéro.",
   "4a026afae5f2ff86": "Rien à réinitialiser pour le moment.",
   "31f9b9adac633168": "Plus aucun crédit de réinitialisation.",
@@ -17926,6 +17889,7 @@
   "e16a5f04ad34bea6": "Modifier la tâche planifiée",
   "fc4d22d805be5987": "Compte",
   "62a91d7d9601d676": "Composants d’interface",
+  "4caaafb5bd6e5556": "Mentions légales",
   "2fbd421139ce3c29": "Revenir en arrière",
   "515074fe681f38bb": "Retour à l’accueil",
   "ca91bde751481f6e": "Route introuvable",
@@ -20529,6 +20493,7 @@
     " pendant l’envoi."
   ],
   "06cd6b2977eca575": "S’applique à la zone de saisie quand un clavier physique est connecté.",
+  "49cdf81a7cacba8c": "Mentions légales",
   "594e7e2af13a8e52": "Les téléphones affichent les quatre premières sections activées ; les barres latérales des tablettes Android affichent toutes les sections activées. Les sections restantes apparaissent en haut des Paramètres. Les sections masquées n’apparaissent qu’ici. Paramètres reste toujours en dernier. Enregistré sur cet appareil.",
   "e4ae57e5f7524e2b": "Choisissez les liens de navigation. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
   "36c7621ada1896ee": "Éléments de navigation",
@@ -20985,6 +20950,9 @@
   "b97458947ebf9019": "cloner dans des dossiers par hôte",
   "a9030c9eba6d00fd": "associer une machine",
   "1760c55a7a195c2c": "cache de clonage",
+  "73672a131f583005": "mentions légales",
+  "fcb54082db0cc3b1": "confidentialité",
+  "d6707b91ee1c9dbe": "conditions",
   "e35396ecf826c594": "Impossible d’importer le contenu partagé",
   "e081de9587c0d7b0": "Le contenu partagé n’a pas pu être enregistré.",
   "d7bbfa130e6339e5": "Annuler l’import",
@@ -22179,7 +22147,6 @@
   ],
   "3156e97be5954f86": "Worktree actuel",
   "f7f2709e6c390635": "Impossible de changer de machine",
-  "432b9348e3be0d06": "Le serveur n’a pas pu préparer le tri.",
   "d709f5b9ca38b7d9": "Envoi…",
   "55122b5dbc32e6d1": "La découverte des fournisseurs a échoué.",
   "346e42415ac6d374": "Sortie antérieure non affichée",
@@ -22508,15 +22475,6 @@
   "dccefaab6417df17": "Sortie du script de configuration",
   "b90e87f4b7125237": "Détails",
   "6f4b0e797341e214": "Configuration en arrière-plan",
-  "96e3b0357ff09b65": [
-    "Tapez plutôt ",
-    [
-      "command"
-    ],
-    "."
-  ],
-  "bd3eb121e41826a9": "Les brouillons n’ont pas pu être chargés.",
-  "2fb50136186574af": "Tri",
   "ca910cc23088a216": "Impossible de télécharger la mise à jour.",
   "2c04f3c4fc32a199": "Impossible d’enregistrer l’état en attente.",
   "e73066565ec617af": "Téléchargée, mais impossible de redémarrer l’app.",
@@ -23039,6 +22997,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Réessayer",
+  "f1717c61ed32a017": "La page n’a pas pu être chargée.",
+  "e2b627ac127b8f23": [
+    "Le serveur a renvoyé le statut ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Ouvrir dans le navigateur",
   "84dd53f770598d36": "Utiliser les valeurs par défaut de l’environnement pour ce projet",

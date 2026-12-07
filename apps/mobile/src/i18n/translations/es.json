@@ -1490,14 +1490,6 @@
   "3ef2f40a87c9dfca": "Hilos archivados",
   "2ea232f9a98b7594": "Mostrar u ocultar inspector",
   "674a06a6b0479a5a": "Mostrar u ocultar barra lateral",
-  "9a9813c9ac981d18": "Analizar un problema",
-  "6c4164f24180e0ec": [
-    "En ",
-    [
-      "environment"
-    ]
-  ],
-  "c994fd04f92ed6ed": "En esta máquina",
   "abd95723403df0ca": [
     "Nuevo hilo en ",
     [
@@ -3406,7 +3398,6 @@
   "b6d8055f0ebe5dbc": "Almacenamiento del cliente",
   "eca8f0f5e82dca02": "Diagnóstico",
   "52057c74d550af7f": "Licencias de código abierto",
-  "4caaafb5bd6e5556": "Legal",
   "db330a304b3c7a17": "Sin conexión",
   "f642a2c310cf519a": "Borrada.",
   "cb3de01825167957": "No se pudo borrar la caché.",
@@ -3439,16 +3430,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "El servidor devolvió el estado ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "No se pudo cargar la página.",
-  "c6b699978e3dfc11": "No se pudieron cargar los documentos legales",
-  "0b069aa27d11360d": "Intentar de nuevo",
   "ca49803f0ea85df9": "Diagnóstico de conexión",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4595,9 +4576,6 @@
   "1cccc8d7714fb9e6": "diagnóstico",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "legal",
-  "fcb54082db0cc3b1": "privacidad",
-  "d6707b91ee1c9dbe": "términos",
   "580025218a9dbc7d": "licencias de código abierto",
   "3da73251e71a30f9": "Archivados",
   "298e2b4f7b736140": "archivados",
@@ -4619,7 +4597,6 @@
   "24c9086f53cbbcf3": "Gestor de issues",
   "7fb67bd2033ffe8f": "Tarea programada",
   "91f39260b17d267c": "Aviso de licencia",
-  "49cdf81a7cacba8c": "Legal",
   "7ab6ee084822c3f4": [
     "Configurar ",
     [
@@ -6369,20 +6346,6 @@
   "efb476970bebe324": "Interrumpido",
   "9e54267112d61252": "Otros",
   "4c363d865e9f082e": "Elige un proyecto",
-  "5d3ec9d6b326fe06": "No se pudo iniciar el análisis",
-  "38f9abb166d8185b": [
-    [
-      "message"
-    ],
-    " Ejecuta ",
-    [
-      "command"
-    ],
-    " en una terminal de esa máquina."
-  ],
-  "53aa3165c34a2082": "Copiar comando",
-  "6e01e12de3f3f856": "Esta máquina no puede iniciar hilos sin un proyecto.",
-  "94a98eaedcb11fe4": "El servidor no pudo prepararlo.",
   "00820760aab71c06": "Restablecimiento aplicado. Tus ventanas se han vaciado.",
   "4a026afae5f2ff86": "Ahora mismo no hay nada que restablecer.",
   "31f9b9adac633168": "No quedan créditos de restablecimiento.",
@@ -18049,6 +18012,7 @@
   "e16a5f04ad34bea6": "Editar tarea programada",
   "fc4d22d805be5987": "Cuenta",
   "62a91d7d9601d676": "Componentes de la interfaz",
+  "4caaafb5bd6e5556": "Legal",
   "2fbd421139ce3c29": "Atrás",
   "515074fe681f38bb": "Volver al inicio",
   "ca91bde751481f6e": "Ruta no encontrada",
@@ -20658,6 +20622,7 @@
     " al enviar."
   ],
   "06cd6b2977eca575": "Se aplica al cuadro de mensaje cuando hay un teclado físico conectado.",
+  "49cdf81a7cacba8c": "Legal",
   "594e7e2af13a8e52": "Los teléfonos muestran las cuatro primeras secciones activadas; las barras de las tabletas Android muestran todas las activadas. Las secciones restantes aparecen arriba en Ajustes. Las secciones ocultas solo aparecen aquí. Ajustes siempre queda al final. Se guarda en este dispositivo.",
   "e4ae57e5f7524e2b": "Elige qué enlaces aparecen en la navegación. Ajustes siempre permanece visible. Se guarda en este dispositivo.",
   "36c7621ada1896ee": "Elementos de navegación",
@@ -21114,6 +21079,9 @@
   "b97458947ebf9019": "clonar en carpetas por host",
   "a9030c9eba6d00fd": "vincular máquina",
   "1760c55a7a195c2c": "caché de clones",
+  "73672a131f583005": "legal",
+  "fcb54082db0cc3b1": "privacidad",
+  "d6707b91ee1c9dbe": "términos",
   "e35396ecf826c594": "No se pudo importar el contenido compartido",
   "e081de9587c0d7b0": "No se pudo guardar el contenido compartido.",
   "d7bbfa130e6339e5": "Cancelar importación",
@@ -22310,7 +22278,6 @@
   ],
   "3156e97be5954f86": "Worktree actual",
   "f7f2709e6c390635": "No se pudo cambiar de máquina",
-  "432b9348e3be0d06": "El servidor no pudo preparar el triaje.",
   "d709f5b9ca38b7d9": "Enviando…",
   "55122b5dbc32e6d1": "Falló la detección de proveedores.",
   "346e42415ac6d374": "No se muestra la salida anterior",
@@ -22639,15 +22606,6 @@
   "dccefaab6417df17": "Salida del script de configuración",
   "b90e87f4b7125237": "Detalles",
   "6f4b0e797341e214": "Configuración en segundo plano",
-  "96e3b0357ff09b65": [
-    "Escribe ",
-    [
-      "command"
-    ],
-    " en su lugar."
-  ],
-  "bd3eb121e41826a9": "No se pudieron cargar los borradores.",
-  "2fb50136186574af": "Triaje",
   "ca910cc23088a216": "No se pudo descargar la actualización.",
   "2c04f3c4fc32a199": "No se pudo guardar el estado pendiente.",
   "e73066565ec617af": "Descargada, pero no se pudo reiniciar la app.",
@@ -23171,6 +23129,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Intentar de nuevo",
+  "f1717c61ed32a017": "No se pudo cargar la página.",
+  "e2b627ac127b8f23": [
+    "El servidor devolvió el estado ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Abrir en el navegador",
   "84dd53f770598d36": "Usar los valores predeterminados del entorno para este proyecto",
