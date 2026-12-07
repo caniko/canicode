@@ -14138,6 +14138,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Thread list",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "All threads",
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "783b07af89f80cc1": "No threads found",
@@ -20469,12 +20479,12 @@
     ],
     " files per message."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images."
+    "' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, JPEG XL, PNG, or WebP images."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -22422,6 +22432,7 @@
   "cca4308fd3271348": "Join a shared thread",
   "5ff008032f77bf33": "Join",
   "bbdf85f06b8cc315": "The owner sees your name and approves each message before the agent gets it.",
+  "2b506596e4a92a35": "Preparing attachments…",
   "dc1543f009a27f50": "The owner approves each message",
   "adbd941b0bcc0657": [
     [
@@ -22442,8 +22453,8 @@
     ],
     " files to a message."
   ],
+  "3e448c245165e9f9": "This file cannot be attached. Images must be PNG, JPEG, JPEG XL, GIF, or WebP.",
   "c82c2e3732669c2f": "Attached files can total up to 10 MB per message.",
-  "b8fa79bd3694a4d5": "This file cannot be attached. Images must be PNG, JPEG, GIF, or WebP.",
   "4ac4425e9c5460e8": "Could not load this item.",
   "bbb158c9f8808458": "The comment could not be posted",
   "c0a2d58ea50122a3": "The tracker refused it.",

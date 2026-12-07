@@ -887,6 +887,7 @@
     ],
     ". Save the file to open it in another app."
   ],
+  "a2574f8f3909bcee": "Download",
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -1003,6 +1004,8 @@
     ],
     "\"."
   ],
+  "a5ce9748f555f985": "No Paperclip threads",
+  "971098ac1fd82d34": "Switch to All threads to see other threads.",
   "f398cfc4acb7b80c": [
     "No threads in ",
     [
@@ -1014,7 +1017,32 @@
   "ab2bc227a65b87d3": "Choose another environment or create a new task.",
   "2451a27fb2dd15e8": "No threads yet",
   "d9f2653c30769c69": "Create a task to start a new coding session.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "All threads",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Thread list",
   "8b479a8cc85ec5d8": "Search threads",
+  "51430111149b69c4": [
+    "Thread list: ",
+    [
+      "view"
+    ]
+  ],
   "151bdbc3fd1566aa": "Add environment",
   "48fd5559566d388a": "Dismiss notice",
   "0f504cbe523e5f00": "Until it clears",
@@ -3399,7 +3427,6 @@
   "b6d8055f0ebe5dbc": "Client Storage",
   "eca8f0f5e82dca02": "Diagnostics",
   "52057c74d550af7f": "Open source licenses",
-  "4caaafb5bd6e5556": "Legal",
   "db330a304b3c7a17": "Not connected",
   "f642a2c310cf519a": "Cleared.",
   "cb3de01825167957": "Could not clear the cache.",
@@ -3433,16 +3460,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "The server returned status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "The page could not be loaded.",
-  "c6b699978e3dfc11": "Couldn't load the legal documents",
-  "0b069aa27d11360d": "Try Again",
   "ca49803f0ea85df9": "Connection diagnostics",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4592,9 +4609,6 @@
   "1cccc8d7714fb9e6": "diagnostics",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "legal",
-  "fcb54082db0cc3b1": "privacy",
-  "d6707b91ee1c9dbe": "terms",
   "580025218a9dbc7d": "open source licenses",
   "3da73251e71a30f9": "Archive",
   "298e2b4f7b736140": "archived",
@@ -4616,7 +4630,6 @@
   "24c9086f53cbbcf3": "Issue tracker",
   "7fb67bd2033ffe8f": "Scheduled task",
   "91f39260b17d267c": "License notice",
-  "49cdf81a7cacba8c": "Legal",
   "7ab6ee084822c3f4": [
     "Set up ",
     [
@@ -18025,6 +18038,7 @@
   "e16a5f04ad34bea6": "Edit scheduled task",
   "fc4d22d805be5987": "Account",
   "62a91d7d9601d676": "UI components",
+  "4caaafb5bd6e5556": "Legal",
   "2fbd421139ce3c29": "Go back",
   "515074fe681f38bb": "Return home",
   "ca91bde751481f6e": "Route not found",
@@ -18279,15 +18293,15 @@
     " files per message."
   ],
   "272eb179bb3070e5": "The photo library is unavailable right now.",
-  "7e6a42242727cb0a": [
-    "Unsupported file type for '",
+  "5a260e8fb05a491b": [
+    "Failed to read '",
     [
       "name"
     ],
     "'."
   ],
-  "5a260e8fb05a491b": [
-    "Failed to read '",
+  "7e6a42242727cb0a": [
+    "Unsupported file type for '",
     [
       "name"
     ],
@@ -18300,8 +18314,8 @@
     ],
     "' exceeds the 10 MB attachment limit."
   ],
-  "7e412765fa4a470d": "A pasted image exceeds the 10 MB attachment limit.",
   "0040c138248ec6f9": "Could not read a pasted image.",
+  "7e412765fa4a470d": "A pasted image exceeds the 10 MB attachment limit.",
   "d4abb271b3db1c3c": "This attachment is no longer available. Attach the file again.",
   "e86433b0366d0b28": "Details",
   "d7bdf02787f3c1b2": [
@@ -19436,6 +19450,7 @@
   "a9da278d73fa80ae": "Return to chat",
   "e9ad5923798dfaa4": "Hide file navigator",
   "73d50a16866a58a6": "Show file navigator",
+  "8ee720af9d54a762": "Preview unavailable",
   "9888330e39630ded": "Opening files...",
   "db0ba6dfd35ed1db": "Done selecting",
   "1215afca9f8fa0a9": "Open PDF",
@@ -19450,7 +19465,6 @@
   "b9743b02c1cb496d": "The image could not be rendered.",
   "d7b9e42894b5f221": "Preparing image preview...",
   "1ab7e046a358fe79": "Environment",
-  "8ee720af9d54a762": "Preview unavailable",
   "39b2599ab56ad7c3": "This file may be missing, unsupported, or unavailable on this environment.",
   "0db4c2630cd8e7d9": "Preparing preview...",
   "4999654db9f660b2": "Back to document",
@@ -20632,6 +20646,7 @@
     " while sending."
   ],
   "06cd6b2977eca575": "Applies to the composer when a hardware keyboard is connected.",
+  "49cdf81a7cacba8c": "Legal",
   "594e7e2af13a8e52": "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "e4ae57e5f7524e2b": "Choose which links appear in navigation. Settings always stays visible. Saved on this device.",
   "36c7621ada1896ee": "Navigation entries",
@@ -21089,6 +21104,9 @@
   "b97458947ebf9019": "clone into host folders",
   "a9030c9eba6d00fd": "link machine",
   "1760c55a7a195c2c": "clone cache",
+  "73672a131f583005": "legal",
+  "fcb54082db0cc3b1": "privacy",
+  "d6707b91ee1c9dbe": "terms",
   "e35396ecf826c594": "Could not import shared content",
   "e081de9587c0d7b0": "The shared content could not be saved.",
   "d7bbfa130e6339e5": "Cancel import",
@@ -23137,6 +23155,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Try Again",
+  "f1717c61ed32a017": "The page could not be loaded.",
+  "e2b627ac127b8f23": [
+    "The server returned status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Open in Browser",
   "84dd53f770598d36": "Use environment defaults for this project",

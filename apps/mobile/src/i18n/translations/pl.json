@@ -1012,6 +1012,7 @@
     ],
     ". Zapisz plik, aby otworzyć go w innej aplikacji."
   ],
+  "a2574f8f3909bcee": "Pobierz",
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -1156,6 +1157,8 @@
     ],
     "”."
   ],
+  "a5ce9748f555f985": "Brak wątków Paperclip",
+  "971098ac1fd82d34": "Przełącz na „Wszystkie wątki”, aby zobaczyć inne wątki.",
   "f398cfc4acb7b80c": [
     "Brak wątków w ",
     [
@@ -1167,7 +1170,32 @@
   "ab2bc227a65b87d3": "Wybierz inne środowisko albo utwórz nowe zadanie.",
   "2451a27fb2dd15e8": "Nie ma jeszcze wątków",
   "d9f2653c30769c69": "Utwórz zadanie, aby rozpocząć nową sesję kodowania.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Wszystkie wątki",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Lista wątków",
   "8b479a8cc85ec5d8": "Szukaj wątków",
+  "51430111149b69c4": [
+    "Lista wątków: ",
+    [
+      "view"
+    ]
+  ],
   "151bdbc3fd1566aa": "Dodaj środowisko",
   "48fd5559566d388a": "Odrzuć powiadomienie",
   "0f504cbe523e5f00": "Do ustąpienia problemu",
@@ -3914,7 +3942,6 @@
   "b6d8055f0ebe5dbc": "Pamięć klienta",
   "eca8f0f5e82dca02": "Diagnostyka",
   "52057c74d550af7f": "Licencje open source",
-  "4caaafb5bd6e5556": "Informacje prawne",
   "db330a304b3c7a17": "Nie połączono",
   "f642a2c310cf519a": "Cleared.",
   "cb3de01825167957": "Could not clear the cache.",
@@ -3948,16 +3975,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Serwer zwrócił status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "Nie udało się wczytać strony.",
-  "c6b699978e3dfc11": "Couldn't load the legal documents",
-  "0b069aa27d11360d": "Spróbuj ponownie",
   "ca49803f0ea85df9": "Diagnostyka połączeń",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -5117,9 +5134,6 @@
   "1cccc8d7714fb9e6": "diagnostyka",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "informacje prawne",
-  "fcb54082db0cc3b1": "prywatność",
-  "d6707b91ee1c9dbe": "warunki",
   "580025218a9dbc7d": "licencje open source",
   "3da73251e71a30f9": "Archiwum",
   "298e2b4f7b736140": "zarchiwizowane",
@@ -5141,7 +5155,6 @@
   "24c9086f53cbbcf3": "Tracker zgłoszeń",
   "7fb67bd2033ffe8f": "Zaplanowane zadanie",
   "91f39260b17d267c": "Nota licencyjna",
-  "49cdf81a7cacba8c": "Informacje prawne",
   "7ab6ee084822c3f4": [
     "Skonfiguruj ",
     [
@@ -22446,6 +22459,7 @@
   "e16a5f04ad34bea6": "Edytuj zaplanowane zadanie",
   "fc4d22d805be5987": "Konto",
   "62a91d7d9601d676": "Komponenty UI",
+  "4caaafb5bd6e5556": "Informacje prawne",
   "2fbd421139ce3c29": "Wróć",
   "515074fe681f38bb": "Wróć na stronę główną",
   "ca91bde751481f6e": "Nie znaleziono trasy",
@@ -22713,15 +22727,15 @@
     " plików na wiadomość."
   ],
   "272eb179bb3070e5": "Biblioteka zdjęć jest obecnie niedostępna.",
-  "7e6a42242727cb0a": [
-    "Nieobsługiwany typ pliku dla '",
+  "5a260e8fb05a491b": [
+    "Nie udało się odczytać '",
     [
       "name"
     ],
     "'."
   ],
-  "5a260e8fb05a491b": [
-    "Nie udało się odczytać '",
+  "7e6a42242727cb0a": [
+    "Nieobsługiwany typ pliku dla '",
     [
       "name"
     ],
@@ -22734,8 +22748,8 @@
     ],
     "' przekracza limit załączników 10 MB."
   ],
-  "7e412765fa4a470d": "Wklejony obraz przekracza limit załączników 10 MB.",
   "0040c138248ec6f9": "Nie udało się odczytać wklejonego obrazu.",
+  "7e412765fa4a470d": "Wklejony obraz przekracza limit załączników 10 MB.",
   "d4abb271b3db1c3c": "Ten załącznik nie jest już dostępny. Załącz plik ponownie.",
   "e86433b0366d0b28": "Szczegóły",
   "d7bdf02787f3c1b2": [
@@ -24160,6 +24174,7 @@
   "a9da278d73fa80ae": "Wróć do czatu",
   "e9ad5923798dfaa4": "Ukryj nawigator plików",
   "73d50a16866a58a6": "Pokaż nawigator plików",
+  "8ee720af9d54a762": "Podgląd niedostępny",
   "9888330e39630ded": "Otwieranie plików...",
   "db0ba6dfd35ed1db": "Zakończ zaznaczanie",
   "1215afca9f8fa0a9": "Otwórz PDF",
@@ -24174,7 +24189,6 @@
   "b9743b02c1cb496d": "Nie udało się wyrenderować obrazu.",
   "d7b9e42894b5f221": "Przygotowywanie podglądu obrazu...",
   "1ab7e046a358fe79": "Środowisko",
-  "8ee720af9d54a762": "Podgląd niedostępny",
   "39b2599ab56ad7c3": "Ten plik może być brakujący, nieobsługiwany lub niedostępny na tym środowisku.",
   "0db4c2630cd8e7d9": "Przygotowywanie podglądu...",
   "4999654db9f660b2": "Wróć do dokumentu",
@@ -25523,6 +25537,7 @@
     " podczas wysyłania."
   ],
   "06cd6b2977eca575": "Dotyczy kompozytora, gdy podłączona jest klawiatura sprzętowa.",
+  "49cdf81a7cacba8c": "Informacje prawne",
   "594e7e2af13a8e52": "Telefony pokazują pierwsze cztery włączone sekcje; paski tabletów Android pokazują wszystkie włączone sekcje. Pozostałe sekcje pojawiają się na górze Ustawień. Ukryte sekcje pojawiają się tylko tutaj. Ustawienia zawsze są na końcu. Zapisane na tym urządzeniu.",
   "e4ae57e5f7524e2b": "Wybierz linki widoczne w nawigacji. Ustawienia są zawsze widoczne. Zapisano na tym urządzeniu.",
   "36c7621ada1896ee": "Elementy nawigacji",
@@ -25995,6 +26010,9 @@
   "b97458947ebf9019": "klonuj do folderów hosta",
   "a9030c9eba6d00fd": "połącz maszynę",
   "1760c55a7a195c2c": "pamięć podręczna klonów",
+  "73672a131f583005": "informacje prawne",
+  "fcb54082db0cc3b1": "prywatność",
+  "d6707b91ee1c9dbe": "warunki",
   "e35396ecf826c594": "Nie udało się zaimportować udostępnionej treści",
   "e081de9587c0d7b0": "Nie udało się zapisać udostępnionej treści.",
   "d7bbfa130e6339e5": "Anuluj import",
@@ -28257,6 +28275,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Spróbuj ponownie",
+  "f1717c61ed32a017": "Nie udało się wczytać strony.",
+  "e2b627ac127b8f23": [
+    "Serwer zwrócił status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Otwórz w przeglądarce",
   "84dd53f770598d36": "Użyj domyślnych środowiska dla tego projektu",

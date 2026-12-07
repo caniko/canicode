@@ -14014,6 +14014,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Liste des conversations",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Toutes les conversations",
   "67869bdb794465ef": "Résultats de la recherche de fils",
   "234faf7d865dd9e7": "Impossible de rechercher dans les messages des fils",
   "783b07af89f80cc1": "Aucun fil trouvé",
@@ -20319,12 +20329,12 @@
     ],
     " fichiers par message."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' n’est pas un type d’image pris en charge. Joignez des images GIF, HEIC, HEIF, JPEG, PNG ou WebP."
+    "' n’utilise pas un format d’image pris en charge. Joignez des images au format GIF, HEIC, HEIF, JPEG, JPEG XL, PNG ou WebP."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -22267,6 +22277,7 @@
   "cca4308fd3271348": "Rejoindre un fil partagé",
   "5ff008032f77bf33": "Rejoindre",
   "bbdf85f06b8cc315": "Le propriétaire voit votre nom et approuve chaque message avant qu’il parvienne à l’agent.",
+  "2b506596e4a92a35": "Préparation des pièces jointes…",
   "dc1543f009a27f50": "Le propriétaire approuve chaque message",
   "adbd941b0bcc0657": [
     "Encore ",
@@ -22289,8 +22300,8 @@
     ],
     " fichiers à un message."
   ],
+  "3e448c245165e9f9": "Impossible de joindre ce fichier. Les images doivent être au format PNG, JPEG, JPEG XL, GIF ou WebP.",
   "c82c2e3732669c2f": "Les fichiers joints peuvent totaliser jusqu’à 10 Mo par message.",
-  "b8fa79bd3694a4d5": "Ce fichier ne peut pas être joint. Les images doivent être au format PNG, JPEG, GIF ou WebP.",
   "4ac4425e9c5460e8": "Impossible de charger cet élément.",
   "bbb158c9f8808458": "Le commentaire n’a pas pu être publié",
   "c0a2d58ea50122a3": "Le gestionnaire de tickets l’a refusé.",

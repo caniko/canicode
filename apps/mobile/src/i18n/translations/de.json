@@ -890,6 +890,7 @@
     ],
     ". Speichere die Datei, um sie in einer anderen App zu öffnen."
   ],
+  "a2574f8f3909bcee": "Herunterladen",
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -1006,6 +1007,8 @@
     ],
     "“."
   ],
+  "a5ce9748f555f985": "Keine Paperclip-Threads",
+  "971098ac1fd82d34": "Wechsle zu „Alle Threads“, um andere Threads zu sehen.",
   "f398cfc4acb7b80c": [
     "Keine Threads in ",
     [
@@ -1017,7 +1020,32 @@
   "ab2bc227a65b87d3": "Wähle eine andere Umgebung oder erstelle eine neue Aufgabe.",
   "2451a27fb2dd15e8": "Noch keine Threads",
   "d9f2653c30769c69": "Erstelle eine Aufgabe, um eine neue Coding-Sitzung zu starten.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Alle Threads",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Threadliste",
   "8b479a8cc85ec5d8": "Threads durchsuchen",
+  "51430111149b69c4": [
+    "Threadliste: ",
+    [
+      "view"
+    ]
+  ],
   "151bdbc3fd1566aa": "Umgebung hinzufügen",
   "48fd5559566d388a": "Hinweis ausblenden",
   "0f504cbe523e5f00": "Bis es behoben ist",
@@ -3379,7 +3407,6 @@
   "b6d8055f0ebe5dbc": "Client-Speicher",
   "eca8f0f5e82dca02": "Diagnose",
   "52057c74d550af7f": "Open-Source-Lizenzen",
-  "4caaafb5bd6e5556": "Rechtliches",
   "db330a304b3c7a17": "Nicht verbunden",
   "f642a2c310cf519a": "Geleert.",
   "cb3de01825167957": "Der Cache konnte nicht geleert werden.",
@@ -3413,16 +3440,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Der Server hat Status ",
-    [
-      "status"
-    ],
-    " zurückgegeben."
-  ],
-  "f1717c61ed32a017": "Die Seite konnte nicht geladen werden.",
-  "c6b699978e3dfc11": "Die rechtlichen Dokumente konnten nicht geladen werden",
-  "0b069aa27d11360d": "Erneut versuchen",
   "ca49803f0ea85df9": "Verbindungsdiagnose",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4571,9 +4588,6 @@
   "1cccc8d7714fb9e6": "diagnose",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "rechtliches",
-  "fcb54082db0cc3b1": "datenschutz",
-  "d6707b91ee1c9dbe": "nutzungsbedingungen",
   "580025218a9dbc7d": "open-source-lizenzen",
   "3da73251e71a30f9": "Archivieren",
   "298e2b4f7b736140": "archiviert",
@@ -4595,7 +4609,6 @@
   "24c9086f53cbbcf3": "Issue-Tracker",
   "7fb67bd2033ffe8f": "Geplante Aufgabe",
   "91f39260b17d267c": "Lizenzhinweis",
-  "49cdf81a7cacba8c": "Rechtliches",
   "7ab6ee084822c3f4": [
     [
       "product"
@@ -17920,6 +17933,7 @@
   "e16a5f04ad34bea6": "Geplante Aufgabe bearbeiten",
   "fc4d22d805be5987": "Konto",
   "62a91d7d9601d676": "UI-Komponenten",
+  "4caaafb5bd6e5556": "Rechtliches",
   "2fbd421139ce3c29": "Zurück",
   "515074fe681f38bb": "Zur Startseite",
   "ca91bde751481f6e": "Route nicht gefunden",
@@ -18173,19 +18187,19 @@
     " Dateien pro Nachricht anhängen."
   ],
   "272eb179bb3070e5": "Die Fotomediathek ist gerade nicht verfügbar.",
-  "7e6a42242727cb0a": [
-    "Nicht unterstützter Dateityp für '",
-    [
-      "name"
-    ],
-    "'."
-  ],
   "5a260e8fb05a491b": [
     "'",
     [
       "name"
     ],
     "' konnte nicht gelesen werden."
+  ],
+  "7e6a42242727cb0a": [
+    "Nicht unterstützter Dateityp für '",
+    [
+      "name"
+    ],
+    "'."
   ],
   "e04eefc825d3fb91": [
     "'",
@@ -18194,8 +18208,8 @@
     ],
     "' überschreitet das Anhanglimit von 10 MB."
   ],
-  "7e412765fa4a470d": "Ein eingefügtes Bild überschreitet das Anhanglimit von 10 MB.",
   "0040c138248ec6f9": "Ein eingefügtes Bild konnte nicht gelesen werden.",
+  "7e412765fa4a470d": "Ein eingefügtes Bild überschreitet das Anhanglimit von 10 MB.",
   "d4abb271b3db1c3c": "Dieser Anhang ist nicht mehr verfügbar. Hänge die Datei erneut an.",
   "e86433b0366d0b28": "Details",
   "d7bdf02787f3c1b2": [
@@ -19335,6 +19349,7 @@
   "a9da278d73fa80ae": "Zurück zum Chat",
   "e9ad5923798dfaa4": "Datei-Navigator ausblenden",
   "73d50a16866a58a6": "Datei-Navigator anzeigen",
+  "8ee720af9d54a762": "Vorschau nicht verfügbar",
   "9888330e39630ded": "Dateien werden geöffnet...",
   "db0ba6dfd35ed1db": "Auswahl beenden",
   "1215afca9f8fa0a9": "PDF öffnen",
@@ -19350,7 +19365,6 @@
   "b9743b02c1cb496d": "Das Bild konnte nicht dargestellt werden.",
   "d7b9e42894b5f221": "Bildvorschau wird vorbereitet...",
   "1ab7e046a358fe79": "Umgebung",
-  "8ee720af9d54a762": "Vorschau nicht verfügbar",
   "39b2599ab56ad7c3": "Diese Datei fehlt möglicherweise, wird nicht unterstützt oder ist in dieser Umgebung nicht verfügbar.",
   "0db4c2630cd8e7d9": "Vorschau wird vorbereitet...",
   "4999654db9f660b2": "Zurück zum Dokument",
@@ -20531,6 +20545,7 @@
     " gedrückt."
   ],
   "06cd6b2977eca575": "Gilt für das Eingabefeld, wenn eine Hardware-Tastatur verbunden ist.",
+  "49cdf81a7cacba8c": "Rechtliches",
   "594e7e2af13a8e52": "Smartphones zeigen die ersten vier aktivierten Bereiche; Android-Tablet-Leisten zeigen alle aktivierten Bereiche. Übrige Bereiche erscheinen oben in den Einstellungen. Ausgeblendete Bereiche erscheinen nur hier. Einstellungen bleibt immer zuletzt. Auf diesem Gerät gespeichert.",
   "e4ae57e5f7524e2b": "Wähle die Links für die Navigation. Einstellungen bleibt immer sichtbar. Auf diesem Gerät gespeichert.",
   "36c7621ada1896ee": "Navigationseinträge",
@@ -20993,6 +21008,9 @@
   "b97458947ebf9019": "in host-ordner klonen",
   "a9030c9eba6d00fd": "rechner verknüpfen",
   "1760c55a7a195c2c": "klon-cache",
+  "73672a131f583005": "rechtliches",
+  "fcb54082db0cc3b1": "datenschutz",
+  "d6707b91ee1c9dbe": "nutzungsbedingungen",
   "e35396ecf826c594": "Geteilte Inhalte konnten nicht importiert werden",
   "e081de9587c0d7b0": "Die geteilten Inhalte konnten nicht gespeichert werden.",
   "d7bbfa130e6339e5": "Import abbrechen",
@@ -23084,6 +23102,15 @@
       "document"
     ],
     " konnte nicht geladen werden"
+  ],
+  "0b069aa27d11360d": "Erneut versuchen",
+  "f1717c61ed32a017": "Die Seite konnte nicht geladen werden.",
+  "e2b627ac127b8f23": [
+    "Der Server hat Status ",
+    [
+      "status"
+    ],
+    " zurückgegeben."
   ],
   "7ea577074766295f": "Im Browser öffnen",
   "84dd53f770598d36": "Umgebungsstandards für dieses Projekt verwenden",

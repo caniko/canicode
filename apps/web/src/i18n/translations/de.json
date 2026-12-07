@@ -14050,6 +14050,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Threadliste",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Alle Threads",
   "67869bdb794465ef": "Suchergebnisse für Threads",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
   "783b07af89f80cc1": "Keine Threads gefunden",
@@ -20473,12 +20483,12 @@
     ],
     " Dateien pro Nachricht anhängen."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' ist kein unterstützter Bildtyp. Hänge GIF-, HEIC-, HEIF-, JPEG-, PNG- oder WebP-Bilder an."
+    "' hat ein nicht unterstütztes Bildformat. Hänge Bilder im Format GIF, HEIC, HEIF, JPEG, JPEG XL, PNG oder WebP an."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -22426,6 +22436,7 @@
   "cca4308fd3271348": "Einem geteilten Thread beitreten",
   "5ff008032f77bf33": "Beitreten",
   "bbdf85f06b8cc315": "Der Besitzer sieht deinen Namen und genehmigt jede Nachricht, bevor der Agent sie erhält.",
+  "2b506596e4a92a35": "Anhänge werden vorbereitet…",
   "dc1543f009a27f50": "Der Besitzer genehmigt jede Nachricht",
   "adbd941b0bcc0657": [
     "Noch ",
@@ -22448,8 +22459,8 @@
     ],
     " Dateien an eine Nachricht an."
   ],
+  "3e448c245165e9f9": "Diese Datei kann nicht angehängt werden. Bilder müssen im Format PNG, JPEG, JPEG XL, GIF oder WebP vorliegen.",
   "c82c2e3732669c2f": "Angehängte Dateien dürfen insgesamt bis zu 10 MB pro Nachricht groß sein.",
-  "b8fa79bd3694a4d5": "Diese Datei kann nicht angehängt werden. Bilder müssen PNG, JPEG, GIF oder WebP sein.",
   "4ac4425e9c5460e8": "Dieses Element konnte nicht geladen werden.",
   "bbb158c9f8808458": "Der Kommentar konnte nicht gepostet werden",
   "c0a2d58ea50122a3": "Der Tracker hat es abgelehnt.",

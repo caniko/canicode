@@ -14116,6 +14116,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Lista de threads",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Todos os threads",
   "67869bdb794465ef": "Resultados da pesquisa de threads",
   "234faf7d865dd9e7": "Não foi possível pesquisar nas mensagens das threads",
   "783b07af89f80cc1": "Nenhuma thread encontrada",
@@ -20453,12 +20463,12 @@
     ],
     " arquivos por mensagem."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' não é um tipo de imagem compatível. Anexe imagens GIF, HEIC, HEIF, JPEG, PNG ou WebP."
+    "' não está em um formato de imagem compatível. Anexe imagens em GIF, HEIC, HEIF, JPEG, JPEG XL, PNG ou WebP."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -22406,6 +22416,7 @@
   "cca4308fd3271348": "Entrar em uma thread compartilhada",
   "5ff008032f77bf33": "Entrar",
   "bbdf85f06b8cc315": "O proprietário vê seu nome e aprova cada mensagem antes que o agente a receba.",
+  "2b506596e4a92a35": "Preparando anexos…",
   "dc1543f009a27f50": "O proprietário aprova cada mensagem",
   "adbd941b0bcc0657": [
     "Faltam ",
@@ -22428,8 +22439,8 @@
     ],
     " arquivos a uma mensagem."
   ],
+  "3e448c245165e9f9": "Não é possível anexar este arquivo. As imagens devem estar no formato PNG, JPEG, JPEG XL, GIF ou WebP.",
   "c82c2e3732669c2f": "Os arquivos anexados podem somar até 10 MB por mensagem.",
-  "b8fa79bd3694a4d5": "Este arquivo não pode ser anexado. As imagens precisam ser PNG, JPEG, GIF ou WebP.",
   "4ac4425e9c5460e8": "Não foi possível carregar este item.",
   "bbb158c9f8808458": "Não foi possível publicar o comentário",
   "c0a2d58ea50122a3": "O rastreador recusou.",

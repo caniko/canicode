@@ -885,6 +885,7 @@
     ],
     ". Spara filen för att öppna den i en annan app."
   ],
+  "a2574f8f3909bcee": "Ladda ned",
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -1001,6 +1002,8 @@
     ],
     "”."
   ],
+  "a5ce9748f555f985": "Inga Paperclip-trådar",
+  "971098ac1fd82d34": "Byt till ”Alla trådar” för att se andra trådar.",
   "f398cfc4acb7b80c": [
     "Inga trådar i ",
     [
@@ -1012,7 +1015,32 @@
   "ab2bc227a65b87d3": "Välj en annan miljö eller skapa en ny uppgift.",
   "2451a27fb2dd15e8": "Inga trådar än",
   "d9f2653c30769c69": "Skapa en uppgift för att starta en ny kodsession.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Alla trådar",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Trådlista",
   "8b479a8cc85ec5d8": "Sök trådar",
+  "51430111149b69c4": [
+    "Trådlista: ",
+    [
+      "view"
+    ]
+  ],
   "151bdbc3fd1566aa": "Lägg till miljö",
   "48fd5559566d388a": "Avfärda meddelandet",
   "0f504cbe523e5f00": "Tills det släpper",
@@ -3407,7 +3435,6 @@
   "b6d8055f0ebe5dbc": "Klientlagring",
   "eca8f0f5e82dca02": "Diagnostik",
   "52057c74d550af7f": "Licenser för öppen källkod",
-  "4caaafb5bd6e5556": "Juridiskt",
   "db330a304b3c7a17": "Inte ansluten",
   "f642a2c310cf519a": "Rensad.",
   "cb3de01825167957": "Kunde inte rensa cachen.",
@@ -3440,16 +3467,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Servern returnerade status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "Sidan kunde inte läsas in.",
-  "c6b699978e3dfc11": "Kunde inte läsa in de juridiska dokumenten",
-  "0b069aa27d11360d": "Försök igen",
   "ca49803f0ea85df9": "Anslutningsdiagnostik",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4598,9 +4615,6 @@
   "1cccc8d7714fb9e6": "diagnostik",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "juridiskt",
-  "fcb54082db0cc3b1": "integritet",
-  "d6707b91ee1c9dbe": "villkor",
   "580025218a9dbc7d": "licenser för öppen källkod",
   "3da73251e71a30f9": "Arkiv",
   "298e2b4f7b736140": "arkiverade",
@@ -4622,7 +4636,6 @@
   "24c9086f53cbbcf3": "Ärendehanterare",
   "7fb67bd2033ffe8f": "Schemalagd uppgift",
   "91f39260b17d267c": "Licensmeddelande",
-  "49cdf81a7cacba8c": "Juridiskt",
   "7ab6ee084822c3f4": [
     "Konfigurera ",
     [
@@ -18047,6 +18060,7 @@
   "e16a5f04ad34bea6": "Redigera schemalagd uppgift",
   "fc4d22d805be5987": "Konto",
   "62a91d7d9601d676": "UI-komponenter",
+  "4caaafb5bd6e5556": "Juridiskt",
   "2fbd421139ce3c29": "Gå tillbaka",
   "515074fe681f38bb": "Gå till start",
   "ca91bde751481f6e": "Sidan hittades inte",
@@ -18302,15 +18316,15 @@
     " filer per meddelande."
   ],
   "272eb179bb3070e5": "Bildbiblioteket är inte tillgängligt just nu.",
-  "7e6a42242727cb0a": [
-    "Filtypen stöds inte för '",
+  "5a260e8fb05a491b": [
+    "Kunde inte läsa '",
     [
       "name"
     ],
     "'."
   ],
-  "5a260e8fb05a491b": [
-    "Kunde inte läsa '",
+  "7e6a42242727cb0a": [
+    "Filtypen stöds inte för '",
     [
       "name"
     ],
@@ -18323,8 +18337,8 @@
     ],
     "' överskrider gränsen på 10 MB för bilagor."
   ],
-  "7e412765fa4a470d": "En inklistrad bild överskrider gränsen på 10 MB för bilagor.",
   "0040c138248ec6f9": "Kunde inte läsa en inklistrad bild.",
+  "7e412765fa4a470d": "En inklistrad bild överskrider gränsen på 10 MB för bilagor.",
   "d4abb271b3db1c3c": "Den här bilagan är inte längre tillgänglig. Bifoga filen igen.",
   "e86433b0366d0b28": "Detaljer",
   "d7bdf02787f3c1b2": [
@@ -19468,6 +19482,7 @@
   "a9da278d73fa80ae": "Tillbaka till chatten",
   "e9ad5923798dfaa4": "Dölj filnavigatorn",
   "73d50a16866a58a6": "Visa filnavigatorn",
+  "8ee720af9d54a762": "Förhandsvisningen är inte tillgänglig",
   "9888330e39630ded": "Öppnar filer...",
   "db0ba6dfd35ed1db": "Klar med markering",
   "1215afca9f8fa0a9": "Öppna PDF",
@@ -19482,7 +19497,6 @@
   "b9743b02c1cb496d": "Bilden kunde inte återges.",
   "d7b9e42894b5f221": "Förbereder bildförhandsvisning...",
   "1ab7e046a358fe79": "Miljö",
-  "8ee720af9d54a762": "Förhandsvisningen är inte tillgänglig",
   "39b2599ab56ad7c3": "Filen kan saknas, inte stödjas eller inte vara tillgänglig i den här miljön.",
   "0db4c2630cd8e7d9": "Förbereder förhandsvisning...",
   "4999654db9f660b2": "Tillbaka till dokumentet",
@@ -20616,6 +20630,7 @@
     " när du skickar."
   ],
   "06cd6b2977eca575": "Gäller inmatningsfältet när ett fysiskt tangentbord är anslutet.",
+  "49cdf81a7cacba8c": "Juridiskt",
   "594e7e2af13a8e52": "Telefoner visar de fyra första aktiverade avsnitten; Android-surfplattors sidolist visar alla aktiverade avsnitt. Återstående avsnitt visas överst i Inställningar. Dolda avsnitt visas bara här. Inställningar ligger alltid sist. Sparas på den här enheten.",
   "e4ae57e5f7524e2b": "Välj länkarna i navigeringen. Inställningar visas alltid. Sparas på den här enheten.",
   "36c7621ada1896ee": "Navigeringsposter",
@@ -21078,6 +21093,9 @@
   "b97458947ebf9019": "klona till värdmappar",
   "a9030c9eba6d00fd": "länka dator",
   "1760c55a7a195c2c": "klonings-cache",
+  "73672a131f583005": "juridiskt",
+  "fcb54082db0cc3b1": "integritet",
+  "d6707b91ee1c9dbe": "villkor",
   "e35396ecf826c594": "Kunde inte importera delat innehåll",
   "e081de9587c0d7b0": "Det delade innehållet kunde inte sparas.",
   "d7bbfa130e6339e5": "Avbryt importen",
@@ -23118,6 +23136,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Försök igen",
+  "f1717c61ed32a017": "Sidan kunde inte läsas in.",
+  "e2b627ac127b8f23": [
+    "Servern returnerade status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Öppna i webbläsaren",
   "84dd53f770598d36": "Använd miljöns standardvärden för det här projektet",

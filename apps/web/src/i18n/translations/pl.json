@@ -18319,6 +18319,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Lista wątków",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Wszystkie wątki",
   "67869bdb794465ef": "Wyniki wyszukiwania wątków",
   "234faf7d865dd9e7": "Nie udało się przeszukać wiadomości wątków",
   "783b07af89f80cc1": "Nie znaleziono wątków",
@@ -25453,12 +25463,12 @@
     ],
     " plików na wiadomość."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' nie jest obsługiwanym typem obrazu. Załącz obrazy GIF, HEIC, HEIF, JPEG, PNG lub WebP."
+    "' ma nieobsługiwany format obrazu. Dołącz obrazy w formacie GIF, HEIC, HEIF, JPEG, JPEG XL, PNG lub WebP."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -27579,6 +27589,7 @@
   "cca4308fd3271348": "Dołącz do udostępnionego wątku",
   "5ff008032f77bf33": "Dołącz",
   "bbdf85f06b8cc315": "Właściciel widzi Twoje imię i zatwierdza każdą wiadomość, zanim dotrze ona do agenta.",
+  "2b506596e4a92a35": "Przygotowywanie załączników…",
   "dc1543f009a27f50": "Właściciel zatwierdza każdą wiadomość",
   "adbd941b0bcc0657": [
     "Pozostało ",
@@ -27601,8 +27612,8 @@
     ],
     " plików."
   ],
+  "3e448c245165e9f9": "Nie można dołączyć tego pliku. Obrazy muszą być w formacie PNG, JPEG, JPEG XL, GIF lub WebP.",
   "c82c2e3732669c2f": "Załączone pliki mogą łącznie mieć do 10 MB na wiadomość.",
-  "b8fa79bd3694a4d5": "Tego pliku nie można załączyć. Obrazy muszą być w formacie PNG, JPEG, GIF lub WebP.",
   "4ac4425e9c5460e8": "Nie udało się wczytać tego elementu.",
   "bbb158c9f8808458": "Nie udało się opublikować komentarza",
   "c0a2d58ea50122a3": "Tracker go odrzucił.",

@@ -889,6 +889,7 @@
     ],
     ". Salve o arquivo para abri-lo em outro app."
   ],
+  "a2574f8f3909bcee": "Baixar",
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -1005,6 +1006,8 @@
     ],
     "\"."
   ],
+  "a5ce9748f555f985": "Nenhuma thread do Paperclip",
+  "971098ac1fd82d34": "Alterne para “Todos os threads” para ver outras threads.",
   "f398cfc4acb7b80c": [
     "Nenhuma thread em ",
     [
@@ -1016,7 +1019,32 @@
   "ab2bc227a65b87d3": "Escolha outro ambiente ou crie uma nova tarefa.",
   "2451a27fb2dd15e8": "Nenhuma thread ainda",
   "d9f2653c30769c69": "Crie uma tarefa para iniciar uma nova sessão de programação.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Todos os threads",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Lista de threads",
   "8b479a8cc85ec5d8": "Pesquisar threads",
+  "51430111149b69c4": [
+    "Lista de threads: ",
+    [
+      "view"
+    ]
+  ],
   "151bdbc3fd1566aa": "Adicionar ambiente",
   "48fd5559566d388a": "Dispensar aviso",
   "0f504cbe523e5f00": "Até resolver",
@@ -3416,7 +3444,6 @@
   "b6d8055f0ebe5dbc": "Armazenamento do cliente",
   "eca8f0f5e82dca02": "Diagnóstico",
   "52057c74d550af7f": "Licenças de código aberto",
-  "4caaafb5bd6e5556": "Jurídico",
   "db330a304b3c7a17": "Não conectado",
   "f642a2c310cf519a": "Limpo.",
   "cb3de01825167957": "Não foi possível limpar o cache.",
@@ -3449,16 +3476,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "O servidor retornou o status ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "Não foi possível carregar a página.",
-  "c6b699978e3dfc11": "Não foi possível carregar os documentos jurídicos",
-  "0b069aa27d11360d": "Tentar novamente",
   "ca49803f0ea85df9": "Diagnóstico de conexão",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4605,9 +4622,6 @@
   "1cccc8d7714fb9e6": "diagnóstico",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "jurídico",
-  "fcb54082db0cc3b1": "privacidade",
-  "d6707b91ee1c9dbe": "termos",
   "580025218a9dbc7d": "licenças de código aberto",
   "3da73251e71a30f9": "Arquivar",
   "298e2b4f7b736140": "arquivadas",
@@ -4629,7 +4643,6 @@
   "24c9086f53cbbcf3": "Rastreador de issues",
   "7fb67bd2033ffe8f": "Tarefa agendada",
   "91f39260b17d267c": "Aviso de licença",
-  "49cdf81a7cacba8c": "Jurídico",
   "7ab6ee084822c3f4": [
     "Configurar ",
     [
@@ -18041,6 +18054,7 @@
   "e16a5f04ad34bea6": "Editar tarefa agendada",
   "fc4d22d805be5987": "Conta",
   "62a91d7d9601d676": "Componentes de interface",
+  "4caaafb5bd6e5556": "Jurídico",
   "2fbd421139ce3c29": "Voltar",
   "515074fe681f38bb": "Voltar ao início",
   "ca91bde751481f6e": "Rota não encontrada",
@@ -18297,15 +18311,15 @@
     " arquivos por mensagem."
   ],
   "272eb179bb3070e5": "A biblioteca de fotos não está disponível no momento.",
-  "7e6a42242727cb0a": [
-    "Tipo de arquivo sem suporte para '",
+  "5a260e8fb05a491b": [
+    "Falha ao ler '",
     [
       "name"
     ],
     "'."
   ],
-  "5a260e8fb05a491b": [
-    "Falha ao ler '",
+  "7e6a42242727cb0a": [
+    "Tipo de arquivo sem suporte para '",
     [
       "name"
     ],
@@ -18318,8 +18332,8 @@
     ],
     "' excede o limite de 10 MB por anexo."
   ],
-  "7e412765fa4a470d": "Uma imagem colada excede o limite de 10 MB por anexo.",
   "0040c138248ec6f9": "Não foi possível ler uma imagem colada.",
+  "7e412765fa4a470d": "Uma imagem colada excede o limite de 10 MB por anexo.",
   "d4abb271b3db1c3c": "Este anexo não está mais disponível. Anexe o arquivo novamente.",
   "e86433b0366d0b28": "Detalhes",
   "d7bdf02787f3c1b2": [
@@ -19461,6 +19475,7 @@
   "a9da278d73fa80ae": "Voltar ao chat",
   "e9ad5923798dfaa4": "Ocultar navegador de arquivos",
   "73d50a16866a58a6": "Mostrar navegador de arquivos",
+  "8ee720af9d54a762": "Pré-visualização indisponível",
   "9888330e39630ded": "Abrindo arquivos...",
   "db0ba6dfd35ed1db": "Concluir seleção",
   "1215afca9f8fa0a9": "Abrir PDF",
@@ -19475,7 +19490,6 @@
   "b9743b02c1cb496d": "Não foi possível renderizar a imagem.",
   "d7b9e42894b5f221": "Preparando pré-visualização da imagem...",
   "1ab7e046a358fe79": "Ambiente",
-  "8ee720af9d54a762": "Pré-visualização indisponível",
   "39b2599ab56ad7c3": "Este arquivo pode estar ausente, sem suporte ou indisponível neste ambiente.",
   "0db4c2630cd8e7d9": "Preparando pré-visualização...",
   "4999654db9f660b2": "Voltar ao documento",
@@ -20647,6 +20661,7 @@
     " ao enviar."
   ],
   "06cd6b2977eca575": "Vale para o editor de mensagens quando um teclado físico está conectado.",
+  "49cdf81a7cacba8c": "Jurídico",
   "594e7e2af13a8e52": "Os celulares mostram as quatro primeiras seções ativadas; as barras laterais dos tablets Android mostram todas as seções ativadas. As seções restantes aparecem no topo de Configurações. As seções ocultas aparecem só aqui. Configurações sempre fica por último. Salvo neste dispositivo.",
   "e4ae57e5f7524e2b": "Escolha os links de navegação. Configurações fica sempre visível. Salvo neste dispositivo.",
   "36c7621ada1896ee": "Itens de navegação",
@@ -21105,6 +21120,9 @@
   "b97458947ebf9019": "clonar em pastas por host",
   "a9030c9eba6d00fd": "vincular máquina",
   "1760c55a7a195c2c": "cache de clones",
+  "73672a131f583005": "jurídico",
+  "fcb54082db0cc3b1": "privacidade",
+  "d6707b91ee1c9dbe": "termos",
   "e35396ecf826c594": "Não foi possível importar o conteúdo compartilhado",
   "e081de9587c0d7b0": "Não foi possível salvar o conteúdo compartilhado.",
   "d7bbfa130e6339e5": "Cancelar importação",
@@ -23157,6 +23175,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Tentar novamente",
+  "f1717c61ed32a017": "Não foi possível carregar a página.",
+  "e2b627ac127b8f23": [
+    "O servidor retornou o status ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Abrir no navegador",
   "84dd53f770598d36": "Usar os padrões do ambiente neste projeto",

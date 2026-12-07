@@ -885,6 +885,7 @@
     ],
     ". Enregistrez le fichier pour l’ouvrir dans une autre app."
   ],
+  "a2574f8f3909bcee": "Télécharger",
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -1001,6 +1002,8 @@
     ],
     " »."
   ],
+  "a5ce9748f555f985": "Aucune conversation Paperclip",
+  "971098ac1fd82d34": "Passez à « Toutes les conversations » pour voir les autres conversations.",
   "f398cfc4acb7b80c": [
     "Aucun fil dans ",
     [
@@ -1012,7 +1015,32 @@
   "ab2bc227a65b87d3": "Choisissez un autre environnement ou créez une nouvelle tâche.",
   "2451a27fb2dd15e8": "Aucun fil pour l’instant",
   "d9f2653c30769c69": "Créez une tâche pour démarrer une nouvelle session de code.",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Toutes les conversations",
+  "7eec179488952515": [
+    [
+      "view"
+    ],
+    " · ",
+    [
+      "attention"
+    ]
+  ],
+  "74e5c49937a6b79f": "Liste des conversations",
   "8b479a8cc85ec5d8": "Rechercher des fils",
+  "51430111149b69c4": [
+    "Liste des conversations : ",
+    [
+      "view"
+    ]
+  ],
   "151bdbc3fd1566aa": "Ajouter un environnement",
   "48fd5559566d388a": "Masquer l’avis",
   "0f504cbe523e5f00": "Jusqu’à résolution",
@@ -3403,7 +3431,6 @@
   "b6d8055f0ebe5dbc": "Stockage du client",
   "eca8f0f5e82dca02": "Diagnostics",
   "52057c74d550af7f": "Licences open source",
-  "4caaafb5bd6e5556": "Mentions légales",
   "db330a304b3c7a17": "Non connecté",
   "f642a2c310cf519a": "Vidé.",
   "cb3de01825167957": "Impossible de vider le cache.",
@@ -3436,16 +3463,6 @@
   "79c64e09a4ca4087": "No licenses match that search.",
   "d9eefb80ec6ca9b2": "This license notice is unavailable.",
   "4fa0e35cea153c02": "Project source",
-  "e2b627ac127b8f23": [
-    "Le serveur a renvoyé le statut ",
-    [
-      "status"
-    ],
-    "."
-  ],
-  "f1717c61ed32a017": "La page n’a pas pu être chargée.",
-  "c6b699978e3dfc11": "Impossible de charger les documents juridiques",
-  "0b069aa27d11360d": "Réessayer",
   "ca49803f0ea85df9": "Diagnostic de connexion",
   "529a904149d3529b": [
     "When the app connects to a computer through ",
@@ -4592,9 +4609,6 @@
   "1cccc8d7714fb9e6": "diagnostics",
   "165bf49ab838b0a0": "crash log",
   "e0ab8426cc7201cd": "connection traces",
-  "73672a131f583005": "mentions légales",
-  "fcb54082db0cc3b1": "confidentialité",
-  "d6707b91ee1c9dbe": "conditions",
   "580025218a9dbc7d": "licences open source",
   "3da73251e71a30f9": "Archives",
   "298e2b4f7b736140": "archivés",
@@ -4616,7 +4630,6 @@
   "24c9086f53cbbcf3": "Gestionnaire de tickets",
   "7fb67bd2033ffe8f": "Tâche planifiée",
   "91f39260b17d267c": "Mention de licence",
-  "49cdf81a7cacba8c": "Mentions légales",
   "7ab6ee084822c3f4": [
     "Configurer ",
     [
@@ -17926,6 +17939,7 @@
   "e16a5f04ad34bea6": "Modifier la tâche planifiée",
   "fc4d22d805be5987": "Compte",
   "62a91d7d9601d676": "Composants d’interface",
+  "4caaafb5bd6e5556": "Mentions légales",
   "2fbd421139ce3c29": "Revenir en arrière",
   "515074fe681f38bb": "Retour à l’accueil",
   "ca91bde751481f6e": "Route introuvable",
@@ -18181,15 +18195,15 @@
     " fichiers par message."
   ],
   "272eb179bb3070e5": "La photothèque n’est pas disponible pour le moment.",
-  "7e6a42242727cb0a": [
-    "Type de fichier non pris en charge pour « ",
+  "5a260e8fb05a491b": [
+    "Échec de la lecture de « ",
     [
       "name"
     ],
     " »."
   ],
-  "5a260e8fb05a491b": [
-    "Échec de la lecture de « ",
+  "7e6a42242727cb0a": [
+    "Type de fichier non pris en charge pour « ",
     [
       "name"
     ],
@@ -18202,8 +18216,8 @@
     ],
     " » dépasse la limite de 10 Mo par pièce jointe."
   ],
-  "7e412765fa4a470d": "Une image collée dépasse la limite de 10 Mo par pièce jointe.",
   "0040c138248ec6f9": "Impossible de lire une image collée.",
+  "7e412765fa4a470d": "Une image collée dépasse la limite de 10 Mo par pièce jointe.",
   "d4abb271b3db1c3c": "Cette pièce jointe n’est plus disponible. Joignez à nouveau le fichier.",
   "e86433b0366d0b28": "Détails",
   "d7bdf02787f3c1b2": [
@@ -19343,6 +19357,7 @@
   "a9da278d73fa80ae": "Retour à la discussion",
   "e9ad5923798dfaa4": "Masquer le navigateur de fichiers",
   "73d50a16866a58a6": "Afficher le navigateur de fichiers",
+  "8ee720af9d54a762": "Aperçu indisponible",
   "9888330e39630ded": "Ouverture des fichiers...",
   "db0ba6dfd35ed1db": "Sélection terminée",
   "1215afca9f8fa0a9": "Ouvrir le PDF",
@@ -19357,7 +19372,6 @@
   "b9743b02c1cb496d": "L’image n’a pas pu être affichée.",
   "d7b9e42894b5f221": "Préparation de l’aperçu de l’image...",
   "1ab7e046a358fe79": "Environnement",
-  "8ee720af9d54a762": "Aperçu indisponible",
   "39b2599ab56ad7c3": "Ce fichier est peut-être manquant, non pris en charge ou indisponible dans cet environnement.",
   "0db4c2630cd8e7d9": "Préparation de l’aperçu...",
   "4999654db9f660b2": "Retour au document",
@@ -20529,6 +20543,7 @@
     " pendant l’envoi."
   ],
   "06cd6b2977eca575": "S’applique à la zone de saisie quand un clavier physique est connecté.",
+  "49cdf81a7cacba8c": "Mentions légales",
   "594e7e2af13a8e52": "Les téléphones affichent les quatre premières sections activées ; les barres latérales des tablettes Android affichent toutes les sections activées. Les sections restantes apparaissent en haut des Paramètres. Les sections masquées n’apparaissent qu’ici. Paramètres reste toujours en dernier. Enregistré sur cet appareil.",
   "e4ae57e5f7524e2b": "Choisissez les liens de navigation. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
   "36c7621ada1896ee": "Éléments de navigation",
@@ -20985,6 +21000,9 @@
   "b97458947ebf9019": "cloner dans des dossiers par hôte",
   "a9030c9eba6d00fd": "associer une machine",
   "1760c55a7a195c2c": "cache de clonage",
+  "73672a131f583005": "mentions légales",
+  "fcb54082db0cc3b1": "confidentialité",
+  "d6707b91ee1c9dbe": "conditions",
   "e35396ecf826c594": "Impossible d’importer le contenu partagé",
   "e081de9587c0d7b0": "Le contenu partagé n’a pas pu être enregistré.",
   "d7bbfa130e6339e5": "Annuler l’import",
@@ -23039,6 +23057,15 @@
     [
       "document"
     ]
+  ],
+  "0b069aa27d11360d": "Réessayer",
+  "f1717c61ed32a017": "La page n’a pas pu être chargée.",
+  "e2b627ac127b8f23": [
+    "Le serveur a renvoyé le statut ",
+    [
+      "status"
+    ],
+    "."
   ],
   "7ea577074766295f": "Ouvrir dans le navigateur",
   "84dd53f770598d36": "Utiliser les valeurs par défaut de l’environnement pour ce projet",

@@ -14153,6 +14153,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Lista de hilos",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Todos los hilos",
   "67869bdb794465ef": "Resultados de búsqueda de hilos",
   "234faf7d865dd9e7": "No se pudo buscar en los mensajes de los hilos",
   "783b07af89f80cc1": "No se encontraron hilos",
@@ -20490,12 +20500,12 @@
     ],
     " archivos por mensaje."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' no es un tipo de imagen compatible. Adjunta imágenes GIF, HEIC, HEIF, JPEG, PNG o WebP."
+    "' no tiene un formato de imagen compatible. Adjunta imágenes GIF, HEIC, HEIF, JPEG, JPEG XL, PNG o WebP."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -22442,6 +22452,7 @@
   "cca4308fd3271348": "Unirse a un hilo compartido",
   "5ff008032f77bf33": "Unirse",
   "bbdf85f06b8cc315": "El propietario ve tu nombre y aprueba cada mensaje antes de que le llegue al agente.",
+  "2b506596e4a92a35": "Preparando archivos adjuntos…",
   "dc1543f009a27f50": "El propietario aprueba cada mensaje",
   "adbd941b0bcc0657": [
     "Quedan ",
@@ -22464,8 +22475,8 @@
     ],
     " archivos a un mensaje."
   ],
+  "3e448c245165e9f9": "No se puede adjuntar este archivo. Las imágenes deben estar en formato PNG, JPEG, JPEG XL, GIF o WebP.",
   "c82c2e3732669c2f": "Los archivos adjuntos pueden sumar hasta 10 MB por mensaje.",
-  "b8fa79bd3694a4d5": "Este archivo no se puede adjuntar. Las imágenes deben ser PNG, JPEG, GIF o WebP.",
   "4ac4425e9c5460e8": "No se pudo cargar este elemento.",
   "bbb158c9f8808458": "No se pudo publicar el comentario",
   "c0a2d58ea50122a3": "El gestor de issues lo rechazó.",

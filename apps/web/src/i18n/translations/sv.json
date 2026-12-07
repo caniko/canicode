@@ -14124,6 +14124,16 @@
       "project"
     ]
   ],
+  "74e5c49937a6b79f": "Trådlista",
+  "d64ff93477591487": [
+    "Paperclip (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "2417bd00d9f1f154": "Paperclip",
+  "a5c510be6394cee8": "Alla trådar",
   "67869bdb794465ef": "Sökresultat för trådar",
   "234faf7d865dd9e7": "Kunde inte söka i trådmeddelanden",
   "783b07af89f80cc1": "Inga trådar hittades",
@@ -20447,12 +20457,12 @@
     ],
     " filer per meddelande."
   ],
-  "e6fe89c225496515": [
+  "60bf20520fb02ce2": [
     "'",
     [
       "name"
     ],
-    "' är inte en bildtyp som stöds. Bifoga GIF-, HEIC-, HEIF-, JPEG-, PNG- eller WebP-bilder."
+    "' har ett bildformat som inte stöds. Bifoga bilder i GIF, HEIC, HEIF, JPEG, JPEG XL, PNG eller WebP."
   ],
   "d4e09351930b6f94": [
     "'",
@@ -22399,6 +22409,7 @@
   "cca4308fd3271348": "Gå med i en delad tråd",
   "5ff008032f77bf33": "Gå med",
   "bbdf85f06b8cc315": "Ägaren ser ditt namn och godkänner varje meddelande innan agenten får det.",
+  "2b506596e4a92a35": "Förbereder bilagor…",
   "dc1543f009a27f50": "Ägaren godkänner varje meddelande",
   "adbd941b0bcc0657": [
     [
@@ -22419,8 +22430,8 @@
     ],
     " filer i ett meddelande."
   ],
+  "3e448c245165e9f9": "Det går inte att bifoga den här filen. Bilder måste vara i PNG, JPEG, JPEG XL, GIF eller WebP.",
   "c82c2e3732669c2f": "Bifogade filer får vara högst 10 MB totalt per meddelande.",
-  "b8fa79bd3694a4d5": "Den här filen kan inte bifogas. Bilder måste vara PNG, JPEG, GIF eller WebP.",
   "4ac4425e9c5460e8": "Kunde inte läsa in det här objektet.",
   "bbb158c9f8808458": "Kommentaren kunde inte publiceras",
   "c0a2d58ea50122a3": "Ärendehanteraren nekade.",
