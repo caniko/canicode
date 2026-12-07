@@ -5,11 +5,14 @@ import {
   ProviderSessionId,
   ThreadId,
   ProviderSetupError,
+  ServerSettings,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as Schema from "effect/Schema";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import type { ProviderAuthController } from "../provider/ProviderAuthService.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ModelManifest from "../provider/ModelManifest.ts";
@@ -62,6 +65,46 @@ const instances = [
 ] as const;
 const layerRegistry = ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
   Layer.provide(ModelManifest.layerTest),
+);
+const decodeServerSettings = Schema.decodeSync(ServerSettings);
+
+it.effect.each(["cursor", "fx", "kiro", "muse", "grok"])(
+  "keeps persisted %s settings readable without exposing an adapter",
+  (name) => {
+    const instanceId = ProviderInstanceId.make(name);
+    const settings = decodeServerSettings({
+      providerInstances: {
+        [name]: { driver: name, enabled: true, config: { binaryPath: "/old/agent" } },
+      },
+    });
+    return Effect.gen(function* () {
+      const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+      const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+      const snapshot = (yield* registry.listUnavailable).find(
+        (item) => item.instanceId === instanceId,
+      );
+      assert.equal(snapshot?.driver, name);
+      assert.equal(snapshot?.enabled, false);
+      assert.include(snapshot?.unavailableReason ?? "", "retired");
+      const result = yield* Effect.result(adapters.get(instanceId));
+      assert(result._tag === "Failure");
+      const error = result.failure;
+      assert.instanceOf(error, ProviderAdapterRegistry.ProviderAdapterRegistryLookupError);
+      assert.include(error.message, "retired");
+    }).pipe(
+      Effect.provide(
+        layerRegistry.pipe(
+          Layer.provideMerge(
+            ProviderInstanceRegistry.layer<never>({
+              drivers: [],
+              configMap: settings.providerInstances,
+            }),
+          ),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        ),
+      ),
+    );
+  },
 );
 
 const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {

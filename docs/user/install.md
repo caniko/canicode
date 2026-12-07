@@ -22,14 +22,14 @@ irm https://raw.githubusercontent.com/caniko/canicode/main/scripts/install.ps1 |
 
 Set `CANICODE_CHANNEL=nightly` for nightly builds or `CANICODE_VERSION=<version>` to pin a release. To try the CLI without installing it globally, run `npx @canicode/cli@latest` (requires Node.js).
 
-| Task                          | Command                                                                      |
-| ----------------------------- | ---------------------------------------------------------------------------- |
-| Start server and open web app | `canicode` (or `canicode ./my-project`)                                        |
+| Task                          | Command                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| Start server and open web app | `canicode` (or `canicode ./my-project`)                                       |
 | Start server without browser  | `canicode serve`                                                              |
-| Set up remote access          | `canicode up` ([Remote access](./remote-access.md))                            |
+| Set up remote access          | `canicode up` ([Remote access](./remote-access.md))                           |
 | Run in the background         | `canicode service install` ([Background service](./background-service.md))    |
 | Update                        | `canicode update`                                                             |
-| Reclaim database space        | `canicode doctor` ([Details](./background-service.md#reclaim-database-space))   |
+| Reclaim database space        | `canicode doctor` ([Details](./background-service.md#reclaim-database-space)) |
 | Uninstall                     | `canicode uninstall`                                                          |
 
 If a server is already running, connect with `canicode pair` or pass a separate `--base-dir`. Run `canicode --help` for all commands.
@@ -52,13 +52,9 @@ Open **Settings → Providers** (web or desktop), select the environment, and en
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
 | **Codex**        | Connect with ChatGPT in Settings, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. | [Codex](./providers-codex.md)             |
 | **Claude**       | Install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`.                               | [Claude](./providers-claude.md)           |
-| **Grok Build**   | Enable Grok Build and sign in in Settings, or set `CURSOR_API_KEY`.                                                      | [Grok Build](./providers-grok.md)         |
 | **Antigravity**  | Install managed runtime and sign in with Google in Settings.                                                             | [Antigravity](./providers-antigravity.md) |
 | **OpenCode**     | Install [OpenCode](https://opencode.ai) and run `opencode auth login`.                                                   | [OpenCode](./providers-opencode.md)       |
-| **Kiro**         | Install [Kiro CLI](https://kiro.dev/docs/cli/) and run `kiro-cli login`.                                                 | [Kiro](./providers-kiro.md)               |
 | **Pi**           | Install [Pi](./providers-pi.md) (Node.js 22.19+) and run `pi` → `/login`.                                                | [Pi](./providers-pi.md)                   |
-| **Muse Code**    | Install [Muse Code](https://dev.meta.ai/docs/muse-code) and run `muse login`.                                            | [Muse Code](./providers-muse.md)          |
-| **fx**           | Install [fx](https://fx.sh) and run `fx login`.                                                                          | [fx](./providers-fx.md)                   |
 | **ACP Registry** | Add GitHub Copilot and other agents in **Settings → Providers → Add provider → Show more**.                              | [ACP](./providers-acp.md)                 |
 
 - **Binary path**: If a CLI isn't on the server's `PATH` (common with version managers), set **Binary path** in the provider's settings.
@@ -77,12 +73,8 @@ T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 canicod
 | ------------ | -------------------------------------- |
 | Codex        | `T3CODE_CODEX_PROBE_TIMEOUT_MS`        |
 | Claude       | `T3CODE_CLAUDE_PROBE_TIMEOUT_MS`       |
-| Grok Build   | `T3CODE_CURSOR_PROBE_TIMEOUT_MS`       |
 | Antigravity  | `T3CODE_ANTIGRAVITY_PROBE_TIMEOUT_MS`  |
-| Kiro         | `T3CODE_KIRO_PROBE_TIMEOUT_MS`         |
-| fx           | `T3CODE_FX_PROBE_TIMEOUT_MS`           |
 | Pi           | `T3CODE_PI_PROBE_TIMEOUT_MS`           |
-| Muse Code    | `T3CODE_MUSE_PROBE_TIMEOUT_MS`         |
 | OpenCode     | `T3CODE_OPENCODE_PROBE_TIMEOUT_MS`     |
 | ACP Registry | `T3CODE_ACP_REGISTRY_PROBE_TIMEOUT_MS` |
 

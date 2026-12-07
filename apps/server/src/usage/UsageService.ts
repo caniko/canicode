@@ -818,7 +818,6 @@ export const make = Effect.gen(function* () {
     "OPENCODE_DATA_DIR",
     "XDG_DATA_HOME",
     "ANTIGRAVITY_DATA_DIR",
-    "MUSE_HOME",
   ]);
 
   const persistedSummarySettings = (settings: ServerSettingsValue) => ({
@@ -852,20 +851,6 @@ export const make = Effect.gen(function* () {
           instance.driver === "pi" && typeof instanceConfig?.["launchArgs"] === "string"
             ? (piLaunchSessionDir(instanceConfig["launchArgs"]) ?? null)
             : null;
-        const cursorKeyVar =
-          instance.driver === "cursor"
-            ? instance.environment?.findLast(
-                (variable) => normalizeEnvName(variable.name) === "CURSOR_API_KEY",
-              )
-            : undefined;
-        const cursorKey = typeof cursorKeyVar?.value === "string" ? cursorKeyVar.value.trim() : "";
-        // An unresolved secret unsets the name instead of inheriting it, so it needs its own key.
-        const cursorAccountDiscriminator =
-          cursorKeyVar !== undefined && typeof cursorKeyVar.value !== "string"
-            ? "unresolved"
-            : cursorKey.length > 0
-              ? `sha256:${hashCacheDiscriminator(cursorKey)}`
-              : null;
         return [
           id,
           instance.driver,
@@ -877,7 +862,6 @@ export const make = Effect.gen(function* () {
           typeof instanceConfig?.["homePath"] === "string" ? instanceConfig["homePath"] : null,
           typeof instanceConfig?.["binaryPath"] === "string" ? instanceConfig["binaryPath"] : null,
           piSessionDir,
-          cursorAccountDiscriminator,
           safeEnv,
         ] as const;
       })

@@ -1,5 +1,6 @@
 import {
   PROVIDER_DISPLAY_NAMES,
+  isRetiredProviderDriver,
   providerInstanceConfigEnabledFlag,
   ProviderInstanceId,
   type ProviderInstanceConfig,
@@ -309,10 +310,9 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
         instanceId,
         displayName: entry.displayName ?? PROVIDER_DISPLAY_NAMES[entry.driver],
         accentColor: entry.accentColor,
-        reason:
-          entry.driver === "grok"
-            ? "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build."
-            : `Driver '${entry.driver}' is not registered in this build.`,
+        reason: isRetiredProviderDriver(entry.driver)
+          ? "This provider was retired. You can read existing threads, but new work requires another provider."
+          : `Driver '${entry.driver}' is not registered in this build.`,
       }),
     };
   }

@@ -763,8 +763,8 @@ export const generatedWindowsShimTarget = (contents: string) =>
   /^@echo off\r?\n"([^"]+)" %\*\s*$/.exec(contents)?.[1];
 
 /**
- * The `t3` script the install scripts and `canicode update` write on macOS and Linux. Exec by absolute
- * path: through a symlink, argv0 is the link, and the Cursor SDK looks for its helpers beside it.
+ * The `canicode` launcher the install scripts and `canicode update` write on macOS and Linux.
+ * The absolute path keeps argv0 pointed at the versioned executable.
  */
 export const posixLauncherScript = (executable: string) =>
   `#!/bin/sh\nexec '${executable.replaceAll("'", "'\\''")}' "$@"\n`;

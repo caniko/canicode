@@ -2088,12 +2088,12 @@ describe("OrchestratorMcpService provider resolution", () => {
     "rechecks a delegated model that is %s",
     (availability) =>
       Effect.gen(function* () {
-        const museInstanceId = ProviderInstanceId.make("muse");
-        const model = "muse-wonder-1.0";
+        const testInstanceId = ProviderInstanceId.make("claudeAgent");
+        const model = "claude-opus-5-5";
         const provider = (advertisedModel: string) =>
           providerSnapshot({
-            instanceId: museInstanceId,
-            driver: ProviderDriverKind.make("muse"),
+            instanceId: testInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
             model: advertisedModel,
           });
         const commands: Array<unknown> = [];
@@ -2103,7 +2103,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           threadId: parentThreadId,
           origin: "app_owned",
           childThreadId,
-          providerInstanceId: museInstanceId,
+          providerInstanceId: testInstanceId,
           model,
           status: "running",
           result: null,
@@ -2131,15 +2131,17 @@ describe("OrchestratorMcpService provider resolution", () => {
           ServerSettings.layerTest(),
           Layer.mock(ProviderRegistry.ProviderRegistry)({
             getProviders: Effect.succeed([
-              provider(availability === "already advertised" ? model : "muse-spark-1.3"),
+              provider(availability === "already advertised" ? model : "claude-sonnet-5-5"),
             ]),
             refreshInstance: (instanceId) =>
               Effect.sync(() => {
                 refreshedInstances.push(instanceId);
-                return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
+                return [
+                  provider(availability === "still unavailable" ? "claude-sonnet-5-5" : model),
+                ];
               }),
           }),
-          adapterRegistryLayer([museInstanceId]),
+          adapterRegistryLayer([testInstanceId]),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -2149,7 +2151,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const delegation = service.delegateTask(scope, {
             task: "Review the change.",
-            target: { providerInstanceId: museInstanceId, model },
+            target: { providerInstanceId: testInstanceId, model },
             mode: "async",
             clientRequestId: availability,
           });
@@ -2162,13 +2164,13 @@ describe("OrchestratorMcpService provider resolution", () => {
             assert.equal(result.model, model);
             assert.equal(commands.length, 1);
             assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
-              instanceId: museInstanceId,
+              instanceId: testInstanceId,
               model,
             });
           }
           assert.deepEqual(
             refreshedInstances,
-            availability === "already advertised" ? [] : [museInstanceId],
+            availability === "already advertised" ? [] : [testInstanceId],
           );
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
@@ -4009,15 +4011,21 @@ describe("OrchestratorMcpService provider resolution", () => {
   );
 
   describe("resolveRuntimeMode", () => {
-    const muse = {
-      modelSelection: { instanceId: ProviderInstanceId.make("muse"), model: "muse-model" },
+    const limitedProvider = {
+      modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "test-model" },
       supportedRuntimeModes: ["approval-required", "full-access"] as const,
     };
 
     it.effect("steps an inherited mode down to the broadest one the provider offers", () =>
       Effect.gen(function* () {
-        assert.equal(yield* resolveRuntimeMode("full-access", "inherit", muse), "full-access");
-        assert.equal(yield* resolveRuntimeMode("auto", undefined, muse), "approval-required");
+        assert.equal(
+          yield* resolveRuntimeMode("full-access", "inherit", limitedProvider),
+          "full-access",
+        );
+        assert.equal(
+          yield* resolveRuntimeMode("auto", undefined, limitedProvider),
+          "approval-required",
+        );
       }),
     );
   });

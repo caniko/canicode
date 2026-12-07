@@ -24,8 +24,6 @@ allowed() {
     */docs/*|*/scripts/guardrails/*|*/__tests__/*|*/fixtures/*|*/.git/*) return 0 ;;
     */LICENSE|*/NOTICE.md|*/MERGE_INVENTORY.md|*/UPSTREAM_SYNC.md|*.test.*|*.spec.*|*.tsbuildinfo) return 0 ;;
     */apps/server/schema/expo.graphql|*/issue-tracker-linear/schema/linear.graphql) return 0 ;;
-    # Third-party @cursor/sdk MCP domain catalog lists "posthog.com" alongside linear.app/notion.com/prisma.io.
-    */node_modules/@cursor/sdk/dist/*/977.js) return 0 ;;
     # ACP integration test fixture, launched by AcpAdapterV2.test.ts.
     */apps/server/scripts/acp-mock-agent.ts) return 0 ;;
   esac
