@@ -20,6 +20,7 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
+  archivedAt: null as string | null,
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
   show: vi.fn<
@@ -60,6 +61,8 @@ vi.mock("../state/entities", () => ({
     title: "Thread",
     branch: "main",
     worktreePath: null,
+    archivedAt: state.archivedAt,
+    handoff: null,
     lineage: { relationshipToParent: null },
     runtime: null,
     latestRun: state.latestRun,
@@ -174,12 +177,22 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.archivedAt = null;
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
 });
 
 describe("thread menu permissions", () => {
+  it("offers a workspace move only while the thread is not archived", () => {
+    state.granted.add("secondary");
+    const menu = createMenu();
+    const moveItem = () => menu.readMenu()?.items.find(({ id }) => id === "move-workspace");
+    expect(moveItem()?.label).toBe("Move to project…");
+    state.archivedAt = "2026-01-02T00:00:00.000Z";
+    expect(moveItem()).toBeUndefined();
+  });
+
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
     const choice = deferred<ThreadActionMenuId | null>();

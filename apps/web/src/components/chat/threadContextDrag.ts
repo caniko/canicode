@@ -64,7 +64,7 @@ export function useThreadContextDragGhost(): ThreadContextDragGhost | null {
 
 let overTarget: HTMLElement | null = null;
 
-function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
+export function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
   return (
     document
       .elementFromPoint(point.x, point.y)

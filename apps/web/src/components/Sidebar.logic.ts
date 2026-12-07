@@ -6,6 +6,10 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
+  isThreadEligibleForWorkspaceMove,
+  isThreadIdleForWorkspaceMove,
+} from "@t3tools/client-runtime/thread-workspace-move";
+import {
   filterVisibleThreadListThreads,
   type ThreadListSection,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -28,6 +32,7 @@ import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit
 import {
   type ContextMenuItem,
   type EnvironmentId,
+  type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -45,7 +50,7 @@ import {
   toSortableTimestamp,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
-import type { SidebarThreadSummary, Thread } from "../types";
+import type { Project, SidebarThreadSummary, Thread } from "../types";
 import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
@@ -941,6 +946,69 @@ export function sidebarFolderExpansionKeys(group: {
   ];
 }
 
+export function resolveProjectFolderDropAction<
+  TThread extends Pick<
+    SidebarThreadSummary,
+    | "environmentId"
+    | "projectId"
+    | "worktreePath"
+    | "archivedAt"
+    | "lineage"
+    | "handoff"
+    | "runtime"
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+  >,
+  TProject extends Pick<Project, "id" | "environmentId" | "archivedAt" | "isScratch">,
+>({
+  draggedThreads,
+  targetGroup,
+  canMoveInEnvironment,
+}: {
+  readonly draggedThreads: readonly TThread[];
+  readonly targetGroup: { readonly memberProjects: readonly TProject[] };
+  readonly canMoveInEnvironment: (environmentId: EnvironmentId) => boolean;
+}):
+  | { kind: "none" }
+  | { kind: "move"; project: TProject; threads: readonly TThread[] }
+  | {
+      kind: "choose-checkout";
+      candidateProjectIds: readonly ProjectId[];
+      threads: readonly TThread[];
+    } {
+  const environmentId = draggedThreads[0]?.environmentId;
+  if (
+    environmentId === undefined ||
+    !canMoveInEnvironment(environmentId) ||
+    draggedThreads.some(
+      (thread) =>
+        thread.environmentId !== environmentId ||
+        !isThreadEligibleForWorkspaceMove(thread) ||
+        !isThreadIdleForWorkspaceMove(thread),
+    )
+  ) {
+    return { kind: "none" };
+  }
+  const projects = targetGroup.memberProjects.filter(
+    (project) =>
+      project.environmentId === environmentId && project.archivedAt == null && !project.isScratch,
+  );
+  const [project] = projects;
+  if (!project) return { kind: "none" };
+  if (projects.length > 1) {
+    return {
+      kind: "choose-checkout",
+      candidateProjectIds: projects.map((candidate) => candidate.id),
+      threads: draggedThreads,
+    };
+  }
+  const threads = draggedThreads.filter(
+    (thread) => thread.projectId !== project.id || thread.worktreePath !== null,
+  );
+  return threads.length === 0 ? { kind: "none" } : { kind: "move", project, threads };
+}
+
 /**
  * Boring sidebar folders. Folders follow `groups` order and threads keep their
  * input order. A project with no threads gets a folder only when `keepEmpty` says so.
@@ -970,6 +1038,33 @@ export function groupSidebarThreadsByProject<
     folderByProject.get(`${thread.environmentId}:${thread.projectId}`)?.threads.push(thread);
   }
   return folders.filter((folder) => folder.threads.length > 0 || keepEmpty(folder.group));
+}
+
+export function findEmptyProjectDropTargets<
+  TGroup extends {
+    readonly projectKey: string;
+    readonly archived: boolean;
+    readonly memberProjects: ReadonlyArray<
+      Pick<Project, "environmentId" | "archivedAt" | "isScratch">
+    >;
+  },
+>(
+  groups: readonly TGroup[],
+  renderedFolders: ReadonlyArray<{ readonly group: TGroup }>,
+  environmentId: EnvironmentId,
+): TGroup[] {
+  const rendered = new Set(renderedFolders.map(({ group }) => group.projectKey));
+  return groups.filter(
+    (group) =>
+      !group.archived &&
+      !rendered.has(group.projectKey) &&
+      group.memberProjects.some(
+        (project) =>
+          project.environmentId === environmentId &&
+          project.archivedAt == null &&
+          !project.isScratch,
+      ),
+  );
 }
 
 export type SidebarV2TopStatusKind =

@@ -13926,6 +13926,17 @@
   "6268469827bc3657": "Plan bereit",
   "1afc6188772d29dd": "Thread konnte nicht zurückgestellt werden",
   "feb74aaaa671c005": "Dieser Zeitpunkt ist bereits vorbei. Wähle einen anderen.",
+  "9b58babe74c398fd": [
+    "Moved ",
+    [
+      "moved"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    " threads"
+  ],
   "9fc9c45ad6a9bd17": "Thread-Aktion nicht verfügbar",
   "c09ae2eda0c0bdb5": "Diese Verbindung kann einen oder mehrere der ausgewählten Threads nicht ändern.",
   "7f1ecb85ce32596b": "Branch konnte nicht kopiert werden",
@@ -13961,6 +13972,17 @@
       "count"
     ],
     ")"
+  ],
+  "37217296b2d03faf": "In ein Projekt verschieben…",
+  "846be6f14339e52a": [
+    [
+      "movable"
+    ],
+    " von ",
+    [
+      "total"
+    ],
+    " Threads in ein Projekt verschieben…"
   ],
   "fc5b2a4b55f5fcc0": [
     "Löschen (",
@@ -15203,7 +15225,6 @@
   "3c857a9759c68dc6": "Wird neu erzeugt…",
   "a63790d180d14271": "Titel neu erzeugen",
   "9d28d58651b90271": "Als ungelesen markieren",
-  "37217296b2d03faf": "In ein Projekt verschieben…",
   "73b1134b02efda15": "Auf einem anderen Rechner fortsetzen…",
   "c3f232dde5df8094": "Alle Projekte anzeigen",
   "67e4f470a455ad23": [
@@ -15284,6 +15305,24 @@
   ],
   "536d19946cd9f550": "Die aktuellen Titel passen bereits zu diesen Threads.",
   "086b6cef06dbbd41": "Diese Titel passen bereits zu ihren Threads.",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
+  "0c5ae785e87b6190": [
+    "Moved to ",
+    [
+      "project"
+    ]
+  ],
+  "532d2d7e8dc3e2bc": [
+    "Moved ",
+    [
+      "count"
+    ],
+    " threads to ",
+    [
+      "project"
+    ]
+  ],
+  "d183b8ecc881e287": "Show in project",
   "5bbacca51fb6de81": [
     "Die SSH-Umgebung konnte nicht vorbereitet werden: ",
     [
@@ -19608,17 +19647,94 @@
   ],
   "98221e86b713e652": "Wird geprüft…",
   "82bae19370780d87": "Erneut prüfen",
+  "a0218495e79ed223": [
+    [
+      "count"
+    ],
+    " already here"
+  ],
+  "24ccdb23b2ee93b2": "Verbleibenden Thread in ein Projekt verschieben",
+  "b6e0f40923b916fe": [
+    [
+      "count"
+    ],
+    " verbleibende Threads in ein Projekt verschieben"
+  ],
+  "5be8b7eae94bceeb": [
+    "Move ",
+    [
+      "count"
+    ],
+    " threads to project"
+  ],
+  "9a4869990ba3410d": "1 Thread verbleibt",
+  "c205955fd201f1b0": [
+    [
+      "count"
+    ],
+    " Threads verbleiben"
+  ],
+  "5ccc24ad54e38928": [
+    [
+      "count"
+    ],
+    " threads selected"
+  ],
+  "57243a75bf2aa347": [
+    [
+      "displayTitles"
+    ],
+    " +",
+    [
+      "remaining"
+    ],
+    " more"
+  ],
+  "0867bd180793bc3a": "Search by project name or folder…",
+  "7396d44bd1e6a2d7": "Clear search",
   "16a8dea865f34121": "Zielprojekt",
+  "52b748f2eca6f037": "Continue in an empty folder",
+  "d2c77b4b428535c9": [
+    "Moving ",
+    [
+      "done"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    "…"
+  ],
+  "5a222a9da4b0fb50": [
+    "Retry failed (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "ed8419610f08a4cf": "Verbleibenden Thread verschieben",
+  "2044839a34904e65": [
+    [
+      "count"
+    ],
+    " verbleibende Threads verschieben"
+  ],
   "0ee67c40e79362f8": "Arbeitsordner fehlt",
   "32cfc1bf9dd250a7": "Projektordner ändern",
   "23e7449cfd05fb45": "Ordner auswählen",
   "9f7c800f44d9f94c": "Ohne Projekt fortfahren",
+  "5a0282684338a0e2": "Project root",
   "8c9cb890056dbc1b": "Thread in ein Projekt verschieben",
   "2df76011417604dd": "Dieser Thread wird in einem leeren Ordner fortgesetzt. Der Gesprächsverlauf bleibt erhalten.",
+  "11cc9ee6dc04191c": "Conversations stay with their threads. Files stay in their current folders.",
   "9ed416604a3e6a5f": "Der Gesprächsverlauf bleibt im Thread. Die Dateien bleiben in ihrem aktuellen Ordner.",
-  "6837963e9a802a65": "Aktueller Ordner",
-  "cf13d3cec58613fb": "Kein Projekt",
+  "2757ab5de9a9775a": "Worktree threads will move to the destination project root.",
+  "c18895a15ac8a37f": "Other",
+  "eb68f92d5326aaf1": "No other projects in this environment.",
+  "0a514d7bf664abc7": "No projects match your search.",
+  "3e2e4940c7332c07": "Suche leeren",
   "7ac4455553fe632a": "Weiter",
+  "f41541771b070247": "Move threads",
   "dbdefddd97dbdbac": "Thread verschieben",
   "2eb5dc55455e0d27": "(leere Antwort)",
   "afe99176d9110617": "Ab dieser Antwort forken",
@@ -22273,8 +22389,8 @@
   "12e0b17270235916": "Öffne ein Projekt, um seine Dateien zu durchsuchen.",
   "6717e2e8af697d48": "Bilddecodierung abgebrochen.",
   "3923e90b159dc12f": "Das Decodieren dieses Bildes hat zu lange gedauert.",
-  "2f6d3ddf55da6c24": "Der Bilddecoder konnte nicht geladen werden.",
   "a807787449ddd55c": "Dieses Bild konnte nicht decodiert werden.",
+  "2f6d3ddf55da6c24": "Der Bilddecoder konnte nicht geladen werden.",
   "59543fcececb5132": [
     "Z. ",
     [
@@ -22951,8 +23067,8 @@
   "98ee8f5ba993e3fd": "Video abspielen",
   "0d28925bafe62ee3": "Original öffnen",
   "9dbc2a4add6ed9b7": "Video herunterladen",
-  "19a6b04527769b10": "Nutzdaten der Data-URL fehlen.",
   "b8c60be2df7aa20e": "Dieses eingebettete Medium konnte nicht decodiert werden.",
+  "19a6b04527769b10": "Nutzdaten der Data-URL fehlen.",
   "314c87d544d027f4": [
     "Die Datei konnte nicht abgerufen werden (HTTP ",
     [
@@ -22963,10 +23079,10 @@
   "9fa58f15744d91b3": "Die Datei konnte nicht abgerufen werden. Prüfe die Verbindung und versuche es erneut.",
   "e015c4babeb9ea41": "Die Datei konnte nicht abgerufen werden. Der Host blockiert möglicherweise den Browserzugriff (CORS), oder die Verbindung ist nicht verfügbar.",
   "da0bbcbc9e959289": "Dieser Link hat eine Webseite statt eines Mediums zurückgegeben. Öffne die ursprüngliche URL.",
-  "7d9ccc7743329c4f": "Der Browser konnte dieses Bild zum Kopieren nicht decodieren. Speichere es stattdessen.",
-  "c437138069a08cb9": "Dieses Bild ist zu groß oder hat keine verwendbaren Abmessungen. Speichere es stattdessen.",
   "4f4ef19ac038646d": "Bilder können in diesem Browser nicht kopiert werden.",
   "d884ad0270324bcf": "Das Bild konnte nicht in PNG umgewandelt werden.",
+  "c437138069a08cb9": "Dieses Bild ist zu groß oder hat keine verwendbaren Abmessungen. Speichere es stattdessen.",
+  "7d9ccc7743329c4f": "Der Browser konnte dieses Bild zum Kopieren nicht decodieren. Speichere es stattdessen.",
   "4c55f95d7bf70897": "Einstellungen konnten nicht gelesen werden",
   "a88b5d1676f9a308": "Verbindung wird noch hergestellt",
   "a57764994115b134": "Deine gespeicherten Einstellungen konnten nicht geladen werden.",
@@ -24697,7 +24813,6 @@
     "“"
   ],
   "335f16c766b675f9": "Die Hosts wurden danach durchsucht. Versuche weniger Wörter oder suche nach Nummer, Autor oder Branch.",
-  "3e2e4940c7332c07": "Suche leeren",
   "904ba7dd648e09c0": "Alle",
   "497c9e51db9e4bce": "Nur Entwürfe",
   "2d1a5f9429b12bf0": "Entwürfe ausblenden",
@@ -35797,6 +35912,7 @@
   "47b0ec14afc8d78e": ", fehlgeschlagen",
   "d65c42826207b5ea": ", fertig",
   "ed6d7d499e49f776": ", arbeitet",
+  "149c85ca2e8f2a80": "Drop to move",
   "e2d530b6975f1016": "Hinweis zum Anbieter-Update schließen",
   "3cef7762c22f5fb1": "Ausblenden, bis sich der Anbieterstatus ändert",
   "689aaab6a2ebc383": [

@@ -13988,6 +13988,17 @@
   "6268469827bc3657": "Plano pronto",
   "1afc6188772d29dd": "Não foi possível adiar a thread",
   "feb74aaaa671c005": "Esse horário já passou. Escolha outro horário.",
+  "9b58babe74c398fd": [
+    "Moved ",
+    [
+      "moved"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    " threads"
+  ],
   "9fc9c45ad6a9bd17": "Ação de thread indisponível",
   "c09ae2eda0c0bdb5": "Esta conexão não pode alterar uma ou mais das threads selecionadas.",
   "7f1ecb85ce32596b": "Falha ao copiar o branch",
@@ -14023,6 +14034,18 @@
       "count"
     ],
     ")"
+  ],
+  "37217296b2d03faf": "Mover para projeto…",
+  "846be6f14339e52a": [
+    "Mover ",
+    [
+      "movable"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    " conversas para um projeto…"
   ],
   "fc5b2a4b55f5fcc0": [
     "Excluir (",
@@ -15241,7 +15264,6 @@
   "3c857a9759c68dc6": "Gerando novamente…",
   "a63790d180d14271": "Gerar título novamente",
   "9d28d58651b90271": "Marcar como não lida",
-  "37217296b2d03faf": "Mover para projeto…",
   "73b1134b02efda15": "Continuar em outra máquina…",
   "c3f232dde5df8094": "Mostrar todos os projetos",
   "67e4f470a455ad23": [
@@ -15325,6 +15347,24 @@
   ],
   "536d19946cd9f550": "Os títulos atuais já combinam com estas threads.",
   "086b6cef06dbbd41": "Esses títulos já combinam com as threads.",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
+  "0c5ae785e87b6190": [
+    "Moved to ",
+    [
+      "project"
+    ]
+  ],
+  "532d2d7e8dc3e2bc": [
+    "Moved ",
+    [
+      "count"
+    ],
+    " threads to ",
+    [
+      "project"
+    ]
+  ],
+  "d183b8ecc881e287": "Show in project",
   "5bbacca51fb6de81": [
     "Não foi possível preparar o ambiente SSH: ",
     [
@@ -19583,17 +19623,96 @@
   ],
   "98221e86b713e652": "Verificando…",
   "82bae19370780d87": "Verificar novamente",
+  "a0218495e79ed223": [
+    [
+      "count"
+    ],
+    " already here"
+  ],
+  "24ccdb23b2ee93b2": "Mover a conversa restante para um projeto",
+  "b6e0f40923b916fe": [
+    "Mover ",
+    [
+      "count"
+    ],
+    " conversas restantes para um projeto"
+  ],
+  "5be8b7eae94bceeb": [
+    "Move ",
+    [
+      "count"
+    ],
+    " threads to project"
+  ],
+  "9a4869990ba3410d": "Resta 1 conversa",
+  "c205955fd201f1b0": [
+    "Conversas restantes: ",
+    [
+      "count"
+    ]
+  ],
+  "5ccc24ad54e38928": [
+    [
+      "count"
+    ],
+    " threads selected"
+  ],
+  "57243a75bf2aa347": [
+    [
+      "displayTitles"
+    ],
+    " +",
+    [
+      "remaining"
+    ],
+    " more"
+  ],
+  "0867bd180793bc3a": "Search by project name or folder…",
+  "7396d44bd1e6a2d7": "Clear search",
   "16a8dea865f34121": "Projeto de destino",
+  "52b748f2eca6f037": "Continue in an empty folder",
+  "d2c77b4b428535c9": [
+    "Moving ",
+    [
+      "done"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    "…"
+  ],
+  "5a222a9da4b0fb50": [
+    "Retry failed (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "ed8419610f08a4cf": "Mover a conversa restante",
+  "2044839a34904e65": [
+    "Mover ",
+    [
+      "count"
+    ],
+    " conversas restantes"
+  ],
   "0ee67c40e79362f8": "Pasta de trabalho ausente",
   "32cfc1bf9dd250a7": "Alterar pasta do projeto",
   "23e7449cfd05fb45": "Escolher pasta",
   "9f7c800f44d9f94c": "Continuar sem projeto",
+  "5a0282684338a0e2": "Project root",
   "8c9cb890056dbc1b": "Mover conversa para projeto",
   "2df76011417604dd": "Esta conversa continuará em uma pasta vazia. O histórico permanece aqui.",
+  "11cc9ee6dc04191c": "Conversations stay with their threads. Files stay in their current folders.",
   "9ed416604a3e6a5f": "O histórico da conversa é mantido. Os arquivos ficam na pasta atual.",
-  "6837963e9a802a65": "Pasta atual",
-  "cf13d3cec58613fb": "Nenhum projeto",
+  "2757ab5de9a9775a": "Worktree threads will move to the destination project root.",
+  "c18895a15ac8a37f": "Other",
+  "eb68f92d5326aaf1": "No other projects in this environment.",
+  "0a514d7bf664abc7": "No projects match your search.",
+  "3e2e4940c7332c07": "Limpar pesquisa",
   "7ac4455553fe632a": "Continuar",
+  "f41541771b070247": "Move threads",
   "dbdefddd97dbdbac": "Mover thread",
   "2eb5dc55455e0d27": "(resposta vazia)",
   "afe99176d9110617": "Criar fork a partir desta resposta",
@@ -22253,8 +22372,8 @@
   "12e0b17270235916": "Abra um projeto para pesquisar os arquivos dele.",
   "6717e2e8af697d48": "Decodificação da imagem cancelada.",
   "3923e90b159dc12f": "Esta imagem demorou demais para decodificar.",
-  "2f6d3ddf55da6c24": "Não foi possível carregar o decodificador de imagem.",
   "a807787449ddd55c": "Não foi possível decodificar esta imagem.",
+  "2f6d3ddf55da6c24": "Não foi possível carregar o decodificador de imagem.",
   "59543fcececb5132": [
     "L",
     [
@@ -22925,8 +23044,8 @@
   "98ee8f5ba993e3fd": "Reproduzir vídeo",
   "0d28925bafe62ee3": "Abrir original",
   "9dbc2a4add6ed9b7": "Baixar vídeo",
-  "19a6b04527769b10": "Falta o conteúdo da data URL.",
   "b8c60be2df7aa20e": "Não foi possível decodificar esta mídia em linha.",
+  "19a6b04527769b10": "Falta o conteúdo da data URL.",
   "314c87d544d027f4": [
     "Não foi possível buscar o arquivo (HTTP ",
     [
@@ -22937,10 +23056,10 @@
   "9fa58f15744d91b3": "Não foi possível buscar o arquivo. Verifique a conexão e tente novamente.",
   "e015c4babeb9ea41": "Não foi possível buscar o arquivo. O host pode bloquear o acesso do navegador (CORS) ou a conexão pode estar indisponível.",
   "da0bbcbc9e959289": "Este link retornou uma página da web em vez de mídia. Abra a URL original.",
-  "7d9ccc7743329c4f": "O navegador não conseguiu decodificar esta imagem para copiar. Tente salvá-la.",
-  "c437138069a08cb9": "Esta imagem é grande demais ou não tem dimensões utilizáveis. Tente salvá-la.",
   "4f4ef19ac038646d": "Não é possível copiar imagens neste navegador.",
   "d884ad0270324bcf": "Não foi possível converter a imagem para PNG.",
+  "c437138069a08cb9": "Esta imagem é grande demais ou não tem dimensões utilizáveis. Tente salvá-la.",
+  "7d9ccc7743329c4f": "O navegador não conseguiu decodificar esta imagem para copiar. Tente salvá-la.",
   "4c55f95d7bf70897": "Não foi possível ler as configurações",
   "a88b5d1676f9a308": "Ainda conectando",
   "a57764994115b134": "Não foi possível carregar suas configurações salvas.",
@@ -24694,7 +24813,6 @@
     "”"
   ],
   "335f16c766b675f9": "Os hosts foram pesquisados. Tente menos palavras ou pesquise por número, autor ou branch.",
-  "3e2e4940c7332c07": "Limpar pesquisa",
   "904ba7dd648e09c0": "Todos",
   "497c9e51db9e4bce": "Só rascunhos",
   "2d1a5f9429b12bf0": "Ocultar rascunhos",
@@ -35781,6 +35899,7 @@
   "47b0ec14afc8d78e": ", falhou",
   "d65c42826207b5ea": ", pronto",
   "ed6d7d499e49f776": ", trabalhando",
+  "149c85ca2e8f2a80": "Drop to move",
   "e2d530b6975f1016": "Dispensar aviso de atualização do provedor",
   "3cef7762c22f5fb1": "Dispensar até o status do provedor mudar",
   "689aaab6a2ebc383": [

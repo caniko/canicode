@@ -13886,6 +13886,17 @@
   "6268469827bc3657": "Plan prêt",
   "1afc6188772d29dd": "Impossible de reporter le fil",
   "feb74aaaa671c005": "Cette heure de report est passée. Choisissez-en une autre.",
+  "9b58babe74c398fd": [
+    "Moved ",
+    [
+      "moved"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    " threads"
+  ],
   "9fc9c45ad6a9bd17": "Action sur le fil indisponible",
   "c09ae2eda0c0bdb5": "Cette connexion ne peut pas modifier un ou plusieurs des fils sélectionnés.",
   "7f1ecb85ce32596b": "Échec de la copie de la branche",
@@ -13921,6 +13932,18 @@
       "count"
     ],
     ")"
+  ],
+  "37217296b2d03faf": "Déplacer vers un projet…",
+  "846be6f14339e52a": [
+    "Déplacer ",
+    [
+      "movable"
+    ],
+    " fils sur ",
+    [
+      "total"
+    ],
+    " vers un projet…"
   ],
   "fc5b2a4b55f5fcc0": [
     "Supprimer (",
@@ -15109,7 +15132,6 @@
   "3c857a9759c68dc6": "Régénération…",
   "a63790d180d14271": "Régénérer le titre",
   "9d28d58651b90271": "Marquer comme non lu",
-  "37217296b2d03faf": "Déplacer vers un projet…",
   "73b1134b02efda15": "Continuer sur une autre machine…",
   "c3f232dde5df8094": "Afficher tous les projets",
   "67e4f470a455ad23": [
@@ -15187,6 +15209,24 @@
   ],
   "536d19946cd9f550": "Les titres actuels conviennent déjà à ces fils.",
   "086b6cef06dbbd41": "Ces titres conviennent déjà à leurs fils.",
+  "00f68a5894d5b9be": "Finish or stop the thread's current work before moving it.",
+  "0c5ae785e87b6190": [
+    "Moved to ",
+    [
+      "project"
+    ]
+  ],
+  "532d2d7e8dc3e2bc": [
+    "Moved ",
+    [
+      "count"
+    ],
+    " threads to ",
+    [
+      "project"
+    ]
+  ],
+  "d183b8ecc881e287": "Show in project",
   "5bbacca51fb6de81": [
     "Impossible de préparer l’environnement SSH : ",
     [
@@ -19450,17 +19490,96 @@
   ],
   "98221e86b713e652": "Vérification…",
   "82bae19370780d87": "Vérifier à nouveau",
+  "a0218495e79ed223": [
+    [
+      "count"
+    ],
+    " already here"
+  ],
+  "24ccdb23b2ee93b2": "Déplacer le fil restant vers un projet",
+  "b6e0f40923b916fe": [
+    "Déplacer les ",
+    [
+      "count"
+    ],
+    " fils restants vers un projet"
+  ],
+  "5be8b7eae94bceeb": [
+    "Move ",
+    [
+      "count"
+    ],
+    " threads to project"
+  ],
+  "9a4869990ba3410d": "Il reste 1 fil",
+  "c205955fd201f1b0": [
+    "Fils restants : ",
+    [
+      "count"
+    ]
+  ],
+  "5ccc24ad54e38928": [
+    [
+      "count"
+    ],
+    " threads selected"
+  ],
+  "57243a75bf2aa347": [
+    [
+      "displayTitles"
+    ],
+    " +",
+    [
+      "remaining"
+    ],
+    " more"
+  ],
+  "0867bd180793bc3a": "Search by project name or folder…",
+  "7396d44bd1e6a2d7": "Clear search",
   "16a8dea865f34121": "Projet de destination",
+  "52b748f2eca6f037": "Continue in an empty folder",
+  "d2c77b4b428535c9": [
+    "Moving ",
+    [
+      "done"
+    ],
+    " of ",
+    [
+      "total"
+    ],
+    "…"
+  ],
+  "5a222a9da4b0fb50": [
+    "Retry failed (",
+    [
+      "count"
+    ],
+    ")"
+  ],
+  "ed8419610f08a4cf": "Déplacer le fil restant",
+  "2044839a34904e65": [
+    "Déplacer les ",
+    [
+      "count"
+    ],
+    " fils restants"
+  ],
   "0ee67c40e79362f8": "Dossier de travail introuvable",
   "32cfc1bf9dd250a7": "Changer le dossier du projet",
   "23e7449cfd05fb45": "Choisir un dossier",
   "9f7c800f44d9f94c": "Continuer sans projet",
+  "5a0282684338a0e2": "Project root",
   "8c9cb890056dbc1b": "Déplacer la conversation vers un projet",
   "2df76011417604dd": "Cette conversation continuera dans un dossier vide. Son historique reste ici.",
+  "11cc9ee6dc04191c": "Conversations stay with their threads. Files stay in their current folders.",
   "9ed416604a3e6a5f": "L’historique de la conversation est conservé. Les fichiers restent dans leur dossier actuel.",
-  "6837963e9a802a65": "Dossier actuel",
-  "cf13d3cec58613fb": "Aucun projet",
+  "2757ab5de9a9775a": "Worktree threads will move to the destination project root.",
+  "c18895a15ac8a37f": "Other",
+  "eb68f92d5326aaf1": "No other projects in this environment.",
+  "0a514d7bf664abc7": "No projects match your search.",
+  "3e2e4940c7332c07": "Effacer la recherche",
   "7ac4455553fe632a": "Continuer",
+  "f41541771b070247": "Move threads",
   "dbdefddd97dbdbac": "Déplacer le fil",
   "2eb5dc55455e0d27": "(réponse vide)",
   "afe99176d9110617": "Créer un fork depuis cette réponse",
@@ -22114,8 +22233,8 @@
   "12e0b17270235916": "Ouvrez un projet pour rechercher dans ses fichiers.",
   "6717e2e8af697d48": "Décodage de l’image annulé.",
   "3923e90b159dc12f": "Le décodage de cette image a pris trop de temps.",
-  "2f6d3ddf55da6c24": "Impossible de charger le décodeur d’images.",
   "a807787449ddd55c": "Impossible de décoder cette image.",
+  "2f6d3ddf55da6c24": "Impossible de charger le décodeur d’images.",
   "59543fcececb5132": [
     "L",
     [
@@ -22786,8 +22905,8 @@
   "98ee8f5ba993e3fd": "Lire la vidéo",
   "0d28925bafe62ee3": "Ouvrir l’original",
   "9dbc2a4add6ed9b7": "Télécharger la vidéo",
-  "19a6b04527769b10": "Contenu de la data URL manquant.",
   "b8c60be2df7aa20e": "Impossible de décoder ce média intégré.",
+  "19a6b04527769b10": "Contenu de la data URL manquant.",
   "314c87d544d027f4": [
     "Impossible de récupérer le fichier (HTTP ",
     [
@@ -22798,10 +22917,10 @@
   "9fa58f15744d91b3": "Impossible de récupérer le fichier. Vérifiez la connexion et réessayez.",
   "e015c4babeb9ea41": "Impossible de récupérer le fichier. L’hôte bloque peut-être l’accès depuis le navigateur (CORS), ou la connexion est peut-être indisponible.",
   "da0bbcbc9e959289": "Ce lien a renvoyé une page web au lieu d’un média. Ouvrez l’URL d’origine.",
-  "7d9ccc7743329c4f": "Le navigateur n’a pas pu décoder cette image pour la copier. Essayez plutôt de l’enregistrer.",
-  "c437138069a08cb9": "Cette image est trop grande ou n’a pas de dimensions exploitables. Essayez plutôt de l’enregistrer.",
   "4f4ef19ac038646d": "La copie d’image n’est pas disponible dans ce navigateur.",
   "d884ad0270324bcf": "Impossible de convertir l’image en PNG.",
+  "c437138069a08cb9": "Cette image est trop grande ou n’a pas de dimensions exploitables. Essayez plutôt de l’enregistrer.",
+  "7d9ccc7743329c4f": "Le navigateur n’a pas pu décoder cette image pour la copier. Essayez plutôt de l’enregistrer.",
   "4c55f95d7bf70897": "Impossible de lire les paramètres",
   "a88b5d1676f9a308": "Connexion en cours",
   "a57764994115b134": "Impossible de charger vos paramètres enregistrés.",
@@ -24545,7 +24664,6 @@
     " »"
   ],
   "335f16c766b675f9": "La recherche a porté sur les hôtes. Essayez moins de mots, ou cherchez par numéro, auteur ou branche.",
-  "3e2e4940c7332c07": "Effacer la recherche",
   "904ba7dd648e09c0": "Toutes",
   "497c9e51db9e4bce": "Brouillons uniquement",
   "2d1a5f9429b12bf0": "Masquer les brouillons",
@@ -35629,6 +35747,7 @@
   "47b0ec14afc8d78e": ", en échec",
   "d65c42826207b5ea": ", terminé",
   "ed6d7d499e49f776": ", en cours",
+  "149c85ca2e8f2a80": "Drop to move",
   "e2d530b6975f1016": "Ignorer l’avis de mise à jour du fournisseur",
   "3cef7762c22f5fb1": "Ignorer jusqu’au prochain changement de statut du fournisseur",
   "689aaab6a2ebc383": [
