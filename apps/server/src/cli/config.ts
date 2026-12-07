@@ -44,6 +44,7 @@ import { selfHostedOtlpUrl } from "../observability/selfHostedOtlp.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
+import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 
 const modeFlag = Flag.Literals("mode", ServerConfig.RuntimeMode.literals).pipe(
   Flag.withDescription("Runtime mode. The server binds to loopback unless explicitly exposed."),
@@ -178,7 +179,10 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  t3Home: Config.String("CANICODE_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  canicodeHome: Config.String("CANICODE_HOME").pipe(Config.option),
+  m3BaseDir: Config.String("M3CODE_BASE_DIR").pipe(Config.option),
+  t3Home: Config.String("T3CODE_HOME").pipe(Config.option),
+  worktreesDirectory: Config.String("CANICODE_WORKTREES_DIRECTORY").pipe(Config.withDefault("")),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devAllowedOrigins: Config.String("T3CODE_DEV_ALLOWED_ORIGINS").pipe(
     Config.withDefault(""),
@@ -407,10 +411,11 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const devAuthToken =
     mode === "web" && devUrl !== undefined ? yield* DevAuthTokenConfig : undefined;
-  const explicitBaseDir = resolveOptionPrecedence(
-    normalizedFlags.baseDir,
-    Option.fromUndefinedOr(env.t3Home),
-  ).pipe(Option.filter((value) => value.trim().length > 0));
+  const explicitBaseDir = Option.firstSomeOf(
+    [normalizedFlags.baseDir, env.canicodeHome, env.m3BaseDir, env.t3Home].map(
+      Option.filter((value) => value.trim().length > 0),
+    ),
+  );
   const baseDir = yield* resolveBaseDir(
     Option.getOrUndefined(
       resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
@@ -421,9 +426,21 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ? yield* normalizeServerCwdArgument(normalizedFlags.cwd.value)
     : process.cwd().trim();
   const cwd = path.resolve(yield* expandHomePath(rawCwd));
-  const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
+  const defaultPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
   });
+  const worktreesDir = resolveWorktreesDirectory(
+    env.worktreesDirectory,
+    defaultPaths.worktreesDir,
+    path,
+    yield* HostProcess.HomeDirectory,
+  );
+  if (worktreesDir === null) {
+    return yield* new CliError.UserError({
+      cause: "CANICODE_WORKTREES_DIRECTORY must be an absolute directory, not a filesystem root.",
+    });
+  }
+  const derivedPaths = { ...defaultPaths, worktreesDir };
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.
   if (options?.rejectRunningServer && mode === "web") {

@@ -119,7 +119,7 @@ export class PeerLinks extends Context.Service<
       Native.NativeError
     >;
     readonly probeMeshPeer: (
-      input: typeof NativeProtocol.peerMeshPingInput.Type,
+      input: Native.MeshPeerProbeInput,
     ) => Effect.Effect<Option.Option<typeof NativeProtocol.peerMeshPing.Type>, Native.NativeError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;

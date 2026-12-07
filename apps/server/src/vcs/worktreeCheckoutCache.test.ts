@@ -16,7 +16,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
-import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { makeWorktreeCheckoutCache, verifyCanixWorktreePortal } from "./worktreeCheckoutCache.ts";
 
 // Tests close their own scope first, so background cache builds finish before the temp folder goes.
 const layerTest = ServerConfig.layerTest(process.cwd(), {
@@ -142,6 +142,75 @@ const indexMatchesFiles = (worktreePath: string) => {
 
 // The feature is macOS-only; the fixtures need symlinks.
 describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
+  it.effect(
+    "repairs only missing or dangling Canix portals and never makes a .work directory",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "canix-portals-" });
+        const portalTarget = NodePath.join(root, "portal-target");
+        yield* fs.makeDirectory(portalTarget);
+        const managed = NodePath.join(root, "projects", "worktrees", "repo");
+        const missing = NodePath.join(managed, "missing");
+        const broken = NodePath.join(managed, "broken");
+        const ready = NodePath.join(managed, "ready");
+        const failed = NodePath.join(managed, "failed");
+        const unavailable = NodePath.join(managed, "unavailable");
+        const unmanaged = NodePath.join(root, "other-projects", "worktrees", "repo", "unmanaged");
+        for (const worktree of [missing, broken, ready, failed, unavailable, unmanaged]) {
+          yield* fs.makeDirectory(worktree, { recursive: true });
+        }
+        yield* fs.symlink(NodePath.join(root, "gone"), NodePath.join(broken, ".work"));
+        yield* fs.symlink(portalTarget, NodePath.join(ready, ".work"));
+
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawned: string[][] = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          const args = command.args.map(String);
+          spawned.push([String(command.command), ...args]);
+          const worktree = args[3];
+          if (worktree === unavailable) {
+            return delegate.spawn(ChildProcess.make(NodePath.join(root, "absent-bin"), []));
+          }
+          return delegate.spawn(
+            ChildProcess.make(process.execPath, [
+              "-e",
+              "const [root, target, failed] = process.argv.slice(1); " +
+                "if (failed === 'true') process.exit(1); " +
+                "const fs = require('node:fs'); const link = require('node:path').join(root, '.work'); " +
+                "fs.rmSync(link, { force: true }); fs.symlinkSync(target, link, 'dir');",
+              worktree ?? "",
+              portalTarget,
+              String(worktree === failed),
+            ]),
+          );
+        });
+        for (const worktree of [missing, broken, ready, failed, unavailable, unmanaged]) {
+          yield* verifyCanixWorktreePortal(worktree).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+        }
+        assert.deepEqual(
+          spawned,
+          [missing, broken, failed, unavailable].map((worktree) => [
+            "canix",
+            "workspace",
+            "portal",
+            "--path",
+            worktree,
+            "--apply",
+          ]),
+        );
+        for (const worktree of [missing, broken, ready]) {
+          assert.equal(yield* fs.readLink(NodePath.join(worktree, ".work")), portalTarget);
+        }
+        for (const worktree of [failed, unavailable, unmanaged]) {
+          assert.notInclude(yield* fs.readDirectory(worktree), ".work");
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.each(["fast"])(
     "clones a cached checkout that matches what git worktree add writes (%s)",
     (branch) =>

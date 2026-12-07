@@ -44,11 +44,17 @@ type VerifyInput = {
   readonly allowedCidrs?: ReadonlyArray<string> | undefined;
   readonly wgInterface?: string | undefined;
 };
+export type MeshPeerProbeInput = Omit<typeof Protocol.peerMeshPingInput.Type, "address"> & {
+  readonly address?: string;
+};
 type Resume = (effect: Effect.Effect<unknown, NativeError>) => void;
 
 const decodeEnvelope = Schema.decodeUnknownResult(Schema.fromJsonString(Protocol.envelope));
 const decodePeerProxy = Schema.decodeUnknownEffect(Protocol.wgPeerProxy);
 const decodeMeshPingInput = Schema.decodeUnknownEffect(Protocol.peerMeshPingInput);
+const decodeFleetixPeers = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 const decodeVerifyOutput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Protocol.verifyPeerUrl),
 );
@@ -316,7 +322,10 @@ function makeClient(
   binary?: string,
   socketPath?: string,
   subscribeEvents: () => Stream.Stream<Protocol.NativeEvent, NativeError> = () => Stream.empty,
+  fleetixPeersJson?: string,
 ) {
+  const fleetixPeers =
+    fleetixPeersJson === undefined ? undefined : decodeFleetixPeers(fleetixPeersJson);
   function operation<Input extends Params = Params>() {
     return <Output>(name: string, op: string, schema: Schema.Decoder<Output>) => {
       const decode = Schema.decodeUnknownEffect(schema);
@@ -479,13 +488,25 @@ function makeClient(
       Schema.Null,
     ),
     peerMeshStatus: () => mesh({}),
-    peerMeshPing: (input: typeof Protocol.peerMeshPingInput.Type) =>
-      decodeMeshPingInput(input).pipe(
+    peerMeshPing: Effect.fn("CanicodeNativeClient.peerMeshPing")(function* (
+      input: MeshPeerProbeInput,
+    ) {
+      if (input.address === undefined && fleetixPeers && Result.isFailure(fleetixPeers)) {
+        return yield* new NativeError({
+          op: "peerMesh.ping",
+          reason: "protocol",
+          cause: fleetixPeers.failure,
+        });
+      }
+      const endpoints = fleetixPeers && Result.isSuccess(fleetixPeers) ? fleetixPeers.success : {};
+      const address = input.address ?? endpoints[input.peerId];
+      const params = yield* decodeMeshPingInput({ ...input, address }).pipe(
         Effect.mapError(
           (cause) => new NativeError({ op: "peerMesh.ping", reason: "protocol", cause }),
         ),
-        Effect.flatMap(ping),
-      ),
+      );
+      return yield* ping(params);
+    }),
   };
 }
 
@@ -523,6 +544,7 @@ const make = Effect.fn("CanicodeNativeClient.make")(function* (
     binary,
     socketPath,
     transport.subscribeEvents,
+    env.CANICODE_FLEETIX_PEERS,
   );
 });
 

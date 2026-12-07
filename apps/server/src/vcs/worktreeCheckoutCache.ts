@@ -12,10 +12,59 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
+import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
+
+export const verifyCanixWorktreePortal = Effect.fn("verifyCanixWorktreePortal")(
+  function* (worktreePath: string) {
+    const path = yield* Path.Path;
+    const parts = path.resolve(worktreePath).split(path.sep);
+    if (
+      !parts.some(
+        (part, index) =>
+          part === "projects" && parts[index + 1] === "worktrees" && index + 2 < parts.length,
+      )
+    )
+      return;
+
+    const fs = yield* FileSystem.FileSystem;
+    if (yield* fs.exists(path.join(worktreePath, ".work"))) return;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const env = unsetInheritedRepositoryEnv(
+      yield* HostProcess.Environment,
+      yield* HostProcess.Platform,
+    );
+    const code = yield* spawner
+      .exitCode(
+        ChildProcess.make("canix", ["workspace", "portal", "--path", worktreePath, "--apply"], {
+          cwd: worktreePath,
+          env,
+          extendEnv: true,
+          stdin: "ignore",
+          forceKillAfter: "1 second",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      )
+      .pipe(
+        Effect.timeout("15 seconds"),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+      );
+    if (code !== null && code !== 0) {
+      yield* Effect.logWarning("Canix worktree portal repair failed.", { worktreePath, code });
+    }
+  },
+  (effect, worktreePath) =>
+    effect.pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not verify the Canix worktree portal.", { worktreePath, cause }),
+      ),
+    ),
+);
 
 const KEEP_PER_REPOSITORY = 3;
 // Moving a cached checkout costs about 0.1 ms per changed file when a worktree is created, while

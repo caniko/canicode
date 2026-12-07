@@ -20,17 +20,22 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
 import * as ServerConfig from "../config.ts";
+import { expandHomePath as expandCliPath } from "../os-jank.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import type * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as ProjectImport from "../project/ProjectImport.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { projectMutationOperation } from "../project/ProjectMutation.ts";
@@ -340,61 +345,65 @@ const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (
   } satisfies ProjectMutationTarget;
 });
 
-const runProjectMutation = Effect.fn("runProjectMutation")(function* (
+type ProjectMutationContext = {
+  readonly snapshot: ProjectSnapshot;
+  readonly dispatch: (
+    command: ProjectCliDispatchCommand,
+  ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
+};
+
+const withProjectMutationTarget = Effect.fn("withProjectMutationTarget")(function* <A>(
   flags: CliAuthLocationFlags,
-  run: (input: {
-    readonly snapshot: ProjectSnapshot;
-    readonly dispatch: (
-      command: ProjectCliDispatchCommand,
-    ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
-  }) => Effect.Effect<
-    string,
+  run: (
+    input: ProjectMutationContext,
+  ) => Effect.Effect<
+    A,
     Error,
+    | ChildProcessSpawner.ChildProcessSpawner
     | SecureRandom.SecureRandom
     | FileSystem.FileSystem
     | HttpClient.HttpClient
     | Path.Path
     | WorkspacePaths.WorkspacePaths
   >,
+  quietLogs = false,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel);
-  const minimumLogLevel = config.logLevel;
+  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs });
+  const minimumLogLevel = quietLogs ? "None" : config.logLevel;
 
-  return yield* Effect.gen(function* () {
-    const output = yield* RunningServer.changeState({
-      scopes: AuthStandardClientScopes,
-      viaServer: Effect.fn("project.viaServer")(function* (client) {
-        return yield* run({
-          snapshot: yield* client.projects.snapshot({ headers: {} }),
-          dispatch: (command) =>
-            client.projects.mutate({ headers: {}, payload: command } as Parameters<
-              typeof client.projects.mutate
-            >[0]),
-        });
-      }, Effect.mapError(projectCommandErrorFromServerAnswer)),
-      locally: Effect.promise(() => import("../orchestration-v2/runtimeLayer.ts")).pipe(
-        Effect.flatMap(({ layerProjectService }) =>
-          Effect.gen(function* () {
-            const projects = yield* ProjectService.ProjectService;
-            return yield* run({
-              snapshot: yield* projects.snapshot,
-              dispatch: (command) =>
-                projectMutationOperation(projects, command).pipe(Effect.asVoid),
-            });
-          }).pipe(
-            Effect.provide(
-              makeProjectCliRuntimeLayer(layerProjectService).pipe(
-                Layer.provide(ServerConfig.layer(config)),
-                Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
-              ),
+  return yield* RunningServer.changeState({
+    scopes: AuthStandardClientScopes,
+    viaServer: Effect.fn("project.viaServer")(function* (client) {
+      return yield* run({
+        snapshot: yield* client.projects.snapshot({ headers: {} }),
+        dispatch: (command) =>
+          client.projects.mutate({ headers: {}, payload: command } as Parameters<
+            typeof client.projects.mutate
+          >[0]),
+      });
+    }, Effect.mapError(projectCommandErrorFromServerAnswer)),
+    locally: Effect.promise(() => import("../orchestration-v2/runtimeLayer.ts")).pipe(
+      Effect.flatMap(({ layerProjectService }) =>
+        Effect.gen(function* () {
+          const projects = yield* ProjectService.ProjectService;
+          return yield* run({
+            snapshot: yield* projects.snapshot,
+            dispatch: (command) =>
+              projectMutationOperation(projects, command).pipe(Effect.asVoid),
+          });
+        }).pipe(
+          Effect.provide(
+            makeProjectCliRuntimeLayer(layerProjectService).pipe(
+              Layer.provide(ServerConfig.layer(config)),
+              Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
             ),
           ),
         ),
       ),
-    });
-    yield* Console.log(output);
+    ),
   }).pipe(
+    Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
     Effect.scoped,
     Effect.provide(
       Layer.mergeAll(EnvironmentAuth.layerRuntime, WorkspacePaths.layer).pipe(
@@ -404,6 +413,13 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
       ),
     ),
   );
+});
+
+const runProjectMutation = Effect.fn("runProjectMutation")(function* (
+  flags: CliAuthLocationFlags,
+  run: Parameters<typeof withProjectMutationTarget<string>>[1],
+) {
+  yield* Console.log(yield* withProjectMutationTarget(flags, run));
 });
 
 const projectAddCommand = Command.make("add", {
@@ -608,7 +624,76 @@ const projectRenameCommand = Command.make("rename", {
   ),
 );
 
+class ProjectImportFailedError extends Schema.TaggedError<ProjectImportFailedError, { readonly brand: unique symbol }>()(
+  "ProjectImportFailedError",
+  { failed: Schema.Int },
+) {
+  override get message() {
+    return `Project import failed for ${this.failed} project(s).`;
+  }
+}
+
+const readProjectImport = Effect.fn("readProjectImport")(function* (file: string) {
+  const text =
+    file === "-"
+      ? yield* Stdio.Stdio.pipe(
+          Effect.flatMap((stdio) => stdio.stdin.pipe(Stream.decodeText(), Stream.mkString)),
+        )
+      : yield* (yield* FileSystem.FileSystem).readFileString(yield* expandCliPath(file));
+  return yield* Schema.decodeEffect(ProjectImport.ImportProjects)(text);
+});
+
+const projectImportCommand = Command.make("import", {
+  ...projectLocationFlags,
+  file: Flag.String("file").pipe(
+    Flag.withDescription("Read projects from a JSON file (use - for standard input)."),
+  ),
+}).pipe(
+  Command.withDescription("Import projects without deleting existing projects."),
+  Command.withHandler(
+    Effect.fn("project.import")(function* (flags) {
+      const entries = yield* readProjectImport(flags.file);
+      const results: Array<ProjectImport.ImportResult> = [];
+      if (entries.length > 0) {
+        yield* withProjectMutationTarget(
+          flags,
+          ({ snapshot, dispatch }) =>
+            ProjectImport.importProjects(
+              entries,
+              snapshot,
+              (command) =>
+                dispatch(command).pipe(Effect.mapError(projectCommandErrorFromServerAnswer)),
+              (result) => {
+                results.push(result);
+              },
+            ).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+          true,
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              for (let index = results.length; index < entries.length; index++) {
+                const { workspaceRoot } = entries[index]!;
+                results.push({ workspaceRoot, status: "failed", error: error.message });
+              }
+            }),
+          ),
+        );
+      }
+      const summary = { created: 0, existing: 0, moved: 0, skipped: 0, failed: 0, results };
+      for (const { status } of results) summary[status]++;
+      yield* Console.log(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(summary));
+      if (summary.failed > 0)
+        return yield* new ProjectImportFailedError({ failed: summary.failed });
+    }),
+  ),
+);
+
 export const projectCommand = Command.make("project").pipe(
   Command.withDescription("Manage projects."),
-  Command.withSubcommands([projectAddCommand, projectRemoveCommand, projectRenameCommand]),
+  Command.withSubcommands([
+    projectAddCommand,
+    projectRemoveCommand,
+    projectRenameCommand,
+    projectImportCommand,
+  ]),
 );

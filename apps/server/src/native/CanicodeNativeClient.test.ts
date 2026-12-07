@@ -155,14 +155,15 @@ if (HostProcess.Platform.defaultValue() !== "win32") {
         CANICODE_MESH_PEERS: "legacy",
       };
       for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      const address = "/ip4/192.0.2.1/udp/3774/quic-v1";
+      vi.stubEnv("CANICODE_FLEETIX_PEERS", JSON.stringify({ listed: address }));
       yield* withHelper(false, (client) =>
         Effect.gen(function* () {
           expect(yield* client.peerMeshStatus()).toMatchObject({
             listenAddrs: [],
             error: Object.values(env).join("|"),
           });
-          const address = "/ip4/192.0.2.1/udp/3774/quic-v1";
-          expect(yield* client.peerMeshPing({ peerId: "listed", address, nonce: 42 })).toEqual({
+          expect(yield* client.peerMeshPing({ peerId: "listed", nonce: 42 })).toEqual({
             ok: true,
             peerId: "listed",
             rttMs: 2,
@@ -242,9 +243,10 @@ if (HostProcess.Platform.defaultValue() !== "win32") {
         const [child] = signal.mock.contexts;
         expect(child).toBeInstanceOf(NodeChildProcess.ChildProcess);
         if (child instanceof NodeChildProcess.ChildProcess) expect(child.exitCode).toBe(0);
-        expect(
-          JSON.parse(yield* Effect.promise(() => NodeFSP.readFile(receipt, "utf8"))),
-        ).toEqual({ eof: true, sigterm: true });
+        expect(JSON.parse(yield* Effect.promise(() => NodeFSP.readFile(receipt, "utf8")))).toEqual({
+          eof: true,
+          sigterm: true,
+        });
       }),
     ),
   );

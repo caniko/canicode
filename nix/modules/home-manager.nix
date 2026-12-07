@@ -30,6 +30,14 @@
   wireguardEnvironment = lib.optionalAttrs (cfg.wireguard.interface != null) {
     CANICODE_WG_INTERFACE = cfg.wireguard.interface;
   };
+  workspaceEnvironment =
+    lib.optionalAttrs (cfg.worktreesDirectory != null) {
+      CANICODE_WORKTREES_DIRECTORY = cfg.worktreesDirectory;
+    }
+    // lib.optionalAttrs (cfg.fleetixPeers != {}) {
+      CANICODE_FLEETIX_PEERS = builtins.toJSON cfg.fleetixPeers;
+      CANICODE_PEER_MESH_PEERS = lib.concatStringsSep "," (builtins.attrNames cfg.fleetixPeers);
+    };
   systemdEnvironment = lib.mapAttrsToList (name: value: ''"${name}=${lib.escape ["\\" "\""] value}"'');
 in {
   options.programs.canicode = {
@@ -51,6 +59,16 @@ in {
       type = lib.types.nullOr (lib.types.strMatching "/[^%\n\r]+");
       default = null;
       description = "Absolute directory for Canicode user data. When null, the service uses ~/.canicode-v2 and each CLI channel uses its own default.";
+    };
+    worktreesDirectory = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Default absolute directory for new Canicode worktrees.";
+    };
+    fleetixPeers = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "/ip[46]/[^/[:space:]]+/udp/[0-9]+/quic-v1");
+      default = {};
+      description = "WireGuard QUIC endpoints keyed by allowed libp2p peer ID. The peer mesh still requires a private key.";
     };
     service.enable = lib.mkEnableOption "the Canicode systemd user service (Linux only)";
     port = lib.mkOption {
@@ -131,9 +149,13 @@ in {
           assertion = !edgeEnabled || (cfg.service.enable && isLinux);
           message = "programs.canicode.wireguard.edgePort requires programs.canicode.service.enable on Linux.";
         }
+        {
+          assertion = lib.all (id: builtins.match "[1-9A-HJ-NP-Za-km-z]+" id != null) (builtins.attrNames cfg.fleetixPeers);
+          message = "programs.canicode.fleetixPeers keys must be base58 libp2p peer IDs.";
+        }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;
-      home.sessionVariables = privacyEnvironment // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;};
+      home.sessionVariables = privacyEnvironment // workspaceEnvironment // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;};
     }
     (lib.mkIf (cfg.service.enable && isLinux) {
       systemd.user.services.canicode = {
@@ -143,6 +165,7 @@ in {
           Environment = systemdEnvironment (
             privacyEnvironment
             // {CANICODE_HOME = serviceHome;}
+            // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) workspaceEnvironment
             // wireguardEnvironment
             // lib.optionalAttrs (cfg.wireguard.trustedCidrs != []) {
               CANICODE_WG_CIDRS = lib.replaceStrings ["%"] ["%%"] (lib.concatStringsSep "," cfg.wireguard.trustedCidrs);

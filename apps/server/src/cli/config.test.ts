@@ -36,7 +36,7 @@ import { runtimeOptions } from "../native/NativeRuntimeConfig.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveServerConfig } from "./config.ts";
+import { resolveCliAuthConfig, resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -357,6 +357,75 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
       });
+    }),
+  );
+
+  it.effect("selects compatible state homes in order without changing the state layout", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-cli-home-" });
+      const flag = join(root, "flag");
+      const canicode = join(root, "canicode");
+      const m3 = join(root, "m3");
+      const t3 = join(root, "t3");
+      const worktreesDirectory = join(root, "projects", "worktrees");
+      const rows = [
+        {
+          baseDir: flag,
+          CANICODE_HOME: canicode,
+          M3CODE_BASE_DIR: m3,
+          T3CODE_HOME: t3,
+          expected: flag,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: canicode,
+          M3CODE_BASE_DIR: m3,
+          T3CODE_HOME: t3,
+          expected: canicode,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: "",
+          M3CODE_BASE_DIR: m3,
+          T3CODE_HOME: t3,
+          expected: m3,
+        },
+        {
+          baseDir: undefined,
+          T3CODE_HOME: t3,
+          expected: t3,
+        },
+      ];
+      for (const { baseDir, expected, ...stateEnv } of rows) {
+        const resolved = yield* resolveCliAuthConfig(
+          {
+            baseDir: Option.fromUndefinedOr(baseDir),
+            devUrl: Option.some(new URL("http://localhost:5173")),
+          },
+          Option.none(),
+          { prepareDirectories: false },
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NetService.layer,
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    ...stateEnv,
+                    CANICODE_WORKTREES_DIRECTORY: worktreesDirectory,
+                    T3CODE_PORT: "3773",
+                  },
+                }),
+              ),
+            ),
+          ),
+        );
+        expect(resolved.baseDir).toBe(expected);
+        expect(resolved.stateDir).toBe(join(expected, "userdata"));
+        expect(resolved.worktreesDir).toBe(worktreesDirectory);
+      }
     }),
   );
 
