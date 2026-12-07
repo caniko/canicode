@@ -73,13 +73,17 @@ export function ompConfiguredMcpServers(data: unknown): ReadonlyArray<EffectAcpS
  * in omp, so they are read from omp and sent with the session. Failures fall back to none.
  */
 export const readOmpConfiguredMcpServers = Effect.fn("OmpMcp.readConfiguredServers")(
-  function* (input: {
-    readonly cwd: string;
-    readonly request: (
-      method: string,
-      payload: unknown,
-    ) => Effect.Effect<unknown, EffectAcpErrors.AcpError>;
-  }) {
+  function* (
+    input: {
+      readonly cwd: string;
+      readonly request: (
+        method: string,
+        payload: unknown,
+      ) => Effect.Effect<unknown, EffectAcpErrors.AcpError>;
+    },
+    disableNativeSubagents = false,
+  ) {
+    if (disableNativeSubagents) return [];
     const response = yield* input.request(OMP_EXTENSIONS_METHOD, { cwd: input.cwd });
     return ompConfiguredMcpServers(response);
   },

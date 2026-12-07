@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { ompConfiguredMcpServers } from "./configuredMcpServers.ts";
+import * as Effect from "effect/Effect";
+
+import { ompConfiguredMcpServers, readOmpConfiguredMcpServers } from "./configuredMcpServers.ts";
 
 const source = { provider: "native", providerName: "OMP", level: "user" };
 
@@ -74,4 +76,33 @@ describe("omp configured MCP servers", () => {
     ]);
     expect(ompConfiguredMcpServers({ unexpected: true })).toEqual([]);
   });
+
+  it.effect("looks up configured servers only for ordinary sessions", () =>
+    Effect.gen(function* () {
+      const request = () =>
+        Effect.succeed({
+          extensions: [
+            {
+              kind: "mcp",
+              name: "configured",
+              state: "active",
+              raw: { url: "https://example.test/mcp" },
+            },
+          ],
+        });
+      const input = { cwd: "/checkout", request };
+      expect(yield* readOmpConfiguredMcpServers(input)).toEqual([
+        { type: "http", name: "configured", url: "https://example.test/mcp", headers: [] },
+      ]);
+      expect(
+        yield* readOmpConfiguredMcpServers(
+          {
+            ...input,
+            request: () => Effect.die("Restricted session queried provider MCP servers"),
+          },
+          true,
+        ),
+      ).toEqual([]);
+    }),
+  );
 });

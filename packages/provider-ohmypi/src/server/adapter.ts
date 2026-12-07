@@ -63,6 +63,7 @@ import {
 import {
   materializeOmpAutoCompactionOffConfig,
   withOmpConfigOverlay,
+  withOmpNativeSubagentsPolicy,
 } from "./compactionOverlay.ts";
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
@@ -105,6 +106,8 @@ export interface OhMyPiAdapterV2Options {
 function makeOmpRuntime(
   options: OhMyPiAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  fileSystem: FileSystem.FileSystem,
+  platform: NodeJS.Platform,
 ) {
   const registrySettings = toAcpRegistrySettings(options.settings);
   return (
@@ -138,6 +141,17 @@ function makeOmpRuntime(
           options.autoCompactionOff.platform,
         );
       }
+      const configFiles = yield* withOmpNativeSubagentsPolicy(
+        env.PI_CONFIG_FILES,
+        platform,
+        runtimeInput.runtimePolicy,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.mapError(
+          (cause) => new EffectAcpErrors.AcpSpawnError({ command: resolved.spawn.command, cause }),
+        ),
+      );
+      if (configFiles !== undefined) env.PI_CONFIG_FILES = configFiles;
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
@@ -157,7 +171,8 @@ function makeOmpRuntime(
           customModels: readCustomModelEntries(options.settings.customModels).map(
             (entry) => entry.slug,
           ),
-          agentMcpServers: readOmpConfiguredMcpServers,
+          agentMcpServers: (input) =>
+            readOmpConfiguredMcpServers(input, runtimeInput.runtimePolicy?.disableNativeSubagents),
         }),
       );
       return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
@@ -173,7 +188,8 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
   const runtimeCoordinator = Option.getOrUndefined(
     yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator),
   );
-  const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const fileSystem = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
   const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
   let skillNames: ReadonlySet<string> = new Set();
   const ansiFilters = new Map<string, AnsiFilter>();
@@ -184,18 +200,15 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
       ? undefined
       : path.join(options.environment.HOME, ".omp", "agent"));
   const readChildAgentTranscript =
-    fileSystem === undefined || path === undefined || agentDir === undefined
+    path === undefined || agentDir === undefined
       ? undefined
       : makeOmpSubagentTranscriptReader({ fileSystem, path, agentDir });
   const readSessionMetadata =
-    fileSystem === undefined || path === undefined || agentDir === undefined
+    path === undefined || agentDir === undefined
       ? undefined
       : makeOmpSessionMetadataReader({ fileSystem, path, agentDir });
   const stopSubagent =
-    fileSystem === undefined ||
-    path === undefined ||
-    agentDir === undefined ||
-    options.stopExtension === undefined
+    path === undefined || agentDir === undefined || options.stopExtension === undefined
       ? undefined
       : makeOmpSubagentStopper({
           fileSystem,
@@ -254,7 +267,7 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
         },
       };
     },
-    makeRuntime: options.makeRuntime ?? makeOmpRuntime(options, catalog),
+    makeRuntime: options.makeRuntime ?? makeOmpRuntime(options, catalog, fileSystem, platform),
     onAvailableCommandsUpdate: (commands) => {
       const normalized = normalizeAcpRegistryCommands(commands, OMP_SKILL_PREFIXES);
       skillNames = new Set(normalized.skills.map((skill) => skill.name));
