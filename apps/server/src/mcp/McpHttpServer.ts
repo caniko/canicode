@@ -117,6 +117,9 @@ import {
   DeviceScreenshotToolkit,
   DeviceStandardToolkit,
 } from "./toolkits/device/tools.ts";
+import * as EvidenceHandlers from "./toolkits/evidence/handlers.ts";
+import { EvidenceToolkit } from "./toolkits/evidence/tools.ts";
+import * as RunEvidenceStore from "../evidence/RunEvidenceStore.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
@@ -1654,6 +1657,9 @@ export const layerTools = Layer.mergeAll(
   layerPullRequestsToolkit,
   layerIssuesToolkit,
   layerDeviceToolkit,
+  toolkitRegistration(EvidenceToolkit, EvidenceHandlers.layer).pipe(
+    Layer.provide(RunEvidenceStore.layer),
+  ),
   layerHtmlToolkit,
   layerMessageToolkit,
 );

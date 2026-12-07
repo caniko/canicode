@@ -7,6 +7,8 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 
+export const RUN_EVIDENCE_DIRECTORY = "run-evidence";
+
 /** Builds a check for the server's own state files, which client file reads do not serve. */
 export const makeIsServerInternalPath = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -21,6 +23,7 @@ export const makeIsServerInternalPath = Effect.gen(function* () {
     );
     return (
       isWithinRoot(path, file, secretsDir) ||
+      isWithinRoot(path, file, path.join(stateDir, RUN_EVIDENCE_DIRECTORY)) ||
       (path.dirname(file) === stateDir && path.basename(file).includes(".sqlite")) ||
       // macOS does not resolve `/dev/fd/N` to the open file's path.
       isWithinRoot(path, file, "/dev/fd")
