@@ -147,11 +147,12 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "canix-portals-" });
-      const state = NodePath.join(root, "ProjectState", "by-project");
+      const state = NodePath.join(root, "CustomState", "by-project");
       const portalTarget = NodePath.join(state, "owned", "repo");
       const brokenTarget = NodePath.join(state, "forks", "repo");
+      const wrongClassTarget = NodePath.join(state, "forks", "repo-existing");
       const wrongTarget = NodePath.join(state, "owned", "other-repo");
-      for (const directory of [portalTarget, wrongTarget]) {
+      for (const directory of [portalTarget, wrongClassTarget, wrongTarget]) {
         yield* fs.makeDirectory(directory, { recursive: true });
       }
       const managed = NodePath.join(root, "projects", "worktrees", "repo");
@@ -162,6 +163,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       const unavailable = NodePath.join(managed, "unavailable");
       const noOp = NodePath.join(managed, "no-op");
       const wrongRepair = NodePath.join(managed, "wrong-repair");
+      const wrongClass = NodePath.join(managed, "wrong-class");
       const wrongProject = NodePath.join(managed, "wrong-project");
       const plain = NodePath.join(managed, "plain");
       const unmanaged = NodePath.join(root, "other-projects", "worktrees", "repo", "unmanaged");
@@ -173,6 +175,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
         unavailable,
         noOp,
         wrongRepair,
+        wrongClass,
         wrongProject,
         plain,
         unmanaged,
@@ -182,6 +185,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       }
       yield* fs.symlink(brokenTarget, NodePath.join(broken, ".work"));
       yield* fs.symlink(portalTarget, NodePath.join(ready, ".work"));
+      yield* fs.symlink(wrongClassTarget, NodePath.join(wrongClass, ".work"));
       yield* fs.symlink(wrongTarget, NodePath.join(wrongProject, ".work"));
       yield* fs.makeDirectory(NodePath.join(plain, ".work"));
       yield* fs.writeFileString(NodePath.join(plain, ".work", "keep.txt"), "keep");
@@ -192,9 +196,25 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
         if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
         const args = command.args.map(String);
         spawned.push([String(command.command), ...args]);
-        const worktree = args[3];
+        const pathIndex = args.indexOf("--path");
+        const worktree = pathIndex === -1 ? undefined : args[pathIndex + 1];
+        const apply = args.includes("--apply");
         if (worktree === unavailable) {
           return delegate.spawn(ChildProcess.make(NodePath.join(root, "absent-bin"), []));
+        }
+        const expectedPortal = worktree === broken ? brokenTarget : portalTarget;
+        if (!apply) {
+          const payload = JSON.stringify({
+            ok: true,
+            data: { entries: [{ portal: expectedPortal, conflict: null }] },
+          });
+          return delegate.spawn(
+            ChildProcess.make(process.execPath, [
+              "-e",
+              "process.stdout.write(process.argv[1]);",
+              payload,
+            ]),
+          );
         }
         if (worktree === noOp)
           return delegate.spawn(ChildProcess.make(process.execPath, ["-e", ""]));
@@ -228,9 +248,10 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
           Effect.provide(logger),
         );
       }
+      const applyCalls = spawned.filter((args) => args.includes("--apply"));
       assert.deepEqual(
-        spawned,
-        [missing, broken, failed, unavailable, noOp, wrongRepair].map((worktree) => [
+        applyCalls,
+        [missing, broken, failed, noOp, wrongRepair].map((worktree) => [
           "canix",
           "workspace",
           "portal",
@@ -239,6 +260,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
           "--apply",
         ]),
       );
+      assert.isFalse(spawned.some((args) => args.includes(unmanaged)));
       for (const worktree of [missing, ready]) {
         assert.equal(yield* fs.readLink(NodePath.join(worktree, ".work")), portalTarget);
       }
@@ -246,6 +268,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
         yield* fs.realPath(NodePath.join(broken, ".work")),
         yield* fs.realPath(brokenTarget),
       );
+      assert.equal(yield* fs.readLink(NodePath.join(wrongClass, ".work")), wrongClassTarget);
       assert.equal(yield* fs.readLink(NodePath.join(wrongProject, ".work")), wrongTarget);
       assert.equal(yield* fs.readFileString(NodePath.join(plain, ".work", "keep.txt")), "keep");
       for (const [worktree, portalState] of [
@@ -254,7 +277,13 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       ]) {
         assert.include(
           JSON.stringify(warnings),
-          JSON.stringify({ worktreePath: worktree, repo: "repo", code: 0, portalState }),
+          JSON.stringify({
+            worktreePath: worktree,
+            repo: "repo",
+            expectedPortal: portalTarget,
+            code: 0,
+            portalState,
+          }),
         );
       }
       for (const worktree of [failed, unavailable, noOp, unmanaged]) {

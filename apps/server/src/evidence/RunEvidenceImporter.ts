@@ -577,19 +577,29 @@ const make = Effect.gen(function* () {
           ) {
             return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
           }
-          if (trace?.text === undefined) continue;
           const w1 = report.case.startsWith("w1-");
-          const genesisHex = w1
-            ? (yield* bind(outputPath(`${prefix}genesis_raw_120`), { text: true }))?.text?.trim()
-            : /^genesis_raw_121 (\S+)\n/.exec(trace.text)?.[1];
-          if (w1 && genesisHex === undefined) continue;
-          if (
-            genesisHex === undefined ||
-            !(w1 ? /^[0-9a-f]{240}$/ : /^[0-9a-f]{242}$/).test(genesisHex) ||
-            NodeCrypto.createHash("sha256").update(genesisHex, "hex").digest("hex") !==
-              report.genesis_sha256
-          ) {
-            return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
+          if (w1) {
+            const genesisHex = (
+              yield* bind(outputPath(`${prefix}genesis_raw_120`), options)
+            )?.text?.trim();
+            if (
+              genesisHex !== undefined &&
+              (!/^[0-9a-f]{240}$/.test(genesisHex) ||
+                NodeCrypto.createHash("sha256").update(genesisHex, "hex").digest("hex") !==
+                  report.genesis_sha256)
+            ) {
+              return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
+            }
+          } else if (trace?.text !== undefined) {
+            const genesisHex = /^genesis_raw_121 (\S+)\n/.exec(trace.text)?.[1];
+            if (
+              genesisHex === undefined ||
+              !/^[0-9a-f]{242}$/.test(genesisHex) ||
+              NodeCrypto.createHash("sha256").update(genesisHex, "hex").digest("hex") !==
+                report.genesis_sha256
+            ) {
+              return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
+            }
           }
         }
         const standalone = report.source_sha === "standalone-fixture";

@@ -331,7 +331,7 @@ it.effect.each([
   },
 ])("verifies Veyr comparison outputs in the $layout layout", ({ bundle, output, recorder, w1 }) =>
   Effect.gen(function* () {
-    const { root, write, importer } = yield* fixture;
+    const { fs, path, root, write, importer } = yield* fixture;
     const inputs = {
       "scenario.postcard": "scenario",
       "members.postcard": "members",
@@ -368,10 +368,19 @@ it.effect.each([
       missingArtifacts: [
         "x86_64.trace",
         "x86_64.checkpoints",
+        ...(w1 ? ["x86_64.genesis_raw_120"] : []),
         "aarch64.trace",
         "aarch64.checkpoints",
+        ...(w1 ? ["aarch64.genesis_raw_120"] : []),
       ].map((name) => `${output}${name}`),
     });
+    if (w1) {
+      yield* write(`${output}x86_64.genesis_raw_120`, `${"00".repeat(120)}\n`);
+      expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
+        reason: "checksum_mismatch",
+      });
+      yield* fs.remove(path.join(root, `${output}x86_64.genesis_raw_120`));
+    }
     if (bundle === "") {
       yield* write("trace", trace);
       yield* write("checkpoints", checkpoints);
@@ -553,5 +562,20 @@ it.effect(
       yield* fs.rename(asset.path, `${asset.path}.original`);
       yield* fs.writeFileString(asset.path, "replacement snapshot");
       expect(yield* resolveAsset(freshToken, freshFilename)).toBeNull();
+      const afterReplace = (yield* store.list(first)).runs[0]?.artifacts.find(
+        ({ relativePath }) => relativePath === "target.txt",
+      )?.assetUrl;
+      const [replacedToken, replacedFilename] =
+        afterReplace?.slice(ASSET_ROUTE_PREFIX.length + 1).split("/") ?? [];
+      if (!replacedToken || !replacedFilename) throw new Error("Missing re-listed artifact link");
+      expect(yield* resolveAsset(replacedToken, replacedFilename)).toBeNull();
+      yield* fs.remove(asset.path);
+      const afterDelete = (yield* store.list(first)).runs[0]?.artifacts.find(
+        ({ relativePath }) => relativePath === "target.txt",
+      )?.assetUrl;
+      const [deletedToken, deletedFilename] =
+        afterDelete?.slice(ASSET_ROUTE_PREFIX.length + 1).split("/") ?? [];
+      if (!deletedToken || !deletedFilename) throw new Error("Missing deleted artifact link");
+      expect(yield* resolveAsset(deletedToken, deletedFilename)).toBeNull();
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerMcp, layerImporter))),
 );

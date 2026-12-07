@@ -31,7 +31,18 @@ class RunEvidenceStoreError extends Schema.TaggedError<
   }
 }
 
-const record = Schema.fromJsonString(ImportedRunEvidence);
+const StoredSnapshot = Schema.Struct({
+  device: Schema.String,
+  inode: Schema.String,
+});
+type StoredSnapshot = typeof StoredSnapshot.Type;
+
+const StoredRunRecord = Schema.Struct({
+  run: ImportedRunEvidence,
+  snapshots: Schema.Array(StoredSnapshot),
+});
+
+const record = Schema.fromJsonString(StoredRunRecord);
 const storedId = /^\d{13}-[0-9a-f-]{36}$/;
 const threadKeyFor = (threadId: ThreadId) =>
   NodeCrypto.createHash("sha256").update(threadId).digest("hex");
@@ -62,32 +73,47 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const importer = yield* RunEvidenceImporter.RunEvidenceImporter;
   const signer = yield* AssetSigner.AssetSigner;
+  const captureSnapshots = Effect.fn("RunEvidenceStore.captureSnapshots")(function* (
+    stageDir: string,
+    count: number,
+  ) {
+    const saveError = (cause: unknown) => new RunEvidenceStoreError({ operation: "save", cause });
+    return yield* Effect.forEach(Array.from({ length: count }, (_, index) => index), (index) =>
+      Effect.gen(function* () {
+        const file = yield* openMediaFile(path.join(stageDir, String(index))).pipe(
+          Effect.mapError(saveError),
+        );
+        if (file === null) return yield* saveError("Invalid snapshot file");
+        return {
+          device: file.info.dev.toString(),
+          inode: file.info.ino.toString(),
+        };
+      }).pipe(Effect.scoped),
+    );
+  });
   const addAssetUrls = Effect.fn("RunEvidenceStore.addAssetUrls")(function* (
     threadKey: string,
     run: ImportedRunEvidence,
-    directoryName: string,
+    snapshots: ReadonlyArray<StoredSnapshot>,
   ) {
     const signError = (cause: unknown) => new RunEvidenceStoreError({ operation: "sign", cause });
-    const stateDir = yield* fs.realPath(config.stateDir).pipe(Effect.mapError(signError));
-    const directory = path.join(stateDir, RUN_EVIDENCE_DIRECTORY, threadKey, directoryName);
-    const artifacts = yield* Effect.forEach(run.artifacts, (artifact, index) =>
-      Effect.gen(function* () {
-        const file = yield* openMediaFile(path.join(directory, String(index))).pipe(
-          Effect.mapError(signError),
-        );
-        if (file === null) return yield* signError("Invalid snapshot file");
-        const assetUrl = yield* issueRunEvidenceAssetUrl({
-          threadKey,
-          runId: run.id,
-          index,
-          fileName: artifact.relativePath.split("/").at(-1) ?? "artifact",
-          mimeType: artifact.mimeType,
-          device: file.info.dev.toString(),
-          inode: file.info.ino.toString(),
-        }).pipe(Effect.provideService(AssetSigner.AssetSigner, signer), Effect.mapError(signError));
-        return { ...artifact, assetUrl };
-      }).pipe(Effect.scoped),
-    );
+    const artifacts = yield* Effect.forEach(run.artifacts, (artifact, index) => {
+      const snapshot = snapshots[index];
+      if (!snapshot) return Effect.succeed(artifact);
+      return issueRunEvidenceAssetUrl({
+        threadKey,
+        runId: run.id,
+        index,
+        fileName: artifact.relativePath.split("/").at(-1) ?? "artifact",
+        mimeType: artifact.mimeType,
+        device: snapshot.device,
+        inode: snapshot.inode,
+      }).pipe(
+        Effect.provideService(AssetSigner.AssetSigner, signer),
+        Effect.mapError(signError),
+        Effect.map((assetUrl) => ({ ...artifact, assetUrl })),
+      );
+    });
     return { ...run, artifacts };
   });
   const root = path.join(config.stateDir, RUN_EVIDENCE_DIRECTORY);
@@ -110,8 +136,9 @@ const make = Effect.gen(function* () {
             Effect.mapError((cause) => new RunEvidenceStoreError({ operation: "save", cause })),
           ),
       );
-      const withUrls = yield* addAssetUrls(threadKey, run, path.basename(stage));
-      yield* Schema.encodeEffect(record)(run).pipe(
+      const snapshots = yield* captureSnapshots(stage, run.artifacts.length);
+      const withUrls = yield* addAssetUrls(threadKey, run, snapshots);
+      yield* Schema.encodeEffect(record)({ run, snapshots }).pipe(
         Effect.flatMap((data) =>
           fs.writeFileString(path.join(stage, "summary.json"), data, { mode: 0o600 }),
         ),
@@ -143,7 +170,7 @@ const make = Effect.gen(function* () {
       fs.readFileString(path.join(threadDir, id, "summary.json")).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(record)),
         Effect.mapError((cause) => new RunEvidenceStoreError({ operation: "list", cause })),
-        Effect.flatMap((run) => addAssetUrls(threadKey, run, id)),
+        Effect.flatMap(({ run, snapshots }) => addAssetUrls(threadKey, run, snapshots)),
       ),
     );
     const nextBefore = ids.length > 10 ? ids[9] : undefined;
