@@ -149,8 +149,8 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "canix-portals-" });
       const state = NodePath.join(root, "CustomState", "by-project");
       const portalTarget = NodePath.join(state, "owned", "repo");
-      const brokenTarget = NodePath.join(state, "forks", "repo");
-      const wrongClassTarget = NodePath.join(state, "forks", "repo-existing");
+      const brokenTarget = NodePath.join(state, "incubator", "repo");
+      const wrongClassTarget = NodePath.join(state, "forks", "repo");
       const wrongTarget = NodePath.join(state, "owned", "other-repo");
       for (const directory of [portalTarget, wrongClassTarget, wrongTarget]) {
         yield* fs.makeDirectory(directory, { recursive: true });
@@ -269,6 +269,14 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
         yield* fs.realPath(brokenTarget),
       );
       assert.equal(yield* fs.readLink(NodePath.join(wrongClass, ".work")), wrongClassTarget);
+      assert.include(
+        JSON.stringify(warnings),
+        JSON.stringify({
+          worktreePath: wrongClass,
+          repo: "repo",
+          expectedPortal: portalTarget,
+        }),
+      );
       assert.equal(yield* fs.readLink(NodePath.join(wrongProject, ".work")), wrongTarget);
       assert.equal(yield* fs.readFileString(NodePath.join(plain, ".work", "keep.txt")), "keep");
       for (const [worktree, portalState] of [

@@ -375,11 +375,11 @@ it.effect.each([
       ].map((name) => `${output}${name}`),
     });
     if (w1) {
-      yield* write(`${output}x86_64.genesis_raw_120`, `${"00".repeat(120)}\n`);
+      yield* write(`${output}${recorder}.genesis_raw_120`, `${"00".repeat(120)}\n`);
       expect(yield* Effect.flip(importer.inspect(input))).toMatchObject({
         reason: "checksum_mismatch",
       });
-      yield* fs.remove(path.join(root, `${output}x86_64.genesis_raw_120`));
+      yield* fs.remove(path.join(root, `${output}${recorder}.genesis_raw_120`));
     }
     if (bundle === "") {
       yield* write("trace", trace);

@@ -555,12 +555,15 @@ const make = Effect.gen(function* () {
         const outputPath = (name: string) =>
           outputDirectory ? `${outputDirectory}/${name}` : name;
         const hasOutput = (name: string) => resolve(outputPath(name).split("/"));
+        const w1 = report.case.startsWith("w1-");
         const recorder =
           (yield* hasOutput("aarch64.trace")) !== null ||
-          (yield* hasOutput("aarch64.checkpoints")) !== null
+          (yield* hasOutput("aarch64.checkpoints")) !== null ||
+          (w1 && (yield* hasOutput("aarch64.genesis_raw_120")) !== null)
             ? "aarch64"
             : (yield* hasOutput("local-recorder.trace")) !== null ||
-                (yield* hasOutput("local-recorder.checkpoints")) !== null
+                (yield* hasOutput("local-recorder.checkpoints")) !== null ||
+                (w1 && (yield* hasOutput("local-recorder.genesis_raw_120")) !== null)
               ? "local-recorder"
               : "aarch64";
         const prefixes = split ? ["x86_64.", `${recorder}.`] : ["x86_64.", `${recorder}.`, ""];
@@ -577,7 +580,6 @@ const make = Effect.gen(function* () {
           ) {
             return yield* new RunEvidenceImportError({ reason: "checksum_mismatch" });
           }
-          const w1 = report.case.startsWith("w1-");
           if (w1) {
             const genesisHex = (
               yield* bind(outputPath(`${prefix}genesis_raw_120`), options)
