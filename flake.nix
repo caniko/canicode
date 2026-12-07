@@ -11,11 +11,11 @@
     inherit (nixpkgs) lib;
     systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin"];
     perSystem = lib.genAttrs systems (system: let
-      pkgs = import (
+      selectedNixpkgs =
         if system == "x86_64-darwin"
         then nixpkgs-darwin
-        else nixpkgs
-      ) {inherit system;};
+        else nixpkgs;
+      pkgs = import selectedNixpkgs {inherit system;};
       inherit (pkgs.stdenv.hostPlatform) isLinux;
       inherit
         (rust.mkToolchain {
@@ -69,13 +69,18 @@
         programs.alejandra.enable = true;
         settings.formatter.alejandra.includes = ["flake.nix" "nix/*.nix" "nix/modules/*.nix"];
       };
-      preCommit = git-hooks.lib.${system}.run {
-        src = self;
-        hooks.treefmt = {
-          enable = true;
-          package = treefmt.config.build.wrapper;
+      preCommit =
+        (import "${git-hooks}/nix" {
+          nixpkgs = selectedNixpkgs;
+          inherit system;
+          isFlakes = true;
+        }).run {
+          src = self;
+          hooks.treefmt = {
+            enable = true;
+            package = treefmt.config.build.wrapper;
+          };
         };
-      };
       extraChecks = import ./nix/checks.nix {
         inherit pkgs core;
         src = self.outPath;
@@ -104,8 +109,8 @@
         };
         ci = core.devShell.mkShell {
           inherit pkgs;
-          shells = [nodeShell harbor.devShells.${system}.ci];
-          packages = [rustToolchain pkgs.cargo-nextest pkgs.cargo-audit pkgs.librsvg pkgs.oxlint pkgs.typescript treefmt.config.build.wrapper];
+          shells = [nodeShell];
+          packages = [rustToolchain pkgs.cargo-nextest pkgs.cargo-audit pkgs.git pkgs.jq pkgs.python3 pkgs.librsvg pkgs.oxlint pkgs.typescript treefmt.config.build.wrapper];
         };
       };
       formatter = treefmt.config.build.wrapper;
