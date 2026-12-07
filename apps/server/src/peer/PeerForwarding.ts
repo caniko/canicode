@@ -26,6 +26,7 @@ import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { readCaller, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as FleetixPlacement from "./FleetixPlacement.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 
@@ -113,6 +114,7 @@ const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
+  const placement = yield* Effect.serviceOption(FleetixPlacement.FleetixPlacement);
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
 
@@ -294,16 +296,38 @@ const make = Effect.gen(function* () {
       yield* forwardingCaller(scope);
       yield* requireEnabled;
       const listed = yield* links.list.pipe(Effect.mapError(linkStorageFailure));
+      const fleetix = Option.getOrUndefined(placement);
+      const fleetixEnabled = fleetix !== undefined && (yield* fleetix.enabled);
+      const ranked = fleetixEnabled
+        ? yield* fleetix.rankLinks(listed.filter((link) => link.status === "reachable"))
+        : [];
+      const rankedByEnvironment = new Map(ranked.map((entry) => [entry.link.environmentId, entry]));
       return {
         environmentId: scope.environmentId,
-        links: listed.map((link) => ({
-          environmentId: link.environmentId,
-          label: link.label,
-          status: link.status,
-          access: link.access,
-          expiresAt: DateTime.formatIso(link.expiresAt),
-          lastError: link.lastError,
-        })),
+        links: listed.map((link) => {
+          const placed = rankedByEnvironment.get(link.environmentId);
+          return {
+            environmentId: link.environmentId,
+            label: link.label,
+            status: link.status,
+            access: link.access,
+            expiresAt: DateTime.formatIso(link.expiresAt),
+            lastError: link.lastError,
+            ...(placed === undefined
+              ? {}
+              : {
+                  placement: {
+                    host: placed.host,
+                    state: placed.state,
+                    remainingHeadroomBytes: placed.remainingHeadroomBytes,
+                    recommended: placed.recommended,
+                  },
+                }),
+          };
+        }),
+        ...(fleetixEnabled
+          ? { recommendedEnvironmentId: ranked[0]?.link.environmentId ?? null }
+          : {}),
         notListed: NOT_LISTED,
       };
     },

@@ -94,9 +94,9 @@ in {
         description = "Optional memory reservation requested for each remote task.";
       };
       hostMap = lib.mkOption {
-        type = lib.types.attrsOf (lib.types.strMatching "[a-z0-9][a-z0-9-]*");
+        type = lib.types.attrsOf (lib.types.enum ["atlas" "nomad"]);
         default = {};
-        description = "Map linked environment IDs or labels to Fleetix host names.";
+        description = "Map linked environment IDs to Fleetix compute hosts (atlas or nomad).";
       };
     };
     service.enable = lib.mkEnableOption "the Canicode systemd user service (Linux only)";

@@ -19,16 +19,41 @@ import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 
 const recognizable = ["statev2.sqlite", "state.sqlite", "settings.json"];
-const files = [
+const userdataFiles = [
   ...recognizable,
   "statev2.sqlite-wal",
   "statev2.sqlite-shm",
   "state.sqlite-wal",
   "state.sqlite-shm",
   "environment-id",
+  "keybindings.json",
 ];
-const directories = ["secrets", "attachments", "providers"];
+const userdataDirectories = ["secrets", "attachments", "providers", "themes"];
+const baseDirectories = ["workflows"];
+const codexPrivateEntries = new Set(["auth.json", "auth.lock", "models_cache.json"]);
+const codexPartitionedModelsCache = /^models_cache\.[^.]+\.json$/;
+const antigravityGeneratedLinks = new Set([
+  "AGENTS.md",
+  "GEMINI.md",
+  "config/skills",
+  "config/skills.json",
+  "config/mcp_config.json",
+  "antigravity-cli/skills",
+]);
 const stat = (path: string) => NodeFS.lstatSync(path, { throwIfNoEntry: false });
+
+function isManagedGeneratedLink(relativeUserdataPath: string): boolean {
+  const parts = relativeUserdataPath.split(NodePath.sep);
+  if (parts[0] !== "providers") return false;
+  if (parts[1] === "codex" && parts.length === 5 && parts[3] === "shadow") {
+    const entryName = parts[4]!;
+    return !codexPrivateEntries.has(entryName) && !codexPartitionedModelsCache.test(entryName);
+  }
+  if (parts[1] === "antigravity" && parts.length >= 4) {
+    return antigravityGeneratedLinks.has(parts.slice(3).join("/"));
+  }
+  return false;
+}
 
 function canonicalDestination(path: string): string {
   const info = stat(path);
@@ -93,9 +118,24 @@ interface Entry {
   readonly directory: boolean;
 }
 
-function collectEntries(root: string) {
+function collectTree(
+  root: string,
+  prefix: string,
+  names: ReadonlyArray<readonly [ReadonlyArray<string>, "file" | "directory"]>,
+  options?: { readonly allowManagedProviderLinks?: boolean },
+) {
   const entries: Entry[] = [];
+  const skippedLinks: string[] = [];
   function visit(path: string, info: NodeFS.Stats, expected?: "file" | "directory") {
+    if (
+      options?.allowManagedProviderLinks &&
+      info.isSymbolicLink() &&
+      expected === undefined &&
+      isManagedGeneratedLink(path)
+    ) {
+      skippedLinks.push(NodePath.join(prefix, path));
+      return;
+    }
     const directory = info.isDirectory();
     const file = info.isFile() && info.nlink === 1;
     if (
@@ -107,7 +147,7 @@ function collectEntries(root: string) {
         `Refusing linked or unexpected source entry at ${NodePath.join(root, path)}.`,
       );
     }
-    entries.push({ path, directory });
+    entries.push({ path: NodePath.join(prefix, path), directory });
     if (directory) {
       for (const name of NodeFS.readdirSync(NodePath.join(root, path)).sort()) {
         const child = NodePath.join(path, name);
@@ -115,27 +155,44 @@ function collectEntries(root: string) {
       }
     }
   }
-  for (const [names, expected] of [
-    [files, "file"],
-    [directories, "directory"],
-  ] as const) {
-    for (const name of names) {
+  for (const [group, expected] of names) {
+    for (const name of group) {
       const info = stat(NodePath.join(root, name));
       if (info !== undefined) visit(name, info, expected);
     }
   }
-  if (!entries.some(({ path }) => recognizable.includes(path))) {
-    throw new Error(`No recognizable M3 Code or T3 Code state in ${root}.`);
-  }
-  return entries;
+  return { entries, skippedLinks };
 }
 
-async function copyEntries(source: string, stage: string, entries: ReadonlyArray<Entry>) {
-  const target = NodePath.join(stage, "userdata");
-  await NodeFS.promises.mkdir(target, { mode: 0o700 });
+function collectEntries(fromBase: string) {
+  const userdataRoot = NodePath.join(fromBase, "userdata");
+  if (!stat(userdataRoot)?.isDirectory()) {
+    throw new Error(`No M3 Code or T3 Code userdata at ${userdataRoot}.`);
+  }
+  const userdata = collectTree(
+    userdataRoot,
+    "userdata",
+    [
+      [userdataFiles, "file"],
+      [userdataDirectories, "directory"],
+    ],
+    { allowManagedProviderLinks: true },
+  );
+  if (!userdata.entries.some(({ path }) => recognizable.includes(NodePath.basename(path)) && NodePath.dirname(path) === "userdata")) {
+    throw new Error(`No recognizable M3 Code or T3 Code state in ${userdataRoot}.`);
+  }
+  const baseExtras = collectTree(fromBase, "", [[baseDirectories, "directory"]]);
+  return {
+    entries: [...userdata.entries, ...baseExtras.entries],
+    skippedLinks: userdata.skippedLinks,
+  };
+}
+
+async function copyEntries(fromBase: string, stage: string, entries: ReadonlyArray<Entry>) {
+  await NodeFS.promises.mkdir(NodePath.join(stage, "userdata"), { mode: 0o700 });
   for (const { path, directory } of entries) {
-    const from = NodePath.join(source, path);
-    const to = NodePath.join(target, path);
+    const from = NodePath.join(fromBase, path);
+    const to = NodePath.join(stage, path);
     if (directory) {
       if (!NodeFS.lstatSync(from).isDirectory())
         throw new Error(`Source directory changed: ${from}.`);
@@ -191,12 +248,7 @@ const migrateHome = Effect.fn("migrateHome")(function* (input: {
   yield* checkOffline(from);
   yield* checkOffline(to);
   yield* inspect(checkDestination);
-  const source = NodePath.join(from, "userdata");
-  const entries = yield* inspect(() => {
-    if (!stat(source)?.isDirectory())
-      throw new Error(`No M3 Code or T3 Code userdata at ${source}.`);
-    return collectEntries(source);
-  });
+  const { entries, skippedLinks } = yield* inspect(() => collectEntries(from));
   if (!input.dryRun) {
     yield* Effect.acquireUseRelease(
       inspect(() => {
@@ -207,7 +259,7 @@ const migrateHome = Effect.fn("migrateHome")(function* (input: {
       (stage) =>
         Effect.gen(function* () {
           yield* Effect.tryPromise({
-            try: () => copyEntries(source, stage, entries),
+            try: () => copyEntries(from, stage, entries),
             catch: userError,
           }).pipe(Effect.uninterruptible);
           yield* checkOffline(from);
@@ -231,7 +283,8 @@ const migrateHome = Effect.fn("migrateHome")(function* (input: {
     from,
     to,
     dryRun: input.dryRun,
-    entries: entries.map(({ path }) => NodePath.join("userdata", path)),
+    entries: entries.map(({ path }) => path),
+    skippedLinks,
   };
 });
 
@@ -266,6 +319,12 @@ export const migrateHomeCommand = Command.make("migrate-home", {
             : [
                 `${result.dryRun ? "Would copy" : "Copied"} from ${result.from} to ${result.to}:`,
                 ...result.entries.map((entry) => `  ${entry}`),
+                ...(result.skippedLinks.length === 0
+                  ? []
+                  : [
+                      "Skipped managed provider symlinks (recreated on startup):",
+                      ...result.skippedLinks.map((entry) => `  ${entry}`),
+                    ]),
               ].join("\n"),
         ),
       ),

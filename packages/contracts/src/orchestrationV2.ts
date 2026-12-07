@@ -1105,6 +1105,14 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
+  /** Active Fleetix Hub claim acquired for this remote task so restarts keep renewing and release it. */
+  fleetixClaim: Schema.optional(
+    Schema.Struct({
+      id: Schema.NonEmptyString,
+      host: Schema.Literals(["atlas", "nomad"]),
+      holder: Schema.NonEmptyString,
+    }),
+  ),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 

@@ -1061,7 +1061,13 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(PreviewBrowser.layer),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
-    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
+    Layer.mergeAll(
+      PeerForwarding.layer.pipe(
+        Layer.provide(FleetixPlacement.layer.pipe(Layer.provide(ProcessRunner.layer))),
+      ),
+      PeerThreadRelay.layer,
+      PeerClientPairing.layer,
+    ).pipe(
       Layer.provideMerge(PeerMcpClient.layer),
       Layer.provideMerge(PeerLinks.layer),
     ),

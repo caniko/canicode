@@ -780,6 +780,14 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
+export const OrchestratorMcpEnvironmentPlacement = Schema.Struct({
+  host: Schema.Literals(["atlas", "nomad"]),
+  state: Schema.String,
+  remainingHeadroomBytes: Schema.NullOr(Schema.Number),
+  recommended: Schema.Boolean,
+});
+export type OrchestratorMcpEnvironmentPlacement = typeof OrchestratorMcpEnvironmentPlacement.Type;
+
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
@@ -789,12 +797,16 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
+  /** Advisory Fleetix compute status when CANICODE_FLEETIX_PLACEMENT is enabled. */
+  placement: Schema.optional(OrchestratorMcpEnvironmentPlacement),
 });
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
+  /** Advisory Fleetix recommendation among reachable links; never a granted claim. */
+  recommendedEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,
 });

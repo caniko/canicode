@@ -33,6 +33,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -184,6 +185,29 @@ const make = Effect.gen(function* () {
     threads
       .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.map(({ thread, subagents }) => ({ thread, task: subagents[0] })));
+
+  const findAcceptedTaskId = Effect.fn("RemoteDelegation.findAcceptedTaskId")(function* (
+    parentThreadId: ThreadId,
+    commandId: CommandId,
+  ) {
+    const derivedTaskId = IdAllocator.derive.delegatedTaskNode({ commandId });
+    return yield* readTask(parentThreadId, derivedTaskId).pipe(
+      Effect.map(({ task }) => task?.id),
+      Effect.orElseSucceed(() => undefined),
+    );
+  });
+
+  const releaseForTask = Effect.fn("RemoteDelegation.releaseForTask")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    handle: FleetixPlacement.FleetixClaimHandle,
+  ) {
+    const confirmedStopped = yield* readTask(parentThreadId, taskId).pipe(
+      Effect.map(({ task }) => task?.remoteChild?.stoppedThere === true),
+      Effect.orElseSucceed(() => false),
+    );
+    yield* handle.release({ confirmedStopped });
+  });
 
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
@@ -378,103 +402,130 @@ const make = Effect.gen(function* () {
       const commandId = CommandId.make(
         `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
       );
+      const acceptedTaskId = yield* findAcceptedTaskId(scope.thread.threadId, commandId);
+      if (acceptedTaskId !== undefined) return { taskId: acceptedTaskId };
+
       const fleetix = Option.getOrUndefined(placement);
       const targetHost =
         fleetix !== undefined && link !== undefined && (yield* fleetix.enabled)
-          ? yield* fleetix.resolveTargetHost(link)
-          : undefined;
-      const launch = Effect.gen(function* () {
-        const launched = yield* forwarding.call(
-          scope,
-          ProjectToolkit.tools.t3_thread_launch,
-          target.environmentId,
-          {
-            projectId,
-            title,
-            modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-            ...(runtimeMode === undefined ? {} : { runtimeMode }),
-            ...(interactionMode === undefined ? {} : { interactionMode }),
-            message: task,
-            clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-            // The thread there shows it is this thread's subagent, with a way back.
-            delegatedFrom: {
-              environmentId: hereId,
-              threadId: parent.thread.id,
-              title: parent.thread.title,
-            },
-          },
-        );
-        const remoteChild: OrchestrationV2RemoteTaskChild = {
-          environmentId: target.environmentId,
-          threadId: launched.threadId,
-          label: link?.label ?? target.environmentId,
-          title,
-          ...(launched.runId === null ? {} : { runId: launched.runId }),
-        };
-        const recorded = yield* threads
-          .dispatch({
-            type: "delegated_task.remote.request",
-            commandId,
-            parentThreadId: scope.thread.threadId,
-            parentRunId: parentRun.id,
-            parentNodeId,
-            task,
-            ...(input.title === undefined ? {} : { title: input.title }),
-            // The driver runs there; this side only labels the task with it.
-            driver: ProviderDriverKind.make("remote"),
-            modelSelection: launched.modelSelection,
-            remoteChild,
-            completionWake: input.mode === "wait" ? "settled_only" : "always",
-          })
-          .pipe(
-            // The cause goes to the log; the caller learns only that recording failed.
-            Effect.tapError((cause) =>
-              Effect.logWarning("remote-delegation.record-failed", {
-                parentThreadId: scope.thread.threadId,
-                cause,
-              }),
-            ),
-            Effect.mapError(
-              () =>
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: "Unable to record the delegated task.",
-                }),
-            ),
-            // Nothing here follows a thread the task was never recorded for, so stop it there.
-            // A crash between the launch and this record still leaves it running there
-            // until a retry with the same clientRequestId records it.
-            Effect.tapError(() =>
-              stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-                Effect.ignoreCause({ log: true }),
-              ),
-            ),
-          );
-        const taskEvent = recorded.storedEvents.find(
-          (stored) => stored.event.type === "subagent.updated",
-        );
-        const taskId =
-          taskEvent?.event.type === "subagent.updated"
-            ? taskEvent.event.payload.id
-            : // A replayed request recorded the task the first time.
-              yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
-                Effect.map(
-                  ({ subagents }) =>
-                    subagents.find((task) => task.remoteChild?.threadId === launched.threadId)?.id,
+          ? Option.getOrUndefined(
+              yield* fleetix.resolveTargetHost(link).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.message,
+                    }),
                 ),
-                Effect.orElseSucceed(() => undefined),
-              );
-        if (taskId === undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: "The delegated task was not recorded.",
-          });
-        }
-        return { taskId };
+              ),
+            )
+          : undefined;
+      const launch = Effect.fn("RemoteDelegation.launch")(function* (
+        claimHandle: FleetixPlacement.FleetixClaimHandle | undefined,
+      ) {
+          const launched = yield* forwarding.call(
+            scope,
+            ProjectToolkit.tools.t3_thread_launch,
+            target.environmentId,
+            {
+              projectId,
+              title,
+              modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+              ...(runtimeMode === undefined ? {} : { runtimeMode }),
+              ...(interactionMode === undefined ? {} : { interactionMode }),
+              message: task,
+              clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+              // The thread there shows it is this thread's subagent, with a way back.
+              delegatedFrom: {
+                environmentId: hereId,
+                threadId: parent.thread.id,
+                title: parent.thread.title,
+              },
+            },
+          );
+          if (claimHandle !== undefined) {
+            yield* claimHandle.markRunning();
+          }
+          const remoteChild: OrchestrationV2RemoteTaskChild = {
+            environmentId: target.environmentId,
+            threadId: launched.threadId,
+            label: link?.label ?? target.environmentId,
+            title,
+            ...(launched.runId === null ? {} : { runId: launched.runId }),
+            ...(claimHandle === undefined
+              ? {}
+              : {
+                  fleetixClaim: {
+                    id: claimHandle.claim.id,
+                    host: claimHandle.claim.host,
+                    holder: claimHandle.claim.holder,
+                  },
+                }),
+          };
+          const recorded = yield* threads
+            .dispatch({
+              type: "delegated_task.remote.request",
+              commandId,
+              parentThreadId: scope.thread.threadId,
+              parentRunId: parentRun.id,
+              parentNodeId,
+              task,
+              ...(input.title === undefined ? {} : { title: input.title }),
+              // The driver runs there; this side only labels the task with it.
+              driver: ProviderDriverKind.make("remote"),
+              modelSelection: launched.modelSelection,
+              remoteChild,
+              completionWake: input.mode === "wait" ? "settled_only" : "always",
+            })
+            .pipe(
+              // The cause goes to the log; the caller learns only that recording failed.
+              Effect.tapError((cause) =>
+                Effect.logWarning("remote-delegation.record-failed", {
+                  parentThreadId: scope.thread.threadId,
+                  cause,
+                }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Unable to record the delegated task.",
+                  }),
+              ),
+              // Nothing here follows a thread the task was never recorded for, so stop it there.
+              // A crash between the launch and this record still leaves it running there
+              // until a retry with the same clientRequestId records it.
+              Effect.tapError(() =>
+                stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
+                  Effect.ignoreCause({ log: true }),
+                ),
+              ),
+            );
+          const taskEvent = recorded.storedEvents.find(
+            (stored) => stored.event.type === "subagent.updated",
+          );
+          const taskId =
+            taskEvent?.event.type === "subagent.updated"
+              ? taskEvent.event.payload.id
+              : // A replayed request recorded the task the first time.
+                yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
+                  Effect.map(
+                    ({ subagents }) =>
+                      subagents.find((task) => task.remoteChild?.threadId === launched.threadId)?.id,
+                  ),
+                  Effect.orElseSucceed(() => undefined),
+                );
+          if (taskId === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The delegated task was not recorded.",
+            });
+          }
+          return { taskId };
       });
 
       if (fleetix === undefined || targetHost === undefined) {
-        const result = yield* launch;
+        const result = yield* launch(undefined);
         yield* followOne(scope.thread.threadId, result.taskId).pipe(Effect.forkIn(followers));
         return result;
       }
@@ -484,6 +535,8 @@ const make = Effect.gen(function* () {
           // A retried launch would otherwise get the same Hub claim and release it twice.
           const previous = admitted.get(commandId);
           if (previous !== undefined) return yield* restore(Deferred.await(previous));
+          const replayed = yield* findAcceptedTaskId(scope.thread.threadId, commandId);
+          if (replayed !== undefined) return { taskId: replayed };
           const result = yield* Deferred.make<{ taskId: NodeId }, OrchestratorMcpFailure>();
           const claimScope = yield* Scope.fork(followers);
           admitted.set(commandId, result);
@@ -495,34 +548,46 @@ const make = Effect.gen(function* () {
             ),
           );
           const outcome = yield* restore(
-            fleetix
-              .acquireClaim({
-                targetHost,
-                project: projectId,
-                holder: `canicode:${hereId}`,
-                idempotencyKey: commandId,
-              })
-              .pipe(
-                Scope.provide(claimScope),
-                Effect.mapError(
-                  (error) =>
-                    new OrchestratorMcpFailure({
-                      code: "orchestration_error",
-                      message: error.message,
-                    }),
-                ),
-                Effect.andThen(launch),
-              ),
+            Effect.gen(function* () {
+              const handle = Option.getOrUndefined(
+                yield* fleetix
+                  .acquireClaim({
+                    targetHost,
+                    project: projectId,
+                    holder: `canicode:${hereId}`,
+                    idempotencyKey: commandId,
+                  })
+                  .pipe(
+                    Scope.provide(claimScope),
+                    Effect.mapError(
+                      (error) =>
+                        new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: error.message,
+                        }),
+                    ),
+                  ),
+              );
+              const launched = yield* launch(handle);
+              return { launched, handle };
+            }),
           ).pipe(Effect.exit);
           if (Exit.isSuccess(outcome)) {
-            yield* followOne(scope.thread.threadId, outcome.value.taskId).pipe(
+            const { launched, handle } = outcome.value;
+            yield* followOne(scope.thread.threadId, launched.taskId).pipe(
               Effect.interruptible,
+              Effect.andThen(
+                handle === undefined
+                  ? Effect.void
+                  : releaseForTask(scope.thread.threadId, launched.taskId, handle),
+              ),
               Effect.ensuring(close),
               Effect.forkIn(followers, { startImmediately: true }),
             );
-          } else {
-            yield* close;
+            yield* Deferred.succeed(result, launched);
+            return launched;
           }
+          yield* close;
           yield* Deferred.done(result, outcome);
           return yield* outcome;
         }),
@@ -1184,9 +1249,35 @@ const make = Effect.gen(function* () {
           Effect.forkIn(followers, { startImmediately: true }),
         );
         const open = yield* projections.getOpenRemoteDelegatedTasks;
+        const fleetix = Option.getOrUndefined(placement);
+        const fleetixEnabled = fleetix !== undefined && (yield* fleetix.enabled);
         yield* Effect.forEach(
           open,
-          ({ parentThreadId, taskId }) => followOne(parentThreadId, taskId),
+          ({ parentThreadId, taskId }) =>
+            Effect.gen(function* () {
+              const savedClaim = fleetixEnabled
+                ? yield* readTask(parentThreadId, taskId).pipe(
+                    Effect.map(({ task }) => task?.remoteChild?.fleetixClaim),
+                    Effect.orElseSucceed(() => undefined),
+                  )
+                : undefined;
+              if (fleetix === undefined || savedClaim === undefined) {
+                yield* followOne(parentThreadId, taskId);
+                return;
+              }
+              const claimScope = yield* Scope.fork(followers);
+              const handle = Option.getOrUndefined(
+                yield* fleetix.resumeClaim(savedClaim).pipe(Scope.provide(claimScope)),
+              );
+              yield* followOne(parentThreadId, taskId).pipe(
+                Effect.andThen(
+                  handle === undefined
+                    ? Effect.void
+                    : releaseForTask(parentThreadId, taskId, handle),
+                ),
+                Effect.ensuring(Scope.close(claimScope, Exit.void)),
+              );
+            }),
           {
             concurrency: "unbounded",
             discard: true,

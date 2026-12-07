@@ -62,6 +62,7 @@ it.effect("reports a dry run through an existing ancestor without creating a des
           to: join(yield* fs.realPath(homeDirectory), "canicode", "nested"),
           dryRun: true,
           entries: [join("userdata", "statev2.sqlite")],
+          skippedLinks: [],
         }),
       ],
     ]);
@@ -104,9 +105,9 @@ it.effect("refuses a missing or non-directory source, or one without durable sta
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect("publishes only durable data into an empty destination with private permissions", () =>
+it.effect("publishes durable data including keybindings, themes, and workflows with private permissions", () =>
   Effect.gen(function* () {
-    const { fs, join, homeDirectory, source, to, migrate } = yield* fixture;
+    const { fs, join, homeDirectory, from, source, to, migrate } = yield* fixture;
     yield* fs.makeDirectory(to);
     const durable = [
       "statev2.sqlite-wal",
@@ -116,9 +117,11 @@ it.effect("publishes only durable data into an empty destination with private pe
       "state.sqlite-shm",
       "settings.json",
       "environment-id",
+      "keybindings.json",
       "secrets/token",
       "attachments/nested/blob",
       "providers/provider.json",
+      "themes/custom.css",
     ];
     const ephemeral = [
       "server.json",
@@ -132,6 +135,7 @@ it.effect("publishes only durable data into an empty destination with private pe
       "secrets",
       "attachments/nested",
       "providers",
+      "themes",
       "worktrees",
       "caches",
       "runtime",
@@ -139,6 +143,8 @@ it.effect("publishes only durable data into an empty destination with private pe
     ]) {
       yield* fs.makeDirectory(join(source, dir), { recursive: true });
     }
+    yield* fs.makeDirectory(join(from, "workflows", "team"), { recursive: true });
+    yield* fs.writeFileString(join(from, "workflows", "team", "deploy.md"), "workflow");
     for (const name of [...durable, ...ephemeral]) {
       yield* fs.writeFileString(
         join(source, name),
@@ -152,16 +158,73 @@ it.effect("publishes only durable data into an empty destination with private pe
       expect(yield* fs.readFileString(output)).toBe(yield* fs.readFileString(join(source, name)));
       expect((yield* fs.stat(output)).mode & 0o777).toBe(0o600);
     }
+    expect(yield* fs.readFileString(join(to, "workflows", "team", "deploy.md"))).toBe("workflow");
+    expect((yield* fs.stat(join(to, "workflows", "team", "deploy.md"))).mode & 0o777).toBe(0o600);
     for (const name of ephemeral) {
       expect(yield* fs.exists(join(source, name))).toBe(true);
       expect(yield* fs.exists(join(target, name))).toBe(false);
     }
     expect(yield* fs.readFileString(join(to, PRODUCT_HOME_MARKER))).toBe(PRODUCT_ID + "\n");
     expect((yield* fs.stat(join(to, PRODUCT_HOME_MARKER))).mode & 0o777).toBe(0o600);
-    for (const directory of [to, target, join(target, "attachments", "nested")]) {
+    for (const directory of [to, target, join(target, "attachments", "nested"), join(to, "workflows")]) {
       expect((yield* fs.stat(directory)).mode & 0o777).toBe(0o700);
     }
     expect(ensureProductHome(to, { homeDirectory })).toBe(to);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("skips known managed provider symlinks while still rejecting unexpected or private links", () =>
+  Effect.gen(function* () {
+    const { fs, join, homeDirectory, source, to, migrate } = yield* fixture;
+    const shared = join(homeDirectory, "shared");
+    yield* fs.makeDirectory(join(shared, "sessions"), { recursive: true });
+    yield* fs.makeDirectory(join(shared, "skills"), { recursive: true });
+    yield* fs.writeFileString(join(shared, "mcp_config.json"), "{}");
+    const codexShadow = join(source, "providers", "codex", "custom", "shadow");
+    const agyProfile = join(source, "providers", "antigravity", "profile-1");
+    yield* fs.makeDirectory(codexShadow, { recursive: true });
+    yield* fs.makeDirectory(join(agyProfile, "config"), { recursive: true });
+    yield* fs.writeFileString(join(codexShadow, "auth.json"), '{"token":"ok"}');
+    yield* fs.symlink(join(shared, "sessions"), join(codexShadow, "sessions"));
+    yield* fs.symlink(join(shared, "skills"), join(agyProfile, "config", "skills"));
+    yield* fs.symlink(join(shared, "mcp_config.json"), join(agyProfile, "config", "mcp_config.json"));
+
+    const output: unknown[][] = [];
+    yield* migrate(["--json"]).pipe(
+      Effect.updateService(Console.Console, (console) => ({
+        ...console,
+        log: (...args: unknown[]) => {
+          output.push(args);
+        },
+      })),
+    );
+    const parsed = JSON.parse(String(output[0]?.[0])) as {
+      readonly entries: ReadonlyArray<string>;
+      readonly skippedLinks: ReadonlyArray<string>;
+    };
+    expect(parsed.skippedLinks).toEqual([
+      join("userdata", "providers", "antigravity", "profile-1", "config", "mcp_config.json"),
+      join("userdata", "providers", "antigravity", "profile-1", "config", "skills"),
+      join("userdata", "providers", "codex", "custom", "shadow", "sessions"),
+    ]);
+    expect(
+      yield* fs.readFileString(
+        join(to, "userdata", "providers", "codex", "custom", "shadow", "auth.json"),
+      ),
+    ).toBe('{"token":"ok"}');
+    expect(
+      yield* fs.exists(join(to, "userdata", "providers", "codex", "custom", "shadow", "sessions")),
+    ).toBe(false);
+
+    // A symlinked private Codex auth file must still be rejected.
+    yield* fs.remove(join(codexShadow, "auth.json"));
+    yield* fs.symlink(join(shared, "mcp_config.json"), join(codexShadow, "auth.json"));
+    expect(
+      yield* Effect.flip(migrate(["--dry-run"], join(homeDirectory, "canicode-2"))),
+    ).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringMatching(/linked or unexpected/),
+    });
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

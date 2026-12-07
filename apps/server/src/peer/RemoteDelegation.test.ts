@@ -1084,16 +1084,22 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const released = yield* Deferred.make<void>();
-        const claim = { id: "claim", host: "nomad", holder: "laptop" };
+        const released = yield* Deferred.make<boolean>();
+        const claim = { id: "claim", host: "nomad" as const, holder: "laptop" };
         let acquisitions = 0;
+        let runningMarks = 0;
+        let forceBusy = outcome === "busy";
         const placement = Layer.succeed(FleetixPlacement.FleetixPlacement, {
           enabled: Effect.succeed(true),
           status: Effect.succeedNone,
           resolveTargetHost: (peer) =>
-            Effect.succeed(peer.environmentId === box.environmentId ? "nomad" : undefined),
+            Effect.succeed(
+              peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
+            ),
+          rankLinks: () => Effect.succeed([]),
+          resumeClaim: () => Effect.succeedNone,
           acquireClaim: ({ targetHost }) =>
-            outcome === "busy"
+            forceBusy
               ? Effect.fail(
                   new FleetixPlacement.FleetixPlacementBusyError({
                     targetHost,
@@ -1104,9 +1110,26 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
               : Effect.acquireRelease(
                   Effect.sync(() => {
                     acquisitions++;
-                    return Option.some(claim);
+                    let done = false;
+                    const release = ({ confirmedStopped }: { readonly confirmedStopped: boolean }) =>
+                      Effect.gen(function* () {
+                        if (done) return;
+                        done = true;
+                        yield* Deferred.succeed(released, confirmedStopped);
+                      });
+                    return Option.some({
+                      claim,
+                      markRunning: () =>
+                        Effect.sync(() => {
+                          runningMarks++;
+                        }),
+                      release,
+                    });
                   }),
-                  () => Deferred.succeed(released, undefined),
+                  (handle) =>
+                    Option.isSome(handle)
+                      ? handle.value.release({ confirmedStopped: false })
+                      : Effect.void,
                 ),
         });
         const a = yield* makeLaptop(database, offers, undefined, Effect.void, placement);
@@ -1123,20 +1146,134 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
           expect(yield* Ref.get(thread.launched)).toBeNull();
           if (outcome === "busy") {
             expect(JSON.stringify(refused.content)).toContain("No Fleetix capacity on nomad");
+            expect(yield* Deferred.isDone(released)).toBe(false);
+          } else {
+            expect(yield* Deferred.await(released)).toBe(false);
           }
-          expect(yield* Deferred.isDone(released)).toBe(outcome === "launch failed");
+          expect(runningMarks).toBe(0);
           return;
         }
 
         const delegated = yield* delegateToBox(a);
         expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
+        expect(runningMarks).toBe(1);
         expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
         expect(acquisitions).toBe(1);
         expect(yield* Deferred.isDone(released)).toBe(false);
         yield* Ref.set(thread.status, "completed");
         yield* Deferred.succeed(thread.finished, undefined);
         expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "completed" });
-        yield* Deferred.await(released);
+        expect(yield* Deferred.await(released)).toBe(true);
+        // Retrying an already-accepted command after completion must replay without acquiring a fresh claim.
+        forceBusy = true;
+        expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
+        expect(acquisitions).toBe(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "Fleetix admission releases unconfirmed on local shutdown and resumes renewal across restart",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const boxEnv = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const shutdownRelease = yield* Deferred.make<boolean>();
+        const resumedRelease = yield* Deferred.make<boolean>();
+        const resumedIds: Array<string> = [];
+        const claim = { id: "claim-restart", host: "nomad" as const, holder: "laptop" };
+        const makePlacement = (releaseTarget: Deferred.Deferred<boolean>) =>
+          Layer.succeed(FleetixPlacement.FleetixPlacement, {
+            enabled: Effect.succeed(true),
+            status: Effect.succeedNone,
+            resolveTargetHost: (peer) =>
+              Effect.succeed(
+                peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
+              ),
+            rankLinks: () => Effect.succeed([]),
+            acquireClaim: () =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  let done = false;
+                  const release = ({ confirmedStopped }: { readonly confirmedStopped: boolean }) =>
+                    Effect.gen(function* () {
+                      if (done) return;
+                      done = true;
+                      yield* Deferred.succeed(releaseTarget, confirmedStopped);
+                    });
+                  return Option.some({
+                    claim,
+                    markRunning: () => Effect.void,
+                    release,
+                  });
+                }),
+                (handle) =>
+                  Option.isSome(handle)
+                    ? handle.value.release({ confirmedStopped: false })
+                    : Effect.void,
+              ),
+            resumeClaim: (saved) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  resumedIds.push(saved.id);
+                  let done = false;
+                  const release = ({ confirmedStopped }: { readonly confirmedStopped: boolean }) =>
+                    Effect.gen(function* () {
+                      if (done) return;
+                      done = true;
+                      yield* Deferred.succeed(releaseTarget, confirmedStopped);
+                    });
+                  return Option.some({
+                    claim: saved,
+                    markRunning: () => Effect.void,
+                    release,
+                  });
+                }),
+                (handle) =>
+                  Option.isSome(handle)
+                    ? handle.value.release({ confirmedStopped: false })
+                    : Effect.void,
+              ),
+          });
+
+        // Start a remote task, then shut down the coordinator before the remote child finishes.
+        const delegated = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* makeLaptop(
+              database,
+              offers,
+              undefined,
+              Effect.void,
+              makePlacement(shutdownRelease),
+            );
+            yield* linkTo(first.links, boxEnv, "full-access");
+            yield* seedParent(first);
+            return yield* delegateToBox(first);
+          }),
+        );
+        // Shutdown must NOT assert --unit-confirmed-stopped while the remote child still runs.
+        expect(yield* Deferred.await(shutdownRelease)).toBe(false);
+
+        // Restart the coordinator: it must resume the persisted claim and release confirmed-stopped on completion.
+        const second = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          Effect.void,
+          makePlacement(resumedRelease),
+        );
+        yield* linkTo(second.links, boxEnv, "full-access");
+        yield* second.remote.start();
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(second, delegated.taskId)).toMatchObject({ status: "completed" });
+        expect(resumedIds).toEqual([claim.id]);
+        expect(yield* Deferred.await(resumedRelease)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
