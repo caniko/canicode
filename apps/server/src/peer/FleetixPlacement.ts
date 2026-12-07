@@ -410,7 +410,7 @@ const make = Effect.gen(function* () {
   );
 
   const terminalHeartbeatRejection =
-    /\b(claim_?fenced|claim_?not_?found|claim_?expired|already_?released|fenced|not found|expired)\b/i;
+    /\b(claim_?fenced|claim_?not_?found|claim_?expired|already_?released)\b|\bclaim\s+(?:was\s+|is\s+)?(?:fenced|not found|expired|already released)\b/i;
 
   const heartbeat = Effect.fn("FleetixPlacement.heartbeat")(
     function* (claim: FleetixActiveClaim, running: boolean) {

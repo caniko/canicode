@@ -309,22 +309,46 @@ it.effect("refuses cutover when managed projects, worktrees, or unreadable DBs r
     // Active v2 thread worktree (even via a final symlink alias outside source) must refuse cutover.
     const hiddenWorkspace = join(from, "custom-workspace");
     const externalAlias = join(homeDirectory, "external-alias");
+    const trackedInside = join(from, "tracked-extra");
     yield* fs.makeDirectory(hiddenWorkspace, { recursive: true });
+    yield* fs.makeDirectory(trackedInside, { recursive: true });
     yield* fs.symlink(hiddenWorkspace, externalAlias);
     const dbPath = join(source, "statev2.sqlite");
     yield* fs.remove(dbPath);
     seedSqlite(
       dbPath,
       `
-        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);
+        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, tracked_folders_json TEXT NOT NULL DEFAULT '[]', deleted_at TEXT);
         CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, deleted_at TEXT);
+        INSERT INTO projection_projects (project_id, workspace_root, tracked_folders_json, deleted_at)
+        VALUES ('p-ext', '${join(homeDirectory, "external-repo")}', '${JSON.stringify([{ path: trackedInside }])}', NULL);
         INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)
         VALUES ('t1', '${JSON.stringify({ worktreePath: externalAlias })}', NULL);
       `,
     );
-    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+    const dbError = yield* Effect.flip(migrate(["--dry-run"]));
+    expect(dbError).toMatchObject({
       _tag: "UserError",
       userMessage: expect.stringContaining(externalAlias),
+    });
+    expect(dbError).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining(trackedInside),
+    });
+
+    // Malformed v2 thread payload_json must fail closed rather than being silently skipped.
+    yield* fs.remove(dbPath);
+    seedSqlite(
+      dbPath,
+      `
+        CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, deleted_at TEXT);
+        INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)
+        VALUES ('t-bad', '{not-json', NULL);
+      `,
+    );
+    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining("Unable to inspect"),
     });
 
     // Legacy state.sqlite-only root must also be inspected.

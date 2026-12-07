@@ -484,13 +484,14 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
     );
     expect(lost.calls.map(({ args }) => args[4])).toEqual(["heartbeat"]);
 
-    // Transient heartbeat timeout on resume keeps renewing instead of abandoning the lease.
+    // Transient heartbeat errors (timeouts or generic credential/cert "expired" diagnostics)
+    // must keep renewing instead of abandoning the lease.
     const transient = yield* fixture(
       { CANICODE_FLEETIX_PLACEMENT: "1", CANICODE_FLEETIX_CLAIM_TTL_SECS: "30" },
       {
         heartbeatResult: (attempt) =>
           attempt === 1
-            ? { ...output(null), code: null, stdout: "", stderr: "timed out", timedOut: true }
+            ? { ...output(null, 1), stderr: "TLS certificate expired; retry later" }
             : output(claim),
       },
     );

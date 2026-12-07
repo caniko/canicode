@@ -241,8 +241,9 @@ function isMigrateHomeInvocation(argv) {
     const token = argv[index];
     if (token === "--") return false;
     if (token === "--wg") {
+      // Match cliArgs.ts normalizeOptionalFlagValue: any non-flag next token is --wg's value.
       const next = argv[index + 1];
-      if (next !== undefined && !next.startsWith("-") && next !== "migrate-home") {
+      if (next !== undefined && !next.startsWith("-")) {
         index += 1;
       }
       continue;
@@ -268,9 +269,18 @@ async function resolveServerInvocation(key) {
     return { command: process.execPath, args: [workspace] };
   }
   if (isMigrateHomeInvocation(process.argv.slice(2))) {
-    // Reuse an already-complete normal runtime without claiming or creating productHome().
-    const normalDir = NodePath.join(resolveProductHomePath(), "runtime", "versions", version);
-    if (isComplete(normalDir)) {
+    // Validate ownership and ancestor safety without claiming before reusing an installed runtime.
+    let normalDir;
+    try {
+      const safeHome = ensureProductHome(resolveProductHomePath(), {
+        claim: false,
+        homeDirectory: NodeOS.homedir(),
+      });
+      normalDir = NodePath.join(safeHome, "runtime", "versions", version);
+    } catch {
+      normalDir = undefined;
+    }
+    if (normalDir && isComplete(normalDir)) {
       return { command: NodePath.join(normalDir, executable), args: [] };
     }
     const dir = bootstrapCacheDir();

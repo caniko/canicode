@@ -1167,16 +1167,17 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
         expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
         expect(acquisitions).toBe(1);
         expect(yield* Deferred.isDone(released)).toBe(false);
-        // Even while the remote child appears open locally, mode=auto can start a new run if it ends
-        // before reaching the peer, so admission must still run before forwarding.
+        // Even explicit steer can be converted to a new run at dispatch if the active turn finishes,
+        // so every remote-child send must admit capacity before forwarding.
         forceBusy = true;
-        const busyAutoWhileOpen = yield* a.call("t3_thread_send", {
+        const busySteerWhileOpen = yield* a.call("t3_thread_send", {
           environmentId: box.environmentId,
           threadId: delegated.remoteChild.threadId,
-          message: "Auto send while open and busy",
+          message: "Steer send while open and busy",
+          mode: "steer",
         });
-        expect(busyAutoWhileOpen.isError).toBe(true);
-        expect(JSON.stringify(busyAutoWhileOpen.content)).toContain("No Fleetix capacity on nomad");
+        expect(busySteerWhileOpen.isError).toBe(true);
+        expect(JSON.stringify(busySteerWhileOpen.content)).toContain("No Fleetix capacity on nomad");
         forceBusy = false;
         yield* Ref.set(thread.status, "completed");
         yield* Deferred.succeed(thread.finished, undefined);
@@ -1335,6 +1336,155 @@ it.effect(
         expect(yield* taskResult(second, delegated.taskId)).toMatchObject({ status: "completed" });
         expect(resumedIds).toEqual([claim.id]);
         expect(yield* Deferred.await(resumedRelease)).toBe(true);
+
+        // Across a restart (empty in-memory retry cache), retrying a persisted follow-up send
+        // must detect recorded.replayed and detach the duplicate claim scope without releasing it.
+        const followClaim = { id: "claim-followup-restart", host: "nomad" as const, holder: "laptop" };
+        const followShutdown = yield* Deferred.make<"handoff" | "released">();
+        const followResumedRelease = yield* Deferred.make<boolean>();
+        let detachedReplayHandles = 0;
+        const makeFollowPlacement = (
+          onShutdown: Deferred.Deferred<"handoff" | "released"> | undefined,
+          releaseTarget: Deferred.Deferred<boolean> | undefined,
+        ) =>
+          Layer.succeed(FleetixPlacement.FleetixPlacement, {
+            enabled: Effect.succeed(true),
+            resolveTargetHost: (peer) =>
+              Effect.succeed(
+                peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
+              ),
+            resolveProjectKey: () => Effect.succeed("phemus"),
+            rankLinks: () => Effect.succeed([]),
+            releasePersistedClaim: () => Effect.void,
+            acquireClaim: () =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  let persisted = false;
+                  let detached = false;
+                  let confirmedStopped = false;
+                  return {
+                    handle: Option.some({
+                      claim: followClaim,
+                      markRunning: () => Effect.void,
+                      markPersisted: () => {
+                        persisted = true;
+                      },
+                      detach: () => {
+                        detached = true;
+                        detachedReplayHandles += 1;
+                      },
+                      confirmStopped: () => {
+                        confirmedStopped = true;
+                      },
+                    }),
+                    state: () => ({ persisted, detached, confirmedStopped }),
+                  };
+                }),
+                ({ state }, exit) => {
+                  const { persisted, detached, confirmedStopped } = state();
+                  if (detached) return Effect.void;
+                  if (persisted && !confirmedStopped && Exit.hasInterrupts(exit)) {
+                    return onShutdown ? Deferred.succeed(onShutdown, "handoff") : Effect.void;
+                  }
+                  return onShutdown
+                    ? Deferred.succeed(onShutdown, "released")
+                    : releaseTarget
+                      ? Deferred.succeed(releaseTarget, confirmedStopped)
+                      : Effect.void;
+                },
+              ).pipe(Effect.map(({ handle }) => handle)),
+            resumeClaim: (saved) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  let confirmedStopped = false;
+                  return {
+                    handle: Option.some({
+                      claim: saved,
+                      markRunning: () => Effect.void,
+                      markPersisted: () => {},
+                      detach: () => {},
+                      confirmStopped: () => {
+                        confirmedStopped = true;
+                      },
+                    }),
+                    isConfirmed: () => confirmedStopped,
+                  };
+                }),
+                ({ isConfirmed }) =>
+                  releaseTarget ? Deferred.succeed(releaseTarget, isConfirmed()) : Effect.void,
+              ).pipe(Effect.map(({ handle }) => handle)),
+          });
+
+        const firstFollowUp = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const third = yield* makeLaptop(
+              database,
+              offers,
+              undefined,
+              Effect.void,
+              makeFollowPlacement(followShutdown, undefined),
+            );
+            yield* linkTo(third.links, boxEnv, "full-access");
+            const sent = yield* third.call("t3_thread_send", {
+              environmentId: box.environmentId,
+              threadId: delegated.remoteChild.threadId,
+              message: "Follow-up across restart",
+              clientRequestId: "follow-across-restart",
+            });
+            expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+            return sent.structuredContent as {
+              readonly threadId: ThreadId;
+              readonly messageId: MessageId;
+              readonly runId: RunId;
+              readonly taskId: NodeId;
+              readonly status: "running";
+              readonly delivery: "started";
+            };
+          }),
+        );
+        expect(yield* Deferred.await(followShutdown)).toBe("handoff");
+
+        const fourth = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          Effect.void,
+          makeFollowPlacement(undefined, followResumedRelease),
+        );
+        yield* linkTo(fourth.links, boxEnv, "full-access");
+        yield* fourth.remote.start();
+        const replayedFollowUp = yield* fourth.remote.followUp(
+          {
+            environmentId: laptop.environmentId,
+            requestNamespace: "session:laptop-parent",
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: "session:laptop-parent",
+              providerInstanceId: instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 0,
+          },
+          box.environmentId,
+          {
+            threadId: delegated.remoteChild.threadId,
+            message: "Follow-up across restart",
+            clientRequestId: "follow-across-restart",
+          },
+          Effect.succeed({
+            threadId: firstFollowUp.threadId,
+            messageId: firstFollowUp.messageId,
+            runId: firstFollowUp.runId,
+            status: firstFollowUp.status,
+            delivery: firstFollowUp.delivery,
+          }),
+        );
+        expect(replayedFollowUp.taskId).toBe(firstFollowUp.taskId);
+        expect(detachedReplayHandles).toBe(1);
+        expect(yield* Deferred.isDone(followResumedRelease)).toBe(false);
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        expect(yield* Deferred.await(followResumedRelease)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

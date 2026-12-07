@@ -687,12 +687,8 @@ const make = Effect.gen(function* () {
       const fleetixEnabled = fleetixService !== undefined && (yield* fleetixService.enabled);
       const matchesTarget = (task: OrchestrationV2Subagent, threadId: ThreadId) =>
         task.remoteChild?.environmentId === environmentId && task.remoteChild.threadId === threadId;
-      // Only an explicit steer/restart without freshContext or outputSchema is guaranteed
-      // never to start a new run if an active run ends before the send reaches the peer.
-      const isPureSteer =
-        (request.mode === "steer" || request.mode === "restart") &&
-        request.freshContext !== true &&
-        request.outputSchema === undefined;
+      // Orchestrator.ts can convert even explicit steer/restart into a new start_immediately run
+      // if the active turn finishes or Stop reaches it, so every remote-child send must admit first.
       const parentBefore =
         parentThreadId === undefined
           ? undefined
@@ -711,8 +707,7 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.orElseSucceed(() => undefined));
       const targetsRemoteChild =
         parentBefore?.subagents.some((task) => matchesTarget(task, request.threadId)) ?? false;
-      const needsAdmission =
-        parentThreadId !== undefined && fleetixEnabled && targetsRemoteChild && !isPureSteer;
+      const needsAdmission = parentThreadId !== undefined && fleetixEnabled && targetsRemoteChild;
 
       const recordFollowUp = Effect.fn("RemoteDelegation.recordFollowUp")(function* (
         sent: OrchestratorMcpThreadSendResult,
@@ -729,11 +724,16 @@ const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => undefined));
         const isThere = (task: OrchestrationV2Subagent) => matchesTarget(task, sent.threadId);
         const finished = parent?.subagents.find((task) => isThere(task) && task.result !== null);
+        // When a Fleetix-admitted send started/queued a real run before the prior local task
+        // projected its result, still record and track it so its claim stays owned.
+        const template =
+          finished ??
+          (claimHandle !== undefined ? parent?.subagents.find((task) => isThere(task)) : undefined);
         // Bound as a follow-up here is: a background caller's foreground run may have ended.
         const parentRun = parent === undefined ? null : followUpOwnerRun(parent.runs);
         if (
-          finished?.remoteChild === undefined ||
-          finished.model === null ||
+          template?.remoteChild === undefined ||
+          template.model === null ||
           parentRun === null ||
           parentRun.rootNodeId === null
         ) {
@@ -751,13 +751,13 @@ const make = Effect.gen(function* () {
             parentRunId: parentRun.id,
             parentNodeId: parentRun.rootNodeId,
             task: request.message,
-            ...(finished.title === null ? {} : { title: finished.title }),
-            driver: finished.driver,
-            modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },
+            ...(template.title === null ? {} : { title: template.title }),
+            driver: template.driver,
+            modelSelection: { instanceId: template.providerInstanceId, model: template.model },
             remoteChild: {
               environmentId,
               threadId: sent.threadId,
-              label: finished.remoteChild.label,
+              label: template.remoteChild.label,
               runId: sent.runId,
               ...(claimHandle === undefined
                 ? {}
@@ -796,8 +796,8 @@ const make = Effect.gen(function* () {
           return {
             sent,
             taskId: taskEvent.event.payload.id,
-            isReplay: false,
-            existingClaimId: undefined,
+            isReplay: recorded.replayed === true,
+            existingClaimId: taskEvent.event.payload.remoteChild?.fleetixClaim?.id,
           };
         }
         // A replayed request recorded the task the first time.
@@ -810,7 +810,7 @@ const make = Effect.gen(function* () {
         return {
           sent,
           taskId: existing?.id,
-          isReplay: existing !== undefined,
+          isReplay: recorded.replayed === true || existing !== undefined,
           existingClaimId: existing?.remoteChild?.fleetixClaim?.id,
         };
       });
@@ -917,7 +917,41 @@ const make = Effect.gen(function* () {
           }
           const { taskId, isReplay, existingClaimId } = recordedOutcome.value;
           if (taskId === undefined) {
-            // Steered or not bound as a new task: release claim immediately.
+            if (
+              handle !== undefined &&
+              (sent.delivery === "started" || sent.delivery === "queued") &&
+              scope.thread !== undefined
+            ) {
+              // Real remote run started/queued without a local task row: still track it until terminal.
+              const watchRemote: OrchestrationV2RemoteTaskChild = {
+                environmentId,
+                threadId: sent.threadId,
+                label: environmentId,
+                runId: sent.runId,
+              };
+              const watchScope = followScope(scope.thread, watchRemote);
+              yield* Effect.gen(function* () {
+                yield* handle.markRunning();
+                const terminal = yield* confirmRemoteTerminal(
+                  watchScope,
+                  watchRemote,
+                  FOLLOW_WAIT_MS,
+                  { queuedOnly: true },
+                ).pipe(
+                  Effect.repeat({ while: (state) => state !== "terminal" }),
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                );
+                if (terminal) handle.confirmStopped();
+              }).pipe(
+                Effect.interruptible,
+                Effect.onExit(close),
+                Effect.forkIn(followers, { startImmediately: true }),
+              );
+              if (pendingResult !== undefined) yield* Deferred.succeed(pendingResult, sent);
+              return sent;
+            }
+            // Steered or restarted without starting a new run: release unused claim immediately.
             yield* close(Exit.void);
             if (pendingResult !== undefined) yield* Deferred.succeed(pendingResult, sent);
             return sent;
@@ -1028,9 +1062,10 @@ const make = Effect.gen(function* () {
     remote: OrchestrationV2RemoteTaskChild,
     key: string,
     reason?: string,
+    options?: { readonly stopFollowUps?: boolean },
   ) => {
     const runId = remote.runId;
-    if (runId === undefined) {
+    if (runId === undefined || options?.stopFollowUps === true) {
       return stopThere(scope, remote, key, reason).pipe(
         Effect.map((status) => ({ status, queuedOnly: false })),
       );
@@ -1042,24 +1077,31 @@ const make = Effect.gen(function* () {
         runLimit: 50,
       })
       .pipe(
-        Effect.map((read) =>
-          read.recentRuns.some((run) => run.runId === runId && run.status === "queued"),
-        ),
-        Effect.orElseSucceed(() => false),
-        Effect.flatMap((queued) =>
-          queued
-            ? forwarding
-                .interruptThread(scope, remote.environmentId, {
-                  threadId: remote.threadId,
-                  runId,
-                  ...(reason === undefined ? {} : { reason }),
-                  clientRequestId: `${key}:${remote.threadId}`,
-                })
-                .pipe(Effect.map((result) => ({ status: result.status, queuedOnly: true })))
-            : stopThere(scope, remote, key, reason).pipe(
-                Effect.map((status) => ({ status, queuedOnly: false })),
-              ),
-        ),
+        Effect.map((read) => read.recentRuns.find((run) => run.runId === runId)?.status),
+        Effect.orElseSucceed(() => undefined),
+        Effect.flatMap((status) => {
+          if (status === "queued") {
+            return forwarding
+              .interruptThread(scope, remote.environmentId, {
+                threadId: remote.threadId,
+                runId,
+                ...(reason === undefined ? {} : { reason }),
+                clientRequestId: `${key}:${remote.threadId}`,
+              })
+              .pipe(Effect.map((result) => ({ status: result.status, queuedOnly: true })));
+          }
+          // Preserve run scope across live handoff and restart: if this run is already terminal
+          // (e.g. a cancelled queued follow-up), never escalate to a whole-thread Stop.
+          if (status !== undefined && isTerminal(status)) {
+            return Effect.succeed({
+              status: status as OrchestratorMcpThreadInterruptResult["status"],
+              queuedOnly: true,
+            });
+          }
+          return stopThere(scope, remote, key, reason).pipe(
+            Effect.map((stopStatus) => ({ status: stopStatus, queuedOnly: false })),
+          );
+        }),
       );
   };
 
@@ -1218,6 +1260,14 @@ const make = Effect.gen(function* () {
             // Gone there, or no link to reach it by: nothing left to stop there.
             const { task } = yield* readTask(parentThreadId, taskId);
             const stopCount = task?.remoteChild?.stopCount;
+            const fleetix = Option.getOrUndefined(placement);
+            const savedClaim = task?.remoteChild?.fleetixClaim;
+            const workloadGone = error.code === "thread_not_found" || error.code === "run_not_found";
+            if (!workloadGone && savedClaim !== undefined && fleetix !== undefined && (yield* fleetix.enabled)) {
+              // No terminal proof when a link/capability is revoked: release unconfirmed to Hub
+              // reconciliation BEFORE marking the task stopped so a crash cannot strand the lease.
+              yield* fleetix.releasePersistedClaim(savedClaim, { confirmedStopped: false });
+            }
             yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
             return false;
           }),
@@ -1281,7 +1331,9 @@ const make = Effect.gen(function* () {
         // Named for its run too: a follow-up task shares the thread there and counts its own stops.
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
         let stopRefused = false;
-        const stopOutcome = yield* stopTaskThere(scope, remote, key).pipe(
+        const stopOutcome = yield* stopTaskThere(scope, remote, key, undefined, {
+          stopFollowUps: remote.stoppedThere === false,
+        }).pipe(
           // Its thread there now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
           Effect.catchIf(isModeRefusal, (error) => {
@@ -1292,9 +1344,9 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ status: "refused" as const, queuedOnly: false }));
           }),
         );
-        if (!stopRefused && hasManagedClaim && !isTerminal(stopOutcome.status)) {
-          // Wait for terminal proof before persisting stoppedThere=true so a coordinator restart
-          // still selects this cancelled task and keeps renewing its live claim.
+        if (hasManagedClaim && (stopRefused || !isTerminal(stopOutcome.status))) {
+          // Wait for terminal proof before persisting stoppedThere=true (even after a write-mode
+          // refusal, since waitForThread is read-only) so restart still renews the live claim.
           const state = yield* confirmRemoteTerminal(scope, remote, FOLLOW_WAIT_MS, {
             queuedOnly: stopOutcome.queuedOnly,
           });
@@ -1310,7 +1362,7 @@ const make = Effect.gen(function* () {
         );
         const isSettled = yield* settled(parentThreadId, taskId);
         if (!isSettled) return "continue" as FollowStep;
-        return (stopRefused ? "unconfirmed" : "confirmed") as FollowStep;
+        return (stopRefused && !hasManagedClaim ? "unconfirmed" : "confirmed") as FollowStep;
       }
       if (hasManagedClaim && (task.status === "cancelled" || task.status === "interrupted")) {
         const state = yield* confirmRemoteTerminal(scope, remote, FOLLOW_WAIT_MS);
@@ -1606,7 +1658,16 @@ const make = Effect.gen(function* () {
               const savedClaim = fleetixEnabled
                 ? yield* readTask(parentThreadId, taskId).pipe(
                     Effect.map(({ task }) => task?.remoteChild?.fleetixClaim),
-                    Effect.orElseSucceed(() => undefined),
+                    Effect.catchIf(
+                      (error) =>
+                        error._tag === "OrchestratorProjectionError" &&
+                        typeof error.cause === "object" &&
+                        error.cause !== null &&
+                        "_tag" in error.cause &&
+                        error.cause._tag === "ProjectionStoreThreadNotFoundError",
+                      () => Effect.undefined,
+                    ),
+                    Effect.retry(followRetry),
                   )
                 : undefined;
               if (fleetix === undefined || savedClaim === undefined) {

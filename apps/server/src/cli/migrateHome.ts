@@ -203,30 +203,89 @@ function findManagedWorkspacesInSource(fromBase: string): ReadonlyArray<string> 
           .map((row) => row.name)
           .filter((name): name is string => typeof name === "string"),
       );
-      const queries: Array<string> = [];
+      const checkCandidate = (rawPath: string) => {
+        if (rawPath.trim().length === 0) return;
+        const lexical = NodePath.resolve(rawPath);
+        const canonical = resolveCandidatePath(rawPath);
+        if (contains(fromBase, lexical) || contains(fromBase, canonical)) {
+          affected.add(rawPath);
+        }
+      };
       if (tables.has("projection_projects")) {
-        queries.push(
-          "SELECT workspace_root AS path FROM projection_projects WHERE deleted_at IS NULL",
+        const columns = new Set(
+          (
+            db.prepare("PRAGMA table_info(projection_projects)").all() as Array<{
+              readonly name?: unknown;
+            }>
+          )
+            .map((column) => column.name)
+            .filter((name): name is string => typeof name === "string"),
         );
+        const hasTrackedFolders = columns.has("tracked_folders_json");
+        const rows = db
+          .prepare(
+            hasTrackedFolders
+              ? "SELECT workspace_root, tracked_folders_json FROM projection_projects WHERE deleted_at IS NULL"
+              : "SELECT workspace_root FROM projection_projects WHERE deleted_at IS NULL",
+          )
+          .all() as Array<{
+          readonly workspace_root?: unknown;
+          readonly tracked_folders_json?: unknown;
+        }>;
+        for (const row of rows) {
+          if (typeof row.workspace_root === "string") {
+            checkCandidate(row.workspace_root);
+          }
+          if (hasTrackedFolders && row.tracked_folders_json !== null && row.tracked_folders_json !== undefined) {
+            if (typeof row.tracked_folders_json !== "string") {
+              throw new Error("Malformed projection_projects.tracked_folders_json value.");
+            }
+            const parsed: unknown = JSON.parse(row.tracked_folders_json);
+            if (!Array.isArray(parsed)) {
+              throw new Error("Malformed projection_projects.tracked_folders_json array.");
+            }
+            for (const entry of parsed) {
+              if (typeof entry === "string") {
+                checkCandidate(entry);
+              } else if (
+                typeof entry === "object" &&
+                entry !== null &&
+                "path" in entry &&
+                typeof (entry as { readonly path?: unknown }).path === "string"
+              ) {
+                checkCandidate((entry as { readonly path: string }).path);
+              }
+            }
+          }
+        }
       }
       if (tables.has("projection_threads")) {
-        queries.push(
-          "SELECT worktree_path AS path FROM projection_threads WHERE deleted_at IS NULL AND worktree_path IS NOT NULL",
-        );
+        const rows = db
+          .prepare(
+            "SELECT worktree_path AS path FROM projection_threads WHERE deleted_at IS NULL AND worktree_path IS NOT NULL",
+          )
+          .all() as Array<{ readonly path?: unknown }>;
+        for (const row of rows) {
+          if (typeof row.path === "string") checkCandidate(row.path);
+        }
       }
       if (tables.has("orchestration_v2_projection_threads")) {
-        queries.push(
-          "SELECT json_extract(payload_json, '$.worktreePath') AS path FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND json_valid(payload_json) AND json_type(payload_json, '$.worktreePath') = 'text'",
-        );
-      }
-      for (const query of queries) {
-        const rows = db.prepare(query).all() as Array<{ readonly path?: unknown }>;
+        const rows = db
+          .prepare(
+            "SELECT payload_json FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL",
+          )
+          .all() as Array<{ readonly payload_json?: unknown }>;
         for (const row of rows) {
-          if (typeof row.path !== "string" || row.path.trim().length === 0) continue;
-          const lexical = NodePath.resolve(row.path);
-          const canonical = resolveCandidatePath(row.path);
-          if (contains(fromBase, lexical) || contains(fromBase, canonical)) {
-            affected.add(row.path);
+          if (typeof row.payload_json !== "string") {
+            throw new Error("Malformed orchestration_v2_projection_threads.payload_json value.");
+          }
+          const parsed: unknown = JSON.parse(row.payload_json);
+          if (typeof parsed !== "object" || parsed === null) {
+            throw new Error("Malformed orchestration_v2_projection_threads.payload_json object.");
+          }
+          const worktreePath = (parsed as { readonly worktreePath?: unknown }).worktreePath;
+          if (typeof worktreePath === "string") {
+            checkCandidate(worktreePath);
           }
         }
       }
