@@ -1090,6 +1090,7 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
         let acquisitions = 0;
         let runningMarks = 0;
         let forceBusy = outcome === "busy";
+        const claimKeys: Array<string> = [];
         const placement = Layer.succeed(FleetixPlacement.FleetixPlacement, {
           enabled: Effect.succeed(true),
           resolveTargetHost: (peer) =>
@@ -1100,7 +1101,7 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
           rankLinks: () => Effect.succeed([]),
           resumeClaim: () => Effect.succeedNone,
           releasePersistedClaim: () => Effect.void,
-          acquireClaim: ({ targetHost }) =>
+          acquireClaim: ({ targetHost, idempotencyKey }) =>
             forceBusy
               ? Effect.fail(
                   new FleetixPlacement.FleetixPlacementBusyError({
@@ -1112,7 +1113,9 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
               : Effect.acquireRelease(
                   Effect.sync(() => {
                     acquisitions++;
+                    claimKeys.push(idempotencyKey);
                     let confirmedStopped = false;
+                    let detached = false;
                     return {
                       handle: Option.some({
                         claim,
@@ -1121,14 +1124,20 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
                             runningMarks++;
                           }),
                         markPersisted: () => {},
+                        detach: () => {
+                          detached = true;
+                        },
                         confirmStopped: () => {
                           confirmedStopped = true;
                         },
                       }),
-                      isConfirmed: () => confirmedStopped,
+                      state: () => ({ confirmedStopped, detached }),
                     };
                   }),
-                  ({ isConfirmed }) => Deferred.succeed(released, isConfirmed()),
+                  ({ state }) => {
+                    const { confirmedStopped, detached } = state();
+                    return detached ? Effect.void : Deferred.succeed(released, confirmedStopped);
+                  },
                 ).pipe(Effect.map(({ handle }) => handle)),
         });
         const a = yield* makeLaptop(database, offers, undefined, Effect.void, placement);
@@ -1158,6 +1167,17 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
         expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
         expect(acquisitions).toBe(1);
         expect(yield* Deferred.isDone(released)).toBe(false);
+        // Even while the remote child appears open locally, mode=auto can start a new run if it ends
+        // before reaching the peer, so admission must still run before forwarding.
+        forceBusy = true;
+        const busyAutoWhileOpen = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+          message: "Auto send while open and busy",
+        });
+        expect(busyAutoWhileOpen.isError).toBe(true);
+        expect(JSON.stringify(busyAutoWhileOpen.content)).toContain("No Fleetix capacity on nomad");
+        forceBusy = false;
         yield* Ref.set(thread.status, "completed");
         yield* Deferred.succeed(thread.finished, undefined);
         expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "completed" });
@@ -1175,6 +1195,26 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
         });
         expect(busyFollowUp.isError).toBe(true);
         expect(JSON.stringify(busyFollowUp.content)).toContain("No Fleetix capacity on nomad");
+        // Follow-up admission scopes its idempotencyKey by requestNamespace and deduplicates retries.
+        forceBusy = false;
+        const follow1 = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+          message: "Follow up after capacity returns",
+          clientRequestId: "follow-retry-1",
+        });
+        expect(follow1.isError, JSON.stringify(follow1.content)).toBe(false);
+        const follow2 = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+          message: "Follow up after capacity returns",
+          clientRequestId: "follow-retry-1",
+        });
+        expect(follow2.isError, JSON.stringify(follow2.content)).toBe(false);
+        expect(acquisitions).toBe(2);
+        expect(claimKeys[1]).toContain(encodeURIComponent("follow-retry-1"));
+        expect(claimKeys[1]).toMatch(/^followup:[^:]+:/);
+        yield* Deferred.succeed(thread.laterFinished, undefined);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1219,6 +1259,7 @@ it.effect(
                       markPersisted: () => {
                         persisted = true;
                       },
+                      detach: () => {},
                       confirmStopped: () => {
                         confirmedStopped = true;
                       },
@@ -1248,6 +1289,7 @@ it.effect(
                       claim: saved,
                       markRunning: () => Effect.void,
                       markPersisted: () => {},
+                      detach: () => {},
                       confirmStopped: () => {
                         confirmedStopped = true;
                       },
@@ -1332,6 +1374,7 @@ it.effect(
                     claim,
                     markRunning: () => Effect.void,
                     markPersisted: () => {},
+                    detach: () => {},
                     confirmStopped: () => {
                       confirmedStopped = true;
                     },
@@ -1356,14 +1399,25 @@ it.effect(
         });
         expect(cancelled.isError, JSON.stringify(cancelled.content)).toBe(false);
         expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "cancelled" });
-        // Neither immediate persisted release nor follower scope release may confirm stop yet.
+        // Neither immediate persisted release nor follower scope release may confirm stop yet,
+        // and the cancelled task must stay open for restart claim renewal until terminal proof.
         expect(persistedReleases).toEqual([]);
         expect(yield* Deferred.isDone(released)).toBe(false);
+        expect(
+          (yield* a.projections.getOpenRemoteDelegatedTasks).some(
+            (open) => open.taskId === delegated.taskId,
+          ),
+        ).toBe(true);
 
         // Once the remote thread actually reaches a terminal state, the follower confirms stop.
         yield* Ref.set(thread.status, "interrupted");
         yield* Deferred.succeed(thread.finished, undefined);
         expect(yield* Deferred.await(released)).toBe(true);
+        expect(
+          (yield* a.projections.getOpenRemoteDelegatedTasks).some(
+            (open) => open.taskId === delegated.taskId,
+          ),
+        ).toBe(false);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

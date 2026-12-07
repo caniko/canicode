@@ -31,7 +31,7 @@ const userdataFiles = [
 ];
 const userdataDirectories = ["secrets", "attachments", "providers", "themes"];
 const baseDirectories = ["workflows"];
-const managedWorkspaceDirectories = ["projects", "scratch"];
+const managedWorkspaceDirectories = ["projects", "scratch", "worktrees", "dev/worktrees"];
 // Match CodexHomeLayout.ts: shadow homes link every non-private, non-local entry from sharedHomePath.
 const codexPrivateEntries = new Set(["auth.json", "auth.lock", "models_cache.json"]);
 const codexPartitionedModelsCache = /^models_cache\.[^.]+\.json$/;
@@ -70,16 +70,31 @@ function readCodexSharedHomes(fromBase: string, homeDirectory: string): Readonly
         { readonly driver?: unknown; readonly config?: { readonly homePath?: unknown } }
       >;
     };
+    const instances =
+      parsed.providerInstances && typeof parsed.providerInstances === "object"
+        ? parsed.providerInstances
+        : undefined;
+    const defaultInstance = instances?.codex;
     const legacyHome = parsed.providers?.codex?.homePath;
-    if (typeof legacyHome === "string" && legacyHome.trim().length > 0) {
-      map.set("__default__", NodePath.resolve(expandTildeSync(legacyHome, homeDirectory)));
+    // Match serverSettings.ts: legacy providers.codex applies only to the default "codex" instance
+    // when providerInstances.codex is absent or has no config object.
+    if (
+      typeof legacyHome === "string" &&
+      legacyHome.trim().length > 0 &&
+      (defaultInstance === undefined ||
+        (defaultInstance.config === undefined &&
+          (defaultInstance.driver === undefined || defaultInstance.driver === "codex")))
+    ) {
+      map.set("codex", NodePath.resolve(expandTildeSync(legacyHome, homeDirectory)));
     }
-    if (parsed.providerInstances && typeof parsed.providerInstances === "object") {
-      for (const [instanceId, instance] of Object.entries(parsed.providerInstances)) {
+    if (instances) {
+      for (const [instanceId, instance] of Object.entries(instances)) {
         if (instance?.driver !== "codex" && instanceId !== "codex") continue;
         const customHome = instance?.config?.homePath;
         if (typeof customHome === "string" && customHome.trim().length > 0) {
           map.set(instanceId, NodePath.resolve(expandTildeSync(customHome, homeDirectory)));
+        } else if (instance?.config !== undefined) {
+          map.set(instanceId, defaultShared);
         }
       }
     }
@@ -135,6 +150,23 @@ function canonicalDestination(path: string): string {
   return NodePath.join(canonicalDestination(parent), NodePath.basename(path));
 }
 
+function resolveCandidatePath(rawPath: string): string {
+  const resolved = NodePath.resolve(rawPath);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = NodeFS.realpathSync(cursor);
+      return tail.length === 0 ? real : NodePath.join(real, ...tail.reverse());
+    } catch {
+      const parent = NodePath.dirname(cursor);
+      if (parent === cursor) return resolved;
+      tail.push(NodePath.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
 const contains = (parent: string, child: string) => {
   const relative = NodePath.relative(parent, child);
   return (
@@ -152,32 +184,58 @@ function findManagedWorkspacesInSource(fromBase: string): ReadonlyArray<string> 
       affected.add(NodePath.join(dirPath, child));
     }
   }
-  const dbPath = NodePath.join(fromBase, "userdata", "statev2.sqlite");
-  const dbInfo = stat(dbPath);
-  if (dbInfo?.isFile() && dbInfo.nlink === 1) {
+  for (const dbName of ["statev2.sqlite", "state.sqlite"] as const) {
+    const dbPath = NodePath.join(fromBase, "userdata", dbName);
+    const dbInfo = stat(dbPath);
+    if (dbInfo === undefined) continue;
+    if (!dbInfo.isFile() || dbInfo.nlink !== 1) {
+      throw new Error(`Refusing linked or unexpected state database at ${dbPath}.`);
+    }
     let db: NodeSqlite.DatabaseSync | undefined;
     try {
       db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-      const rows = db
-        .prepare("SELECT workspace_root FROM projection_projects WHERE deleted_at IS NULL")
-        .all() as Array<{ readonly workspace_root?: unknown }>;
-      for (const row of rows) {
-        if (typeof row.workspace_root !== "string" || row.workspace_root.trim().length === 0) {
-          continue;
-        }
-        const resolvedRoot = (() => {
-          try {
-            return canonicalDestination(NodePath.resolve(row.workspace_root));
-          } catch {
-            return NodePath.resolve(row.workspace_root);
+      const tables = new Set(
+        (
+          db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .all() as Array<{ readonly name?: unknown }>
+        )
+          .map((row) => row.name)
+          .filter((name): name is string => typeof name === "string"),
+      );
+      const queries: Array<string> = [];
+      if (tables.has("projection_projects")) {
+        queries.push(
+          "SELECT workspace_root AS path FROM projection_projects WHERE deleted_at IS NULL",
+        );
+      }
+      if (tables.has("projection_threads")) {
+        queries.push(
+          "SELECT worktree_path AS path FROM projection_threads WHERE deleted_at IS NULL AND worktree_path IS NOT NULL",
+        );
+      }
+      if (tables.has("orchestration_v2_projection_threads")) {
+        queries.push(
+          "SELECT json_extract(payload_json, '$.worktreePath') AS path FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND json_valid(payload_json) AND json_type(payload_json, '$.worktreePath') = 'text'",
+        );
+      }
+      for (const query of queries) {
+        const rows = db.prepare(query).all() as Array<{ readonly path?: unknown }>;
+        for (const row of rows) {
+          if (typeof row.path !== "string" || row.path.trim().length === 0) continue;
+          const lexical = NodePath.resolve(row.path);
+          const canonical = resolveCandidatePath(row.path);
+          if (contains(fromBase, lexical) || contains(fromBase, canonical)) {
+            affected.add(row.path);
           }
-        })();
-        if (contains(fromBase, resolvedRoot)) {
-          affected.add(row.workspace_root);
         }
       }
-    } catch {
-      // Non-SQLite fixture or older schema without projection_projects: directory check still ran.
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Unable to inspect ${dbPath} for managed workspaces or worktrees: ${reason}`,
+        { cause: error },
+      );
     } finally {
       db?.close();
     }
@@ -290,7 +348,7 @@ function collectEntries(fromBase: string, homeDirectory: string) {
   const managedWorkspaces = findManagedWorkspacesInSource(fromBase);
   if (managedWorkspaces.length > 0) {
     throw new Error(
-      `Refusing cutover while managed project or scratch workspaces remain inside ${fromBase}. Relocate them before migrating: ${managedWorkspaces.join(", ")}.`,
+      `Refusing cutover while managed workspaces or worktrees remain inside ${fromBase}. Relocate them before migrating: ${managedWorkspaces.join(", ")}.`,
     );
   }
   const codexSharedHomes = readCodexSharedHomes(fromBase, homeDirectory);

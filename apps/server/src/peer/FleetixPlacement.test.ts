@@ -228,11 +228,14 @@ const fixture = (
   options?: {
     readonly grant?: ProcessRunner.ProcessRunOutput;
     readonly statusData?: unknown;
-    readonly heartbeatResult?: ProcessRunner.ProcessRunOutput;
+    readonly heartbeatResult?:
+      | ProcessRunner.ProcessRunOutput
+      | ((attempt: number) => ProcessRunner.ProcessRunOutput);
   },
 ) =>
   Effect.gen(function* () {
     const calls: ProcessRunner.ProcessRunInput[] = [];
+    let heartbeats = 0;
     const pulsed = yield* Deferred.make<void>();
     const placement = yield* FleetixPlacement.pipe(
       Effect.provide(
@@ -249,9 +252,15 @@ const fixture = (
                         return output(options?.statusData ?? snapshot);
                       case "claim":
                         return options?.grant ?? output(claim);
-                      case "heartbeat":
-                        yield* Deferred.succeed(pulsed, undefined);
-                        return options?.heartbeatResult ?? output(claim);
+                      case "heartbeat": {
+                        heartbeats += 1;
+                        if (heartbeats >= 2) yield* Deferred.succeed(pulsed, undefined);
+                        const reply =
+                          typeof options?.heartbeatResult === "function"
+                            ? options.heartbeatResult(heartbeats)
+                            : options?.heartbeatResult;
+                        return reply ?? output(claim);
+                      }
                       case "release":
                         return output({ outcome: "released" });
                       default:
@@ -466,7 +475,7 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
     // Lost/fenced claim on resume returns Option.none() without beating or releasing it.
     const lost = yield* fixture(
       { CANICODE_FLEETIX_PLACEMENT: "1" },
-      { heartbeatResult: output(null, 1) },
+      { heartbeatResult: { ...output(null, 1), stderr: "ClaimFenced: claim was fenced" } },
     );
     yield* Effect.scoped(
       Effect.gen(function* () {
@@ -474,6 +483,41 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
       }),
     );
     expect(lost.calls.map(({ args }) => args[4])).toEqual(["heartbeat"]);
+
+    // Transient heartbeat timeout on resume keeps renewing instead of abandoning the lease.
+    const transient = yield* fixture(
+      { CANICODE_FLEETIX_PLACEMENT: "1", CANICODE_FLEETIX_CLAIM_TTL_SECS: "30" },
+      {
+        heartbeatResult: (attempt) =>
+          attempt === 1
+            ? { ...output(null), code: null, stdout: "", stderr: "timed out", timedOut: true }
+            : output(claim),
+      },
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const resumed = Option.getOrThrow(yield* transient.placement.resumeClaim(claim));
+        yield* TestClock.adjust("10 seconds");
+        yield* Deferred.await(transient.pulsed);
+        resumed.confirmStopped();
+      }),
+    );
+    expect(transient.calls.map(({ args }) => args[4])).toEqual([
+      "heartbeat",
+      "heartbeat",
+      "release",
+    ]);
+    expect(transient.calls[2]?.args).toEqual(releaseConfirmed);
+
+    // detach() stops pulse without releasing the shared claim.
+    const detached = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const handle = Option.getOrThrow(yield* detached.placement.acquireClaim(input));
+        handle.detach();
+      }),
+    );
+    expect(detached.calls.map(({ args }) => args[4])).toEqual(["claim"]);
   }),
 );
 

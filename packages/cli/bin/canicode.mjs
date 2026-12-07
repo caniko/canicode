@@ -28,17 +28,20 @@ const executable = process.platform === "win32" ? "canicode.exe" : "canicode";
 // Well inside launchd's 20 s ExitTimeOut, which SIGKILLs only the launcher and orphans the runtime.
 const TERMINATE_GRACE_MS = 5_000;
 
-function productHome() {
+function resolveProductHomePath() {
   const raw = process.env.CANICODE_HOME?.trim();
   const home = NodeOS.homedir();
-  const directory = !raw
+  return !raw
     ? NodePath.join(home, resolveChannelIdentity(version).homeDirectory)
     : raw === "~"
       ? home
       : raw.startsWith("~/") || raw.startsWith("~\\")
         ? NodePath.join(home, raw.slice(2))
         : NodePath.resolve(raw);
-  return ensureProductHome(directory, { claim: true, homeDirectory: home });
+}
+
+function productHome() {
+  return ensureProductHome(resolveProductHomePath(), { claim: true, homeDirectory: NodeOS.homedir() });
 }
 
 const isTransient = (status) => status === 408 || status === 429 || status >= 500;
@@ -220,9 +223,38 @@ function bootstrapCacheDir() {
   return NodePath.join(base, "canicode-bootstrap", "runtime", "versions", version);
 }
 
+const rootValueFlags = new Set([
+  "--mode",
+  "--port",
+  "--host",
+  "--base-dir",
+  "--dev-url",
+  "--bootstrap-fd",
+  "--tailscale-serve-port",
+  "--wg-cidr",
+  "--log-level",
+  "--completions",
+]);
+
 function isMigrateHomeInvocation(argv) {
-  const end = argv.indexOf("--");
-  return (end === -1 ? argv : argv.slice(0, end)).includes("migrate-home");
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--") return false;
+    if (token === "--wg") {
+      const next = argv[index + 1];
+      if (next !== undefined && !next.startsWith("-") && next !== "migrate-home") {
+        index += 1;
+      }
+      continue;
+    }
+    if (rootValueFlags.has(token)) {
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    return token === "migrate-home";
+  }
+  return false;
 }
 
 async function resolveServerInvocation(key) {
@@ -235,10 +267,17 @@ async function resolveServerInvocation(key) {
   ) {
     return { command: process.execPath, args: [workspace] };
   }
-  // `migrate-home` requires an empty destination, so never claim or populate productHome() first.
-  const dir = isMigrateHomeInvocation(process.argv.slice(2))
-    ? bootstrapCacheDir()
-    : NodePath.join(productHome(), "runtime", "versions", version);
+  if (isMigrateHomeInvocation(process.argv.slice(2))) {
+    // Reuse an already-complete normal runtime without claiming or creating productHome().
+    const normalDir = NodePath.join(resolveProductHomePath(), "runtime", "versions", version);
+    if (isComplete(normalDir)) {
+      return { command: NodePath.join(normalDir, executable), args: [] };
+    }
+    const dir = bootstrapCacheDir();
+    if (!isComplete(dir)) await install(dir, key);
+    return { command: NodePath.join(dir, executable), args: [] };
+  }
+  const dir = NodePath.join(productHome(), "runtime", "versions", version);
   if (!isComplete(dir)) await install(dir, key);
   return { command: NodePath.join(dir, executable), args: [] };
 }

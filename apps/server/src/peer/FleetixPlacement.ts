@@ -233,6 +233,8 @@ export interface FleetixClaimHandle {
   readonly markRunning: () => Effect.Effect<void>;
   /** Mark this live claim persisted so coordinator shutdown stops heartbeats without fencing it. */
   readonly markPersisted: () => void;
+  /** Drop local pulse ownership without releasing the Hub claim (used on idempotent replay). */
+  readonly detach: () => void;
   /** Mark the remote workload confirmed stopped so the scope finalizer releases cleanly. */
   readonly confirmStopped: () => void;
 }
@@ -407,24 +409,49 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
+  const terminalHeartbeatRejection =
+    /\b(claim_?fenced|claim_?not_?found|claim_?expired|already_?released|fenced|not found|expired)\b/i;
+
   const heartbeat = Effect.fn("FleetixPlacement.heartbeat")(
     function* (claim: FleetixActiveClaim, running: boolean) {
-      const output = yield* run([
-        "heartbeat",
-        claim.id,
-        "--holder",
-        claim.holder,
-        "--ttl-secs",
-        ttlSeconds,
-        ...(running ? ["--running"] : []),
-      ]);
-      if (Option.isNone(decodeClaim(output))) {
-        return yield* Effect.fail("Invalid Fleetix heartbeat response.");
+      const result = yield* runner.run({
+        command,
+        args: [
+          "--output",
+          "json",
+          "host",
+          "compute",
+          "heartbeat",
+          claim.id,
+          "--holder",
+          claim.holder,
+          "--ttl-secs",
+          ttlSeconds,
+          ...(running ? ["--running"] : []),
+        ],
+        timeout: "5 seconds",
+      });
+      if (result.code === 0 && !result.timedOut && Option.isSome(decodeClaim(result.stdout))) {
+        return "ok" as const;
       }
-      return true;
+      const detail = `${result.stderr}\n${result.stdout}`.trim();
+      const outcome =
+        !result.timedOut && terminalHeartbeatRejection.test(detail)
+          ? ("lost" as const)
+          : ("transient" as const);
+      yield* Effect.logWarning("fleetix-placement.heartbeat-failed", {
+        claimId: claim.id,
+        host: claim.host,
+        code: result.code,
+        timedOut: result.timedOut,
+        outcome,
+      });
+      return outcome;
     },
     Effect.catch((error) =>
-      Effect.logWarning("fleetix-placement.heartbeat-failed", error).pipe(Effect.as(false)),
+      Effect.logWarning("fleetix-placement.heartbeat-failed", error).pipe(
+        Effect.as("transient" as const),
+      ),
     ),
   );
 
@@ -437,11 +464,16 @@ const make = Effect.gen(function* () {
 
   const startManagedClaim = Effect.fn("FleetixPlacement.startManagedClaim")(function* (
     claim: FleetixActiveClaim,
-    options: { readonly initialRunning: boolean; readonly initialPersisted: boolean },
+    options: {
+      readonly initialRunning: boolean;
+      readonly initialRunningConfirmed: boolean;
+      readonly initialPersisted: boolean;
+    },
   ): Effect.fn.Return<ManagedClaimState> {
     let launchStarted = options.initialRunning;
-    let runningConfirmed = options.initialRunning;
+    let runningConfirmed = options.initialRunningConfirmed;
     let persisted = options.initialPersisted;
+    let detached = false;
     let stopped = false;
     let closed = false;
     const pulse = yield* Effect.sleep(`${period} seconds`).pipe(
@@ -449,9 +481,9 @@ const make = Effect.gen(function* () {
         Effect.suspend(() => {
           const sentRunning = launchStarted;
           return heartbeat(claim, sentRunning).pipe(
-            Effect.tap((ok) =>
+            Effect.tap((outcome) =>
               Effect.sync(() => {
-                if (ok && sentRunning) runningConfirmed = true;
+                if (outcome === "ok" && sentRunning) runningConfirmed = true;
               }),
             ),
           );
@@ -465,8 +497,8 @@ const make = Effect.gen(function* () {
     const markRunning = Effect.fn("FleetixPlacement.markRunning")(function* () {
       if (closed) return;
       launchStarted = true;
-      const ok = yield* heartbeat(claim, true);
-      if (ok) runningConfirmed = true;
+      const outcome = yield* heartbeat(claim, true);
+      if (outcome === "ok") runningConfirmed = true;
     });
 
     const handle: FleetixClaimHandle = {
@@ -474,6 +506,9 @@ const make = Effect.gen(function* () {
       markRunning,
       markPersisted: () => {
         persisted = true;
+      },
+      detach: () => {
+        detached = true;
       },
       confirmStopped: () => {
         stopped = true;
@@ -485,6 +520,7 @@ const make = Effect.gen(function* () {
       handle,
       finalizeAction: (exit) => {
         closed = true;
+        if (detached) return "handoff";
         if (stopped) {
           return runningConfirmed ? "release-confirmed" : "release-unconfirmed";
         }
@@ -544,6 +580,7 @@ const make = Effect.gen(function* () {
         }
         return yield* startManagedClaim(claim, {
           initialRunning: false,
+          initialRunningConfirmed: false,
           initialPersisted: false,
         });
       }),
@@ -556,8 +593,8 @@ const make = Effect.gen(function* () {
     claim: FleetixActiveClaim,
   ) {
     if (!enabled) return Option.none();
-    const renewed = yield* heartbeat(claim, true);
-    if (!renewed) {
+    const initial = yield* heartbeat(claim, true);
+    if (initial === "lost") {
       yield* Effect.logWarning("fleetix-placement.resume-lost", {
         claimId: claim.id,
         host: claim.host,
@@ -565,7 +602,11 @@ const make = Effect.gen(function* () {
       return Option.none();
     }
     const state = yield* Effect.acquireRelease(
-      startManagedClaim(claim, { initialRunning: true, initialPersisted: true }),
+      startManagedClaim(claim, {
+        initialRunning: true,
+        initialRunningConfirmed: initial === "ok",
+        initialPersisted: true,
+      }),
       finalizeManagedClaim,
     );
     return Option.some(state.handle);

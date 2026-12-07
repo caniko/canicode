@@ -19,6 +19,15 @@ import { migrateHomeCommand } from "./migrateHome.ts";
 
 const run = Command.runWith(migrateHomeCommand, { version: "0.0.0" });
 
+const seedSqlite = (dbPath: string, sql?: string) => {
+  const db = new NodeSqlite.DatabaseSync(dbPath);
+  try {
+    db.exec(sql ?? "CREATE TABLE IF NOT EXISTS _meta (k TEXT PRIMARY KEY)");
+  } finally {
+    db.close();
+  }
+};
+
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const { join } = yield* Path.Path;
@@ -27,7 +36,7 @@ const fixture = Effect.gen(function* () {
   const to = join(homeDirectory, "canicode");
   const source = join(from, "userdata");
   yield* fs.makeDirectory(source, { recursive: true });
-  yield* fs.writeFileString(join(source, "statev2.sqlite"), "database");
+  seedSqlite(join(source, "statev2.sqlite"));
   const migrate = (args: ReadonlyArray<string>, destination = to) =>
     run(["--from", from, "--to", destination, ...args]).pipe(
       Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
@@ -80,10 +89,10 @@ it.effect("uses the default home instead of either legacy environment variable",
       Effect.provideService(HostProcess.Environment, { M3CODE_BASE_DIR: from, T3CODE_HOME: from }),
     );
     expect(
-      yield* fs.readFileString(
+      yield* fs.readFile(
         join(homeDirectory, DEFAULT_HOME_DIRECTORY, "userdata", "statev2.sqlite"),
       ),
-    ).toBe("database");
+    ).toEqual(yield* fs.readFile(join(from, "userdata", "statev2.sqlite")));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -147,16 +156,20 @@ it.effect("publishes durable data including keybindings, themes, and workflows w
     yield* fs.makeDirectory(join(from, "workflows", "team"), { recursive: true });
     yield* fs.writeFileString(join(from, "workflows", "team", "deploy.md"), "workflow");
     for (const name of [...durable, ...ephemeral]) {
-      yield* fs.writeFileString(
-        join(source, name),
-        name === "server.json" || name === "server-owner.sqlite" ? "" : name,
-      );
+      if (name === "state.sqlite") {
+        seedSqlite(join(source, name));
+      } else {
+        yield* fs.writeFileString(
+          join(source, name),
+          name === "server.json" || name === "server-owner.sqlite" ? "" : name,
+        );
+      }
     }
     yield* migrate([]);
     const target = join(to, "userdata");
     for (const name of ["statev2.sqlite", ...durable]) {
       const output = join(target, name);
-      expect(yield* fs.readFileString(output)).toBe(yield* fs.readFileString(join(source, name)));
+      expect(yield* fs.readFile(output)).toEqual(yield* fs.readFile(join(source, name)));
       expect((yield* fs.stat(output)).mode & 0o777).toBe(0o600);
     }
     expect(yield* fs.readFileString(join(to, "workflows", "team", "deploy.md"))).toBe("workflow");
@@ -177,8 +190,10 @@ it.effect("publishes durable data including keybindings, themes, and workflows w
 it.effect("skips known managed provider symlinks while still rejecting unexpected or private links", () =>
   Effect.gen(function* () {
     const { fs, join, homeDirectory, source, to, migrate } = yield* fixture;
+    const defaultCodex = join(homeDirectory, ".codex");
     const sharedCodex = join(homeDirectory, "custom-codex");
     const sharedGemini = join(homeDirectory, ".gemini");
+    yield* fs.makeDirectory(join(defaultCodex, "sessions"), { recursive: true });
     yield* fs.makeDirectory(join(sharedCodex, "sessions"), { recursive: true });
     yield* fs.writeFileString(join(sharedCodex, "state_5.sqlite"), "state");
     yield* fs.writeFileString(join(sharedCodex, "session_index.jsonl"), "{}\n");
@@ -187,15 +202,24 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
     yield* fs.writeFileString(
       join(source, "settings.json"),
       JSON.stringify({
+        providers: { codex: { homePath: "~/stale-legacy-codex" } },
         providerInstances: {
+          codex: { driver: "codex", config: { homePath: "" } },
+          "codex-work": { driver: "codex", config: {} },
           custom: { driver: "codex", config: { homePath: "~/custom-codex" } },
         },
       }),
     );
+    const defaultCodexShadow = join(source, "providers", "codex", "codex", "shadow");
+    const workCodexShadow = join(source, "providers", "codex", "codex-work", "shadow");
     const codexShadow = join(source, "providers", "codex", "custom", "shadow");
     const agyProfile = join(source, "providers", "antigravity", "profile-1");
+    yield* fs.makeDirectory(defaultCodexShadow, { recursive: true });
+    yield* fs.makeDirectory(workCodexShadow, { recursive: true });
     yield* fs.makeDirectory(codexShadow, { recursive: true });
     yield* fs.makeDirectory(join(agyProfile, "config"), { recursive: true });
+    yield* fs.symlink(join(defaultCodex, "sessions"), join(defaultCodexShadow, "sessions"));
+    yield* fs.symlink(join(defaultCodex, "sessions"), join(workCodexShadow, "sessions"));
     yield* fs.writeFileString(join(codexShadow, "auth.json"), '{"token":"ok"}');
     yield* fs.symlink(join(sharedCodex, "sessions"), join(codexShadow, "sessions"));
     yield* fs.symlink(join(sharedCodex, "state_5.sqlite"), join(codexShadow, "state_5.sqlite"));
@@ -225,6 +249,8 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
     expect(parsed.skippedLinks).toEqual([
       join("userdata", "providers", "antigravity", "profile-1", "config", "mcp_config.json"),
       join("userdata", "providers", "antigravity", "profile-1", "config", "skills"),
+      join("userdata", "providers", "codex", "codex", "shadow", "sessions"),
+      join("userdata", "providers", "codex", "codex-work", "shadow", "sessions"),
       join("userdata", "providers", "codex", "custom", "shadow", "session_index.jsonl"),
       join("userdata", "providers", "codex", "custom", "shadow", "sessions"),
       join("userdata", "providers", "codex", "custom", "shadow", "state_5.sqlite"),
@@ -260,9 +286,9 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect("refuses cutover when managed projects or scratch workspaces remain inside source", () =>
+it.effect("refuses cutover when managed projects, worktrees, or unreadable DBs remain inside source", () =>
   Effect.gen(function* () {
-    const { fs, join, from, source, to, migrate } = yield* fixture;
+    const { fs, join, homeDirectory, from, source, to, migrate } = yield* fixture;
     const managedProject = join(from, "projects", "demo-app");
     yield* fs.makeDirectory(managedProject, { recursive: true });
     expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
@@ -271,23 +297,56 @@ it.effect("refuses cutover when managed projects or scratch workspaces remain in
     });
     yield* fs.remove(join(from, "projects"), { recursive: true });
 
-    // Also detect active projects stored in statev2.sqlite whose workspace_root lives under source.
+    // Active worktree directory under <from>/worktrees must refuse cutover.
+    const activeWorktree = join(from, "worktrees", "repo-feature");
+    yield* fs.makeDirectory(activeWorktree, { recursive: true });
+    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining(yield* fs.realPath(activeWorktree)),
+    });
+    yield* fs.remove(join(from, "worktrees"), { recursive: true });
+
+    // Active v2 thread worktree (even via a final symlink alias outside source) must refuse cutover.
+    const hiddenWorkspace = join(from, "custom-workspace");
+    const externalAlias = join(homeDirectory, "external-alias");
+    yield* fs.makeDirectory(hiddenWorkspace, { recursive: true });
+    yield* fs.symlink(hiddenWorkspace, externalAlias);
     const dbPath = join(source, "statev2.sqlite");
     yield* fs.remove(dbPath);
-    const db = new NodeSqlite.DatabaseSync(dbPath);
-    try {
-      db.exec(
-        "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT)",
-      );
-      db.prepare(
-        "INSERT INTO projection_projects (project_id, workspace_root, deleted_at) VALUES (?, ?, NULL)",
-      ).run("p1", join(from, "scratch", "notes"));
-    } finally {
-      db.close();
-    }
+    seedSqlite(
+      dbPath,
+      `
+        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, deleted_at TEXT);
+        INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)
+        VALUES ('t1', '${JSON.stringify({ worktreePath: externalAlias })}', NULL);
+      `,
+    );
+    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining(externalAlias),
+    });
+
+    // Legacy state.sqlite-only root must also be inspected.
+    yield* fs.remove(dbPath);
+    seedSqlite(
+      join(source, "state.sqlite"),
+      `
+        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);
+        INSERT INTO projection_projects (project_id, workspace_root, deleted_at)
+        VALUES ('p1', '${join(from, "scratch", "notes")}', NULL);
+      `,
+    );
     expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
       _tag: "UserError",
       userMessage: expect.stringContaining(join(from, "scratch", "notes")),
+    });
+
+    // Corrupt/unreadable SQLite database must fail closed.
+    yield* fs.writeFileString(join(source, "state.sqlite"), "not-a-sqlite-db");
+    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining("Unable to inspect"),
     });
     expect(yield* fs.exists(to)).toBe(false);
   }).pipe(Effect.provide(NodeServices.layer)),
