@@ -1367,9 +1367,10 @@ const make = Effect.gen(function* () {
             const fleetix = Option.getOrUndefined(placement);
             const savedClaim = task?.remoteChild?.fleetixClaim;
             const workloadGone = error.code === "thread_not_found" || error.code === "run_not_found";
-            if (!workloadGone && savedClaim !== undefined && fleetix !== undefined && (yield* fleetix.enabled)) {
-              // No terminal proof when a link/capability is revoked: wait for Hub to acknowledge
-              // the unconfirmed reconciliation handoff before persisting stopped/excluding recovery.
+            if (!workloadGone && savedClaim !== undefined) {
+              // No terminal proof when a link/capability is revoked: require Hub acknowledgement
+              // before persisting stopped; if placement is disabled, leave recovery open without spinning.
+              if (fleetix === undefined || !(yield* fleetix.enabled)) return false;
               const acknowledged = yield* fleetix.releasePersistedClaim(savedClaim, {
                 confirmedStopped: false,
               });
@@ -1427,8 +1428,7 @@ const make = Effect.gen(function* () {
     // does one its parent here was stopped after, for what followed there.
     if (task.result !== null) {
       const fleetix = Option.getOrUndefined(placement);
-      const hasManagedClaim =
-        remote.fleetixClaim !== undefined && fleetix !== undefined && (yield* fleetix.enabled);
+      const hasManagedClaim = remote.fleetixClaim !== undefined;
       if (
         remote.stoppedThere === false ||
         ((task.status === "cancelled" || task.status === "interrupted") &&
@@ -1461,13 +1461,21 @@ const make = Effect.gen(function* () {
           });
           if (state !== "terminal") return "continue" as FollowStep;
         }
-        if (hasManagedClaim && remote.fleetixClaim !== undefined) {
-          // Require Hub release acknowledgement before persisting stoppedThere=true so a failed
-          // release keeps the task open for retry/restart recovery instead of dropping silently.
+        if (remote.fleetixClaim !== undefined) {
+          // Require Hub release acknowledgement whenever a saved claim exists; if placement is
+          // disabled, leave stoppedThere unset without spinning so re-enabling can reconcile it.
+          if (fleetix === undefined || !(yield* fleetix.enabled)) {
+            return "unconfirmed" as FollowStep;
+          }
           const acknowledged = yield* fleetix.releasePersistedClaim(remote.fleetixClaim, {
             confirmedStopped: true,
           });
-          if (!acknowledged) return "continue" as FollowStep;
+          if (!acknowledged) {
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Fleetix claim release was not acknowledged.",
+            });
+          }
         }
         yield* complete(
           parentThreadId,
@@ -1645,7 +1653,8 @@ const make = Effect.gen(function* () {
           stopStatus: OrchestratorMcpThreadInterruptResult["status"],
           queuedOnly: boolean,
         ): Effect.fn.Return<boolean> {
-          if (remote.fleetixClaim === undefined || fleetix === undefined) return true;
+          if (remote.fleetixClaim === undefined) return true;
+          if (fleetix === undefined) return false;
           if (isTerminal(stopStatus)) {
             return yield* fleetix.releasePersistedClaim(remote.fleetixClaim, {
               confirmedStopped: true,
