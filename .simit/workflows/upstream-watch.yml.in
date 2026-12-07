@@ -1,0 +1,152 @@
+name: Canicode upstream watch
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      allow_reseed:
+        description: Allow inventory seeding if a previous checkpoint is unavailable
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: canicode-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Restore last successful checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ALLOW_RESEED: ${{ inputs.allow_reseed }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          prior="$RUNNER_TEMP/upstream-watch-state/upstream-watch-candidates.json"
+          stage="$RUNNER_TEMP/upstream-watch-stage"
+          legacy=canicode-upstream-watch-candidates
+          had_success=0
+          best_ts=""
+          restore_run_attempt() {
+            local run="$1" attempt="$2" name meta artifact artifact_ts
+            name="$legacy-attempt-$attempt"
+            meta=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" |
+              jq -sr --arg name "$name" --arg legacy "$legacy" '
+                [.[].artifacts[] | select((.expired | not) and (.name == $name or .name == $legacy))]
+                | (map(select(.name == $name))[0] // .[0] // empty)
+                | [.name, .created_at] | @tsv
+              ')
+            [[ -n "$meta" ]] || return 1
+            IFS=$'\t' read -r artifact artifact_ts <<< "$meta"
+            if [[ -n "$best_ts" && ! "$artifact_ts" > "$best_ts" ]]; then
+              return 0
+            fi
+            rm -rf -- "$stage" && mkdir -p -- "$stage" "$(dirname "$prior")" || return 1
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$stage" || return 1
+            if jq -e '.scanComplete == true and .schemaVersion == 1 and
+              (.refCursors | type == "object") and (.ghsaCursors | type == "object")' \
+              "$stage/upstream-watch-candidates.json" >/dev/null; then
+              if mv -f -- "$stage/upstream-watch-candidates.json" "$prior" && test -s "$prior"; then
+                best_ts="$artifact_ts"
+                return 0
+              fi
+              rm -rf -- "$stage" "$prior"
+              return 1
+            fi
+            rm -rf -- "$stage"
+            return 1
+          }
+          runs_json=$(gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/upstream-watch.yml/runs" \
+            -f branch="$DEFAULT_BRANCH" -F per_page=100)
+          window_truncated=$(printf '%s' "$runs_json" | jq -sr '
+            ([.[].workflow_runs[]] | length) as $len |
+            if ((.[0].total_count // 0) > $len or $len >= 1000) then 1 else 0 end
+          ')
+          runs=$(printf '%s' "$runs_json" | jq -sr --arg repo "$GITHUB_REPOSITORY" '
+            [.[].workflow_runs[]
+              | select((.event == "schedule" or .event == "workflow_dispatch")
+                and (.head_repository.full_name // "") == $repo)]
+            | sort_by(.updated_at) | reverse | .[]
+            | [.id, .run_attempt, (.conclusion // "none"), .updated_at] | @tsv
+          ')
+          while IFS=$'\t' read -r run max_attempt latest_conclusion run_updated_at; do
+            [[ -n "$run" ]] || continue
+            if [[ -n "$best_ts" && ! "$run_updated_at" > "$best_ts" ]]; then
+              break
+            fi
+            for ((attempt = max_attempt; attempt >= 1; attempt--)); do
+              if [[ "$run" == "$GITHUB_RUN_ID" && "$attempt" -eq "$GITHUB_RUN_ATTEMPT" ]]; then
+                continue
+              fi
+              if [[ "$attempt" -eq "$max_attempt" ]]; then
+                conclusion="$latest_conclusion"
+              else
+                conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt" \
+                  --jq '.conclusion // "none"')
+              fi
+              if [[ "$conclusion" == "success" ]]; then
+                had_success=1
+                if restore_run_attempt "$run" "$attempt"; then
+                  break
+                fi
+              fi
+            done
+          done <<< "$runs"
+          if [[ -n "$best_ts" && ! -s "$prior" ]]; then
+            echo "::error::Checkpoint installation did not produce a non-empty file."
+            exit 1
+          fi
+          if [[ -z "$best_ts" && ( "$had_success" -eq 1 || "$window_truncated" -eq 1 ) && "$ALLOW_RESEED" != true ]]; then
+            echo "::error::Previous workflow history exists without a valid checkpoint. To seed from inventory, dispatch with allow_reseed enabled."
+            exit 1
+          fi
+      - name: Scan public upstreams
+        id: scan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          state=()
+          prior="$RUNNER_TEMP/upstream-watch-state/upstream-watch-candidates.json"
+          if [[ -f "$prior" ]]; then state=(--state "$prior"); fi
+          node scripts/upstream-watch.ts --config docs/internals/upstream-watch.json "${state[@]}" \
+            --out upstream-watch-candidates.json --cache-dir "$RUNNER_TEMP/upstream-watch-cache"
+      - name: Write public scan summary
+        if: ${{ !cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f upstream-watch-candidates.json ]]; then
+            echo 'Upstream watch did not produce a manifest.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '
+            "### Canicode upstream watch",
+            "",
+            "- Complete: \(.scanComplete)",
+            "- Candidates: \(.candidates | length) (P0: \([.candidates[] | select(.severity == "P0")] | length), P1: \([.candidates[] | select(.severity == "P1")] | length), P2: \([.candidates[] | select(.severity == "P2")] | length))",
+            "- Repository errors: \(.errors | length)"
+          ' upstream-watch-candidates.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure') }}
+        with:
+          name: canicode-upstream-watch-candidates-attempt-${{ github.run_attempt }}
+          path: upstream-watch-candidates.json
+          if-no-files-found: error
+          retention-days: 30

@@ -42,6 +42,7 @@
         "setup-worktree.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
+        "upstream-watch.ts",
       ],
       "ignoreDependencies": ["esbuild"],
     },
