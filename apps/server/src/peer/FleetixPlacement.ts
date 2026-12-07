@@ -1,6 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -14,19 +15,16 @@ export type FleetixComputeHost = typeof FleetixComputeHost.Type;
 
 const isSupportedHost = (value: string): value is FleetixComputeHost =>
   value === "atlas" || value === "nomad";
+const projectSlugPattern = /^[a-z0-9][a-z0-9-]*$/;
 
 const ComputeHostStatus = Schema.Struct({
   host: Schema.String,
   state: Schema.String,
   stale: Schema.Boolean,
   remainingHeadroomBytes: Schema.NullOr(Schema.Number),
-  usableBudgetBytes: Schema.NullOr(Schema.Number),
-  localSlots: Schema.NullOr(Schema.Number),
-  occupiedSlots: Schema.NullOr(Schema.Number),
+  projects: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
 const ComputeAvailabilitySnapshot = Schema.Struct({
-  epoch: Schema.String,
-  revision: Schema.Number,
   recommendedHost: Schema.NullOr(Schema.String),
   hosts: Schema.Record(Schema.String, ComputeHostStatus),
 });
@@ -58,6 +56,13 @@ export interface FleetixPeerDescriptor {
   readonly environmentId: string;
   readonly label: string;
   readonly urls: ReadonlyArray<string>;
+}
+
+export interface FleetixProjectDescriptor {
+  readonly id: string;
+  readonly title?: string | undefined;
+  readonly workspaceRoot?: string | undefined;
+  readonly repositoryKey?: string | undefined;
 }
 
 export interface FleetixRankedEnvironment<P extends FleetixPeerDescriptor = FleetixPeerDescriptor> {
@@ -114,6 +119,75 @@ export function resolveFleetixHostForPeer(
   return { kind: "unmanaged" };
 }
 
+function basenameOf(rawPath: string | undefined): string | undefined {
+  if (!rawPath) return undefined;
+  const trimmed = rawPath.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  const last = parts.at(-1)?.trim();
+  return last && last.length > 0 ? last : undefined;
+}
+
+function repoTailOf(repositoryKey: string | undefined): string | undefined {
+  if (!repositoryKey) return undefined;
+  const last = repositoryKey.split("/").at(-1)?.replace(/\.git$/i, "").trim();
+  return last && last.length > 0 ? last : undefined;
+}
+
+export function resolveFleetixProjectKey(
+  targetHost: FleetixComputeHost,
+  project: FleetixProjectDescriptor,
+  hostProjects: Readonly<Record<string, unknown>> | undefined,
+  projectMap: ReadonlyMap<string, string>,
+): { readonly ok: true; readonly project: string | undefined } | { readonly ok: false; readonly reason: string } {
+  const folder = basenameOf(project.workspaceRoot);
+  const repoTail = repoTailOf(project.repositoryKey);
+  const normalizedTitle = project.title?.trim().toLowerCase();
+
+  let explicit: string | undefined;
+  for (const key of [project.id, project.repositoryKey, folder, project.title]) {
+    if (!key) continue;
+    const hit = projectMap.get(key) ?? projectMap.get(key.trim().toLowerCase());
+    if (hit !== undefined && projectSlugPattern.test(hit)) {
+      explicit = hit;
+      break;
+    }
+  }
+
+  const slugCandidates = [folder?.toLowerCase(), repoTail?.toLowerCase(), normalizedTitle].filter(
+    (value): value is string => value !== undefined && projectSlugPattern.test(value),
+  );
+
+  if (targetHost === "atlas") {
+    return { ok: true, project: explicit ?? slugCandidates[0] };
+  }
+
+  // Nomad admits AdjacentRun only for projects declaring a `canix-adjacent-<project>.slice` capability.
+  if (explicit !== undefined) {
+    if (hostProjects !== undefined && !Object.hasOwn(hostProjects, explicit)) {
+      return {
+        ok: false,
+        reason: `Mapped Fleetix project "${explicit}" is not configured on nomad (available: ${Object.keys(hostProjects).sort().join(", ") || "none"}).`,
+      };
+    }
+    return { ok: true, project: explicit };
+  }
+  if (hostProjects !== undefined) {
+    for (const candidate of slugCandidates) {
+      if (Object.hasOwn(hostProjects, candidate)) {
+        return { ok: true, project: candidate };
+      }
+    }
+    return {
+      ok: false,
+      reason: `Project "${project.title ?? project.id}" does not match any Fleetix adjacent project on nomad (available: ${Object.keys(hostProjects).sort().join(", ") || "none"}). Set CANICODE_FLEETIX_PROJECT_MAP to map it.`,
+    };
+  }
+  return {
+    ok: false,
+    reason: `Unable to verify Fleetix adjacent project capability on nomad for "${project.title ?? project.id}" because Hub status is unavailable and no CANICODE_FLEETIX_PROJECT_MAP entry matches it.`,
+  };
+}
+
 export function rankLinkedEnvironments<P extends FleetixPeerDescriptor>(
   links: ReadonlyArray<P>,
   snapshot: ComputeAvailabilitySnapshot,
@@ -125,7 +199,8 @@ export function rankLinkedEnvironments<P extends FleetixPeerDescriptor>(
     if (resolved.kind !== "matched") continue;
     const target = resolved.host;
     const status = Object.hasOwn(snapshot.hosts, target) ? snapshot.hosts[target] : undefined;
-    if (status === undefined || status.host !== target || status.stale || status.state === "saturated") {
+    // Fleetix admits only fresh `free` hosts (`busy`, `saturated`, `detached`, `unknown` do not qualify).
+    if (status === undefined || status.host !== target || status.stale || status.state !== "free") {
       continue;
     }
     ranked.push({
@@ -148,16 +223,23 @@ export class FleetixPlacementBusyError extends Schema.TaggedError<FleetixPlaceme
   { targetHost: Schema.String, reason: Schema.String, message: Schema.String },
 ) {}
 
+export class FleetixUnmappedProjectError extends Schema.TaggedError<FleetixUnmappedProjectError>()(
+  "FleetixUnmappedProjectError",
+  { targetHost: Schema.String, projectId: Schema.String, message: Schema.String },
+) {}
+
 export interface FleetixClaimHandle {
   readonly claim: FleetixActiveClaim;
   readonly markRunning: () => Effect.Effect<void>;
+  /** Mark this live claim persisted so coordinator shutdown stops heartbeats without fencing it. */
+  readonly markPersisted: () => void;
   /** Mark the remote workload confirmed stopped so the scope finalizer releases cleanly. */
   readonly confirmStopped: () => void;
 }
 
 interface ClaimInput {
   readonly targetHost: FleetixComputeHost;
-  readonly project?: string;
+  readonly project?: string | undefined;
   readonly holder: string;
   readonly idempotencyKey: string;
 }
@@ -166,10 +248,13 @@ export class FleetixPlacement extends Context.Service<
   FleetixPlacement,
   {
     readonly enabled: Effect.Effect<boolean>;
-    readonly status: Effect.Effect<Option.Option<ComputeAvailabilitySnapshot>>;
     readonly resolveTargetHost: (
       peer: FleetixPeerDescriptor,
     ) => Effect.Effect<Option.Option<FleetixComputeHost>, FleetixPlacementBusyError>;
+    readonly resolveProjectKey: (
+      targetHost: FleetixComputeHost,
+      project: FleetixProjectDescriptor,
+    ) => Effect.Effect<string | undefined, FleetixUnmappedProjectError>;
     readonly rankLinks: <P extends FleetixPeerDescriptor>(
       links: ReadonlyArray<P>,
     ) => Effect.Effect<ReadonlyArray<FleetixRankedEnvironment<P>>>;
@@ -209,6 +294,14 @@ const make = Effect.gen(function* () {
       hostMap.set(key, host);
     }
   }
+  const projectMap = new Map<string, string>();
+  for (const mapping of env.CANICODE_FLEETIX_PROJECT_MAP?.split(",") ?? []) {
+    const [key, projectKey, extra] = mapping.split("=").map((part) => part.trim());
+    if (key && projectKey && extra === undefined && projectSlugPattern.test(projectKey)) {
+      projectMap.set(key, projectKey);
+      projectMap.set(key.toLowerCase(), projectKey);
+    }
+  }
 
   const run = Effect.fn("FleetixPlacement.run")(function* (
     args: ReadonlyArray<string>,
@@ -227,7 +320,7 @@ const make = Effect.gen(function* () {
     return result.stdout;
   });
 
-  const status = Effect.gen(function* () {
+  const fetchStatus = Effect.gen(function* () {
     if (!enabled) return Option.none();
     const decoded = decodeStatus(yield* run(["status"]));
     if (Option.isNone(decoded)) return yield* Effect.fail("Invalid Fleetix status response.");
@@ -258,11 +351,29 @@ const make = Effect.gen(function* () {
     return Option.none();
   });
 
+  const resolveProjectKey = Effect.fn("FleetixPlacement.resolveProjectKey")(function* (
+    targetHost: FleetixComputeHost,
+    project: FleetixProjectDescriptor,
+  ) {
+    if (!enabled) return undefined;
+    const hostProjects =
+      targetHost === "nomad"
+        ? Option.getOrUndefined(yield* fetchStatus)?.hosts.nomad?.projects
+        : undefined;
+    const resolved = resolveFleetixProjectKey(targetHost, project, hostProjects, projectMap);
+    if (resolved.ok) return resolved.project;
+    return yield* new FleetixUnmappedProjectError({
+      targetHost,
+      projectId: project.id,
+      message: resolved.reason,
+    });
+  });
+
   const rankLinks = Effect.fn("FleetixPlacement.rankLinks")(function* <
     P extends FleetixPeerDescriptor,
   >(links: ReadonlyArray<P>) {
     if (!enabled || links.length === 0) return [] as ReadonlyArray<FleetixRankedEnvironment<P>>;
-    const snapshot = yield* status;
+    const snapshot = yield* fetchStatus;
     if (Option.isNone(snapshot)) return [] as ReadonlyArray<FleetixRankedEnvironment<P>>;
     return rankLinkedEnvironments(links, snapshot.value, hostMap);
   });
@@ -321,15 +432,16 @@ const make = Effect.gen(function* () {
     readonly claim: FleetixActiveClaim;
     readonly pulse: Fiber.Fiber<never>;
     readonly handle: FleetixClaimHandle;
-    readonly isConfirmedStopped: () => boolean;
+    readonly finalizeAction: (exit: Exit.Exit<unknown, unknown>) => "handoff" | "release-confirmed" | "release-unconfirmed";
   }
 
   const startManagedClaim = Effect.fn("FleetixPlacement.startManagedClaim")(function* (
     claim: FleetixActiveClaim,
-    options: { readonly initialRunning: boolean },
+    options: { readonly initialRunning: boolean; readonly initialPersisted: boolean },
   ): Effect.fn.Return<ManagedClaimState> {
     let launchStarted = options.initialRunning;
-    let runningConfirmed = options.initialRunning ? yield* heartbeat(claim, true) : false;
+    let runningConfirmed = options.initialRunning;
+    let persisted = options.initialPersisted;
     let stopped = false;
     let closed = false;
     const pulse = yield* Effect.sleep(`${period} seconds`).pipe(
@@ -360,6 +472,9 @@ const make = Effect.gen(function* () {
     const handle: FleetixClaimHandle = {
       claim,
       markRunning,
+      markPersisted: () => {
+        persisted = true;
+      },
       confirmStopped: () => {
         stopped = true;
       },
@@ -368,16 +483,29 @@ const make = Effect.gen(function* () {
       claim,
       pulse,
       handle,
-      isConfirmedStopped: () => {
+      finalizeAction: (exit) => {
         closed = true;
-        return stopped && runningConfirmed;
+        if (stopped) {
+          return runningConfirmed ? "release-confirmed" : "release-unconfirmed";
+        }
+        // Leave a persisted live claim unfenced during coordinator shutdown so restart can renew it.
+        if (persisted && Exit.hasInterrupts(exit)) {
+          return "handoff";
+        }
+        return "release-unconfirmed";
       },
     };
   });
 
-  const finalizeManagedClaim = (state: ManagedClaimState) =>
+  const finalizeManagedClaim = (state: ManagedClaimState, exit: Exit.Exit<unknown, unknown>) =>
     Fiber.interrupt(state.pulse).pipe(
-      Effect.andThen(Effect.suspend(() => releaseClaim(state.claim, state.isConfirmedStopped()))),
+      Effect.andThen(
+        Effect.suspend(() => {
+          const action = state.finalizeAction(exit);
+          if (action === "handoff") return Effect.void;
+          return releaseClaim(state.claim, action === "release-confirmed");
+        }),
+      ),
     );
 
   const acquireClaim = Effect.fn("FleetixPlacement.acquireClaim")(function* (input: ClaimInput) {
@@ -414,7 +542,10 @@ const make = Effect.gen(function* () {
           yield* releaseClaim(claim, false);
           return yield* busy(`Hub granted ${claim.host} instead.`);
         }
-        return yield* startManagedClaim(claim, { initialRunning: false });
+        return yield* startManagedClaim(claim, {
+          initialRunning: false,
+          initialPersisted: false,
+        });
       }),
       finalizeManagedClaim,
     );
@@ -425,8 +556,16 @@ const make = Effect.gen(function* () {
     claim: FleetixActiveClaim,
   ) {
     if (!enabled) return Option.none();
+    const renewed = yield* heartbeat(claim, true);
+    if (!renewed) {
+      yield* Effect.logWarning("fleetix-placement.resume-lost", {
+        claimId: claim.id,
+        host: claim.host,
+      });
+      return Option.none();
+    }
     const state = yield* Effect.acquireRelease(
-      startManagedClaim(claim, { initialRunning: true }),
+      startManagedClaim(claim, { initialRunning: true, initialPersisted: true }),
       finalizeManagedClaim,
     );
     return Option.some(state.handle);
@@ -442,8 +581,8 @@ const make = Effect.gen(function* () {
 
   return FleetixPlacement.of({
     enabled: Effect.succeed(enabled),
-    status,
     resolveTargetHost,
+    resolveProjectKey,
     rankLinks,
     acquireClaim,
     resumeClaim,

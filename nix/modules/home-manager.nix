@@ -48,6 +48,11 @@
       CANICODE_FLEETIX_HOST_MAP = lib.concatStringsSep "," (
         lib.mapAttrsToList (peer: host: "${peer}=${host}") cfg.fleetixPlacement.hostMap
       );
+    }
+    // lib.optionalAttrs (cfg.fleetixPlacement.projectMap != {}) {
+      CANICODE_FLEETIX_PROJECT_MAP = lib.concatStringsSep "," (
+        lib.mapAttrsToList (project: key: "${project}=${key}") cfg.fleetixPlacement.projectMap
+      );
     });
   systemdEnvironment = lib.mapAttrsToList (name: value: ''"${name}=${lib.escape ["\\" "\""] value}"'');
 in {
@@ -97,6 +102,11 @@ in {
         type = lib.types.attrsOf (lib.types.enum ["atlas" "nomad"]);
         default = {};
         description = "Map linked environment IDs to Fleetix compute hosts (atlas or nomad).";
+      };
+      projectMap = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.strMatching "[a-z0-9][a-z0-9-]*");
+        default = {};
+        description = "Map Canicode project IDs, repository keys, or folder basenames to Fleetix adjacent project keys.";
       };
     };
     service.enable = lib.mkEnableOption "the Canicode systemd user service (Linux only)";
@@ -181,6 +191,10 @@ in {
         {
           assertion = !cfg.fleetixPlacement.enable || lib.all (peer: builtins.match "[^,=\r\n]+" peer != null) (lib.attrNames cfg.fleetixPlacement.hostMap);
           message = "programs.canicode.fleetixPlacement.hostMap keys must be nonempty and cannot contain commas, equals signs, or line breaks.";
+        }
+        {
+          assertion = !cfg.fleetixPlacement.enable || lib.all (project: builtins.match "[^,=\r\n]+" project != null) (lib.attrNames cfg.fleetixPlacement.projectMap);
+          message = "programs.canicode.fleetixPlacement.projectMap keys must be nonempty and cannot contain commas, equals signs, or line breaks.";
         }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;

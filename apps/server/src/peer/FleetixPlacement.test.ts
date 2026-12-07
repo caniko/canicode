@@ -21,6 +21,7 @@ import {
   layer,
   rankLinkedEnvironments,
   resolveFleetixHostForPeer,
+  resolveFleetixProjectKey,
   type FleetixComputeHost,
 } from "./FleetixPlacement.ts";
 
@@ -30,30 +31,24 @@ const status = (
     state?: string;
     stale?: boolean;
     remainingHeadroomBytes?: number | null;
-    usableBudgetBytes?: number | null;
+    projects?: Record<string, unknown>;
   },
 ) => ({
   host,
-  state: "ready",
+  state: "free",
   stale: false,
   remainingHeadroomBytes: 10,
-  usableBudgetBytes: 100,
-  localSlots: null,
-  occupiedSlots: 0,
   ...extra,
 });
 const snapshot = {
-  epoch: "e",
-  revision: 1,
   recommendedHost: "nomad",
   hosts: {
     atlas: status("atlas"),
-    nomad: status("nomad"),
+    nomad: status("nomad", { projects: { phemus: { memoryMaxBytes: 25_000_000_000 } } }),
     offline: status("offline", {
       state: "unknown",
       stale: true,
       remainingHeadroomBytes: null,
-      usableBudgetBytes: null,
     }),
   },
 };
@@ -63,11 +58,13 @@ const nomadPeer = {
   urls: ["https://c2-nomad-can.vpn.example.test"],
 };
 
-it("binds peers by explicit environment ID or verified endpoint URLs, never display labels", () => {
+it("binds peers by explicit environment ID or Canix endpoint URLs, never display labels or bare hostnames", () => {
   expect(
-    resolveFleetixHostForPeer(nomadPeer, new Map<string, FleetixComputeHost>([["env-nomad", "atlas"]])),
+    resolveFleetixHostForPeer(
+      nomadPeer,
+      new Map<string, FleetixComputeHost>([["env-nomad", "atlas"]]),
+    ),
   ).toEqual({ kind: "matched", host: "atlas" });
-  // Display label "nomad" must not override an Atlas URL or bind a URL-less peer.
   expect(
     resolveFleetixHostForPeer(
       { environmentId: "env-atlas", label: "nomad", urls: ["https://c2-atlas-can.lan.example.test"] },
@@ -81,7 +78,6 @@ it("binds peers by explicit environment ID or verified endpoint URLs, never disp
     ["https://c2-nomad-can.vpn.example.test", { kind: "matched", host: "nomad" }],
     ["https://m3-atlas-can.lan.example.test", { kind: "matched", host: "atlas" }],
     ["https://canicode-nomad-can.tailnet.test", { kind: "matched", host: "nomad" }],
-    // Unrelated domains whose first DNS label happens to be atlas/nomad must NOT be claimed.
     ["https://atlas.example.org", { kind: "unmanaged" }],
     ["https://nomad", { kind: "unmanaged" }],
     ["https://m3-atlasx-can.test", { kind: "unmanaged" }],
@@ -104,18 +100,51 @@ it("binds peers by explicit environment ID or verified endpoint URLs, never disp
   ).toEqual({ kind: "ambiguous", hosts: ["atlas", "nomad"] });
 });
 
-it("ranks eligible links and handles nullable headroom on offline hosts without invalidating healthy peers", () => {
+it("resolves Fleetix project keys for nomad against configured slices and never passes raw UUIDs", () => {
+  const nomadProjects = { phemus: { memoryMaxBytes: 1 } };
+  expect(
+    resolveFleetixProjectKey(
+      "nomad",
+      {
+        id: "550e8400-e29b-41d4-a716-446655440000",
+        title: "Phemus",
+        workspaceRoot: "/data/nvme0/can/projects/owned/phemus",
+      },
+      nomadProjects,
+      new Map(),
+    ),
+  ).toEqual({ ok: true, project: "phemus" });
+  expect(
+    resolveFleetixProjectKey(
+      "nomad",
+      { id: "proj-uuid-1", title: "Custom", workspaceRoot: "/tmp/other" },
+      nomadProjects,
+      new Map([["proj-uuid-1", "phemus"]]),
+    ),
+  ).toEqual({ ok: true, project: "phemus" });
+  expect(
+    resolveFleetixProjectKey(
+      "nomad",
+      { id: "proj-uuid-unmapped", title: "Unmapped", workspaceRoot: "/tmp/unmapped" },
+      nomadProjects,
+      new Map(),
+    ),
+  ).toMatchObject({ ok: false });
+  // Atlas omits --project if no slug matches rather than forwarding a Canicode UUID.
+  expect(
+    resolveFleetixProjectKey("atlas", { id: "project:UUID-123" }, undefined, new Map()),
+  ).toEqual({ ok: true, project: undefined });
+});
+
+it("ranks only fresh free hosts (never busy, saturated, detached, or unknown) and tolerates null headroom", () => {
   const partialSnapshot = {
-    epoch: "e2",
-    revision: 2,
     recommendedHost: "atlas",
     hosts: {
-      atlas: status("atlas", { remainingHeadroomBytes: 16_000 }),
+      atlas: status("atlas", { state: "free", remainingHeadroomBytes: 16_000 }),
       nomad: status("nomad", {
         state: "unknown",
         stale: true,
         remainingHeadroomBytes: null,
-        usableBudgetBytes: null,
       }),
     },
   };
@@ -128,15 +157,26 @@ it("ranks eligible links and handles nullable headroom on offline hosts without 
     {
       link: links[0],
       host: "atlas",
-      state: "ready",
+      state: "free",
       remainingHeadroomBytes: 16_000,
       recommended: true,
     },
   ]);
-  expect(rankLinkedEnvironments(links, snapshot, new Map()).map((entry) => entry.host)).toEqual([
-    "nomad",
-    "atlas",
-  ]);
+  for (const nonFree of ["busy", "saturated", "detached", "unknown"]) {
+    expect(
+      rankLinkedEnvironments(
+        links,
+        {
+          recommendedHost: null,
+          hosts: {
+            atlas: status("atlas", { state: nonFree }),
+            nomad: status("nomad", { state: nonFree }),
+          },
+        },
+        new Map(),
+      ),
+    ).toEqual([]);
+  }
 });
 
 const output = (data: unknown, code = 0): ProcessRunner.ProcessRunOutput => ({
@@ -159,7 +199,7 @@ const input = {
   targetHost: "nomad" as const,
   holder: claim.holder,
   idempotencyKey: "request",
-  project: "example",
+  project: "phemus",
 };
 const releaseConfirmed = [
   "--output",
@@ -231,7 +271,6 @@ it.effect("disabled placement never invokes canix", () =>
   Effect.gen(function* () {
     const { placement, calls } = yield* fixture({});
     expect(yield* placement.enabled).toBe(false);
-    expect(yield* placement.status).toEqual(Option.none());
     expect(yield* placement.resolveTargetHost(nomadPeer)).toEqual(Option.none());
     expect(yield* placement.rankLinks([nomadPeer])).toEqual([]);
     expect(yield* Effect.scoped(placement.acquireClaim(input))).toEqual(Option.none());
@@ -248,13 +287,28 @@ it.effect("admits a host, marks running immediately, renews, and releases confir
       CANICODE_FLEETIX_CLAIM_MEMORY: "4GiB",
     });
     expect(yield* placement.resolveTargetHost(nomadPeer)).toEqual(Option.some("nomad"));
+    expect(
+      yield* placement.resolveProjectKey("nomad", {
+        id: "uuid-1",
+        workspaceRoot: "/data/owned/phemus",
+      }),
+    ).toBe("phemus");
+    expect(
+      yield* Effect.flip(
+        placement.resolveProjectKey("nomad", {
+          id: "uuid-2",
+          title: "Missing",
+          workspaceRoot: "/data/owned/missing",
+        }),
+      ),
+    ).toMatchObject({ _tag: "FleetixUnmappedProjectError", targetHost: "nomad" });
     yield* Effect.scoped(
       Effect.gen(function* () {
         const handleOption = yield* placement.acquireClaim(input);
         expect(Option.isSome(handleOption)).toBe(true);
         const handle = Option.getOrThrow(handleOption);
         expect(handle.claim).toEqual(claim);
-        expect(calls[0]).toMatchObject({
+        expect(calls[2]).toMatchObject({
           command: "/bin/canix-fixture",
           args: [
             "--output",
@@ -269,14 +323,14 @@ it.effect("admits a host, marks running immediately, renews, and releases confir
             "--idempotency-key",
             "request",
             "--project",
-            "example",
+            "phemus",
             "--memory",
             "4GiB",
             "--nomad-only",
           ],
         });
         yield* handle.markRunning();
-        expect(calls[1]?.args).toEqual([
+        expect(calls[3]?.args).toEqual([
           "--output",
           "json",
           "host",
@@ -291,13 +345,13 @@ it.effect("admits a host, marks running immediately, renews, and releases confir
         ]);
         yield* TestClock.adjust("10 seconds");
         yield* Deferred.await(pulsed);
-        expect(calls[2]?.args).toEqual(calls[1]?.args);
+        expect(calls[4]?.args).toEqual(calls[3]?.args);
         handle.confirmStopped();
       }),
     );
-    expect(calls[3]).toMatchObject({ args: releaseConfirmed, timeout: "10 seconds" });
+    expect(calls[5]).toMatchObject({ args: releaseConfirmed, timeout: "10 seconds" });
     yield* TestClock.adjust("10 seconds");
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(6);
   }),
 );
 
@@ -307,16 +361,13 @@ it.effect("decodes nullable headroom in status snapshots and fails closed on con
       { CANICODE_FLEETIX_PLACEMENT: "1" },
       {
         statusData: {
-          epoch: "e",
-          revision: 3,
           recommendedHost: "atlas",
           hosts: {
-            atlas: status("atlas", { remainingHeadroomBytes: 16_000 }),
+            atlas: status("atlas", { state: "free", remainingHeadroomBytes: 16_000 }),
             nomad: status("nomad", {
               state: "unknown",
               stale: true,
               remainingHeadroomBytes: null,
-              usableBudgetBytes: null,
             }),
           },
         },
@@ -372,44 +423,57 @@ it.effect("releases a mismatched grant unconfirmed before failing admission", ()
   }),
 );
 
-it.effect("releases without confirmed-stopped on interruption and resumes renewal after restart", () =>
+it.effect("hands off persisted live claims unfenced on shutdown and drops lost leases on resume", () =>
   Effect.gen(function* () {
-    const { placement, calls, pulsed } = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
-    const acquired = yield* Deferred.make<void>();
-    const fiber = yield* Effect.scoped(
-      placement
+    // Unpersisted claim interrupted before launch: release unconfirmed.
+    const unpersisted = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
+    const acquired1 = yield* Deferred.make<void>();
+    const fiber1 = yield* Effect.scoped(
+      unpersisted.placement
         .acquireClaim(input)
-        .pipe(Effect.andThen(Deferred.succeed(acquired, undefined)), Effect.andThen(Effect.never)),
+        .pipe(Effect.andThen(Deferred.succeed(acquired1, undefined)), Effect.andThen(Effect.never)),
     ).pipe(Effect.forkScoped);
-    yield* Deferred.await(acquired);
-    yield* Fiber.interrupt(fiber);
-    expect(calls.map(({ args }) => args[4])).toEqual(["claim", "release"]);
-    expect(calls[1]?.args).toEqual(releaseUnconfirmed);
+    yield* Deferred.await(acquired1);
+    yield* Fiber.interrupt(fiber1);
+    expect(unpersisted.calls.map(({ args }) => args[4])).toEqual(["claim", "release"]);
+    expect(unpersisted.calls[1]?.args).toEqual(releaseUnconfirmed);
 
+    // Persisted live claim interrupted on coordinator shutdown: do NOT fence/release it!
+    const persisted = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
+    const acquired2 = yield* Deferred.make<void>();
+    const fiber2 = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const handle = Option.getOrThrow(yield* persisted.placement.acquireClaim(input));
+        handle.markPersisted();
+        yield* Deferred.succeed(acquired2, undefined);
+        return yield* Effect.never;
+      }),
+    ).pipe(Effect.forkScoped);
+    yield* Deferred.await(acquired2);
+    yield* Fiber.interrupt(fiber2);
+    expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim"]);
+
+    // Successful resume renews and releases confirmed-stopped on clean completion.
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const resumed = Option.getOrThrow(yield* placement.resumeClaim(claim));
-        yield* Deferred.await(pulsed);
+        const resumed = Option.getOrThrow(yield* persisted.placement.resumeClaim(claim));
         resumed.confirmStopped();
       }),
     );
-    expect(calls.map(({ args }) => args[4])).toEqual(["claim", "release", "heartbeat", "release"]);
-    expect(calls[3]?.args).toEqual(releaseConfirmed);
+    expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim", "heartbeat", "release"]);
+    expect(persisted.calls[2]?.args).toEqual(releaseConfirmed);
 
-    // If the resumed running heartbeat fails, release must NOT claim --unit-confirmed-stopped.
-    const failedResume = yield* fixture(
+    // Lost/fenced claim on resume returns Option.none() without beating or releasing it.
+    const lost = yield* fixture(
       { CANICODE_FLEETIX_PLACEMENT: "1" },
       { heartbeatResult: output(null, 1) },
     );
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const resumed = Option.getOrThrow(yield* failedResume.placement.resumeClaim(claim));
-        yield* Deferred.await(failedResume.pulsed);
-        resumed.confirmStopped();
+        expect(yield* lost.placement.resumeClaim(claim)).toEqual(Option.none());
       }),
     );
-    expect(failedResume.calls.map(({ args }) => args[4])).toEqual(["heartbeat", "release"]);
-    expect(failedResume.calls[1]?.args).toEqual(releaseUnconfirmed);
+    expect(lost.calls.map(({ args }) => args[4])).toEqual(["heartbeat"]);
   }),
 );
 
@@ -500,17 +564,16 @@ it.effect("PeerForwarding.links attaches advisory Fleetix placement and skips re
       capabilities: new Set(["orchestration"]),
       issuedAt: 1,
     });
-    // Nomad is read-only, so recommendation must fall back to launch-capable Atlas.
     expect(result.recommendedEnvironmentId).toBe(envAtlas);
     expect(result.links.find((l) => l.environmentId === envNomad)?.placement).toEqual({
       host: "nomad",
-      state: "ready",
+      state: "free",
       remainingHeadroomBytes: 10,
       recommended: false,
     });
     expect(result.links.find((l) => l.environmentId === envAtlas)?.placement).toEqual({
       host: "atlas",
-      state: "ready",
+      state: "free",
       remainingHeadroomBytes: 10,
       recommended: false,
     });

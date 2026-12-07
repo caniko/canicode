@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Migration needs lstat, no-follow opens, and an atomic directory rename.
+// @effect-diagnostics nodeBuiltinImport:off -- Migration needs lstat, no-follow opens, read-only SQLite inspection, and an atomic directory rename.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeStreamPromises from "node:stream/promises";
 
 import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
@@ -30,26 +31,11 @@ const userdataFiles = [
 ];
 const userdataDirectories = ["secrets", "attachments", "providers", "themes"];
 const baseDirectories = ["workflows"];
-const codexManagedShadowLinks = new Set([
-  "sessions",
-  "archived_sessions",
-  "sqlite",
-  "shell_snapshots",
-  "worktrees",
-  "skills",
-  "plugins",
-  "cache",
-  "logs",
-  "mcp-oauth-locks",
-  "thread-writer-locks",
-  ".sqlite-maintenance.lock",
-  ".tmp",
-  "config.toml",
-  "history.jsonl",
-  "instructions.md",
-  "AGENTS.md",
-  "version.json",
-]);
+const managedWorkspaceDirectories = ["projects", "scratch"];
+// Match CodexHomeLayout.ts: shadow homes link every non-private, non-local entry from sharedHomePath.
+const codexPrivateEntries = new Set(["auth.json", "auth.lock", "models_cache.json"]);
+const codexPartitionedModelsCache = /^models_cache\.[^.]+\.json$/;
+const codexShadowLocalEntries = new Set(["log", "memories", "tmp", ".DS_Store"]);
 const antigravityGeneratedLinks = new Set([
   "AGENTS.md",
   "GEMINI.md",
@@ -60,10 +46,54 @@ const antigravityGeneratedLinks = new Set([
 ]);
 const stat = (path: string) => NodeFS.lstatSync(path, { throwIfNoEntry: false });
 
+function expandTildeSync(raw: string, homeDirectory: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "~") return homeDirectory;
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return NodePath.join(homeDirectory, trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function readCodexSharedHomes(fromBase: string, homeDirectory: string): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const defaultShared = NodePath.resolve(NodePath.join(homeDirectory, ".codex"));
+  map.set("__default__", defaultShared);
+  const settingsPath = NodePath.join(fromBase, "userdata", "settings.json");
+  const info = stat(settingsPath);
+  if (!info?.isFile() || info.nlink !== 1) return map;
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(settingsPath, "utf8")) as {
+      readonly providers?: { readonly codex?: { readonly homePath?: unknown } };
+      readonly providerInstances?: Record<
+        string,
+        { readonly driver?: unknown; readonly config?: { readonly homePath?: unknown } }
+      >;
+    };
+    const legacyHome = parsed.providers?.codex?.homePath;
+    if (typeof legacyHome === "string" && legacyHome.trim().length > 0) {
+      map.set("__default__", NodePath.resolve(expandTildeSync(legacyHome, homeDirectory)));
+    }
+    if (parsed.providerInstances && typeof parsed.providerInstances === "object") {
+      for (const [instanceId, instance] of Object.entries(parsed.providerInstances)) {
+        if (instance?.driver !== "codex" && instanceId !== "codex") continue;
+        const customHome = instance?.config?.homePath;
+        if (typeof customHome === "string" && customHome.trim().length > 0) {
+          map.set(instanceId, NodePath.resolve(expandTildeSync(customHome, homeDirectory)));
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed settings here; fallback default shared home still applies.
+  }
+  return map;
+}
+
 function isManagedGeneratedLink(
   root: string,
   relativeUserdataPath: string,
   homeDirectory: string,
+  codexSharedHomes: ReadonlyMap<string, string>,
 ): boolean {
   const parts = relativeUserdataPath.split(NodePath.sep);
   if (parts[0] !== "providers") return false;
@@ -71,8 +101,17 @@ function isManagedGeneratedLink(
   const rawTarget = NodeFS.readlinkSync(fullPath);
   const resolvedTarget = NodePath.resolve(NodePath.dirname(fullPath), rawTarget);
   if (parts[1] === "codex" && parts.length === 5 && parts[3] === "shadow") {
+    const instanceId = parts[2]!;
     const entryName = parts[4]!;
-    return codexManagedShadowLinks.has(entryName) && NodePath.basename(resolvedTarget) === entryName;
+    if (
+      codexPrivateEntries.has(entryName) ||
+      codexPartitionedModelsCache.test(entryName) ||
+      codexShadowLocalEntries.has(entryName)
+    ) {
+      return false;
+    }
+    const sharedHome = codexSharedHomes.get(instanceId) ?? codexSharedHomes.get("__default__")!;
+    return resolvedTarget === NodePath.resolve(sharedHome, entryName);
   }
   if (parts[1] === "antigravity" && parts.length >= 4) {
     const relativeProfilePath = parts.slice(3).join("/");
@@ -102,6 +141,49 @@ const contains = (parent: string, child: string) => {
     !NodePath.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${NodePath.sep}`)
   );
 };
+
+function findManagedWorkspacesInSource(fromBase: string): ReadonlyArray<string> {
+  const affected = new Set<string>();
+  for (const dirName of managedWorkspaceDirectories) {
+    const dirPath = NodePath.join(fromBase, dirName);
+    const info = stat(dirPath);
+    if (!info?.isDirectory()) continue;
+    for (const child of NodeFS.readdirSync(dirPath).sort()) {
+      affected.add(NodePath.join(dirPath, child));
+    }
+  }
+  const dbPath = NodePath.join(fromBase, "userdata", "statev2.sqlite");
+  const dbInfo = stat(dbPath);
+  if (dbInfo?.isFile() && dbInfo.nlink === 1) {
+    let db: NodeSqlite.DatabaseSync | undefined;
+    try {
+      db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+      const rows = db
+        .prepare("SELECT workspace_root FROM projection_projects WHERE deleted_at IS NULL")
+        .all() as Array<{ readonly workspace_root?: unknown }>;
+      for (const row of rows) {
+        if (typeof row.workspace_root !== "string" || row.workspace_root.trim().length === 0) {
+          continue;
+        }
+        const resolvedRoot = (() => {
+          try {
+            return canonicalDestination(NodePath.resolve(row.workspace_root));
+          } catch {
+            return NodePath.resolve(row.workspace_root);
+          }
+        })();
+        if (contains(fromBase, resolvedRoot)) {
+          affected.add(row.workspace_root);
+        }
+      }
+    } catch {
+      // Non-SQLite fixture or older schema without projection_projects: directory check still ran.
+    } finally {
+      db?.close();
+    }
+  }
+  return [...affected].sort();
+}
 
 const userError = (cause: unknown) =>
   new CliError.UserError({
@@ -152,7 +234,11 @@ function collectTree(
   root: string,
   prefix: string,
   names: ReadonlyArray<readonly [ReadonlyArray<string>, "file" | "directory"]>,
-  options?: { readonly allowManagedProviderLinks?: boolean; readonly homeDirectory?: string },
+  options?: {
+    readonly allowManagedProviderLinks?: boolean;
+    readonly homeDirectory?: string;
+    readonly codexSharedHomes?: ReadonlyMap<string, string>;
+  },
 ) {
   const entries: Entry[] = [];
   const skippedLinks: string[] = [];
@@ -160,9 +246,10 @@ function collectTree(
     if (
       options?.allowManagedProviderLinks &&
       options.homeDirectory !== undefined &&
+      options.codexSharedHomes !== undefined &&
       info.isSymbolicLink() &&
       expected === undefined &&
-      isManagedGeneratedLink(root, path, options.homeDirectory)
+      isManagedGeneratedLink(root, path, options.homeDirectory, options.codexSharedHomes)
     ) {
       skippedLinks.push(NodePath.join(prefix, path));
       return;
@@ -200,6 +287,13 @@ function collectEntries(fromBase: string, homeDirectory: string) {
   if (!stat(userdataRoot)?.isDirectory()) {
     throw new Error(`No M3 Code or T3 Code userdata at ${userdataRoot}.`);
   }
+  const managedWorkspaces = findManagedWorkspacesInSource(fromBase);
+  if (managedWorkspaces.length > 0) {
+    throw new Error(
+      `Refusing cutover while managed project or scratch workspaces remain inside ${fromBase}. Relocate them before migrating: ${managedWorkspaces.join(", ")}.`,
+    );
+  }
+  const codexSharedHomes = readCodexSharedHomes(fromBase, homeDirectory);
   const userdata = collectTree(
     userdataRoot,
     "userdata",
@@ -207,9 +301,14 @@ function collectEntries(fromBase: string, homeDirectory: string) {
       [userdataFiles, "file"],
       [userdataDirectories, "directory"],
     ],
-    { allowManagedProviderLinks: true, homeDirectory },
+    { allowManagedProviderLinks: true, homeDirectory, codexSharedHomes },
   );
-  if (!userdata.entries.some(({ path }) => recognizable.includes(NodePath.basename(path)) && NodePath.dirname(path) === "userdata")) {
+  if (
+    !userdata.entries.some(
+      ({ path }) =>
+        recognizable.includes(NodePath.basename(path)) && NodePath.dirname(path) === "userdata",
+    )
+  ) {
     throw new Error(`No recognizable M3 Code or T3 Code state in ${userdataRoot}.`);
   }
   const baseExtras = collectTree(fromBase, "", [[baseDirectories, "directory"]]);

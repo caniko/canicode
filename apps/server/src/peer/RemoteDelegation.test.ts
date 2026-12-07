@@ -26,6 +26,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
@@ -1091,11 +1092,11 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
         let forceBusy = outcome === "busy";
         const placement = Layer.succeed(FleetixPlacement.FleetixPlacement, {
           enabled: Effect.succeed(true),
-          status: Effect.succeedNone,
           resolveTargetHost: (peer) =>
             Effect.succeed(
               peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
             ),
+          resolveProjectKey: () => Effect.succeed("phemus"),
           rankLinks: () => Effect.succeed([]),
           resumeClaim: () => Effect.succeedNone,
           releasePersistedClaim: () => Effect.void,
@@ -1119,6 +1120,7 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
                           Effect.sync(() => {
                             runningMarks++;
                           }),
+                        markPersisted: () => {},
                         confirmStopped: () => {
                           confirmedStopped = true;
                         },
@@ -1153,7 +1155,6 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
 
         const delegated = yield* delegateToBox(a);
         expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
-        expect(runningMarks).toBe(1);
         expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
         expect(acquisitions).toBe(1);
         expect(yield* Deferred.isDone(released)).toBe(false);
@@ -1161,16 +1162,25 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
         yield* Deferred.succeed(thread.finished, undefined);
         expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "completed" });
         expect(yield* Deferred.await(released)).toBe(true);
+        expect(runningMarks).toBe(1);
         // Retrying an already-accepted command after completion must replay without acquiring a fresh claim.
         forceBusy = true;
         expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
         expect(acquisitions).toBe(1);
+        // A follow-up send to a completed remote child must be refused when Fleetix is busy before forwarding.
+        const busyFollowUp = yield* a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+          message: "Follow up while busy",
+        });
+        expect(busyFollowUp.isError).toBe(true);
+        expect(JSON.stringify(busyFollowUp.content)).toContain("No Fleetix capacity on nomad");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(
-  "Fleetix admission releases unconfirmed on local shutdown and resumes renewal across restart",
+  "Fleetix admission hands off persisted claims unfenced on local shutdown and resumes renewal across restart",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1180,36 +1190,53 @@ it.effect(
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const shutdownRelease = yield* Deferred.make<boolean>();
+        const shutdownAction = yield* Deferred.make<"handoff" | "released">();
         const resumedRelease = yield* Deferred.make<boolean>();
         const resumedIds: Array<string> = [];
         const claim = { id: "claim-restart", host: "nomad" as const, holder: "laptop" };
-        const makePlacement = (releaseTarget: Deferred.Deferred<boolean>) =>
+        const makePlacement = (
+          onShutdown: Deferred.Deferred<"handoff" | "released"> | undefined,
+          releaseTarget: Deferred.Deferred<boolean> | undefined,
+        ) =>
           Layer.succeed(FleetixPlacement.FleetixPlacement, {
             enabled: Effect.succeed(true),
-            status: Effect.succeedNone,
             resolveTargetHost: (peer) =>
               Effect.succeed(
                 peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
               ),
+            resolveProjectKey: () => Effect.succeed("phemus"),
             rankLinks: () => Effect.succeed([]),
             releasePersistedClaim: () => Effect.void,
             acquireClaim: () =>
               Effect.acquireRelease(
                 Effect.sync(() => {
+                  let persisted = false;
                   let confirmedStopped = false;
                   return {
                     handle: Option.some({
                       claim,
                       markRunning: () => Effect.void,
+                      markPersisted: () => {
+                        persisted = true;
+                      },
                       confirmStopped: () => {
                         confirmedStopped = true;
                       },
                     }),
-                    isConfirmed: () => confirmedStopped,
+                    state: () => ({ persisted, confirmedStopped }),
                   };
                 }),
-                ({ isConfirmed }) => Deferred.succeed(releaseTarget, isConfirmed()),
+                ({ state }, exit) => {
+                  const { persisted, confirmedStopped } = state();
+                  if (persisted && !confirmedStopped && Exit.hasInterrupts(exit)) {
+                    return onShutdown ? Deferred.succeed(onShutdown, "handoff") : Effect.void;
+                  }
+                  return onShutdown
+                    ? Deferred.succeed(onShutdown, "released")
+                    : releaseTarget
+                      ? Deferred.succeed(releaseTarget, confirmedStopped)
+                      : Effect.void;
+                },
               ).pipe(Effect.map(({ handle }) => handle)),
             resumeClaim: (saved) =>
               Effect.acquireRelease(
@@ -1220,6 +1247,7 @@ it.effect(
                     handle: Option.some({
                       claim: saved,
                       markRunning: () => Effect.void,
+                      markPersisted: () => {},
                       confirmStopped: () => {
                         confirmedStopped = true;
                       },
@@ -1227,7 +1255,8 @@ it.effect(
                     isConfirmed: () => confirmedStopped,
                   };
                 }),
-                ({ isConfirmed }) => Deferred.succeed(releaseTarget, isConfirmed()),
+                ({ isConfirmed }) =>
+                  releaseTarget ? Deferred.succeed(releaseTarget, isConfirmed()) : Effect.void,
               ).pipe(Effect.map(({ handle }) => handle)),
           });
 
@@ -1239,15 +1268,15 @@ it.effect(
               offers,
               undefined,
               Effect.void,
-              makePlacement(shutdownRelease),
+              makePlacement(shutdownAction, undefined),
             );
             yield* linkTo(first.links, boxEnv, "full-access");
             yield* seedParent(first);
             return yield* delegateToBox(first);
           }),
         );
-        // Shutdown must NOT assert --unit-confirmed-stopped while the remote child still runs.
-        expect(yield* Deferred.await(shutdownRelease)).toBe(false);
+        // Shutdown must hand off the persisted live claim without fencing/releasing it.
+        expect(yield* Deferred.await(shutdownAction)).toBe("handoff");
 
         // Restart the coordinator: it must resume the persisted claim and release confirmed-stopped on completion.
         const second = yield* makeLaptop(
@@ -1255,7 +1284,7 @@ it.effect(
           offers,
           undefined,
           Effect.void,
-          makePlacement(resumedRelease),
+          makePlacement(undefined, resumedRelease),
         );
         yield* linkTo(second.links, boxEnv, "full-access");
         yield* second.remote.start();
@@ -1264,6 +1293,77 @@ it.effect(
         expect(yield* taskResult(second, delegated.taskId)).toMatchObject({ status: "completed" });
         expect(resumedIds).toEqual([claim.id]);
         expect(yield* Deferred.await(resumedRelease)).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "Fleetix admission waits for remote terminal state before confirming stop on task_cancel",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const boxEnv = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const released = yield* Deferred.make<boolean>();
+        const persistedReleases: Array<boolean> = [];
+        const claim = { id: "claim-cancel-wait", host: "nomad" as const, holder: "laptop" };
+        const placement = Layer.succeed(FleetixPlacement.FleetixPlacement, {
+          enabled: Effect.succeed(true),
+          resolveTargetHost: (peer) =>
+            Effect.succeed(
+              peer.environmentId === box.environmentId ? Option.some("nomad") : Option.none(),
+            ),
+          resolveProjectKey: () => Effect.succeed("phemus"),
+          rankLinks: () => Effect.succeed([]),
+          releasePersistedClaim: (_claim, options) =>
+            Effect.sync(() => {
+              persistedReleases.push(options.confirmedStopped);
+            }),
+          acquireClaim: () =>
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                let confirmedStopped = false;
+                return {
+                  handle: Option.some({
+                    claim,
+                    markRunning: () => Effect.void,
+                    markPersisted: () => {},
+                    confirmStopped: () => {
+                      confirmedStopped = true;
+                    },
+                  }),
+                  isConfirmed: () => confirmedStopped,
+                };
+              }),
+              ({ isConfirmed }) => Deferred.succeed(released, isConfirmed()),
+            ).pipe(Effect.map(({ handle }) => handle)),
+          resumeClaim: () => Effect.succeedNone,
+        });
+
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, placement);
+        yield* linkTo(a.links, boxEnv, "full-access");
+        yield* seedParent(a);
+        const delegated = yield* delegateToBox(a);
+
+        // Cancel while the remote provider is still running (thread.finished not yet resolved).
+        const cancelled = yield* a.call("task_cancel", {
+          taskId: delegated.taskId,
+          reason: "No longer needed",
+        });
+        expect(cancelled.isError, JSON.stringify(cancelled.content)).toBe(false);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "cancelled" });
+        // Neither immediate persisted release nor follower scope release may confirm stop yet.
+        expect(persistedReleases).toEqual([]);
+        expect(yield* Deferred.isDone(released)).toBe(false);
+
+        // Once the remote thread actually reaches a terminal state, the follower confirms stop.
+        yield* Ref.set(thread.status, "interrupted");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* Deferred.await(released)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

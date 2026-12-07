@@ -214,6 +214,17 @@ function resolveNativeExecutable(key) {
   }
 }
 
+function bootstrapCacheDir() {
+  const xdg = process.env.XDG_CACHE_HOME?.trim();
+  const base = xdg ? NodePath.resolve(xdg) : NodePath.join(NodeOS.homedir(), ".cache");
+  return NodePath.join(base, "canicode-bootstrap", "runtime", "versions", version);
+}
+
+function isMigrateHomeInvocation(argv) {
+  const end = argv.indexOf("--");
+  return (end === -1 ? argv : argv.slice(0, end)).includes("migrate-home");
+}
+
 async function resolveServerInvocation(key) {
   const nativeExecutable = resolveNativeExecutable(key);
   if (nativeExecutable) return { command: nativeExecutable, args: [] };
@@ -224,8 +235,10 @@ async function resolveServerInvocation(key) {
   ) {
     return { command: process.execPath, args: [workspace] };
   }
-  const home = productHome();
-  const dir = NodePath.join(home, "runtime", "versions", version);
+  // `migrate-home` requires an empty destination, so never claim or populate productHome() first.
+  const dir = isMigrateHomeInvocation(process.argv.slice(2))
+    ? bootstrapCacheDir()
+    : NodePath.join(productHome(), "runtime", "versions", version);
   if (!isComplete(dir)) await install(dir, key);
   return { command: NodePath.join(dir, executable), args: [] };
 }

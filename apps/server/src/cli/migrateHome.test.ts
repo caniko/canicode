@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqlite from "node:sqlite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ensureProductHome } from "@t3tools/shared/productHome";
 import {
@@ -176,17 +177,32 @@ it.effect("publishes durable data including keybindings, themes, and workflows w
 it.effect("skips known managed provider symlinks while still rejecting unexpected or private links", () =>
   Effect.gen(function* () {
     const { fs, join, homeDirectory, source, to, migrate } = yield* fixture;
-    const sharedCodex = join(homeDirectory, ".codex");
+    const sharedCodex = join(homeDirectory, "custom-codex");
     const sharedGemini = join(homeDirectory, ".gemini");
     yield* fs.makeDirectory(join(sharedCodex, "sessions"), { recursive: true });
+    yield* fs.writeFileString(join(sharedCodex, "state_5.sqlite"), "state");
+    yield* fs.writeFileString(join(sharedCodex, "session_index.jsonl"), "{}\n");
     yield* fs.makeDirectory(join(sharedGemini, "config", "skills"), { recursive: true });
     yield* fs.writeFileString(join(sharedGemini, "config", "mcp_config.json"), "{}");
+    yield* fs.writeFileString(
+      join(source, "settings.json"),
+      JSON.stringify({
+        providerInstances: {
+          custom: { driver: "codex", config: { homePath: "~/custom-codex" } },
+        },
+      }),
+    );
     const codexShadow = join(source, "providers", "codex", "custom", "shadow");
     const agyProfile = join(source, "providers", "antigravity", "profile-1");
     yield* fs.makeDirectory(codexShadow, { recursive: true });
     yield* fs.makeDirectory(join(agyProfile, "config"), { recursive: true });
     yield* fs.writeFileString(join(codexShadow, "auth.json"), '{"token":"ok"}');
     yield* fs.symlink(join(sharedCodex, "sessions"), join(codexShadow, "sessions"));
+    yield* fs.symlink(join(sharedCodex, "state_5.sqlite"), join(codexShadow, "state_5.sqlite"));
+    yield* fs.symlink(
+      join(sharedCodex, "session_index.jsonl"),
+      join(codexShadow, "session_index.jsonl"),
+    );
     yield* fs.symlink(join(sharedGemini, "config", "skills"), join(agyProfile, "config", "skills"));
     yield* fs.symlink(
       join(sharedGemini, "config", "mcp_config.json"),
@@ -209,7 +225,9 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
     expect(parsed.skippedLinks).toEqual([
       join("userdata", "providers", "antigravity", "profile-1", "config", "mcp_config.json"),
       join("userdata", "providers", "antigravity", "profile-1", "config", "skills"),
+      join("userdata", "providers", "codex", "custom", "shadow", "session_index.jsonl"),
       join("userdata", "providers", "codex", "custom", "shadow", "sessions"),
+      join("userdata", "providers", "codex", "custom", "shadow", "state_5.sqlite"),
     ]);
     expect(
       yield* fs.readFileString(
@@ -220,8 +238,8 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
       yield* fs.exists(join(to, "userdata", "providers", "codex", "custom", "shadow", "sessions")),
     ).toBe(false);
 
-    // An unexpected arbitrary symlink in Codex shadow must be rejected (not silently skipped).
-    yield* fs.symlink(join(sharedCodex, "sessions"), join(codexShadow, "rogue-link"));
+    // An unrelated symlink pointing outside the configured shared home must be rejected.
+    yield* fs.symlink(join(sharedGemini, "config", "mcp_config.json"), join(codexShadow, "rogue-link"));
     expect(
       yield* Effect.flip(migrate(["--dry-run"], join(homeDirectory, "canicode-2"))),
     ).toMatchObject({
@@ -230,15 +248,48 @@ it.effect("skips known managed provider symlinks while still rejecting unexpecte
     });
     yield* fs.remove(join(codexShadow, "rogue-link"));
 
-    // A symlinked private Codex auth file must still be rejected.
+    // A symlinked private Codex auth file must still be rejected even if pointing into sharedCodex.
     yield* fs.remove(join(codexShadow, "auth.json"));
-    yield* fs.symlink(join(sharedGemini, "config", "mcp_config.json"), join(codexShadow, "auth.json"));
+    yield* fs.symlink(join(sharedCodex, "auth.json"), join(codexShadow, "auth.json"));
     expect(
       yield* Effect.flip(migrate(["--dry-run"], join(homeDirectory, "canicode-2"))),
     ).toMatchObject({
       _tag: "UserError",
       userMessage: expect.stringMatching(/linked or unexpected/),
     });
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses cutover when managed projects or scratch workspaces remain inside source", () =>
+  Effect.gen(function* () {
+    const { fs, join, from, source, to, migrate } = yield* fixture;
+    const managedProject = join(from, "projects", "demo-app");
+    yield* fs.makeDirectory(managedProject, { recursive: true });
+    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining(yield* fs.realPath(managedProject)),
+    });
+    yield* fs.remove(join(from, "projects"), { recursive: true });
+
+    // Also detect active projects stored in statev2.sqlite whose workspace_root lives under source.
+    const dbPath = join(source, "statev2.sqlite");
+    yield* fs.remove(dbPath);
+    const db = new NodeSqlite.DatabaseSync(dbPath);
+    try {
+      db.exec(
+        "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT)",
+      );
+      db.prepare(
+        "INSERT INTO projection_projects (project_id, workspace_root, deleted_at) VALUES (?, ?, NULL)",
+      ).run("p1", join(from, "scratch", "notes"));
+    } finally {
+      db.close();
+    }
+    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+      _tag: "UserError",
+      userMessage: expect.stringContaining(join(from, "scratch", "notes")),
+    });
+    expect(yield* fs.exists(to)).toBe(false);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
