@@ -95,6 +95,7 @@ it.live("honors T3CODE_HOME through the executable without inheriting other T3CO
       process.execPath,
       [NodePath.resolve(import.meta.dirname, "../bin.ts"), "project", "import", "--file", "-"],
       {
+        cwd: root,
         env,
         input: JSON.stringify([{ title: "fixture", workspaceRoot }]),
         encoding: "utf8",
@@ -441,7 +442,15 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           live: true,
           expected: join(root, "checkout", ".canicode-dev"),
         },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: join(root, "dev-home-alias"),
+          live: true,
+          expected: join(root, "dev-home-alias"),
+        },
       ];
+      yield* fs.makeDirectory(join(root, "checkout", ".canicode-dev"), { recursive: true });
+      yield* fs.symlink(join(root, "checkout", ".canicode-dev"), join(root, "dev-home-alias"));
       for (const { baseDir, expected, live, ...stateEnv } of rows) {
         const resolved = yield* resolveCliAuthConfig(
           {

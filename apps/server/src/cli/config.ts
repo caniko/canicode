@@ -431,8 +431,13 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const defaultPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
   });
+  const canonicalBaseDir = yield* fs
+    .realPath(baseDir)
+    .pipe(Effect.orElseSucceed(() => baseDir));
   const worktreesDir = resolveWorktreesDirectory(
-    ServerConfig.usesPrivateWorktrees({ baseDir, devUrl }, path) ? "" : env.worktreesDirectory,
+    ServerConfig.usesPrivateWorktrees({ baseDir: canonicalBaseDir, devUrl }, path)
+      ? ""
+      : env.worktreesDirectory,
     defaultPaths.worktreesDir,
     path,
     yield* HostProcess.HomeDirectory,

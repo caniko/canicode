@@ -1262,7 +1262,13 @@ const make = Effect.gen(function* () {
     const kept: string[] = [];
     const roots: Array<string> = [];
     // Seeded dev settings and threads can reference the live installation's worktrees.
-    const privateWorktrees = ServerConfig.usesPrivateWorktrees(config, path);
+    const canonicalBase = yield* fs
+      .realPath(config.baseDir)
+      .pipe(Effect.orElseSucceed(() => config.baseDir));
+    const privateWorktrees = ServerConfig.usesPrivateWorktrees(
+      { baseDir: canonicalBase, devUrl: config.devUrl },
+      path,
+    );
     for (const directory of privateWorktrees
       ? [config.worktreesDir]
       : managedWorktreesDirectories(

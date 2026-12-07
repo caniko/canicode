@@ -1,5 +1,10 @@
-import { type AuthEnvironmentScope, EnvironmentHttpApi } from "@t3tools/contracts";
+import {
+  type AuthEnvironmentScope,
+  type AuthSessionId,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -42,6 +47,7 @@ export type ServerClient = HttpApiClient.ForApi<typeof EnvironmentHttpApi>;
 
 // The scope revokes the session; the TTL bounds it if that never runs.
 const SESSION_TTL = Duration.minutes(2);
+const SESSION_RENEW_MARGIN = Duration.seconds(30);
 const REQUEST_TIMEOUT = Duration.seconds(30);
 
 /** A client of the server at `origin`, signed in as a short-lived session for the scope. */
@@ -81,8 +87,10 @@ const neverConnected = (cause: unknown) => {
   return code !== undefined && NOT_CONNECTED_CODES.has(code);
 };
 const isUnanswered = (cause: unknown) =>
-  HttpClientError.isHttpClientError(cause) &&
-  (cause.response === undefined || (cause.response.status >= 200 && cause.response.status < 300));
+  Schema.isSchemaError(cause) ||
+  (HttpClientError.isHttpClientError(cause) &&
+    (cause.response === undefined ||
+      (cause.response.status >= 200 && cause.response.status < 300)));
 
 type ServerRequest = <A, E, R>(
   operation: (client: ServerClient) => Effect.Effect<A, E, R>,
@@ -96,14 +104,49 @@ type ServerRequest = <A, E, R>(
   R
 >;
 
-const makeRequest =
-  (
-    origin: string,
-    scopes: ReadonlyArray<AuthEnvironmentScope>,
-    auth: EnvironmentAuth.EnvironmentAuth["Service"],
-  ): ServerRequest =>
-  (operation, options) =>
-    serverClient(origin, scopes).pipe(
+const makeScopedRequest = Effect.fn("RunningServer.makeScopedRequest")(function* (
+  origin: string,
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  auth: EnvironmentAuth.EnvironmentAuth["Service"],
+) {
+  let active:
+    | {
+        readonly client: ServerClient;
+        readonly sessionId: AuthSessionId;
+        readonly expiresAtMs: number;
+      }
+    | undefined;
+  const revoke = (sessionId: AuthSessionId) =>
+    auth.revokeSession(sessionId).pipe(Effect.ignore({ log: true }));
+  yield* Effect.addFinalizer(() => (active ? revoke(active.sessionId) : Effect.void));
+
+  const getClient = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (active && now < active.expiresAtMs - Duration.toMillis(SESSION_RENEW_MARGIN)) {
+      return active.client;
+    }
+    const session = yield* auth.issueSession({
+      scopes,
+      subject: "cli",
+      label: "t3 cli",
+      ttl: SESSION_TTL,
+    });
+    const client = yield* HttpApiClient.make(EnvironmentHttpApi, {
+      baseUrl: origin,
+      transformClient: HttpClient.mapRequest(HttpClientRequest.bearerToken(session.token)),
+    }).pipe(Effect.provide(FetchHttpClient.layer));
+    const previous = active?.sessionId;
+    active = {
+      client,
+      sessionId: session.sessionId,
+      expiresAtMs: now + Duration.toMillis(SESSION_TTL),
+    };
+    if (previous !== undefined) yield* revoke(previous);
+    return client;
+  });
+
+  const request: ServerRequest = (operation, options) =>
+    getClient.pipe(
       Effect.flatMap((client) =>
         operation(client).pipe(
           Effect.timeoutOrElse({
@@ -124,9 +167,9 @@ const makeRequest =
           ),
         ),
       ),
-      Effect.scoped,
-      Effect.provideService(EnvironmentAuth.EnvironmentAuth, auth),
     );
+  return request;
+});
 
 /**
  * Makes a change through the running server, so the server applies it and its clients see it.
@@ -158,7 +201,9 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   if (Option.isNone(running)) return yield* changeLocally(Effect.fail);
   const { origin } = running.value;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
-  return yield* viaServer(makeRequest(origin, scopes, auth)).pipe(
+  return yield* makeScopedRequest(origin, scopes, auth).pipe(
+    Effect.flatMap(viaServer),
+    Effect.scoped,
     // A refused connection reached no server, so the lock decides whether one still runs.
     Effect.catchIf(neverConnected, (cause) =>
       changeLocally(() => Effect.fail(new RunningServerUnreachableError({ origin, cause }))),

@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Console from "effect/Console";
@@ -369,7 +370,13 @@ const withProjectMutationTarget = Effect.fn("withProjectMutationTarget")(functio
   quietLogs = false,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs });
+  const explicitBaseDir = Option.filter(flags.baseDir, (value) => value.trim().length > 0);
+  const worktreeHome = Option.isNone(explicitBaseDir)
+    ? yield* resolveWorktreeT3Home(yield* HostProcess.WorkingDirectory)
+    : undefined;
+  const resolvedFlags =
+    worktreeHome !== undefined ? { ...flags, baseDir: Option.some(worktreeHome) } : flags;
+  const config = yield* resolveCliAuthConfig(resolvedFlags, logLevel, { quietLogs });
   const minimumLogLevel = quietLogs ? "None" : config.logLevel;
 
   return yield* RunningServer.changeState({
@@ -661,11 +668,13 @@ const projectImportCommand = Command.make("import", {
     Effect.fn("project.import")(function* (flags) {
       const entries = yield* readProjectImport(flags.file);
       const results: Array<ProjectImport.ImportResult> = [];
+      let snapshotLoaded = false;
       if (entries.length > 0) {
         yield* withProjectMutationTarget(
           flags,
-          ({ snapshot, dispatch }) =>
-            ProjectImport.importProjects(
+          ({ snapshot, dispatch }) => {
+            snapshotLoaded = true;
+            return ProjectImport.importProjects(
               entries,
               snapshot,
               (command) =>
@@ -674,15 +683,19 @@ const projectImportCommand = Command.make("import", {
                 results.push(result);
               },
               isRunningServerNoReply,
-            ).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+            ).pipe(Effect.provide(RepositoryIdentityResolver.layer));
+          },
           true,
         ).pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
-              const reason =
-                isRunningServerNoReply(error) && results.length > 0
-                  ? "Not attempted after the previous project request received no confirmation."
-                  : error.message;
+              const reason = isRunningServerNoReply(error)
+                ? !snapshotLoaded
+                  ? "The server did not reply while reading projects; no projects were modified."
+                  : results.length > 0
+                    ? "Not attempted after the previous project request received no confirmation."
+                    : error.message
+                : error.message;
               for (let index = results.length; index < entries.length; index++) {
                 const { workspaceRoot } = entries[index]!;
                 results.push({ workspaceRoot, status: "failed", error: reason });
