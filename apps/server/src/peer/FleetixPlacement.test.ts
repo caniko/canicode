@@ -188,6 +188,7 @@ const fixture = (
   options?: {
     readonly grant?: ProcessRunner.ProcessRunOutput;
     readonly statusData?: unknown;
+    readonly heartbeatResult?: ProcessRunner.ProcessRunOutput;
   },
 ) =>
   Effect.gen(function* () {
@@ -210,7 +211,7 @@ const fixture = (
                         return options?.grant ?? output(claim);
                       case "heartbeat":
                         yield* Deferred.succeed(pulsed, undefined);
-                        return output(claim);
+                        return options?.heartbeatResult ?? output(claim);
                       case "release":
                         return output({ outcome: "released" });
                       default:
@@ -394,6 +395,21 @@ it.effect("releases without confirmed-stopped on interruption and resumes renewa
     );
     expect(calls.map(({ args }) => args[4])).toEqual(["claim", "release", "heartbeat", "release"]);
     expect(calls[3]?.args).toEqual(releaseConfirmed);
+
+    // If the resumed running heartbeat fails, release must NOT claim --unit-confirmed-stopped.
+    const failedResume = yield* fixture(
+      { CANICODE_FLEETIX_PLACEMENT: "1" },
+      { heartbeatResult: output(null, 1) },
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const resumed = Option.getOrThrow(yield* failedResume.placement.resumeClaim(claim));
+        yield* Deferred.await(failedResume.pulsed);
+        resumed.confirmStopped();
+      }),
+    );
+    expect(failedResume.calls.map(({ args }) => args[4])).toEqual(["heartbeat", "release"]);
+    expect(failedResume.calls[1]?.args).toEqual(releaseUnconfirmed);
   }),
 );
 

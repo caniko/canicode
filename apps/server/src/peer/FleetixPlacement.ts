@@ -329,29 +329,26 @@ const make = Effect.gen(function* () {
     options: { readonly initialRunning: boolean },
   ): Effect.fn.Return<ManagedClaimState> {
     let launchStarted = options.initialRunning;
-    let runningConfirmed = options.initialRunning;
+    let runningConfirmed = options.initialRunning ? yield* heartbeat(claim, true) : false;
     let stopped = false;
     let closed = false;
-    const pulse = yield* Effect.gen(function* () {
-      if (options.initialRunning) {
-        yield* heartbeat(claim, true);
-      }
-      return yield* Effect.sleep(`${period} seconds`).pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            const sentRunning = launchStarted;
-            return heartbeat(claim, sentRunning).pipe(
-              Effect.tap((ok) =>
-                Effect.sync(() => {
-                  if (ok && sentRunning) runningConfirmed = true;
-                }),
-              ),
-            );
-          }),
-        ),
-        Effect.forever,
-      );
-    }).pipe(Effect.interruptible, Effect.forkDetach);
+    const pulse = yield* Effect.sleep(`${period} seconds`).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          const sentRunning = launchStarted;
+          return heartbeat(claim, sentRunning).pipe(
+            Effect.tap((ok) =>
+              Effect.sync(() => {
+                if (ok && sentRunning) runningConfirmed = true;
+              }),
+            ),
+          );
+        }),
+      ),
+      Effect.forever,
+      Effect.interruptible,
+      Effect.forkDetach,
+    );
 
     const markRunning = Effect.fn("FleetixPlacement.markRunning")(function* () {
       if (closed) return;
