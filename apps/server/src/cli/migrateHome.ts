@@ -280,7 +280,7 @@ function findManagedWorkspacesInSource(fromBase: string): ReadonlyArray<string> 
             throw new Error("Malformed orchestration_v2_projection_threads.payload_json value.");
           }
           const parsed: unknown = JSON.parse(row.payload_json);
-          if (typeof parsed !== "object" || parsed === null) {
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
             throw new Error("Malformed orchestration_v2_projection_threads.payload_json object.");
           }
           const worktreePath = (parsed as { readonly worktreePath?: unknown }).worktreePath;

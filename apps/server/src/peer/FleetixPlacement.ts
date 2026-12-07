@@ -269,7 +269,7 @@ export class FleetixPlacement extends Context.Service<
     readonly releasePersistedClaim: (
       claim: FleetixActiveClaim,
       options: { readonly confirmedStopped: boolean },
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<boolean>;
   }
 >()("t3/peer/FleetixPlacement") {}
 
@@ -405,8 +405,11 @@ const make = Effect.gen(function* () {
           outcome: decoded.value.data.outcome,
         });
       }
+      return true;
     },
-    Effect.ignoreCause({ log: true }),
+    Effect.catch((error) =>
+      Effect.logWarning("fleetix-placement.release-failed", error).pipe(Effect.as(false)),
+    ),
   );
 
   const terminalHeartbeatRejection =
@@ -539,7 +542,7 @@ const make = Effect.gen(function* () {
         Effect.suspend(() => {
           const action = state.finalizeAction(exit);
           if (action === "handoff") return Effect.void;
-          return releaseClaim(state.claim, action === "release-confirmed");
+          return releaseClaim(state.claim, action === "release-confirmed").pipe(Effect.asVoid);
         }),
       ),
     );
@@ -616,8 +619,8 @@ const make = Effect.gen(function* () {
     claim: FleetixActiveClaim,
     options: { readonly confirmedStopped: boolean },
   ) {
-    if (!enabled) return;
-    yield* releaseClaim(claim, options.confirmedStopped);
+    if (!enabled) return true;
+    return yield* releaseClaim(claim, options.confirmedStopped);
   });
 
   return FleetixPlacement.of({

@@ -336,20 +336,22 @@ it.effect("refuses cutover when managed projects, worktrees, or unreadable DBs r
       userMessage: expect.stringContaining(trackedInside),
     });
 
-    // Malformed v2 thread payload_json must fail closed rather than being silently skipped.
-    yield* fs.remove(dbPath);
-    seedSqlite(
-      dbPath,
-      `
-        CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, deleted_at TEXT);
-        INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)
-        VALUES ('t-bad', '{not-json', NULL);
-      `,
-    );
-    expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
-      _tag: "UserError",
-      userMessage: expect.stringContaining("Unable to inspect"),
-    });
+    // Malformed v2 thread payload_json (syntax error or non-object JSON such as []) must fail closed.
+    for (const badPayload of ["{not-json", "[]"]) {
+      yield* fs.remove(dbPath);
+      seedSqlite(
+        dbPath,
+        `
+          CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, deleted_at TEXT);
+          INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)
+          VALUES ('t-bad', '${badPayload}', NULL);
+        `,
+      );
+      expect(yield* Effect.flip(migrate(["--dry-run"]))).toMatchObject({
+        _tag: "UserError",
+        userMessage: expect.stringContaining("Unable to inspect"),
+      });
+    }
 
     // Legacy state.sqlite-only root must also be inspected.
     yield* fs.remove(dbPath);

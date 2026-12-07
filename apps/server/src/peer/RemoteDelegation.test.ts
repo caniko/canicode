@@ -9,6 +9,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2Run,
+  OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadInput,
   ProjectId,
   ProviderDriverKind,
@@ -1100,7 +1101,7 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
           resolveProjectKey: () => Effect.succeed("phemus"),
           rankLinks: () => Effect.succeed([]),
           resumeClaim: () => Effect.succeedNone,
-          releasePersistedClaim: () => Effect.void,
+          releasePersistedClaim: () => Effect.succeed(true),
           acquireClaim: ({ targetHost, idempotencyKey }) =>
             forceBusy
               ? Effect.fail(
@@ -1247,7 +1248,7 @@ it.effect(
               ),
             resolveProjectKey: () => Effect.succeed("phemus"),
             rankLinks: () => Effect.succeed([]),
-            releasePersistedClaim: () => Effect.void,
+            releasePersistedClaim: () => Effect.succeed(true),
             acquireClaim: () =>
               Effect.acquireRelease(
                 Effect.sync(() => {
@@ -1355,7 +1356,7 @@ it.effect(
               ),
             resolveProjectKey: () => Effect.succeed("phemus"),
             rankLinks: () => Effect.succeed([]),
-            releasePersistedClaim: () => Effect.void,
+            releasePersistedClaim: () => Effect.succeed(true),
             acquireClaim: () =>
               Effect.acquireRelease(
                 Effect.sync(() => {
@@ -1453,25 +1454,46 @@ it.effect(
         );
         yield* linkTo(fourth.links, boxEnv, "full-access");
         yield* fourth.remote.start();
+        const followUpScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "session:laptop-parent",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "session:laptop-parent",
+            providerInstanceId: instanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 0,
+        };
+        const followUpRequest = {
+          threadId: delegated.remoteChild.threadId,
+          message: "Follow-up across restart",
+          clientRequestId: "follow-across-restart",
+        };
+        // Even if a post-restart retry fails during forwarding after idempotent claim re-acquisition,
+        // it must detach rather than releasing the original follower's live claim.
+        const failedRetry = yield* Effect.flip(
+          fourth.remote.followUp(
+            followUpScope,
+            box.environmentId,
+            followUpRequest,
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "peer briefly unreachable",
+              }),
+            ),
+          ),
+        );
+        expect(failedRetry.message).toContain("peer briefly unreachable");
+        expect(detachedReplayHandles).toBe(1);
+        expect(yield* Deferred.isDone(followResumedRelease)).toBe(false);
+
         const replayedFollowUp = yield* fourth.remote.followUp(
-          {
-            environmentId: laptop.environmentId,
-            requestNamespace: "session:laptop-parent",
-            thread: {
-              threadId: parentThreadId,
-              providerSessionId: "session:laptop-parent",
-              providerInstanceId: instanceId,
-            },
-            client: undefined,
-            capabilities: new Set(["orchestration"]),
-            issuedAt: 0,
-          },
+          followUpScope,
           box.environmentId,
-          {
-            threadId: delegated.remoteChild.threadId,
-            message: "Follow-up across restart",
-            clientRequestId: "follow-across-restart",
-          },
+          followUpRequest,
           Effect.succeed({
             threadId: firstFollowUp.threadId,
             messageId: firstFollowUp.messageId,
@@ -1481,7 +1503,7 @@ it.effect(
           }),
         );
         expect(replayedFollowUp.taskId).toBe(firstFollowUp.taskId);
-        expect(detachedReplayHandles).toBe(1);
+        expect(detachedReplayHandles).toBe(2);
         expect(yield* Deferred.isDone(followResumedRelease)).toBe(false);
         yield* Deferred.succeed(thread.laterFinished, undefined);
         expect(yield* Deferred.await(followResumedRelease)).toBe(true);
@@ -1514,6 +1536,7 @@ it.effect(
           releasePersistedClaim: (_claim, options) =>
             Effect.sync(() => {
               persistedReleases.push(options.confirmedStopped);
+              return true;
             }),
           acquireClaim: () =>
             Effect.acquireRelease(

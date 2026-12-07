@@ -713,19 +713,41 @@ const make = Effect.gen(function* () {
         sent: OrchestratorMcpThreadSendResult,
         claimHandle: FleetixPlacement.FleetixClaimHandle | undefined,
       ) {
-        if (
-          parentThreadId === undefined ||
-          (sent.delivery !== "started" && sent.delivery !== "queued")
-        ) {
-          return { sent, taskId: undefined, isReplay: false, existingClaimId: undefined };
+        if (parentThreadId === undefined || sent.delivery === "steered") {
+          return {
+            sent,
+            taskId: undefined,
+            isReplay: false,
+            existingClaimId: undefined,
+            startsDistinctRun: false,
+          };
         }
         const parent = yield* threads
           .getThreadRecords(parentThreadId, ["runs", "subagents"])
           .pipe(Effect.orElseSucceed(() => undefined));
         const isThere = (task: OrchestrationV2Subagent) => matchesTarget(task, sent.threadId);
+        // A provider without in-place restart stops the turn and queues a distinct replacement
+        // run while still reporting `delivery: "restarted"`. Track it whenever sent.runId is new.
+        const reusesTrackedRun =
+          sent.delivery === "restarted" &&
+          (parent?.subagents.some((task) => isThere(task) && task.remoteChild?.runId === sent.runId) ??
+            false);
+        const startsDistinctRun =
+          sent.delivery === "started" ||
+          sent.delivery === "queued" ||
+          (sent.delivery === "restarted" && !reusesTrackedRun);
+        if (!startsDistinctRun) {
+          return {
+            sent,
+            taskId: undefined,
+            isReplay: false,
+            existingClaimId: undefined,
+            startsDistinctRun: false,
+          };
+        }
         const finished = parent?.subagents.find((task) => isThere(task) && task.result !== null);
-        // When a Fleetix-admitted send started/queued a real run before the prior local task
-        // projected its result, still record and track it so its claim stays owned.
+        // When a Fleetix-admitted send started/queued/replaced a real run before the prior local
+        // task projected its result, still record and track it so its claim stays owned.
         const template =
           finished ??
           (claimHandle !== undefined ? parent?.subagents.find((task) => isThere(task)) : undefined);
@@ -737,7 +759,13 @@ const make = Effect.gen(function* () {
           parentRun === null ||
           parentRun.rootNodeId === null
         ) {
-          return { sent, taskId: undefined, isReplay: false, existingClaimId: undefined };
+          return {
+            sent,
+            taskId: undefined,
+            isReplay: false,
+            existingClaimId: undefined,
+            startsDistinctRun: true,
+          };
         }
         // The message id there is the send's, so a retry that reached the same send records once.
         const commandId = CommandId.make(
@@ -798,6 +826,7 @@ const make = Effect.gen(function* () {
             taskId: taskEvent.event.payload.id,
             isReplay: recorded.replayed === true,
             existingClaimId: taskEvent.event.payload.remoteChild?.fleetixClaim?.id,
+            startsDistinctRun: true,
           };
         }
         // A replayed request recorded the task the first time.
@@ -812,6 +841,7 @@ const make = Effect.gen(function* () {
           taskId: existing?.id,
           isReplay: recorded.replayed === true || existing !== undefined,
           existingClaimId: existing?.remoteChild?.fleetixClaim?.id,
+          startsDistinctRun: true,
         };
       });
 
@@ -874,6 +904,7 @@ const make = Effect.gen(function* () {
                 }),
               ),
             );
+          let acquiredHandle: FleetixPlacement.FleetixClaimHandle | undefined;
           const sentOutcome = yield* restore(
             Effect.gen(function* () {
               const handle = Option.getOrUndefined(
@@ -895,11 +926,26 @@ const make = Effect.gen(function* () {
                     ),
                   ),
               );
+              acquiredHandle = handle;
               const sent = yield* send;
               return { sent, handle };
             }),
           ).pipe(Effect.exit);
           if (Exit.isFailure(sentOutcome)) {
+            if (acquiredHandle !== undefined) {
+              // Across restart, an idempotent retry can reacquire a claim already owned by a
+              // persisted task's follower; detach instead of releasing the live claim if send fails.
+              const ownedClaimId = acquiredHandle.claim.id;
+              const ownedByExisting = yield* threads
+                .getThreadRecords(parentThreadId, ["subagents"])
+                .pipe(
+                  Effect.map(({ subagents }) =>
+                    subagents.some((task) => task.remoteChild?.fleetixClaim?.id === ownedClaimId),
+                  ),
+                  Effect.orElseSucceed(() => true),
+                );
+              if (ownedByExisting) acquiredHandle.detach();
+            }
             yield* close(Exit.void);
             if (pendingResult !== undefined) {
               yield* Deferred.done(pendingResult, Exit.failCause(sentOutcome.cause));
@@ -907,51 +953,69 @@ const make = Effect.gen(function* () {
             return yield* Effect.failCause(sentOutcome.cause);
           }
           const { sent, handle } = sentOutcome.value;
+          const forkRunWatcher = (watchHandle: FleetixPlacement.FleetixClaimHandle) => {
+            if (scope.thread === undefined) return close(Exit.void);
+            const watchRemote: OrchestrationV2RemoteTaskChild = {
+              environmentId,
+              threadId: sent.threadId,
+              label: environmentId,
+              runId: sent.runId,
+            };
+            const watchScope = followScope(scope.thread, watchRemote);
+            return Effect.gen(function* () {
+              yield* watchHandle.markRunning();
+              const terminal = yield* confirmRemoteTerminal(
+                watchScope,
+                watchRemote,
+                FOLLOW_WAIT_MS,
+                { queuedOnly: true },
+              ).pipe(
+                Effect.repeat({ while: (state) => state !== "terminal" }),
+                Effect.as(true),
+                Effect.catchIf(isFinal, () => Effect.succeed(false)),
+                Effect.retry(followRetry),
+                Effect.orElseSucceed(() => false),
+              );
+              if (terminal) watchHandle.confirmStopped();
+            }).pipe(
+              Effect.interruptible,
+              Effect.onExit(close),
+              Effect.forkIn(followers, { startImmediately: true }),
+              Effect.asVoid,
+            );
+          };
           const recordedOutcome = yield* recordFollowUp(sent, handle).pipe(Effect.exit);
           if (Exit.isFailure(recordedOutcome)) {
-            yield* close(Exit.void);
+            const startedOnPeer =
+              sent.delivery === "started" ||
+              sent.delivery === "queued" ||
+              (sent.delivery === "restarted" &&
+                !(
+                  parentBefore?.subagents.some(
+                    (task) =>
+                      matchesTarget(task, sent.threadId) && task.remoteChild?.runId === sent.runId,
+                  ) ?? false
+                ));
+            if (handle !== undefined && startedOnPeer) {
+              // The remote run already started/queued: keep renewing its claim until terminal.
+              yield* forkRunWatcher(handle);
+            } else {
+              yield* close(Exit.void);
+            }
             if (pendingResult !== undefined) {
               yield* Deferred.done(pendingResult, Exit.failCause(recordedOutcome.cause));
             }
             return yield* Effect.failCause(recordedOutcome.cause);
           }
-          const { taskId, isReplay, existingClaimId } = recordedOutcome.value;
+          const { taskId, isReplay, existingClaimId, startsDistinctRun } = recordedOutcome.value;
           if (taskId === undefined) {
-            if (
-              handle !== undefined &&
-              (sent.delivery === "started" || sent.delivery === "queued") &&
-              scope.thread !== undefined
-            ) {
-              // Real remote run started/queued without a local task row: still track it until terminal.
-              const watchRemote: OrchestrationV2RemoteTaskChild = {
-                environmentId,
-                threadId: sent.threadId,
-                label: environmentId,
-                runId: sent.runId,
-              };
-              const watchScope = followScope(scope.thread, watchRemote);
-              yield* Effect.gen(function* () {
-                yield* handle.markRunning();
-                const terminal = yield* confirmRemoteTerminal(
-                  watchScope,
-                  watchRemote,
-                  FOLLOW_WAIT_MS,
-                  { queuedOnly: true },
-                ).pipe(
-                  Effect.repeat({ while: (state) => state !== "terminal" }),
-                  Effect.as(true),
-                  Effect.orElseSucceed(() => false),
-                );
-                if (terminal) handle.confirmStopped();
-              }).pipe(
-                Effect.interruptible,
-                Effect.onExit(close),
-                Effect.forkIn(followers, { startImmediately: true }),
-              );
+            if (handle !== undefined && startsDistinctRun) {
+              // Real remote run started/queued/replaced without a local task row: watch until terminal.
+              yield* forkRunWatcher(handle);
               if (pendingResult !== undefined) yield* Deferred.succeed(pendingResult, sent);
               return sent;
             }
-            // Steered or restarted without starting a new run: release unused claim immediately.
+            // Steered or in-place restart reusing an already-tracked run: release unused claim.
             yield* close(Exit.void);
             if (pendingResult !== undefined) yield* Deferred.succeed(pendingResult, sent);
             return sent;
@@ -1070,6 +1134,21 @@ const make = Effect.gen(function* () {
         Effect.map((status) => ({ status, queuedOnly: false })),
       );
     }
+    const interruptRunOnly = () =>
+      forwarding
+        .interruptThread(scope, remote.environmentId, {
+          threadId: remote.threadId,
+          runId,
+          ...(reason === undefined ? {} : { reason }),
+          clientRequestId: `${key}:${remote.threadId}`,
+        })
+        .pipe(
+          Effect.map((result) => ({ status: result.status, queuedOnly: true })),
+          Effect.catchIf(
+            (error) => error.code === "run_not_found",
+            () => Effect.succeed({ status: "no_active_run" as const, queuedOnly: true }),
+          ),
+        );
     return forwarding
       .readThread(scope, remote.environmentId, {
         threadId: remote.threadId,
@@ -1078,21 +1157,15 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.map((read) => read.recentRuns.find((run) => run.runId === runId)?.status),
-        Effect.orElseSucceed(() => undefined),
         Effect.flatMap((status) => {
-          if (status === "queued") {
-            return forwarding
-              .interruptThread(scope, remote.environmentId, {
-                threadId: remote.threadId,
-                runId,
-                ...(reason === undefined ? {} : { reason }),
-                clientRequestId: `${key}:${remote.threadId}`,
-              })
-              .pipe(Effect.map((result) => ({ status: result.status, queuedOnly: true })));
+          // If the target run is queued or older than the latest 50 runs, interrupt only that run
+          // rather than falling through to a whole-thread Stop that hits unrelated runs.
+          if (status === "queued" || status === undefined) {
+            return interruptRunOnly();
           }
-          // Preserve run scope across live handoff and restart: if this run is already terminal
-          // (e.g. a cancelled queued follow-up), never escalate to a whole-thread Stop.
-          if (status !== undefined && isTerminal(status)) {
+          // Preserve run scope across live handoff and restart for cancelled runs: once terminal,
+          // do not escalate to a whole-thread Stop.
+          if (isTerminal(status)) {
             return Effect.succeed({
               status: status as OrchestratorMcpThreadInterruptResult["status"],
               queuedOnly: true,
@@ -1264,9 +1337,12 @@ const make = Effect.gen(function* () {
             const savedClaim = task?.remoteChild?.fleetixClaim;
             const workloadGone = error.code === "thread_not_found" || error.code === "run_not_found";
             if (!workloadGone && savedClaim !== undefined && fleetix !== undefined && (yield* fleetix.enabled)) {
-              // No terminal proof when a link/capability is revoked: release unconfirmed to Hub
-              // reconciliation BEFORE marking the task stopped so a crash cannot strand the lease.
-              yield* fleetix.releasePersistedClaim(savedClaim, { confirmedStopped: false });
+              // No terminal proof when a link/capability is revoked: wait for Hub to acknowledge
+              // the unconfirmed reconciliation handoff before persisting stopped/excluding recovery.
+              const acknowledged = yield* fleetix.releasePersistedClaim(savedClaim, {
+                confirmedStopped: false,
+              });
+              if (!acknowledged) return yield* error;
             }
             yield* complete(parentThreadId, taskId, "failed", reason, "stopped", stopCount);
             return false;
@@ -1332,7 +1408,9 @@ const make = Effect.gen(function* () {
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
         let stopRefused = false;
         const stopOutcome = yield* stopTaskThere(scope, remote, key, undefined, {
-          stopFollowUps: remote.stoppedThere === false,
+          // Parent Stop (`stoppedThere === false` or `status === "interrupted"`) must stop the
+          // entire child thread including follow-up work even if the root run already ended.
+          stopFollowUps: remote.stoppedThere === false || task.status === "interrupted",
         }).pipe(
           // Its thread there now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
@@ -1530,8 +1608,9 @@ const make = Effect.gen(function* () {
         ): Effect.fn.Return<boolean> {
           if (remote.fleetixClaim === undefined || fleetix === undefined) return true;
           if (isTerminal(stopStatus)) {
-            yield* fleetix.releasePersistedClaim(remote.fleetixClaim, { confirmedStopped: true });
-            return true;
+            return yield* fleetix.releasePersistedClaim(remote.fleetixClaim, {
+              confirmedStopped: true,
+            });
           }
           // `interrupt_requested` (or `no_active_run` from a replayed stop) does not prove the
           // remote provider exited; let an active follower keep renewing until terminal.
@@ -1542,10 +1621,10 @@ const make = Effect.gen(function* () {
             Effect.map((state) => state === "terminal"),
             Effect.orElseSucceed(() => false),
           );
-          yield* fleetix.releasePersistedClaim(remote.fleetixClaim, {
+          const acknowledged = yield* fleetix.releasePersistedClaim(remote.fleetixClaim, {
             confirmedStopped: terminal,
           });
-          return terminal;
+          return terminal && acknowledged;
         },
         Effect.orElseSucceed(() => false),
       );
@@ -1648,7 +1727,7 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
         );
-        const open = yield* projections.getOpenRemoteDelegatedTasks;
+        const open = yield* projections.getOpenRemoteDelegatedTasks.pipe(Effect.retry(followRetry));
         const fleetix = Option.getOrUndefined(placement);
         const fleetixEnabled = fleetix !== undefined && (yield* fleetix.enabled);
         yield* Effect.forEach(
