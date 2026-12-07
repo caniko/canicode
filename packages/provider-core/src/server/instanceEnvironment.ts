@@ -35,3 +35,18 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   }
   return next;
 });
+
+/** Reapply explicit instance settings after workspace env, not the inherited values. */
+export function providerInstanceEnvironmentOverrides(
+  environment: ProviderInstanceEnvironment | undefined,
+  mergedEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv | undefined {
+  if (!environment?.length) return undefined;
+  return Object.fromEntries(
+    environment.map(({ name }) => {
+      const key = platform === "win32" ? name.toUpperCase() : name;
+      return [key, Object.hasOwn(mergedEnv, key) ? mergedEnv[key] : undefined];
+    }),
+  );
+}

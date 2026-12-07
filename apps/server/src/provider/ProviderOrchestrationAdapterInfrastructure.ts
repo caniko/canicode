@@ -11,6 +11,7 @@ import * as CursorAgentSdkProcessRunner from "@t3tools/provider-cursor/server/Cu
 import * as CursorSdk from "@t3tools/provider-cursor/server/CursorSdk";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 export type ProviderOrchestrationAdapterInfrastructure =
@@ -18,7 +19,8 @@ export type ProviderOrchestrationAdapterInfrastructure =
   | CodexAdapterV2.CodexAppServerClientFactory
   | CursorAgentSdk.CursorAgentSdkRunner
   | CursorSdk.CursorSdk
-  | IdAllocator.IdAllocatorV2;
+  | IdAllocator.IdAllocatorV2
+  | WorkspaceEnvironment.WorkspaceEnvironmentService;
 
 // Subagent threads created before short ids keep their stored id when an adapter resumes them.
 export const layerIdAllocator = Layer.unwrap(
@@ -73,4 +75,11 @@ export const layer = Layer.mergeAll(
   CursorSdk.layer,
   layerIdAllocator,
   ProviderContinuationRequests.layer,
+  Layer.unwrap(
+    HostProcess.Environment.pipe(
+      Effect.map((hostEnvironment) =>
+        WorkspaceEnvironment.layerWorkspaceEnvironment({ hostEnvironment }),
+      ),
+    ),
+  ),
 );

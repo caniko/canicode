@@ -140,6 +140,7 @@ export function makeProviderMaintenanceCapabilities(input: {
   readonly updateCommand?: string;
   readonly platform?: NodeJS.Platform;
   readonly env?: NodeJS.ProcessEnv;
+  readonly extendEnv?: boolean;
   readonly latestVersion?: string | null;
   readonly lookupLatestVersion?: Effect.Effect<string | null>;
 }): ProviderMaintenanceCapabilities {
@@ -158,6 +159,7 @@ export function makeProviderMaintenanceCapabilities(input: {
           args: input.updateArgs,
           lockKey: input.updateLockKey,
           ...(input.env ? { env: input.env } : {}),
+          ...(input.extendEnv === undefined ? {} : { extendEnv: input.extendEnv }),
         };
   return {
     provider: input.provider,
@@ -419,15 +421,16 @@ export const runMaintenanceProbe = Effect.fn("runMaintenanceProbe")(function* (
   env: NodeJS.ProcessEnv,
   okExitCodes: ReadonlyArray<number> = [0],
   timeoutMs: number | null = PROBE_TIMEOUT_MS,
+  extendEnv = true,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const collect = Effect.gen(function* () {
     // Windows package managers are `.cmd` shims that need the shell.
-    const resolved = yield* resolveSpawnCommand(command, args, { env, extendEnv: true });
+    const resolved = yield* resolveSpawnCommand(command, args, { env, extendEnv });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         env,
-        extendEnv: true,
+        extendEnv,
         shell: resolved.shell,
       }),
     );

@@ -1,4 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Kernel realpath(3) resolves `..` inside symlink targets on POSIX without lexical folding.
+import { realpath as nodeRealpath } from "node:fs";
 // @effect-diagnostics nodeBuiltinImport:off
+import { promisify } from "node:util";
 
 import {
   type ChatAttachment,
@@ -72,6 +75,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -96,6 +100,13 @@ import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpB
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import {
+  WorkspaceEnvironmentService,
+  redactWorkspaceEnvironmentDiagnostic,
+  workspaceBaselineFingerprint,
+  type WorkspaceEnvironmentDelta,
+  type WorkspaceEnvironmentResolution,
+} from "@t3tools/provider-core/server/workspaceEnvironment";
 import {
   applyAcpAgentTerminalUpdate,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
@@ -282,6 +293,7 @@ export interface AcpAdapterV2RuntimeInput {
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
+  readonly workspaceEnvironmentDelta?: WorkspaceEnvironmentDelta;
   readonly resumeSessionId?: string;
   readonly interruptPromptOnCancel?: boolean;
   readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
@@ -464,6 +476,7 @@ type AcpPromptOutcomeCheck = (
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpAdapterV2Flavor {
+  readonly consumesWorkspaceEnvironment?: boolean;
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -1051,6 +1064,7 @@ export interface AcpAdapterV2Options {
   readonly selfInvocation: SelfInvocation;
   readonly clientTerminals?: {
     readonly environment?: NodeJS.ProcessEnv;
+    readonly instanceEnvironment?: NodeJS.ProcessEnv;
     readonly shellCommands?: boolean;
   };
   readonly nativeLogging?: (threadId: ThreadId) => AcpAdapterV2NativeLogging;
@@ -1082,6 +1096,8 @@ export interface AcpAdapterV2Options {
     }) => Effect.Effect<void>;
   };
 }
+
+const nativeRealpath = promisify(nodeRealpath.native);
 
 export const AcpProviderCapabilitiesV2 = {
   sessions: {
@@ -2821,6 +2837,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
+  const workspaceEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkspaceEnvironmentService),
+  );
+  const shouldResolveWorkspaceEnvironment =
+    workspaceEnvironment !== undefined && flavor.consumesWorkspaceEnvironment === true;
+  const path = yield* Path.Path;
   // Absolute paths for the user's stdio servers; one not found is sent as typed.
   // Each server's own env (a PATH of its own, say) applies to finding its command.
   const resolveCommands = (session: McpProviderSession.McpProviderSessionConfig | undefined) =>
@@ -2885,6 +2907,94 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
+        const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
+        let activeRuntimeCwd = sessionCwd;
+        let publishRuntimeCwd: (cwd: string) => Effect.Effect<void> = () => Effect.void;
+        const canonicalTerminalCwd = Effect.fnUntraced(function* (rawTarget: string) {
+          const { root } = path.parse(rawTarget);
+          const parts = rawTarget
+            .slice(root.length)
+            .split(hostPlatform === "win32" ? /[\\/]+/ : "/");
+          const invalidCwd = (cause?: unknown) =>
+            EffectAcpErrors.AcpRequestError.internalError(
+              "Could not resolve the ACP terminal working directory.",
+              undefined,
+              { cause },
+            );
+          const kernelRealPath = (target: string, fallbackOnEnoent = false) =>
+            Effect.tryPromise({
+              try: () =>
+                fallbackOnEnoent
+                  ? nativeRealpath(target).catch((cause: unknown) => {
+                      if (
+                        typeof cause === "object" &&
+                        cause !== null &&
+                        "code" in cause &&
+                        (cause as NodeJS.ErrnoException).code === "ENOENT"
+                      ) {
+                        return target;
+                      }
+                      throw cause;
+                    })
+                  : nativeRealpath(target),
+              catch: invalidCwd,
+            });
+          let cwd = root;
+          // Resolve each component with kernel realpath(3) so `..` inside symlink targets is not folded lexically.
+          for (const [index, part] of parts.entries()) {
+            if (!part || part === ".") continue;
+            if (part === "..") {
+              cwd = path.dirname(cwd);
+              continue;
+            }
+            const candidate = path.join(cwd, part);
+            if (index < parts.length - 1) {
+              const info = yield* fileSystem.stat(candidate).pipe(Effect.mapError(invalidCwd));
+              if (info.type !== "Directory") return yield* invalidCwd();
+              cwd = yield* kernelRealPath(candidate);
+            } else {
+              cwd = yield* kernelRealPath(candidate, true);
+            }
+          }
+          return cwd;
+        });
+        const canonicalCwd = (cwd: string) =>
+          canonicalTerminalCwd(path.isAbsolute(cwd) ? cwd : `${process.cwd()}${path.sep}${cwd}`);
+        type RuntimeWorkspace = {
+          readonly cwd: string;
+          readonly baselineGeneration: string;
+          readonly delta: WorkspaceEnvironmentDelta | undefined;
+        };
+        const resolveWorkspaceDelta = Effect.fnUntraced(function* (cwd: string) {
+          if (!shouldResolveWorkspaceEnvironment) {
+            return { baselineGeneration: "", delta: undefined };
+          }
+          const baselineGeneration = workspaceBaselineFingerprint(
+            hostEnvironment,
+            hostPlatform === "win32",
+          );
+          const resolution = yield* Effect.suspend(() =>
+            workspaceEnvironment.resolve({ cwd, baselineGeneration }),
+          ).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterrupts(cause),
+              () =>
+                Effect.succeed<WorkspaceEnvironmentResolution>({
+                  status: "error",
+                  cwd,
+                  baselineGeneration,
+                  reason: "Workspace environment probe failed",
+                }),
+            ),
+          );
+          if (resolution.status === "ready") {
+            return { baselineGeneration, delta: resolution.delta };
+          }
+          yield* (resolution.status === "absent" ? Effect.logDebug : Effect.logWarning)(
+            redactWorkspaceEnvironmentDiagnostic(resolution),
+          );
+          return { baselineGeneration, delta: undefined };
+        });
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??
           (input.initialNativeThreadId === undefined ? 2 : undefined);
@@ -2961,8 +3071,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           options.clientTerminals === undefined
             ? undefined
             : yield* makeAcpClientTerminals({
-                defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
+                defaultCwd: sessionCwd,
                 environment: options.clientTerminals.environment,
+                instanceEnvironment: options.clientTerminals.instanceEnvironment,
                 shellCommands: options.clientTerminals.shellCommands,
                 environmentForSession: (sessionId) => {
                   const remembered = terminalEnvironmentBySessionId.get(sessionId);
@@ -3275,6 +3386,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           Effect.tap((generation) => Ref.set(runtimeCallbackGeneration, generation)),
         );
         const runtimeCallbackPermit = yield* Semaphore.make(1);
+        const terminalProbePermit = yield* Semaphore.make(4);
         const runtimeTransitionPermit = yield* Semaphore.make(1);
         const nativeResponseAcknowledgements = yield* Ref.make(
           new Map<
@@ -3907,12 +4019,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeGeneration: number,
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
+          cwd: string,
+          workspaceEnvironmentDelta: WorkspaceEnvironmentDelta | undefined,
           resumeSessionId?: string,
           onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterV2RuntimeInput => {
           return {
-            cwd: input.runtimePolicy.cwd ?? process.cwd(),
+            cwd,
             runtimePolicy: input.runtimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}
@@ -3923,6 +4037,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
+            ...(shouldResolveWorkspaceEnvironment && flavor.consumesWorkspaceEnvironment === true
+              ? { workspaceEnvironmentDelta: workspaceEnvironmentDelta ?? {} }
+              : {}),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
@@ -9616,12 +9733,70 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }),
         );
 
+        const guardTerminalGeneration = Effect.fnUntraced(function* (runtimeGeneration: number) {
+          if ((yield* Ref.get(runtimeCallbackGeneration)) !== runtimeGeneration) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "The ACP runtime has been replaced.",
+            );
+          }
+        });
         const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+          runtimeGeneration: number,
+          workspace: RuntimeWorkspace,
         ) {
           if (clientTerminals === undefined) return;
+          const admitTerminalSpawn = <A, E, R>(spawn: Effect.Effect<A, E, R>) =>
+            runtimeCallbackPermit.withPermit(
+              guardTerminalGeneration(runtimeGeneration).pipe(
+                Effect.andThen(guardClientTerminalCreate),
+                Effect.andThen(spawn),
+              ),
+            );
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            Effect.gen(function* () {
+              yield* guardTerminalGeneration(runtimeGeneration);
+              yield* guardClientTerminalCreate;
+              if (!shouldResolveWorkspaceEnvironment) {
+                return yield* clientTerminals.create(request, undefined, admitTerminalSpawn);
+              }
+              const targetCwd =
+                request.cwd == null
+                  ? workspace.cwd
+                  : yield* canonicalTerminalCwd(
+                      path.isAbsolute(request.cwd)
+                        ? request.cwd
+                        : `${workspace.cwd}${path.sep}${request.cwd}`,
+                    );
+              const delta =
+                targetCwd === workspace.cwd &&
+                workspaceBaselineFingerprint(hostEnvironment, hostPlatform === "win32") ===
+                  workspace.baselineGeneration
+                  ? workspace.delta
+                  : yield* clientTerminals.checkCapacity.pipe(
+                      Effect.andThen(
+                        // Interrupting the ACP request does not stop the resolver's subprocess.
+                        terminalProbePermit.withPermit(
+                          guardTerminalGeneration(runtimeGeneration).pipe(
+                            Effect.andThen(guardClientTerminalCreate),
+                            Effect.andThen(clientTerminals.checkCapacity),
+                            Effect.andThen(
+                              Effect.uninterruptible(
+                                resolveWorkspaceDelta(targetCwd).pipe(
+                                  Effect.map((result) => result.delta),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+              return yield* clientTerminals.create(
+                { ...request, cwd: targetCwd },
+                delta ?? {},
+                admitTerminalSpawn,
+              );
+            }),
           );
           yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
           yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
@@ -9689,6 +9864,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const wireAcpRuntimeHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
           handlerGeneration: number,
+          workspace: RuntimeWorkspace,
           handlerOptions: {
             readonly sessionUpdates?: boolean;
             readonly terminals?: boolean;
@@ -9718,8 +9894,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           return Effect.void;
                         })
                       : Effect.void,
-                  flavor.onSessionEvent?.(event, input.runtimePolicy.cwd ?? process.cwd()) ??
-                    Effect.void,
+                  flavor.onSessionEvent?.(event, workspace.cwd) ?? Effect.void,
                 ),
               ).pipe(Effect.asVoid);
             }),
@@ -9736,16 +9911,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
           const clientFileSystem = flavor.clientFileSystem;
           if (clientFileSystem !== undefined) {
+            const callbackCwd = (policyCwd: string | null) =>
+              policyCwd !== null && policyCwd === input.runtimePolicy.cwd
+                ? workspace.cwd
+                : policyCwd;
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
-                Effect.flatMap(({ policy }) => clientFileSystem.readTextFile(request, policy.cwd)),
+                Effect.flatMap(({ policy }) =>
+                  clientFileSystem.readTextFile(request, callbackCwd(policy.cwd)),
+                ),
               ),
             );
             const writeTextFile = clientFileSystem.writeTextFile;
             if (writeTextFile !== undefined) {
               yield* targetRuntime.handleWriteTextFile((request) =>
                 clientPolicyContext.pipe(
-                  Effect.flatMap(({ policy }) => writeTextFile(request, policy.cwd)),
+                  Effect.flatMap(({ policy }) => writeTextFile(request, callbackCwd(policy.cwd))),
                 ),
               );
             }
@@ -9754,7 +9935,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* wireAcpRuntimeMcpHandlers(targetRuntime, runtimeMcpBridge);
           }
           if (handlerOptions.terminals !== false) {
-            yield* wireAcpRuntimeTerminalHandlers(targetRuntime);
+            yield* wireAcpRuntimeTerminalHandlers(targetRuntime, handlerGeneration, workspace);
           }
           if (handlerOptions.sessionUpdates !== false) {
             yield* targetRuntime.handleSessionUpdate((rawNotification) =>
@@ -10246,10 +10427,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
+          const cwd = shouldResolveWorkspaceEnvironment
+            ? yield* canonicalCwd(sessionCwd)
+            : sessionCwd;
+          const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(cwd);
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
+              makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                mcpContext,
+                cwd,
+                delta,
+                resumeSessionId,
+              ),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -10258,6 +10450,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
+          return { runtimeGeneration, workspace: { cwd, baselineGeneration, delta } };
         });
 
         const startAcpRuntime = Effect.fnUntraced(function* (
@@ -10266,8 +10459,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           if (resumeSessionId !== undefined) yield* Ref.set(loadingSessionId, resumeSessionId);
           const startup = Effect.gen(function* () {
-            yield* spawnAcpRuntime(threadId, resumeSessionId);
-            yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
+            const { runtimeGeneration, workspace } = yield* spawnAcpRuntime(
+              threadId,
+              resumeSessionId,
+            );
+            activeRuntimeCwd = workspace.cwd;
+            yield* publishRuntimeCwd(workspace.cwd);
+            yield* wireAcpRuntimeHandlers(runtime, runtimeGeneration, workspace);
             return yield* runtime.start();
           });
           return yield* (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10276,8 +10474,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
 
         const restartAcpRuntime = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          yield* spawnAcpRuntime(threadId);
-          yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
+          const { runtimeGeneration, workspace } = yield* spawnAcpRuntime(threadId);
+          activeRuntimeCwd = workspace.cwd;
+          yield* publishRuntimeCwd(workspace.cwd);
+          yield* wireAcpRuntimeHandlers(runtime, runtimeGeneration, workspace);
         });
 
         const startReplacementAcpRuntime = Effect.fnUntraced(function* (
@@ -10324,6 +10524,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           let replacementMcpBridge: AcpMcpOverAcpBridge | undefined;
           const startup = Effect.gen(function* () {
             const mcpContext = yield* readMcpContext(threadId);
+            const cwd = shouldResolveWorkspaceEnvironment
+              ? yield* canonicalCwd(sessionCwd)
+              : sessionCwd;
+            const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(cwd);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
             const replacementRuntime = yield* flavor
               .makeRuntime(
@@ -10331,6 +10535,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   replacementGeneration,
                   replacementAgentRequests,
                   mcpContext,
+                  cwd,
+                  delta,
                   undefined,
                   handleCandidateTermination,
                 ),
@@ -10347,7 +10553,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
             yield* wireAcpRuntimeMcpHandlers(replacementRuntime, replacementMcpBridge);
             const started = yield* replacementRuntime.start();
-            return { replacementRuntime, started };
+            return { replacementRuntime, started, workspace: { cwd, baselineGeneration, delta } };
           });
           const replacementExit = yield* Effect.exit(
             (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10372,6 +10578,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* wireAcpRuntimeHandlers(
                     replacementExit.value.replacementRuntime,
                     replacementGeneration,
+                    replacementExit.value.workspace,
                     {
                       sessionUpdates: false,
                       terminals: false,
@@ -10394,12 +10601,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   runtimeScope = replacementScope;
                   runtimeMcpBridge = replacementMcpBridge;
                   openAgentRequests = replacementAgentRequests;
+                  activeRuntimeCwd = replacementExit.value.workspace.cwd;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
+                  yield* publishRuntimeCwd(replacementExit.value.workspace.cwd);
                   prepareTerminalEnvironment(
                     yield* readMcpContext(threadId),
                     replacementExit.value.started.sessionId,
                   );
-                  yield* wireAcpRuntimeTerminalHandlers(replacementExit.value.replacementRuntime);
+                  yield* wireAcpRuntimeTerminalHandlers(
+                    replacementExit.value.replacementRuntime,
+                    replacementGeneration,
+                    replacementExit.value.workspace,
+                  );
                   yield* commitSessionState(replacementExit.value.started);
                   while (true) {
                     const buffered = stagedSessionUpdates.splice(0, stagedSessionUpdates.length);
@@ -10920,7 +11133,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           driver,
           providerInstanceId: options.instanceId,
           status: "ready",
-          cwd: input.runtimePolicy.cwd ?? process.cwd(),
+          cwd: activeRuntimeCwd,
           model: input.modelSelection.model,
           capabilities: {
             ...capabilities,
@@ -10938,6 +11151,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           updatedAt: createdAt,
           lastError: null,
         };
+        publishRuntimeCwd = Effect.fnUntraced(function* (cwd: string) {
+          if (providerSession.cwd === cwd) return;
+          const updatedAt = yield* DateTime.now;
+          providerSession = { ...providerSession, cwd, updatedAt };
+          yield* emitProviderEvent({ type: "provider_session.updated", driver, providerSession });
+        });
         // Config options can first offer a model after setup, e.g. when a
         // session/load response arrives after replay idle. Upgrade-only: a
         // later partial config update must not revoke the switch mid-session.

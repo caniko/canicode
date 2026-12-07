@@ -1,0 +1,318 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Encode fixtures using direnv's on-disk format.
+import { deflateSync } from "node:zlib";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { AcpRegistryCatalog } from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { WorkspaceEnvironmentService } from "@t3tools/provider-core/server/workspaceEnvironment";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import { OhMyPiSettings } from "../settings.ts";
+import { makeOhMyPiAdapterV2 } from "./adapter.ts";
+import { T3_OMP_STOP_DIR_ENV } from "./stopExtension.ts";
+
+it.live.each(["linux", "win32"] as const)(
+  "applies workspace env before private overlays on %s",
+  (platform) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const agent = yield* path.fromFileUrl(
+        new URL("../../../../apps/server/scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const instanceId = ProviderInstanceId.make("omp-workspace");
+      const threadId = ThreadId.make("omp-workspace");
+      const windows = platform === "win32";
+      const home = path.join(cwd, "home");
+      const environment = {
+        PATH: "/host/tools",
+        WORKSPACE_REMOVE: "inherited",
+        [windows ? "UserProfile" : "HOME"]: home,
+        INSTANCE_SETTING: "instance",
+      };
+      const stopDir = path.join(cwd, "stop");
+      const extensionPath = path.join(cwd, "stop.mjs");
+      const configPath = path.join(cwd, "auto-compaction-off.yml");
+      const workspaceConfigPath = path.join(cwd, "workspace.yml");
+      const commands: Array<Parameters<typeof spawner.spawn>[0]> = [];
+      const observedSpawner = ChildProcessSpawner.make((command) => {
+        commands.push(command);
+        return spawner.spawn(command);
+      });
+      const layers = Layer.mergeAll(
+        Layer.mock(ProviderHost.ProviderHost)({
+          paths: {
+            cwd,
+            baseDir: cwd,
+            stateDir: cwd,
+            providerStatusCacheDir: cwd,
+            attachmentsDir: cwd,
+          },
+          resolveAttachmentPath: () => null,
+          settings: {
+            get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
+            changes: Stream.empty,
+            subscribe: Effect.succeed(Stream.empty),
+          },
+        }),
+        Layer.mock(AcpRegistryCatalog)({
+          resolve: (settings, cwd, env) => {
+            expect(settings.source).toBe("local");
+            expect(env?.PATH).toBe("/host/tools");
+            return Effect.succeed({
+              distribution: "local",
+              spawn: { command: process.execPath, args: [agent], cwd, env: { ...env } },
+            });
+          },
+        }),
+        Layer.mock(WorkspaceEnvironmentService)({
+          resolve: ({ cwd, baselineGeneration }) =>
+            Effect.succeed({
+              cwd,
+              baselineGeneration,
+              status: "ready",
+              source: "approved-local",
+              generation: "workspace",
+              rcPath: path.join(cwd, ".envrc"),
+              resolvedAtMs: 0,
+              delta: {
+                PATH: "/workspace/tools",
+                WORKSPACE_REMOVE: null,
+                INSTANCE_SETTING: "workspace",
+                [windows ? "pi_config_files" : "PI_CONFIG_FILES"]: workspaceConfigPath,
+                [windows ? "home" : "HOME"]: path.join(cwd, "workspace-home"),
+                [windows ? "pi_coding_agent_dir" : "PI_CODING_AGENT_DIR"]: path.join(
+                  cwd,
+                  "wrong-agent",
+                ),
+                [windows ? "omp_profile" : "OMP_PROFILE"]: "workspace-profile",
+                [windows ? "pi_profile" : "PI_PROFILE"]: "workspace-pi-profile",
+                [T3_OMP_STOP_DIR_ENV]: "workspace-stop",
+                T3_ACP_MCP_AUTHORIZATION: "workspace-spoof",
+              },
+            }),
+        }),
+      );
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcp.set({
+        environmentId: EnvironmentId.make("test"),
+        threadId,
+        providerInstanceId: instanceId,
+        providerSessionId: "omp-mcp",
+        endpoint: "http://127.0.0.1:43126/mcp",
+        authorizationHeader: "Bearer bridge-token",
+        browserToolsAvailable: false,
+      });
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId,
+        settings: yield* Schema.decodeEffect(OhMyPiSettings)({}),
+        environment,
+        instanceEnv: { INSTANCE_SETTING: "instance" },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+        stopExtension: { stopDir, extensionPath },
+        autoCompactionOff: { configPath, platform },
+      }).pipe(
+        Effect.provide(layers),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+      );
+      yield* adapter.openSession({
+        providerSessionId: ProviderSessionId.make("omp-workspace"),
+        threadId,
+        modelSelection: { instanceId, model: "default" },
+        runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd,
+        }),
+      });
+      const child = commands.find(
+        (command) => command._tag === "StandardCommand" && command.args.includes(agent),
+      );
+      if (child?._tag !== "StandardCommand") return yield* Effect.die("omp did not spawn");
+      expect(child.options.extendEnv).toBe(false);
+      expect(child.options.env).toMatchObject({
+        PATH: "/workspace/tools",
+        INSTANCE_SETTING: "instance",
+        [T3_OMP_STOP_DIR_ENV]: stopDir,
+        PI_CONFIG_FILES: `${workspaceConfigPath}${windows ? ";" : ":"}${configPath}`,
+        [windows ? "USERPROFILE" : "HOME"]: home,
+        T3_ACP_MCP_AUTHORIZATION: "Bearer bridge-token",
+        T3CODE_THREAD_ID: threadId,
+      });
+      expect(child.options.env).not.toHaveProperty("WORKSPACE_REMOVE");
+      expect(child.options.env).not.toHaveProperty("pi_config_files");
+      expect(child.options.env).not.toHaveProperty("PI_CODING_AGENT_DIR");
+      expect(child.options.env).not.toHaveProperty("pi_coding_agent_dir");
+      expect(child.options.env).not.toHaveProperty("OMP_PROFILE");
+      expect(child.options.env).not.toHaveProperty("omp_profile");
+      expect(child.options.env).not.toHaveProperty("PI_PROFILE");
+      expect(child.options.env).not.toHaveProperty("pi_profile");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+);
+
+it.live.skipIf(process.platform === "win32")(
+  "uses live unwound host env for executable lookup, agentDir, and non-ready launch",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const cwd = path.join(root, "workspace");
+      const hostHome = path.join(root, "host-home");
+      const appDir = "/tmp/.mount_omp";
+      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(hostHome);
+      const agent = yield* path.fromFileUrl(
+        new URL("../../../../apps/server/scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const commands: Array<Parameters<typeof spawner.spawn>[0]> = [];
+      const observedSpawner = ChildProcessSpawner.make((command) => {
+        commands.push(command);
+        return spawner.spawn(command);
+      });
+      const lookupEnvs: NodeJS.ProcessEnv[] = [];
+      const liveHostEnvironment: NodeJS.ProcessEnv = {
+        HOME: path.join(root, "direnv-home"),
+        PI_CODING_AGENT_DIR: path.join(root, "direnv-agent"),
+        VIRTUAL_ENV: path.join(root, "direnv-venv"),
+        APPIMAGE: "/opt/omp.AppImage",
+        APPDIR: appDir,
+        PATH: `/nix/direnv:${appDir}/usr/bin:/usr/bin`,
+        LD_LIBRARY_PATH: `${appDir}/usr/lib:/usr/lib`,
+        DIRENV_DIFF: deflateSync(
+          JSON.stringify({
+            p: {
+              HOME: hostHome,
+              PATH: `${appDir}/usr/bin:/usr/bin`,
+              LD_LIBRARY_PATH: `${appDir}/usr/lib:/usr/lib`,
+            },
+            n: {
+              HOME: path.join(root, "direnv-home"),
+              PI_CODING_AGENT_DIR: path.join(root, "direnv-agent"),
+              VIRTUAL_ENV: path.join(root, "direnv-venv"),
+              PATH: `/nix/direnv:${appDir}/usr/bin:/usr/bin`,
+              LD_LIBRARY_PATH: `${appDir}/usr/lib:/usr/lib`,
+            },
+          }),
+        ).toString("base64url"),
+      };
+      const layers = Layer.mergeAll(
+        Layer.mock(ProviderHost.ProviderHost)({
+          paths: {
+            cwd,
+            baseDir: root,
+            stateDir: root,
+            providerStatusCacheDir: root,
+            attachmentsDir: root,
+          },
+          resolveAttachmentPath: () => null,
+          settings: {
+            get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
+            changes: Stream.empty,
+            subscribe: Effect.succeed(Stream.empty),
+          },
+        }),
+        Layer.mock(AcpRegistryCatalog)({
+          resolve: (_settings, resolveCwd, env) => {
+            lookupEnvs.push({ ...env });
+            return Effect.succeed({
+              distribution: "local",
+              spawn: { command: process.execPath, args: [agent], cwd: resolveCwd, env: { ...env } },
+            });
+          },
+        }),
+        Layer.mock(WorkspaceEnvironmentService)({
+          resolve: ({ cwd: probeCwd, baselineGeneration }) =>
+            Effect.succeed({ status: "absent", cwd: probeCwd, baselineGeneration }),
+        }),
+      );
+      const instanceId = ProviderInstanceId.make("omp-unwound");
+      const threadId = ThreadId.make("omp-unwound");
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId,
+        settings: yield* Schema.decodeEffect(OhMyPiSettings)({}),
+        environment: { ...liveHostEnvironment, INSTANCE_ONLY: "1" },
+        hostEnvironment: liveHostEnvironment,
+        instanceEnv: { INSTANCE_ONLY: "1" },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(
+        Effect.provide(layers),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+      );
+      // Simulate a host PATH refresh after adapter creation.
+      liveHostEnvironment.PATH = `/host/refreshed:/nix/direnv:${appDir}/usr/bin:/usr/bin`;
+      yield* adapter.openSession({
+        providerSessionId: ProviderSessionId.make("omp-unwound"),
+        threadId,
+        modelSelection: { instanceId, model: "default" },
+        runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd,
+        }),
+      });
+      expect(lookupEnvs).toHaveLength(1);
+      expect(lookupEnvs[0]).toMatchObject({
+        HOME: hostHome,
+        PATH: "/host/refreshed:/usr/bin",
+        LD_LIBRARY_PATH: "/usr/lib",
+        INSTANCE_ONLY: "1",
+      });
+      expect(lookupEnvs[0]).not.toHaveProperty("VIRTUAL_ENV");
+      expect(lookupEnvs[0]).not.toHaveProperty("APPDIR");
+      const child = commands.find(
+        (command) => command._tag === "StandardCommand" && command.args.includes(agent),
+      );
+      if (child?._tag !== "StandardCommand") return yield* Effect.die("omp did not spawn");
+      expect(child.options.env).toMatchObject({
+        HOME: hostHome,
+        PATH: "/host/refreshed:/usr/bin",
+        LD_LIBRARY_PATH: "/usr/lib",
+        INSTANCE_ONLY: "1",
+      });
+      expect(child.options.env).not.toHaveProperty("PI_CODING_AGENT_DIR");
+      expect(child.options.env).not.toHaveProperty("VIRTUAL_ENV");
+      expect(child.options.env).not.toHaveProperty("APPDIR");
+      expect(child.options.env).not.toHaveProperty("APPIMAGE");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+);

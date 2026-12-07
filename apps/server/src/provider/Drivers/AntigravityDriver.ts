@@ -39,6 +39,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
 import {
   isAntigravityTextGenerationAvailable,
   makeAntigravityTextGeneration,
@@ -92,7 +93,10 @@ import {
   type ProviderDriver,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  providerInstanceEnvironmentOverrides,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
@@ -222,10 +226,29 @@ export const AntigravityDriver: ProviderDriver<
       gcpLocation: settings.gcpLocation,
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
-    const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
-    const userHome = resolveAntigravityUserHome(
-      yield* HostProcess.Platform,
+    const liveHostEnvironment =
+      Option.getOrUndefined(yield* Effect.serviceOption(HostProcess.Environment)) ?? process.env;
+    const processEnvironment = yield* mergeProviderInstanceEnvironment(
+      environment,
+      liveHostEnvironment,
+    );
+    const platform = yield* HostProcess.Platform;
+    const instanceEnv = providerInstanceEnvironmentOverrides(
+      environment,
       processEnvironment,
+      platform,
+    );
+    const hostLookupEnv = () =>
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: liveHostEnvironment,
+        isWindows: platform === "win32",
+        delta: {},
+        ...(instanceEnv === undefined ? {} : { instanceEnv }),
+      }).env;
+    const userHome = resolveAntigravityUserHome(
+      platform,
+      hostLookupEnv(),
       yield* HostProcess.HomeDirectory,
     );
     const directories = yield* resolveAntigravityInstanceDirectories(
@@ -346,6 +369,7 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      lookupEnv: NodeJS.ProcessEnv = hostLookupEnv(),
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -362,7 +386,7 @@ export const AntigravityDriver: ProviderDriver<
         });
       }
       // Thread variables affect the child environment, while health and startup select the same provider executable.
-      const executable = yield* installation.acquire(settings.binaryPath, processEnvironment).pipe(
+      const executable = yield* installation.acquire(settings.binaryPath, lookupEnv).pipe(
         Effect.mapError(
           (cause) =>
             new ProviderSetupError({
@@ -375,7 +399,7 @@ export const AntigravityDriver: ProviderDriver<
       );
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
-        baseEnv: processEnvironment,
+        baseEnv: lookupEnv,
         auth,
         userHome,
       }).pipe(
@@ -465,13 +489,26 @@ export const AntigravityDriver: ProviderDriver<
     > {
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
-      const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
-      const { executable, spawn } = yield* prepareSpawn(
-        runtimeInput.cwd,
-        threadEnvironment === undefined
-          ? processEnvironment
-          : { ...processEnvironment, ...threadEnvironment },
-      );
+      const {
+        processEnvironment: threadEnvironment,
+        workspaceEnvironmentDelta,
+        ...runtimeInput
+      } = input;
+      const lookupEnv = hostLookupEnv();
+      const baseEnv =
+        workspaceEnvironmentDelta === undefined
+          ? threadEnvironment === undefined
+            ? processEnvironment
+            : { ...processEnvironment, ...threadEnvironment }
+          : composeWorkspaceConsumerEnv({
+              kind: "provider",
+              baseEnv: liveHostEnvironment,
+              isWindows: platform === "win32",
+              delta: workspaceEnvironmentDelta,
+              ...(instanceEnv === undefined ? {} : { instanceEnv }),
+              ...(threadEnvironment === undefined ? {} : { bridgeEnv: threadEnvironment }),
+            }).env;
+      const { executable, spawn } = yield* prepareSpawn(runtimeInput.cwd, baseEnv, lookupEnv);
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
@@ -480,7 +517,11 @@ export const AntigravityDriver: ProviderDriver<
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         // A launcher can select a different runtime based on the thread's environment.
-        const observeVersion = executable.version === null && threadEnvironment === undefined;
+        const hasWorkspaceDelta =
+          workspaceEnvironmentDelta !== undefined &&
+          Object.keys(workspaceEnvironmentDelta).length > 0;
+        const observeVersion =
+          executable.version === null && threadEnvironment === undefined && !hasWorkspaceDelta;
         const attempt = observeVersion ? ++nextExternalAttempt : 0;
         const identity = observeVersion
           ? yield* externalExecutableIdentity(executable.executablePath)
@@ -579,7 +620,7 @@ export const AntigravityDriver: ProviderDriver<
               }),
           ),
         );
-      const { spawn } = yield* prepareSpawn(cwd, processEnvironment);
+      const { spawn } = yield* prepareSpawn(cwd, processEnvironment, hostLookupEnv());
       const failed = (detail: string, cause?: unknown) =>
         new ProviderSetupError({ instanceId, operation: "start", detail, cause });
       // Without a display it prints the link only, instead of opening a browser on this machine.
@@ -696,7 +737,7 @@ export const AntigravityDriver: ProviderDriver<
       if ((yield* managedRuntimeState)?.installedVersion != null) {
         yield* Effect.forkIn(installation.checkForUpdate, driverScope);
       }
-      const executable = yield* installation.resolve(settings.binaryPath, processEnvironment).pipe(
+      const executable = yield* installation.resolve(settings.binaryPath, hostLookupEnv()).pipe(
         Effect.mapError(
           (cause) =>
             new ProviderSetupError({
@@ -754,7 +795,7 @@ export const AntigravityDriver: ProviderDriver<
       profileDirectory,
       authMethod: auth.authMethod,
       environment: processEnvironment,
-      executable: installation.acquire(settings.binaryPath, processEnvironment),
+      executable: Effect.suspend(() => installation.acquire(settings.binaryPath, hostLookupEnv())),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),

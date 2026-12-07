@@ -106,11 +106,12 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
     readonly command: string;
     readonly args: ReadonlyArray<string>;
     readonly env?: NodeJS.ProcessEnv;
+    readonly extendEnv?: boolean;
     readonly onProgress?: (line: string) => Effect.Effect<void>;
   }) {
     const collectCommandResult = Effect.fn("ProviderMaintenanceRunner.collectCommandResult")(
       function* () {
-        const env = input.env ? { env: input.env, extendEnv: true } : {};
+        const env = input.env ? { env: input.env, extendEnv: input.extendEnv ?? true } : {};
         // Windows batch shims require shell dispatch through resolveSpawnCommand.
         const resolved = yield* resolveSpawnCommand(input.command, input.args, env);
         const child = yield* input.spawner
@@ -337,6 +338,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       args: update.args,
       onProgress,
       ...(update.env ? { env: update.env } : {}),
+      ...(update.extendEnv === undefined ? {} : { extendEnv: update.extendEnv }),
     });
   const siblingInstances = Effect.fn("ProviderMaintenanceRunner.siblingInstances")(function* (
     instanceId: ProviderInstanceId,

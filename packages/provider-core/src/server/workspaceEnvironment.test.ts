@@ -16,6 +16,7 @@ import {
   makeWorkspaceEnvironmentResolver,
   redactWorkspaceEnvironmentDiagnostic,
   WorkspaceEnvironmentService,
+  workspaceBaselineFingerprint,
   type WorkspaceEnvironmentDelta,
 } from "./workspaceEnvironment.ts";
 
@@ -88,6 +89,19 @@ describe("workspace environment probing", () => {
       );
     },
   );
+
+  it("fails closed without invoking direnv when the host diff is corrupt", async () => {
+    const runDirenv = vi.fn(async () => report(rc, 0));
+    const resolver = makeWorkspaceEnvironmentResolver({
+      hostEnvironment: { DIRENV_DIFF: "corrupt-host-diff" },
+      runDirenv,
+    });
+    expect(await resolver.resolve({ cwd, baselineGeneration })).toMatchObject({
+      status: "error",
+      reason: "Workspace environment probe failed",
+    });
+    expect(runDirenv).not.toHaveBeenCalled();
+  });
 
   it("probes with shell selection in an isolated baseline and separates cache keys", async () => {
     const cargo = {
@@ -525,7 +539,7 @@ async function borrowFixture(
     watch?: readonly string[];
     onWorktreeStatus?: () => Promise<void>;
     hostEnvironment?: NodeJS.ProcessEnv;
-    unwind?: (env: Readonly<NodeJS.ProcessEnv>) => string;
+    onProbeEnvironment?: (cwd: string, env: Readonly<NodeJS.ProcessEnv>) => void;
   } = {},
 ) {
   const providerRoot = cwd;
@@ -561,18 +575,11 @@ async function borrowFixture(
   const resolver = makeWorkspaceEnvironmentResolver({
     hostEnvironment: options.hostEnvironment ?? process.env,
     runDirenv: async ([command], { cwd, env }) => {
-      if (cwd === "/" && command === "export" && options.unwind) {
-        return options.unwind(env);
-      }
+      options.onProbeEnvironment?.(cwd, env);
       const rcPath = join(cwd, ".envrc");
       if (command === "status") {
         if (cwd === worktree) await options.onWorktreeStatus?.();
         return report(rcPath, cwd === worktree ? worktreeTrust : providerTrust);
-      }
-      if (options.unwind) {
-        expect(env.PATH).toBe(process.env.PATH);
-        expect(env.VIRTUAL_ENV).toBeUndefined();
-        expect(env.DIRENV_DIFF).toBeUndefined();
       }
       exports.push(cwd);
       await onExport?.(worktree);
@@ -757,17 +764,23 @@ describe("verified worktree borrowing", () => {
         },
       }),
     ).toString("base64url");
+    const refreshedPath = `${process.env.PATH ?? ""}${delimiter}/host-refresh`;
+    let expectedPath = process.env.PATH;
+    const hostEnvironment = {
+      ...process.env,
+      DIRENV_DIFF: encodedDiff,
+      PATH: `${cwd}/dev/bin${delimiter}${process.env.PATH}`,
+      VIRTUAL_ENV: join(cwd, "previous-venv"),
+      CONDA_PREFIX: join(cwd, "inherited-conda"),
+      T3_ACP_MCP_AUTHORIZATION: "private",
+    };
     const { resolver, request } = await borrowFixture(undefined, undefined, {
-      hostEnvironment: {
-        ...process.env,
-        DIRENV_DIFF: encodedDiff,
-        PATH: `${cwd}/dev/bin${delimiter}${process.env.PATH}`,
-        VIRTUAL_ENV: join(cwd, "previous-venv"),
-        CONDA_PREFIX: join(cwd, "inherited-conda"),
-        T3_ACP_MCP_AUTHORIZATION: "private",
-      },
-      unwind: () => {
-        throw new Error("should decode DIRENV_DIFF without invoking direnv in /");
+      hostEnvironment,
+      onProbeEnvironment: (probeCwd, env) => {
+        expect(probeCwd).not.toBe("/");
+        expect(env.PATH).toBe(expectedPath);
+        expect(env.VIRTUAL_ENV).toBeUndefined();
+        expect(env.DIRENV_DIFF).toBeUndefined();
       },
     });
     expect(await resolver.resolve({ ...request, cwd: request.providerRoot })).toMatchObject({
@@ -777,6 +790,21 @@ describe("verified worktree borrowing", () => {
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
       reason: expect.stringContaining("mutable provider paths"),
+    });
+    const beforeRefresh = workspaceBaselineFingerprint(hostEnvironment);
+    hostEnvironment.PATH += `${delimiter}/host-refresh${delimiter}/host-refresh`;
+    expectedPath = refreshedPath;
+    const afterRefresh = workspaceBaselineFingerprint(hostEnvironment);
+    expect(afterRefresh).not.toBe(beforeRefresh);
+    expect(
+      await resolver.resolve({
+        ...request,
+        cwd: request.providerRoot,
+        baselineGeneration: afterRefresh,
+      }),
+    ).toMatchObject({
+      status: "ready",
+      delta: { PATH: refreshedPath, VIRTUAL_ENV: null },
     });
   });
 
@@ -1086,6 +1114,156 @@ describe("workspace consumer composition", () => {
     });
   });
 
+  it("unwinds a non-ready terminal baseline without discarding host refreshes on Windows", () => {
+    const baseEnv = {
+      Path: "C:\\Prepend;c:\\DIRenv;c:\\Host;C:\\Host-Refresh;c:\\host-refresh;C:\\second",
+      VIRTUAL_ENV: "inherited-venv",
+      PYTHONHOME: "host-refresh",
+      DIRENV_diff: deflateSync(
+        JSON.stringify({
+          p: { path: "C:\\Host;C:\\Removed", PythonHome: "old-host", REMOVED: "restore-me" },
+          n: {
+            PATH: "C:\\Direnv;C:\\Host;C:\\Removed",
+            Virtual_Env: "inherited-venv",
+            PYTHONHOME: "direnv",
+          },
+        }),
+      ).toString("base64url"),
+    };
+    const env = composeWorkspaceConsumerEnv({
+      kind: "acp-terminal",
+      baseEnv,
+      isWindows: true,
+      delta: {},
+    }).env;
+    expect(env).toEqual({
+      PATH: "C:\\Prepend;c:\\Host;C:\\Host-Refresh;C:\\second",
+      PYTHONHOME: "host-refresh",
+      REMOVED: "restore-me",
+    });
+    expect(workspaceBaselineFingerprint(baseEnv, true)).toBe(
+      workspaceBaselineFingerprint(env, true),
+    );
+  });
+
+  it("drops the direnv-added PATH occurrence without changing host lookup precedence", () => {
+    const appendedEnv = {
+      PATH: "/a:/refresh:/b:/a",
+      DIRENV_DIFF: deflateSync(
+        JSON.stringify({
+          p: { PATH: "/a:/b" },
+          n: { PATH: "/a:/b:/a" },
+        }),
+      ).toString("base64url"),
+    };
+    expect(
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: appendedEnv,
+        isWindows: false,
+        delta: {},
+      }).env.PATH,
+    ).toBe("/a:/refresh:/b");
+
+    const prependedEnv = {
+      PATH: "/refresh:/a:/a:/b",
+      DIRENV_DIFF: deflateSync(
+        JSON.stringify({
+          p: { PATH: "/a:/b" },
+          n: { PATH: "/a:/a:/b" },
+        }),
+      ).toString("base64url"),
+    };
+    expect(
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: prependedEnv,
+        isWindows: false,
+        delta: {},
+      }).env.PATH,
+    ).toBe("/refresh:/a:/b");
+
+    // Host already removed the trailing direnv-added /a: surviving host /a stays intact.
+    const removedTrailingEnv = {
+      PATH: "/a:/refresh:/b",
+      DIRENV_DIFF: deflateSync(
+        JSON.stringify({
+          p: { PATH: "/a:/b" },
+          n: { PATH: "/a:/b:/a" },
+        }),
+      ).toString("base64url"),
+    };
+    expect(
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: removedTrailingEnv,
+        isWindows: false,
+        delta: {},
+      }).env.PATH,
+    ).toBe("/a:/refresh:/b");
+  });
+
+  it("scrubs AppImage paths after reversing DIRENV_DIFF in baseline and fingerprint", async () => {
+    const appDir = "/tmp/.mount_t3code";
+    const baseEnv = {
+      APPIMAGE: "/opt/t3code.AppImage",
+      APPDIR: appDir,
+      PATH: `/nix/dev:${appDir}/usr/bin:/usr/bin`,
+      LD_LIBRARY_PATH: `${appDir}/usr/lib:/usr/lib`,
+      VIRTUAL_ENV: "inherited-venv",
+      DIRENV_DIFF: deflateSync(
+        JSON.stringify({
+          p: { PATH: `${appDir}/usr/bin:/usr/bin`, LD_LIBRARY_PATH: `${appDir}/usr/lib:/usr/lib` },
+          n: {
+            PATH: `/nix/dev:${appDir}/usr/bin:/usr/bin`,
+            LD_LIBRARY_PATH: `${appDir}/usr/lib:/usr/lib`,
+            VIRTUAL_ENV: "inherited-venv",
+          },
+        }),
+      ).toString("base64url"),
+    };
+    const env = composeWorkspaceConsumerEnv({
+      kind: "provider",
+      baseEnv,
+      isWindows: false,
+      delta: {},
+    }).env;
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      LD_LIBRARY_PATH: "/usr/lib",
+    });
+    expect(workspaceBaselineFingerprint(baseEnv, false)).toBe(
+      workspaceBaselineFingerprint({ PATH: "/usr/bin", LD_LIBRARY_PATH: "/usr/lib" }, false),
+    );
+    const seenEnvs: Array<Readonly<NodeJS.ProcessEnv>> = [];
+    const resolver = makeWorkspaceEnvironmentResolver({
+      hostEnvironment: baseEnv,
+      runDirenv: async (args, { env: probeEnv }) => {
+        seenEnvs.push(probeEnv);
+        if (args[0] === "status") return report(rc, 0);
+        return exported(rc, { PROJECT_FLAG: "1" });
+      },
+    });
+    const resolved = await resolver.resolve({
+      cwd,
+      baselineGeneration: workspaceBaselineFingerprint(baseEnv, false),
+    });
+    expect(resolved).toMatchObject({
+      status: "ready",
+      delta: {
+        PATH: "/usr/bin",
+        LD_LIBRARY_PATH: "/usr/lib",
+        APPIMAGE: null,
+        APPDIR: null,
+        VIRTUAL_ENV: null,
+        PROJECT_FLAG: "1",
+      },
+    });
+    expect(seenEnvs.every((probe) => probe.PATH === "/usr/bin" && probe.APPDIR === undefined)).toBe(
+      true,
+    );
+  });
+
   it("gives explicit terminal requests PATH precedence and removes bridge keys from every layer", () => {
     expect(
       composeWorkspaceConsumerEnv({
@@ -1144,5 +1322,19 @@ describe("workspace consumer composition", () => {
     expect(
       composeWorkspaceConsumerEnv({ kind: "pty", baseEnv, workspace, login: false }).env.BASH_ENV,
     ).toBeUndefined();
+  });
+
+  it("restores a direnv-replaced PATH span while keeping host refresh prefix and suffix", () => {
+    const DIRENV_DIFF = deflateSync(
+      JSON.stringify({ p: { PATH: "/usr/bin" }, n: { PATH: "/project/bin" } }),
+    ).toString("base64url");
+    expect(
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: { PATH: "/new:/project/bin:/tail", DIRENV_DIFF },
+        isWindows: false,
+        delta: {},
+      }).env.PATH,
+    ).toBe("/new:/usr/bin:/tail");
   });
 });

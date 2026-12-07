@@ -3,12 +3,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AcpRegistryOperationError,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProviderInstanceId,
+  ProviderSessionId,
   ServerProvider,
+  ThreadId,
 } from "@t3tools/contracts";
+import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { WorkspaceEnvironmentService } from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { AcpRegistrySettings } from "../settings.ts";
 import { describe, expect, it } from "@effect/vitest";
@@ -23,6 +29,7 @@ import * as Stream from "effect/Stream";
 
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
+import { makeAcpRegistryAdapterV2 } from "./adapter.ts";
 import {
   AcpRegistryDriver,
   applyAcpRegistryLiveConfiguration,
@@ -671,6 +678,127 @@ const driverLayer = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
 );
 
 it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) => {
+  it.effect(
+    "keeps Devin's acp-mcp-call terminal credentials with workspace resolution enabled",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const agentPath = path.join(cwd, "agent.mjs");
+        const modelsPath = path.join(cwd, "models.json");
+        yield* fs.writeFileString(agentPath, fakeAgentSource);
+        yield* fs.writeFileString(modelsPath, JSON.stringify(["test-model"]));
+        const instanceId = identity.instanceId;
+        const threadId = ThreadId.make("devin-fallback");
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        const endpoint = "http://127.0.0.1:43126/mcp";
+        const authorizationHeader = "Bearer devin-terminal-token";
+        yield* mcp.set({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerInstanceId: instanceId,
+          providerSessionId: "devin-fallback-mcp",
+          endpoint,
+          authorizationHeader,
+          browserToolsAvailable: false,
+        });
+        type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let create: Parameters<Runtime["handleCreateTerminal"]>[0] | undefined;
+        let wait: Parameters<Runtime["handleTerminalWaitForExit"]>[0] | undefined;
+        let output: Parameters<Runtime["handleTerminalOutput"]>[0] | undefined;
+        let probes = 0;
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          instanceId,
+          settings: decodeSettings({ agentId: "devin" }),
+          environment: process.env,
+          selfInvocation: { command: process.execPath, entrypoint: undefined },
+          makeRuntime: Effect.fnUntraced(function* (input) {
+            const runtime = yield* AcpSessionRuntime.make({
+              ...input,
+              spawn: { command: process.execPath, args: [agentPath, modelsPath], cwd },
+            });
+            return {
+              ...runtime,
+              handleCreateTerminal: (handler) =>
+                Effect.sync(() => {
+                  create = handler;
+                }),
+              handleTerminalWaitForExit: (handler) =>
+                Effect.sync(() => {
+                  wait = handler;
+                }),
+              handleTerminalOutput: (handler) =>
+                Effect.sync(() => {
+                  output = handler;
+                }),
+            };
+          }),
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                AcpRegistrySupport.AcpRegistryCatalog,
+                catalogWithInspection({ status: "unconfigured" }),
+              ),
+              Layer.mock(WorkspaceEnvironmentService)({
+                resolve: (request) =>
+                  Effect.sync(() => {
+                    probes++;
+                    return { ...request, status: "absent" };
+                  }),
+              }),
+            ),
+          ),
+        );
+        const input = {
+          threadId,
+          providerSessionId: ProviderSessionId.make("devin-fallback"),
+          modelSelection: { instanceId, model: "test-model" },
+          runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd,
+          }),
+        };
+        const session = yield* adapter.openSession(input);
+        const providerThread = yield* session.ensureThread(input);
+        const sessionId = providerThread.nativeThreadRef?.nativeId;
+        if (sessionId == null || !create || !wait || !output) {
+          return yield* Effect.die("Missing Devin terminal handlers");
+        }
+        const terminal = yield* create(
+          {
+            sessionId,
+            cwd,
+            command: process.execPath,
+            args: [
+              "-e",
+              `console.log(JSON.stringify([
+          process.env.T3_ACP_MCP_ENDPOINT,
+          process.env.T3_ACP_MCP_AUTHORIZATION,
+          process.env.T3_ACP_MCP_NODE,
+          process.env.T3CODE_THREAD_ID,
+        ]))`,
+            ],
+          },
+          { requestId: "create", method: "terminal/create" },
+        );
+        const request = { sessionId, ...terminal };
+        expect(
+          yield* wait(request, { requestId: "wait", method: "terminal/wait_for_exit" }),
+        ).toMatchObject({ exitCode: 0 });
+        const result = yield* output(request, { requestId: "output", method: "terminal/output" });
+        expect(JSON.parse(result.output)).toEqual([
+          endpoint,
+          authorizationHeader,
+          process.execPath,
+          threadId,
+        ]);
+        expect(probes).toBe(0);
+      }),
+  );
+
   it.effect("creates without inspecting the agent, which may fetch the registry", () =>
     Effect.gen(function* () {
       const instance = yield* AcpRegistryDriver.create({

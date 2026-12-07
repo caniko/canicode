@@ -17,6 +17,7 @@ import {
 import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { performance } from "node:perf_hooks";
+import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -153,6 +154,227 @@ export function buildCleanDirenvProbeBaseline(
   return env;
 }
 
+function sanitizeAppImageBaseline(
+  env: NodeJS.ProcessEnv,
+  rawHost: Readonly<NodeJS.ProcessEnv>,
+): NodeJS.ProcessEnv {
+  const withAppImageMarkers: NodeJS.ProcessEnv =
+    env.APPIMAGE === undefined &&
+    env.APPDIR === undefined &&
+    (rawHost.APPIMAGE !== undefined || rawHost.APPDIR !== undefined)
+      ? {
+          ...env,
+          ...(rawHost.APPIMAGE === undefined ? {} : { APPIMAGE: rawHost.APPIMAGE }),
+          ...(rawHost.APPDIR === undefined ? {} : { APPDIR: rawHost.APPDIR }),
+        }
+      : env;
+  return stripAppImageRuntimeEnv(withAppImageMarkers);
+}
+
+function unwindDirenvBaseline(
+  hostEnvironment: Readonly<NodeJS.ProcessEnv>,
+  windows: boolean,
+  tolerateInvalidDiff = false,
+) {
+  const host = buildCleanDirenvProbeBaseline(hostEnvironment);
+  const key = (name: string) => (windows ? name.toUpperCase() : name);
+  const diff = windows
+    ? Object.entries(hostEnvironment).findLast(([name]) => key(name) === "DIRENV_DIFF")?.[1]
+    : hostEnvironment.DIRENV_DIFF;
+  if (!diff) return { host: sanitizeAppImageBaseline(host, hostEnvironment) };
+
+  const readSide = (side: unknown) => {
+    const values = side ?? {};
+    if (!record(values)) throw new Error();
+    const entries = new Map<string, string>();
+    for (const [name, value] of Object.entries(values)) {
+      if (typeof value !== "string") throw new Error();
+      if (!isBaselineControl(name) && name.toUpperCase() !== "PWD") entries.set(key(name), value);
+    }
+    return entries;
+  };
+  // Decode directly; never discover or execute a hook to reconstruct the host baseline.
+  let prev: Map<string, string>;
+  let next: Map<string, string>;
+  try {
+    const parsed: unknown = JSON.parse(
+      inflateSync(Buffer.from(diff, "base64url")).toString("utf8"),
+    );
+    if (!record(parsed)) throw new Error();
+    prev = readSide(parsed.p);
+    next = readSide(parsed.n);
+  } catch (error) {
+    if (tolerateInvalidDiff) return { host: sanitizeAppImageBaseline(host, hostEnvironment) };
+    throw error;
+  }
+  const current = windows
+    ? Object.fromEntries(Object.entries(host).map(([name, value]) => [key(name), value]))
+    : host;
+  const restored = new Map<string, string | null>();
+  for (const name of new Set([...prev.keys(), ...next.keys()])) {
+    const before = prev.get(name);
+    const loaded = next.get(name);
+    const now = Object.hasOwn(current, name) ? current[name] : undefined;
+    if (now === loaded) {
+      restored.set(name, before ?? null);
+    } else if (name === "PATH") {
+      const separator = windows ? ";" : ":";
+      const beforeParts = before ? before.split(separator) : [];
+      const loadedParts = loaded ? loaded.split(separator) : [];
+      const nowParts = now ? now.split(separator) : [];
+      const originalBeforeCounts = new Map<string, number>();
+      for (const entry of beforeParts) {
+        const id = key(entry);
+        originalBeforeCounts.set(id, (originalBeforeCounts.get(id) ?? 0) + 1);
+      }
+      let loadedSpanStart = -1;
+      if (loadedParts.length > 0 && loadedParts.length <= nowParts.length) {
+        for (let i = 0; i <= nowParts.length - loadedParts.length; i++) {
+          let matches = true;
+          for (let j = 0; j < loadedParts.length; j++) {
+            if (key(nowParts[i + j]!) !== key(loadedParts[j]!)) {
+              matches = false;
+              break;
+            }
+          }
+          if (matches) {
+            loadedSpanStart = i;
+            break;
+          }
+        }
+      }
+      let unwoundParts: Array<string>;
+      if (loadedSpanStart >= 0) {
+        unwoundParts = [
+          ...nowParts.slice(0, loadedSpanStart),
+          ...beforeParts,
+          ...nowParts.slice(loadedSpanStart + loadedParts.length),
+        ];
+      } else {
+        // Match `before` inside `loaded` to separate prepended (left) vs appended (right) direnv entries.
+        let contiguousStart = -1;
+        if (beforeParts.length > 0 && beforeParts.length <= loadedParts.length) {
+          for (let i = 0; i <= loadedParts.length - beforeParts.length; i++) {
+            let matches = true;
+            for (let j = 0; j < beforeParts.length; j++) {
+              if (key(loadedParts[i + j]!) !== key(beforeParts[j]!)) {
+                matches = false;
+                break;
+              }
+            }
+            if (matches) {
+              contiguousStart = i;
+              break;
+            }
+          }
+        }
+        const dropLeft = new Map<string, number>();
+        const dropRight = new Map<string, number>();
+        if (contiguousStart >= 0) {
+          for (let i = 0; i < contiguousStart; i++) {
+            const id = key(loadedParts[i]!);
+            dropLeft.set(id, (dropLeft.get(id) ?? 0) + 1);
+          }
+          for (let i = contiguousStart + beforeParts.length; i < loadedParts.length; i++) {
+            const id = key(loadedParts[i]!);
+            dropRight.set(id, (dropRight.get(id) ?? 0) + 1);
+          }
+        } else {
+          let b = 0;
+          let firstMatch = -1;
+          for (let i = 0; i < loadedParts.length; i++) {
+            const id = key(loadedParts[i]!);
+            if (b < beforeParts.length && id === key(beforeParts[b]!)) {
+              if (firstMatch < 0) firstMatch = i;
+              b++;
+            } else if (firstMatch < 0) {
+              dropLeft.set(id, (dropLeft.get(id) ?? 0) + 1);
+            } else {
+              dropRight.set(id, (dropRight.get(id) ?? 0) + 1);
+            }
+          }
+        }
+        const nowCounts = new Map<string, number>();
+        for (const entry of nowParts) {
+          const id = key(entry);
+          nowCounts.set(id, (nowCounts.get(id) ?? 0) + 1);
+        }
+        // Never drop more occurrences than exceed `before`, so surviving host entries are preserved.
+        const excessBudget = new Map<string, number>();
+        for (const [id, count] of nowCounts) {
+          const excess = count - (originalBeforeCounts.get(id) ?? 0);
+          if (excess > 0) excessBudget.set(id, excess);
+        }
+        const afterLeft: Array<string> = [];
+        for (const entry of nowParts) {
+          const id = key(entry);
+          const drop = dropLeft.get(id) ?? 0;
+          const budget = excessBudget.get(id) ?? 0;
+          if (drop > 0 && budget > 0) {
+            dropLeft.set(id, drop - 1);
+            excessBudget.set(id, budget - 1);
+          } else {
+            afterLeft.push(entry);
+          }
+        }
+        const afterRight: Array<string> = [];
+        for (let i = afterLeft.length - 1; i >= 0; i--) {
+          const entry = afterLeft[i]!;
+          const id = key(entry);
+          const drop = dropRight.get(id) ?? 0;
+          const budget = excessBudget.get(id) ?? 0;
+          if (drop > 0 && budget > 0) {
+            dropRight.set(id, drop - 1);
+            excessBudget.set(id, budget - 1);
+          } else {
+            afterRight.push(entry);
+          }
+        }
+        afterRight.reverse();
+        unwoundParts = afterRight;
+      }
+      const kept: Array<string> = [];
+      const seenCounts = new Map<string, number>();
+      for (const entry of unwoundParts) {
+        const id = key(entry);
+        const seen = seenCounts.get(id) ?? 0;
+        const allowed = Math.max(1, originalBeforeCounts.get(id) ?? 0);
+        if (seen >= allowed) continue;
+        seenCounts.set(id, seen + 1);
+        kept.push(entry);
+      }
+      restored.set(name, kept.length === 0 ? null : kept.join(separator));
+    }
+  }
+  const unwind: Record<string, string | null> = Object.fromEntries(restored);
+  applyLayer(host, unwind, windows);
+  const sanitized = sanitizeAppImageBaseline(host, hostEnvironment);
+  for (const name of new Set([
+    ...Object.keys(unwind),
+    ...Object.keys(host),
+    ...Object.keys(sanitized),
+  ])) {
+    const beforeSanitize = Object.hasOwn(host, name) ? host[name] : undefined;
+    const afterSanitize = Object.hasOwn(sanitized, name) ? sanitized[name] : undefined;
+    if (beforeSanitize !== afterSanitize) {
+      unwind[name] = afterSanitize ?? null;
+    }
+  }
+  return { host: sanitized, unwind };
+}
+
+export function workspaceBaselineFingerprint(
+  hostEnvironment: Readonly<NodeJS.ProcessEnv>,
+  isWindows = process.platform === "win32",
+): string {
+  const { host } = unwindDirenvBaseline(hostEnvironment, isWindows, true);
+  const hash = createHash("sha256");
+  for (const [name, value] of Object.entries(host).sort()) {
+    hash.update(`${name.length}:${name}${value?.length ?? -1}:${value ?? ""}`, "utf16le");
+  }
+  return hash.digest("hex");
+}
+
 type ConsumerBase = { readonly baseEnv: Readonly<NodeJS.ProcessEnv>; readonly isWindows?: boolean };
 type WorkspaceConsumer = ConsumerBase &
   (
@@ -166,6 +388,7 @@ type WorkspaceConsumer = ConsumerBase &
         readonly kind: "acp-terminal";
         readonly delta?: WorkspaceEnvironmentDelta;
         readonly sessionEnv?: EnvironmentLayer;
+        readonly instanceEnv?: EnvironmentLayer;
         readonly requestEnv?: EnvironmentLayer;
       }
     | {
@@ -209,7 +432,7 @@ export function composeWorkspaceConsumerEnv(
   ) {
     throw new Error("Borrowed workspace environments require a hook-free PTY");
   }
-  const env = buildCleanDirenvProbeBaseline(input.baseEnv);
+  const { host: env } = unwindDirenvBaseline(input.baseEnv, windows, true);
   for (const name of Object.keys(env)) if (name.toUpperCase() === "DIRENV_CONFIG") delete env[name];
   // Borrowing and consumers do not inherit direnv's load bookkeeping or shell startup hooks.
   const skip = (name: string) => isShellControl(name) || isBridgeVariable(name);
@@ -222,6 +445,7 @@ export function composeWorkspaceConsumerEnv(
     case "acp-terminal":
       applyLayer(env, input.sessionEnv, windows, skip);
       applyLayer(env, input.delta, windows, skip);
+      applyLayer(env, input.instanceEnv, windows, skip);
       applyLayer(env, input.requestEnv, windows, skip);
       break;
     case "workspace-mcp":
@@ -563,7 +787,6 @@ interface Slot {
 export function makeWorkspaceEnvironmentResolver(
   options: WorkspaceEnvironmentResolverOptions = {},
 ): WorkspaceEnvironmentResolver {
-  const hostEnvironment = options.hostEnvironment ?? process.env;
   const direnv =
     options.runDirenv ??
     (async (args, opts) =>
@@ -577,46 +800,11 @@ export function makeWorkspaceEnvironmentResolver(
   const checkPromotion = options.promotionActive ?? promotionActive;
   const slots = new Map<string, { readonly cwd: string; readonly slot: Slot }>();
 
-  const reverseDirenvDiff = (raw: string): WorkspaceEnvironmentDelta => {
-    const parsed: unknown = JSON.parse(inflateSync(Buffer.from(raw, "base64url")).toString("utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-    const { p, n } = parsed as { p?: unknown; n?: unknown };
-    const prev = p ?? {};
-    const next = n ?? {};
-    if (
-      typeof prev !== "object" ||
-      prev === null ||
-      Array.isArray(prev) ||
-      typeof next !== "object" ||
-      next === null ||
-      Array.isArray(next)
-    ) {
-      throw new Error();
-    }
-    const unwind: Record<string, string | null> = {};
-    for (const [name, value] of Object.entries(next)) {
-      if (typeof value !== "string") throw new Error();
-      if (!isBaselineControl(name) && name.toUpperCase() !== "PWD") {
-        unwind[name] = null;
-      }
-    }
-    for (const [name, value] of Object.entries(prev)) {
-      if (typeof value !== "string") throw new Error();
-      if (!isBaselineControl(name) && name.toUpperCase() !== "PWD") {
-        unwind[name] = value;
-      }
-    }
-    return unwind;
-  };
-
   const baseline = () => {
-    if (!hostEnvironment.DIRENV_DIFF)
-      return { host: buildCleanDirenvProbeBaseline(hostEnvironment) };
-    // Decode and reverse DIRENV_DIFF directly without discovering or executing hooks.
-    const unwind = reverseDirenvDiff(hostEnvironment.DIRENV_DIFF);
-    const host = buildCleanDirenvProbeBaseline(hostEnvironment);
-    applyLayer(host, unwind, process.platform === "win32");
-    return { host, unwind };
+    return unwindDirenvBaseline(
+      options.hostEnvironment ?? process.env,
+      process.platform === "win32",
+    );
   };
 
   const context = async (
