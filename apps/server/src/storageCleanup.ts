@@ -1265,10 +1265,9 @@ const make = Effect.gen(function* () {
     const canonicalBase = yield* fs
       .realPath(config.baseDir)
       .pipe(Effect.orElseSucceed(() => config.baseDir));
-    const privateWorktrees = ServerConfig.usesPrivateWorktrees(
-      { baseDir: canonicalBase, devUrl: config.devUrl },
-      path,
-    );
+    const privateWorktrees =
+      ServerConfig.usesPrivateWorktrees(config, path) ||
+      ServerConfig.usesPrivateWorktrees({ baseDir: canonicalBase, devUrl: config.devUrl }, path);
     for (const directory of privateWorktrees
       ? [config.worktreesDir]
       : managedWorktreesDirectories(

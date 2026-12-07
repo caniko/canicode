@@ -448,9 +448,21 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           live: true,
           expected: join(root, "dev-home-alias"),
         },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: join(root, "linked-worktree", ".canicode-dev"),
+          live: true,
+          expected: join(root, "linked-worktree", ".canicode-dev"),
+        },
       ];
       yield* fs.makeDirectory(join(root, "checkout", ".canicode-dev"), { recursive: true });
       yield* fs.symlink(join(root, "checkout", ".canicode-dev"), join(root, "dev-home-alias"));
+      yield* fs.makeDirectory(join(root, "volume-dev-home"), { recursive: true });
+      yield* fs.makeDirectory(join(root, "linked-worktree"), { recursive: true });
+      yield* fs.symlink(
+        join(root, "volume-dev-home"),
+        join(root, "linked-worktree", ".canicode-dev"),
+      );
       for (const { baseDir, expected, live, ...stateEnv } of rows) {
         const resolved = yield* resolveCliAuthConfig(
           {

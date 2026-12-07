@@ -662,11 +662,10 @@ it.effect("times out only the unanswered mutation and does not send later import
       readonly workspaceRoot: string;
       readonly reply: () => void;
     }>();
-    const authHeaders = new Set<string>();
+    const authHeaders: Array<string | null> = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = new Request(input, init);
-      const auth = request.headers.get("authorization");
-      if (auth) authHeaders.add(auth);
+      authHeaders.push(request.headers.get("authorization"));
       if (new URL(request.url).pathname === "/api/projects")
         return Response.json({ updatedAt: project.updatedAt, projects: [] });
       const { workspaceRoot, projectId, title } = (await request.json()) as {
@@ -702,7 +701,9 @@ it.effect("times out only the unanswered mutation and does not send later import
       summary.results.map(({ status }: { status: string }) => status),
       ["created", "created", "failed", "failed"],
     );
-    assert.equal(authHeaders.size, 1);
+    assert.equal(authHeaders.length, 4);
+    assert.isTrue(authHeaders.every((header) => header !== null && header.startsWith("Bearer ")));
+    assert.equal(new Set(authHeaders).size, 1);
     assert.include(summary.results[2].error, "the change may or may not have been made");
     assert.include(summary.results[3].error, "Not attempted");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
@@ -764,6 +765,26 @@ it.effect("treats invalid 200 mutate bodies as unconfirmed and snapshot timeouts
     const snapshotSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
     assert.include(snapshotSummary.results[0].error, "no projects were modified");
     assert.notInclude(snapshotSummary.results[0].error, "may or may not have been made");
+
+    const spaceChildRoot = NodePath.join(workspaceRoot, "space-child-project");
+    yield* fs.makeDirectory(NodePath.join(spaceChildRoot, "   ", ".git"), { recursive: true });
+    let spaceMutateCalls = 0;
+    const spaceFetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === "/api/projects")
+        return Response.json({ updatedAt: project.updatedAt, projects: [] });
+      spaceMutateCalls++;
+      return Response.json(project);
+    };
+    const spaceError = yield* runCli([
+      "project",
+      "add",
+      "--base-dir",
+      baseDir,
+      spaceChildRoot,
+    ]).pipe(Effect.provideService(FetchHttpClient.Fetch, spaceFetch), Effect.flip);
+    assert.equal(spaceMutateCalls, 0);
+    assert.notInclude(spaceError.message, "may or may not have been made");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );
 

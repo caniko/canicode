@@ -1,8 +1,4 @@
-import {
-  type AuthEnvironmentScope,
-  type AuthSessionId,
-  EnvironmentHttpApi,
-} from "@t3tools/contracts";
+import { type AuthEnvironmentScope, EnvironmentHttpApi } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -10,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as ScopedRef from "effect/ScopedRef";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -87,10 +84,8 @@ const neverConnected = (cause: unknown) => {
   return code !== undefined && NOT_CONNECTED_CODES.has(code);
 };
 const isUnanswered = (cause: unknown) =>
-  Schema.isSchemaError(cause) ||
-  (HttpClientError.isHttpClientError(cause) &&
-    (cause.response === undefined ||
-      (cause.response.status >= 200 && cause.response.status < 300)));
+  HttpClientError.isHttpClientError(cause) &&
+  (cause.response === undefined || (cause.response.status >= 200 && cause.response.status < 300));
 
 type ServerRequest = <A, E, R>(
   operation: (client: ServerClient) => Effect.Effect<A, E, R>,
@@ -104,45 +99,46 @@ type ServerRequest = <A, E, R>(
   R
 >;
 
+const mapResponseDecodeError =
+  (origin: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catchIf(Schema.isSchemaError, (cause) =>
+        Effect.fail(new RunningServerNoReplyError({ origin, cause })),
+      ),
+    );
+
 const makeScopedRequest = Effect.fn("RunningServer.makeScopedRequest")(function* (
   origin: string,
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   auth: EnvironmentAuth.EnvironmentAuth["Service"],
 ) {
-  let active:
-    | {
-        readonly client: ServerClient;
-        readonly sessionId: AuthSessionId;
-        readonly expiresAtMs: number;
-      }
-    | undefined;
-  const revoke = (sessionId: AuthSessionId) =>
-    auth.revokeSession(sessionId).pipe(Effect.ignore({ log: true }));
-  yield* Effect.addFinalizer(() => (active ? revoke(active.sessionId) : Effect.void));
+  const ref = yield* ScopedRef.make<
+    { readonly client: ServerClient; readonly expiresAtMs: number } | undefined
+  >(() => undefined);
 
-  const getClient = Effect.gen(function* () {
+  const acquireClient = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    if (active && now < active.expiresAtMs - Duration.toMillis(SESSION_RENEW_MARGIN)) {
-      return active.client;
-    }
-    const session = yield* auth.issueSession({
-      scopes,
-      subject: "cli",
-      label: "t3 cli",
-      ttl: SESSION_TTL,
-    });
+    const session = yield* Effect.acquireRelease(
+      auth.issueSession({ scopes, subject: "cli", label: "t3 cli", ttl: SESSION_TTL }),
+      ({ sessionId }) => auth.revokeSession(sessionId).pipe(Effect.ignore({ log: true })),
+    );
     const client = yield* HttpApiClient.make(EnvironmentHttpApi, {
       baseUrl: origin,
       transformClient: HttpClient.mapRequest(HttpClientRequest.bearerToken(session.token)),
+      transformResponse: mapResponseDecodeError(origin),
     }).pipe(Effect.provide(FetchHttpClient.layer));
-    const previous = active?.sessionId;
-    active = {
-      client,
-      sessionId: session.sessionId,
-      expiresAtMs: now + Duration.toMillis(SESSION_TTL),
-    };
-    if (previous !== undefined) yield* revoke(previous);
-    return client;
+    return { client, expiresAtMs: now + Duration.toMillis(SESSION_TTL) };
+  });
+
+  const getClient = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const current = yield* ScopedRef.get(ref);
+    if (current && now < current.expiresAtMs - Duration.toMillis(SESSION_RENEW_MARGIN)) {
+      return current.client;
+    }
+    yield* ScopedRef.set(ref, acquireClient);
+    return (yield* ScopedRef.get(ref))!.client;
   });
 
   const request: ServerRequest = (operation, options) =>
