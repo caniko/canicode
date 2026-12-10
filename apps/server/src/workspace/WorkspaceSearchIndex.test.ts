@@ -7,6 +7,8 @@ import { ChildProcessSpawner } from "effect/process";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as RcMap from "effect/RcMap";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -17,6 +19,33 @@ const testLayer = VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer));
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+it.effect("evicts least recently used idle indexes without touching borrowed indexes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const indexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
+    const keys: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-workspace-index-lru-" });
+      keys.push(WorkspaceSearchIndex.workspaceSearchIndexKey(cwd, "paths"));
+    }
+    const acquire = (index: number) => Effect.void.pipe(Effect.provide(indexes.get(keys[index]!)));
+    yield* Effect.gen(function* () {
+      for (const index of [1, 2, 3, 4, 1, 5]) yield* acquire(index);
+      expect(yield* RcMap.has(indexes.rcMap, keys[0]!)).toBe(true);
+      expect(yield* RcMap.has(indexes.rcMap, keys[1]!)).toBe(true);
+      expect(yield* RcMap.has(indexes.rcMap, keys[2]!)).toBe(false);
+    }).pipe(Effect.provide(indexes.get(keys[0]!)));
+    expect(yield* RcMap.has(indexes.rcMap, keys[3]!)).toBe(false);
+    yield* TestClock.adjust(WorkspaceSearchIndex.WORKSPACE_INDEX_IDLE_TTL);
+    expect(Array.from(yield* RcMap.keys(indexes.rcMap))).toEqual([]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer.pipe(Layer.provideMerge(testLayer)),
+    ),
+  ),
+);
 
 it.live("answers content searches with git grep while a slow content index builds", () =>
   Effect.gen(function* () {

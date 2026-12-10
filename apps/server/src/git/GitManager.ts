@@ -302,12 +302,12 @@ const MAX_PROGRESS_TEXT_LENGTH = 500;
 const SHORT_SHA_LENGTH = 7;
 const TOAST_DESCRIPTION_MAX = 72;
 const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
-const STATUS_RESULT_CACHE_CAPACITY = 2_048;
+const STATUS_RESULT_CACHE_CAPACITY = 512;
 const PR_LOOKUP_CACHE_TTL = Duration.seconds(60);
 const PR_LOOKUP_NO_OPEN_PR_CACHE_TTL = Duration.minutes(5);
 const PR_LOOKUP_FAILURE_BASE_TTL = Duration.seconds(20);
 const PR_LOOKUP_FAILURE_MAX_TTL = Duration.minutes(15);
-const PR_LOOKUP_CACHE_CAPACITY = 2_048;
+const PR_LOOKUP_CACHE_CAPACITY = 512;
 const PR_LOOKUP_GIT_STATE_TTL = Duration.minutes(5);
 // Turn end looks up the PR ~0.5 s after local status; older reads are read again.
 const LOCAL_STATUS_GIT_READS_HANDOFF_TTL = Duration.seconds(5);

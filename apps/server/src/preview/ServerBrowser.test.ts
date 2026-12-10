@@ -2741,11 +2741,18 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       });
 
       // Inside the idle window every desktop tab keeps its slot.
-      now.mockReturnValue(29 * 60 * 1000);
+      now.mockReturnValue(4 * 60 * 1000);
       expect(yield* open("agent-new").pipe(Effect.flip)).toMatchObject({ reason: "tabLimit" });
       expect(releasedDesktopTabs).toEqual([]);
 
-      now.mockReturnValue(31 * 60 * 1000);
+      const humanEvents = yield* manager.subscribeEvents;
+      const human = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+      yield* Stream.fromSubscription(humanEvents).pipe(
+        Stream.filter((event) => event.type === "closed" && event.tabId === human.tabId),
+        Stream.runHead,
+      );
+
+      now.mockReturnValue(6 * 60 * 1000);
       // A session at its own limit couldn't use a freed slot, so nothing closes for it.
       expect(yield* open("agent-3").pipe(Effect.flip)).toMatchObject({ reason: "tabLimit" });
       expect(releasedDesktopTabs).toEqual([]);

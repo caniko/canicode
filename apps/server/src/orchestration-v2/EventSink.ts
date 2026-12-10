@@ -297,20 +297,24 @@ const layerBase: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
-    const liveEventsByType = new Map<
-      OrchestrationV2DomainEvent["type"],
-      PubSub.PubSub<OrchestrationV2StoredEvent>
-    >();
+    type LiveEventType = OrchestrationV2DomainEvent["type"] | undefined;
+    type LiveBus = Map<LiveEventType, PubSub.PubSub<OrchestrationV2StoredEvent>>;
+    // Internal consumers must receive every committed event in order. Some await writes to
+    // this sink while consuming it, so backpressure here could deadlock the writer.
+    const internalLiveEvents: LiveBus = new Map();
+    const wireLiveEvents: LiveBus = new Map();
+    const liveBuses = [internalLiveEvents, wireLiveEvents];
+    const WIRE_LIVE_CAPACITY = 1_024;
     const publishLiveEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
-        yield* PubSub.publishAll(liveEvents, events);
-        for (const [type, pubsub] of liveEventsByType) {
-          yield* PubSub.publishAll(
-            pubsub,
-            events.filter((stored) => stored.event.type === type),
-          );
+        for (const bus of liveBuses) {
+          for (const [type, pubsub] of bus) {
+            yield* PubSub.publishAll(
+              pubsub,
+              type === undefined ? events : events.filter((stored) => stored.event.type === type),
+            );
+          }
         }
       });
     const runOutcomes = makeRunOutcomeRecorder((threadId) =>
@@ -1124,16 +1128,17 @@ const layerBase: Layer.Layer<
       }
       return Stream.unwrap(
         Effect.gen(function* () {
-          let pubsub = liveEvents;
-          if (input?.eventType !== undefined) {
-            const existing = liveEventsByType.get(input.eventType);
-            if (existing !== undefined) {
-              pubsub = existing;
-            } else {
-              const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
-              pubsub = liveEventsByType.get(input.eventType) ?? created;
-              liveEventsByType.set(input.eventType, pubsub);
-            }
+          const type = input?.eventType;
+          const bus = input?.bounded === true ? wireLiveEvents : internalLiveEvents;
+          let pubsub = bus.get(type);
+          if (pubsub === undefined) {
+            // The wire budget drains independently of replay and RPC ACKs and unsubscribes
+            // on overflow. A bounded upstream queue thus needs neither drops nor client ACKs.
+            const created = yield* input?.bounded === true
+              ? PubSub.bounded<OrchestrationV2StoredEvent>(WIRE_LIVE_CAPACITY)
+              : PubSub.unbounded<OrchestrationV2StoredEvent>();
+            pubsub = bus.get(type) ?? created;
+            bus.set(type, pubsub);
           }
           if (input?.bounded === true) {
             return replayAndBufferProjectedLiveEvents({

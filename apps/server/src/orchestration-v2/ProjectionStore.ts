@@ -96,11 +96,13 @@ import {
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
@@ -2612,17 +2614,71 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     };
     // Least recently used first; a few cover clients scrolling side by side without pinning every thread.
     const TIMELINE_INDEX_CACHE_LIMIT = 8;
+    const TIMELINE_INDEX_CACHE_BYTES = 32 * 1024 * 1024;
+    const TIMELINE_INDEX_ENTRY_BYTES = 8 * 1024 * 1024;
+    const TIMELINE_INDEX_IDLE_MS = 5 * 60_000;
     const timelineIndexes = new Map<
       string,
-      { readonly sequence: number; readonly index: TimelineIndex }
+      { sequence: number; index: TimelineIndex; bytes: number; expiresAt: number }
     >();
+    const clock = yield* Clock.Clock;
+    let timelineIndexBytes = 0;
+    const dropTimelineIndex = (key: string) => {
+      const entry = timelineIndexes.get(key);
+      if (entry === undefined) return;
+      timelineIndexes.delete(key);
+      timelineIndexBytes -= entry.bytes;
+    };
+    const pruneTimelineIndexes = (now: number) => {
+      for (const [key, entry] of timelineIndexes) {
+        if (entry.expiresAt > now) break;
+        dropTimelineIndex(key);
+      }
+    };
+    yield* Effect.sync(() => pruneTimelineIndexes(clock.currentTimeMillisUnsafe())).pipe(
+      Effect.repeat(Schedule.spaced("1 minute")),
+      Effect.forkScoped,
+    );
+
+    // Estimate retained structure and UTF-16 strings without serializing an oversized index.
+    const estimateTimelineIndexBytes = (index: TimelineIndex) => {
+      let bytes = 0;
+      const visit = (value: unknown, depth: number) => {
+        if (typeof value === "string") {
+          bytes += 24 + value.length * 2;
+        } else if (value !== null && typeof value === "object") {
+          bytes += 48;
+          if (depth >= 64) {
+            bytes = TIMELINE_INDEX_ENTRY_BYTES + 1;
+            return;
+          }
+          if (Array.isArray(value)) {
+            bytes += value.length * 8;
+            for (const child of value) {
+              if (bytes > TIMELINE_INDEX_ENTRY_BYTES) break;
+              visit(child, depth + 1);
+            }
+          } else {
+            for (const key in value) {
+              if (bytes > TIMELINE_INDEX_ENTRY_BYTES) break;
+              bytes += 16 + key.length * 2;
+              if (Object.hasOwn(value, key)) {
+                visit((value as Record<string, unknown>)[key], depth + 1);
+              }
+            }
+          }
+        }
+      };
+      visit(index, 0);
+      return bytes;
+    };
 
     const apply: ProjectionStoreV2Shape["apply"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
         function* (event) {
           for (const [key, cached] of timelineIndexes) {
-            if (cached.index.threadIds.includes(event.threadId)) timelineIndexes.delete(key);
+            if (cached.index.threadIds.includes(event.threadId)) dropTimelineIndex(key);
           }
           const batch = yield* ProviderBatchProjectionState;
           // These rewrite the thread row from what they read, so a deferred bump must land first.
@@ -7741,6 +7797,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const readSnapshotTimelineIndex = Effect.fn("ProjectionStore.readSnapshotTimelineIndex")(
       function* (threadId: ThreadId, includeAttempts: boolean) {
         const key = `${includeAttempts ? "work" : "plain"}:${threadId}`;
+        pruneTimelineIndexes(clock.currentTimeMillisUnsafe());
         const cached = timelineIndexes.get(key);
         const index =
           cached !== undefined &&
@@ -7751,11 +7808,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           index === cached?.index
             ? cached.sequence
             : yield* latestThreadEventSequence(threadId, index.threadIds);
-        timelineIndexes.delete(key);
-        timelineIndexes.set(key, { sequence, index });
-        const oldest = timelineIndexes.keys().next();
-        if (timelineIndexes.size > TIMELINE_INDEX_CACHE_LIMIT && oldest.done !== true)
-          timelineIndexes.delete(oldest.value);
+        const bytes = index === cached?.index ? cached.bytes : estimateTimelineIndexBytes(index);
+        dropTimelineIndex(key);
+        if (bytes <= TIMELINE_INDEX_ENTRY_BYTES) {
+          timelineIndexes.set(key, {
+            sequence,
+            index,
+            bytes,
+            expiresAt: clock.currentTimeMillisUnsafe() + TIMELINE_INDEX_IDLE_MS,
+          });
+          timelineIndexBytes += bytes;
+          for (const oldest of timelineIndexes.keys()) {
+            if (
+              timelineIndexes.size <= TIMELINE_INDEX_CACHE_LIMIT &&
+              timelineIndexBytes <= TIMELINE_INDEX_CACHE_BYTES
+            )
+              break;
+            dropTimelineIndex(oldest);
+          }
+        }
         return index;
       },
     );
@@ -7847,6 +7918,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     ) {
       // A read that only the full index can answer left it cached, and it answers faster than
       // a window. The key is the one `readSnapshotTimelineIndex` uses.
+      pruneTimelineIndexes(clock.currentTimeMillisUnsafe());
       const cached = timelineIndexes.get(
         `${includePersistentOutput ? "work" : "plain"}:${threadId}`,
       );
