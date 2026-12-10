@@ -35,8 +35,6 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import * as Schema from "effect/Schema";
 
 import { OhMyPiSettings } from "../settings.ts";
 import {
@@ -46,6 +44,7 @@ import {
   makeOmpSubagentStopper,
   makeOmpSessionMetadataReader,
   makeOmpSubagentTranscriptReader,
+  ompPromptFailure,
   OMP_MODE_OPTION_ID,
   registerOmpAcpExtensions,
 } from "./acp.ts";
@@ -65,20 +64,6 @@ import {
   withOmpConfigOverlay,
   withOmpNativeSubagentsPolicy,
 } from "./compactionOverlay.ts";
-
-const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
-
-const ompPromptFailure = (cause: unknown) =>
-  makeProviderFailure({
-    cause,
-    ...(isAcpRequestError(cause)
-      ? {
-          message: cause.errorMessage,
-          code: String(cause.code),
-          class: "provider_error" as const,
-        }
-      : { class: "provider_error" as const }),
-  });
 
 export interface OhMyPiAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];

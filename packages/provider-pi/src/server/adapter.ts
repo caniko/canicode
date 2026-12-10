@@ -92,6 +92,7 @@ const PI_INHERIT_MODEL_SLUG = "default";
 
 const STREAM_FLUSH_MS = 50;
 const PI_REQUEST_TIMEOUT_MS = 15_000;
+const PI_PROMPT_ACK_TIMEOUT_MS = 30_000;
 const PI_SUBAGENT_ASYNC_PREFIX = "PI_SUBAGENT_ASYNC_JSON:";
 const decodePiJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const PI_SESSION_TIMEOUT_MS = 60_000;
@@ -449,6 +450,12 @@ interface PiPromptSend {
   readonly messageId?: MessageId;
 }
 
+interface PendingPiPromptResponse extends PiPromptSend {
+  readonly id: string;
+  ackTimer: Fiber.Fiber<void>;
+  ackGeneration: number;
+}
+
 interface PiThreadState {
   providerThread: OrchestrationV2ProviderThread;
   activeTurn: ActivePiTurn | null;
@@ -709,7 +716,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const modelContextWindows = new Map<string, number>();
       let discoveredModels: ReadonlyArray<unknown> | null = null;
       let nextPromptId = 0;
-      const pendingPromptResponses: Array<PiPromptSend & { readonly id: string }> = [];
+      const pendingPromptResponses: Array<PendingPiPromptResponse> = [];
+      // An ACK means Pi accepted the request, not that running it succeeded.
+      const acknowledgedPrompts = new Map<string, PiPromptSend>();
       const pendingCompactResponses: Array<{
         readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
         readonly kind: "turn_start" | "steer";
@@ -722,6 +731,37 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // after it; they precede every prompt held since.
       let rejectedHeldCount = 0;
 
+      const armPromptAckTimeout = (id: string, generation: number) =>
+        Effect.sleep(Duration.millis(PI_PROMPT_ACK_TIMEOUT_MS)).pipe(
+          Effect.andThen(
+            Queue.offer(connection.events, { type: "t3.prompt_ack_timeout", id, generation }),
+          ),
+          Effect.asVoid,
+          Effect.forkIn(scope),
+        );
+
+      const takePendingPromptResponse = Effect.fnUntraced(function* (index: number) {
+        if (index < 0) return undefined;
+        const [prompt] = pendingPromptResponses.splice(index, 1);
+        if (prompt === undefined) return undefined;
+        yield* Fiber.interrupt(prompt.ackTimer);
+        if (pendingPromptResponses.length === 0 && pendingPromptResponsesDrained !== null) {
+          const drained = pendingPromptResponsesDrained;
+          pendingPromptResponsesDrained = null;
+          yield* Deferred.succeed(drained, undefined);
+        }
+        return prompt;
+      });
+
+      // Keep outstanding ACKs in send order for older Pi versions that omit the ID.
+      // After Stop/settlement this deadline guards admission, not prompt execution.
+      const armPromptDrainTimeouts = Effect.fnUntraced(function* () {
+        for (const prompt of pendingPromptResponses) {
+          yield* Fiber.interrupt(prompt.ackTimer);
+          prompt.ackTimer = yield* armPromptAckTimeout(prompt.id, ++prompt.ackGeneration);
+        }
+      });
+
       const sendPrompt = Effect.fnUntraced(function* (prompt: PiPromptSend) {
         if (nativeCompacting) {
           heldPrompts.push(prompt);
@@ -733,7 +773,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           void,
           ProviderAdapter.ProviderAdapterProtocolError
         >();
-        pendingPromptResponses.push({ ...prompt, id });
+        const ackTimer = yield* armPromptAckTimeout(id, 0);
+        pendingPromptResponses.push({ ...prompt, id, ackTimer, ackGeneration: 0 });
       });
       // A just-released prompt has not started its run yet, so a settle probe
       // racing it would see Pi idle. Its ack re-arms the probe instead.
@@ -2096,6 +2137,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const turn = state.activeTurn;
         if (turn === null) return;
         state.activeTurn = null;
+        acknowledgedPrompts.clear();
+        heldPrompts.length = 0;
+        rejectedHeldCount = 0;
+        if (!closed && !stopRequested && !turn.interrupted) yield* armPromptDrainTimeouts();
         const interrupted = turn.interrupted || turn.nativeAborted;
         const completedAt = yield* DateTime.now;
         yield* completeOpenStreamItems(turn);
@@ -2294,8 +2339,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           threadState?.activeTurn === null &&
           pendingWake !== null &&
           !interactiveUiRequest &&
-          !String(event["type"]).startsWith("t3.") &&
-          event["type"] !== "response"
+          event["type"] !== "response" &&
+          event["type"] !== "prompt_result" &&
+          !String(event["type"]).startsWith("t3.")
         ) {
           pendingWake.events.push(event);
           if (event["type"] === "agent_start") yield* updateProviderSession("running", null);
@@ -2661,6 +2707,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               }
               return;
             }
+            if (event["success"] !== true && event["success"] !== false) return;
             const responseId = recordString(event, "id");
             const promptIndex =
               command !== "prompt"
@@ -2668,26 +2715,31 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 : responseId === undefined
                   ? 0
                   : pendingPromptResponses.findIndex((pending) => pending.id === responseId);
-            const pendingPrompt =
-              promptIndex < 0 ? undefined : pendingPromptResponses.splice(promptIndex, 1)[0];
-            if (
-              pendingPrompt !== undefined &&
-              pendingPromptResponses.length === 0 &&
-              pendingPromptResponsesDrained !== null
+            const pendingPrompt = yield* takePendingPromptResponse(promptIndex);
+            const prompt =
+              pendingPrompt ??
+              (command === "prompt" && responseId !== undefined && event["success"] === false
+                ? acknowledgedPrompts.get(responseId)
+                : undefined);
+            const responseTurn = prompt?.providerTurnId === turn?.providerTurn.id ? turn : null;
+            if (responseTurn !== null && pendingPrompt !== undefined && event["success"] === true) {
+              const { id, ackTimer: _, ackGeneration: _generation, ...accepted } = pendingPrompt;
+              acknowledgedPrompts.set(id, accepted);
+            } else if (
+              command === "prompt" &&
+              responseId !== undefined &&
+              event["success"] === false
             ) {
-              yield* Deferred.succeed(pendingPromptResponsesDrained, undefined);
-              pendingPromptResponsesDrained = null;
+              acknowledgedPrompts.delete(responseId);
             }
-            const responseTurn =
-              pendingPrompt?.providerTurnId === turn?.providerTurn.id ? turn : null;
             if (
               event["success"] === false &&
               nativeCompacting &&
               recordString(event, "error")?.startsWith(PI_COMPACTING_PROMPT_REJECTION) === true &&
-              pendingPrompt !== undefined &&
+              prompt !== undefined &&
               responseTurn !== null
             ) {
-              heldPrompts.splice(rejectedHeldCount++, 0, pendingPrompt);
+              heldPrompts.splice(rejectedHeldCount++, 0, prompt);
               return;
             }
             if (
@@ -2729,8 +2781,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               }
               return;
             }
-            if (event["success"] !== false) return;
-            if (command === "steer" || pendingPrompt?.kind === "steer") {
+            if (command === "steer" || prompt?.kind === "steer") {
               // A rejected steer refuses only that message; its target turn keeps running.
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
@@ -2740,7 +2791,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return;
             }
             const failedTurn =
-              command === "prompt" && pendingPrompt?.kind === "turn_start"
+              command === "prompt" && prompt?.kind === "turn_start"
                 ? responseTurn
                 : command === "parse"
                   ? turn
@@ -2759,6 +2810,57 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 if (state !== null) yield* finalizeTurn(state);
               }
             }
+            return;
+          }
+          case "prompt_result": {
+            const id = recordString(event, "id");
+            const status = recordString(event, "status");
+            if (id === undefined || status === undefined) return;
+            const index = pendingPromptResponses.findIndex((pending) => pending.id === id);
+            const prompt = (yield* takePendingPromptResponse(index)) ?? acknowledgedPrompts.get(id);
+            if (state === null || turn === null || prompt?.providerTurnId !== turn.providerTurn.id)
+              return;
+            if (status === "error") {
+              const error = event["error"];
+              const code = recordString(error, "code");
+              const retryable = recordField(error, "retryable");
+              turn.rejectedPromptFailure = null;
+              turn.failure = makeProviderFailure({
+                message: recordString(error, "message")?.trim() || code || "Pi prompt failed.",
+                class: "provider_error",
+                ...(code === undefined ? {} : { code }),
+                ...(typeof retryable === "boolean" ? { retryable } : {}),
+              });
+              yield* finalizeTurn(state);
+            } else if (event["sessionSettled"] === true) {
+              if (pendingPromptResponses.length === 0) {
+                yield* finalizeTurn(state);
+              } else {
+                turn.settleWhenIdle = true;
+              }
+            }
+            return;
+          }
+          case "t3.prompt_ack_timeout": {
+            if (closed || stopRequested) return;
+            const prompt = pendingPromptResponses.find((pending) => pending.id === event["id"]);
+            if (prompt === undefined || prompt.ackGeneration !== event["generation"]) return;
+            // Stock Pi can wait for an extension dialog before acknowledging a slash command.
+            if (turn !== null && !turn.interrupted) {
+              for (const pending of pendingPrompts.values()) {
+                if (pending.runtimeRequest.providerTurnId !== turn.providerTurn.id) continue;
+                prompt.ackTimer = yield* armPromptAckTimeout(prompt.id, ++prompt.ackGeneration);
+                return;
+              }
+              turn.failure = makeProviderFailure({
+                message: `Pi did not acknowledge the prompt within ${PI_PROMPT_ACK_TIMEOUT_MS / 1_000} seconds.`,
+                class: "transport_error",
+              });
+            }
+            // An unacknowledged prompt may still start later; do not reuse this transport.
+            stopRequested = true;
+            yield* connection.terminate;
+            if (state !== null) yield* finalizeTurn(state, false);
             return;
           }
           case "t3.ui_request_expired": {
@@ -2907,6 +3009,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   pendingPromptResponsesDrained,
                   protocolError("Pi transport closed while awaiting prompt acknowledgment"),
                 );
+              for (const prompt of pendingPromptResponses.splice(0)) {
+                yield* Fiber.interrupt(prompt.ackTimer);
+              }
               if (extensionStatusReset !== null)
                 yield* Deferred.fail(
                   extensionStatusReset.ready,
@@ -3680,9 +3785,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               // The native event pump needs the permit to consume the actual ACK.
               yield* Deferred.await(pendingAck);
             }
-            // Pi acks `prompt` only after slash-command expansion completes,
-            // and extension commands may block on user dialogs indefinitely.
-            // Correlated responses therefore return later through the event pump.
+            // ACKs are consumed by the event pump; slash commands can open dialogs before ACK.
           },
           (effect, turnInput) =>
             effect.pipe(
@@ -3768,6 +3871,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return yield* protocolError(`Pi turn ${interruptInput.providerTurnId} is not active`);
             }
             turn.interrupted = true;
+            if (pendingPromptResponses.length > 0) {
+              yield* sessionEventPermit.withPermits(1)(
+                Effect.suspend(() =>
+                  threadState?.activeTurn === turn ? armPromptDrainTimeouts() : Effect.void,
+                ),
+              );
+            }
             if (
               interruptInput.requestRuntimeRestart === true ||
               turn.settleWhenIdle ||

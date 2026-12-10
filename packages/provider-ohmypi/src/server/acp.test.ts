@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import type * as EffectAcpErrors from "effect-acp/errors";
+import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -13,9 +13,30 @@ import {
   makeOmpSubagentStopper,
   makeOmpSessionMetadataReader,
   makeOmpSubagentTranscriptReader,
+  ompPromptFailure,
   registerOmpAcpExtensions,
 } from "./acp.ts";
 import { ompSubagentStopMarkerName } from "./stopExtension.ts";
+
+describe("omp ACP prompt failure", () => {
+  it("uses the provider's specific details instead of the JSON-RPC wrapper message", () => {
+    const cause = EffectAcpErrors.AcpRequestError.fromProtocolError(
+      { code: -32603, message: "Internal error", data: { details: "Cost cap reached: $10" } },
+      { method: "session/prompt" },
+    );
+    expect(ompPromptFailure(cause)).toMatchObject({
+      message: "Cost cap reached: $10",
+      code: "-32603",
+    });
+  });
+
+  it("preserves a specific top-level error message", () => {
+    const cause = EffectAcpErrors.AcpRequestError.internalError("Model unavailable", {
+      details: "debug context",
+    });
+    expect(ompPromptFailure(cause).message).toBe("Model unavailable");
+  });
+});
 
 const approvalSchema = {
   type: "object",

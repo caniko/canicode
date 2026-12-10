@@ -865,6 +865,101 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.each(["cost cap", "settled", "late rejection"] as const)(
+    "handles %s after the prompt ACK",
+    (outcome) =>
+      Effect.gen(function* () {
+        const costCap = "Cost cap reached: $10";
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        fake.deferNextLifecycle("prompt");
+        yield* startTurn(runtime, providerThread);
+        const { id } = yield* fake.takeRequest("prompt");
+        if (outcome === "cost cap") {
+          yield* fake.emit({
+            type: "notice",
+            level: "error",
+            message: costCap,
+            source: "cost-gate",
+          });
+        }
+        yield* fake.emit({ type: "response", id, command: "prompt", success: true });
+        const result = {
+          type: "prompt_result",
+          id,
+          agentInvoked: false,
+          status: outcome === "cost cap" ? "error" : "completed",
+          sessionSettled: true,
+          ...(outcome === "cost cap"
+            ? { error: { message: costCap, retryable: false, code: "cost_cap" } }
+            : {}),
+        };
+        if (outcome === "late rejection") {
+          yield* fake.emit({
+            type: "response",
+            id,
+            command: "prompt",
+            success: false,
+            error: "Late rejection",
+          });
+        } else {
+          yield* fake.emit(result);
+        }
+        const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.deepInclude(
+          terminal,
+          outcome === "settled" ? { status: "completed", failure: null } : { status: "failed" },
+        );
+        if (terminal.type === "turn.terminal" && terminal.status === "failed") {
+          assert.equal(
+            terminal.failure.message,
+            outcome === "cost cap" ? costCap : "Late rejection",
+          );
+          if (outcome === "cost cap") assert.equal(terminal.failure.code, "cost_cap");
+        }
+
+        yield* fake.emit({ type: "agent_end", messages: [] });
+        yield* fake.emit({ type: "session_settled" });
+        yield* fake.emit({ type: "agent_settled" });
+        yield* startTurn(runtime, providerThread, "default", [], "Next", undefined, 2);
+        yield* fake.takeRequest("prompt");
+        yield* fake.emit({ ...result, status: "error", error: { message: "stale result" } });
+        yield* fake.emit({ type: "agent_settled" });
+        assert.deepInclude(yield* takeEvent((event) => event.type === "turn.terminal"), {
+          runOrdinal: 2,
+          status: "completed",
+        });
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([false, true])("only times out before a prompt ACK: acknowledged=%s", (ack) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      fake.deferNextLifecycle("prompt");
+      yield* startTurn(runtime, providerThread);
+      const { id } = yield* fake.takeRequest("prompt");
+      if (ack) yield* fake.emit({ type: "response", id, command: "prompt", success: true });
+      yield* TestClock.adjust(Duration.seconds(30));
+      if (ack) yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.deepInclude(terminal, { status: ack ? "completed" : "failed" });
+      if (!ack && terminal.type === "turn.terminal" && terminal.status === "failed") {
+        assert.match(terminal.failure.message, /did not acknowledge the prompt within 30 seconds/i);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("keeps native image bytes and the saved path in the prompt", () =>
     Effect.gen(function* () {
       const host = yield* ProviderHost.ProviderHost;
@@ -4560,6 +4655,7 @@ describe("PiAdapterV2", () => {
   it.effect.each([
     { boundary: "outer", end: "transport" },
     { boundary: "outer", end: "caller" },
+    { boundary: "outer", end: "deadline" },
   ])(
     "settles an ACK-blocked start on $end cancellation at $boundary admission",
     ({ boundary, end }) =>
@@ -4663,6 +4759,7 @@ describe("PiAdapterV2", () => {
           assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
         } else {
           if (end === "session") yield* Scope.close(runtimeScope, Exit.void);
+          else if (end === "deadline") yield* TestClock.adjust(Duration.seconds(30));
           else yield* fake.closeStdout;
           const failed = yield* Fiber.join(next);
           assert.isTrue(failed._tag === "Failure" && isProviderProtocolError(failed.failure.cause));
