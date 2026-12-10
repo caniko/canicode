@@ -10,6 +10,7 @@ import {
   planComposerTurn,
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
+  reconcileMountedTerminalThreadIds,
 } from "./ChatView.logic";
 import { resolveThreadErrorBanner } from "./ChatView.logic";
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
@@ -53,6 +54,19 @@ const environmentId = EnvironmentId.make("environment-local");
 const projectId = ProjectId.make("project-1");
 const threadId = ThreadId.make("thread-1");
 const now = "2026-03-29T00:00:00.000Z";
+
+it("keeps the active terminal drawer and the two newest hidden drawers", () => {
+  const input = {
+    currentThreadIds: ["old", "closed", "warm", "newest"],
+    openThreadIds: ["old", "warm", "newest", "active"],
+    activeThreadId: "active",
+    activeThreadTerminalOpen: true,
+  };
+  expect(reconcileMountedTerminalThreadIds(input)).toEqual(["warm", "newest", "active"]);
+  expect(reconcileMountedTerminalThreadIds({ ...input, maxHiddenThreadCount: 0 })).toEqual([
+    "active",
+  ]);
+});
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
   return makeThreadFixture({

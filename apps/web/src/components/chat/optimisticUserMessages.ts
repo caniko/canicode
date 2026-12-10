@@ -2,6 +2,7 @@ import type { MessageId, ThreadId } from "@t3tools/contracts";
 import { parseUrl } from "@t3tools/shared/url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { SetStateAction } from "react";
 import type { ChatMessage } from "../../types";
@@ -131,18 +132,28 @@ class ImagePreloadError extends Schema.TaggedError<ImagePreloadError>()("ImagePr
   }
 }
 
+const IMAGE_PRELOAD_TIMEOUT = "30 seconds";
+const imagePreloadLimit = Semaphore.makeUnsafe(3);
+
 const preloadImage = Effect.fn("optimisticUserMessages.preloadImage")(function* (url: string) {
-  yield* Effect.callback<void, ImagePreloadError>((resume) => {
-    const image = new Image();
-    image.addEventListener("load", () => resume(Effect.void), { once: true });
-    image.addEventListener("error", () => resume(Effect.fail(ImagePreloadError.fromUrl(url))), {
-      once: true,
-    });
-    image.src = url;
-    return Effect.sync(() => {
-      image.src = "";
-    });
-  });
+  yield* imagePreloadLimit.withPermit(
+    Effect.callback<void, ImagePreloadError>((resume) => {
+      const image = new Image();
+      image.addEventListener("load", () => resume(Effect.void), { once: true });
+      image.addEventListener("error", () => resume(Effect.fail(ImagePreloadError.fromUrl(url))), {
+        once: true,
+      });
+      image.src = url;
+      return Effect.sync(() => {
+        image.src = "";
+      });
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: IMAGE_PRELOAD_TIMEOUT,
+        orElse: () => Effect.fail(ImagePreloadError.fromUrl(url)),
+      }),
+    ),
+  );
 });
 
 /**
@@ -155,7 +166,7 @@ const handoffPreloadAtom = Atom.family((key: string) => {
   return Atom.make(
     typeof Image === "undefined"
       ? Effect.never
-      : Effect.forEach(serverUrls, preloadImage, { concurrency: "unbounded", discard: true }).pipe(
+      : Effect.forEach(serverUrls, preloadImage, { concurrency: 3, discard: true }).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               for (const blobUrl of blobUrls) URL.revokeObjectURL(blobUrl);
