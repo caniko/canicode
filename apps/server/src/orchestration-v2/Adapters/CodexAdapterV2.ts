@@ -1772,6 +1772,7 @@ function codexThreadRuntimeParams(input: {
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
+  readonly canicodeHome?: string | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1808,12 +1809,23 @@ function codexThreadRuntimeParams(input: {
               ]),
             ),
           }),
+      ...(input.canicodeHome === undefined
+        ? {}
+        : {
+            "shell_environment_policy.set.CANICODE_HOME": input.canicodeHome,
+            ...Object.fromEntries(
+              (input.stdioMcpServers ?? []).map((name) => [
+                `mcp_servers.${name}.env.CANICODE_HOME`,
+                input.canicodeHome!,
+              ]),
+            ),
+          }),
       ...(t3Server === undefined
         ? {}
         : {
             // Override only T3's servers so launch-argument MCP servers survive;
             // the user's servers go in the same way, one key each.
-            ...codexUserMcpServers(tools.servers),
+            ...codexUserMcpServers(tools.servers, input.canicodeHome),
             [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
               ...t3Server,
               disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1842,6 +1854,7 @@ function codexThreadRuntimeParams(input: {
 /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
+  canicodeHome: string | undefined,
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
     servers.map((server) => [
@@ -1850,7 +1863,10 @@ function codexUserMcpServers(
         ? {
             command: server.transport.command,
             args: [...server.transport.args],
-            env: mcpServerVariableRecord(server.transport.env),
+            env: {
+              ...mcpServerVariableRecord(server.transport.env),
+              ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
+            },
           }
         : {
             url: server.transport.url,
@@ -2212,7 +2228,10 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   return yield* makeCodexAdapterV2({
     instanceId,
     settings,
-    environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+    environment: {
+      ...(yield* mergeProviderInstanceEnvironment(environment, hostEnvironment)),
+      CANICODE_HOME: serverConfig.baseDir,
+    },
     clientFactory,
     digest,
     fileSystem,
@@ -8440,6 +8459,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* resumeNativeThread(threadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  canicodeHome: serverConfig.baseDir,
                   threadId: turnInput.threadId,
                   mcpSession,
                   stdioMcpServers,
@@ -8703,6 +8723,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   resumeNativeThread(threadId, stdioMcpServers, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
+                      canicodeHome: serverConfig.baseDir,
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       stdioMcpServers,
@@ -8886,6 +8907,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
+                      canicodeHome: serverConfig.baseDir,
                       threadId: threadInput.threadId,
                       mcpSession,
                       stdioMcpServers,
@@ -8937,6 +8959,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  canicodeHome: serverConfig.baseDir,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   stdioMcpServers,
@@ -10118,6 +10141,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* resumeNativeThread(threadId, stdioMcpServers, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
+                    canicodeHome: serverConfig.baseDir,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     stdioMcpServers,
@@ -10171,6 +10195,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
+                  canicodeHome: serverConfig.baseDir,
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   stdioMcpServers,

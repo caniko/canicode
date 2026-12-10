@@ -3836,6 +3836,16 @@ export const layerWsRpc = (
                 }),
             ),
           ),
+        [WS_METHODS.projectsImport]: (input) =>
+          startup.enqueueCommand(projectService.importProjects(input.projects)).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationDispatchCommandError({
+                  message: "Failed to import projects.",
+                  cause,
+                }),
+            ),
+          ),
         [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
         [WS_METHODS.filesystemGetMetadata]: (input) => workspaceFileSystem.getMetadata(input),
         [WS_METHODS.filesystemBrowse]: (input) =>

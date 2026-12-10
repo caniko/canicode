@@ -330,6 +330,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
       listPage: unused,
       getShell: unused,
       listShells: unused,
+      importProjects: unused,
       getById: () => Effect.succeedSome(project),
     }),
     Effect.provideService(FetchHttpClient.Fetch, fetch),

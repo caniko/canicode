@@ -2720,7 +2720,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
+  it.effect("sets CANICODE_HOME for Codex shells and stdio MCP servers", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
@@ -2738,7 +2738,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         nativeTurnId: "unused",
         prompt: "unused",
       });
-      yield* makeCodexReplayHarness(
+      const { serverConfig } = yield* makeCodexReplayHarness(
         makeCodexReplayTranscript({
           scenario,
           entries: [
@@ -2785,6 +2785,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "features.concurrent_reasoning_summaries": true,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "shell_environment_policy.set.CANICODE_HOME": serverConfig.baseDir,
+            "mcp_servers.envprobe.env.CANICODE_HOME": serverConfig.baseDir,
             "mcp_servers.t3-code": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,

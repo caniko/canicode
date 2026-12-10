@@ -856,3 +856,170 @@ it.effect("serializes two projects claiming the same workspace root", () =>
     assert.equal((yield* Fiber.join(second))._tag, "ProjectConflictError");
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
+
+it.live(
+  "importProjects is idempotent, preserves archived state, handles missing roots, and serializes concurrent imports",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpRoot = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-" }),
+      );
+      const repoA = path.join(tmpRoot, "repo-a");
+      const repoB = path.join(tmpRoot, "repo-b");
+      const repoALink = path.join(tmpRoot, "repo-a-link");
+      const missing = path.join(tmpRoot, "does-not-exist");
+      yield* fs.makeDirectory(repoA, { recursive: true });
+      yield* fs.makeDirectory(repoB, { recursive: true });
+      yield* fs.symlink(repoA, repoALink);
+
+      const service = yield* ProjectService.make;
+
+      const first = yield* service.importProjects([
+        { title: " ", workspaceRoot: `${repoA}/` },
+        { title: "Missing", workspaceRoot: missing },
+      ]);
+      assert.equal(first.created, 1);
+      assert.equal(first.failed, 1);
+      assert.deepEqual(first.results[0], { workspaceRoot: `${repoA}/`, status: "created" });
+      assert.equal(first.results[1]?.status, "failed");
+
+      const snapAfterFirst = yield* service.snapshot;
+      const projectA = snapAfterFirst.projects[0]!;
+      yield* service.update({
+        commandId: CommandId.make("command:archive:a"),
+        projectId: projectA.id,
+        archived: true,
+      });
+
+      const repeat = yield* service.importProjects([
+        { title: "Different Title", workspaceRoot: repoALink },
+      ]);
+      assert.equal(repeat.existing, 1);
+      assert.equal(repeat.created, 0);
+      assert.deepEqual(repeat.results[0], { workspaceRoot: repoALink, status: "existing" });
+
+      const snapAfterRepeat = yield* service.snapshot;
+      const reloadedA = snapAfterRepeat.projects.find((p) => p.id === projectA.id)!;
+      assert.equal(reloadedA.title, "repo-a");
+      assert.isNotNull(reloadedA.archivedAt);
+
+      const [race1, race2] = yield* Effect.all(
+        [
+          service.importProjects([{ title: "Repo B", workspaceRoot: repoB }]),
+          service.importProjects([{ title: "Repo B 2", workspaceRoot: repoB }]),
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.equal(race1.created + race2.created, 1);
+      assert.equal(race1.existing + race2.existing, 1);
+
+      const projectB = (yield* service.snapshot).projects.find(
+        (project) => project.id !== projectA.id,
+      )!;
+      const repoBLink = path.join(tmpRoot, "repo-b-link");
+      yield* fs.symlink(repoB, repoBLink);
+      yield* service.update({
+        commandId: CommandId.make("command:legacy-symlink:b"),
+        projectId: projectB.id,
+        workspaceRoot: repoBLink,
+      });
+      assert.deepEqual(
+        (yield* service.importProjects([{ title: "Repo B", workspaceRoot: repoB }])).results,
+        [{ workspaceRoot: repoB, status: "existing" }],
+      );
+      yield* service.delete({
+        commandId: CommandId.make("command:delete:b"),
+        projectId: projectB.id,
+      });
+      const deleted = yield* service.importProjects([{ title: "Repo B", workspaceRoot: repoB }]);
+      assert.deepEqual(deleted.results, [{ workspaceRoot: repoB, status: "existing" }]);
+      assert.isFalse(
+        (yield* service.snapshot).projects.some((project) => project.id === projectB.id),
+      );
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("only moves an unambiguous cached repository identity from a missing root", () => {
+  const metadata = Layer.merge(
+    Layer.effect(
+      RepositoryIdentityResolver.RepositoryIdentityResolver,
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return {
+          resolve: (workspaceRoot) =>
+            fs.exists(workspaceRoot).pipe(
+              Effect.map((exists) =>
+                exists
+                  ? {
+                      canonicalKey: "example.test/org/repository",
+                      locator: {
+                        source: "git-remote" as const,
+                        remoteName: "origin",
+                        remoteUrl: "https://example.test/org/repository",
+                      },
+                      rootPath: workspaceRoot,
+                    }
+                  : null,
+              ),
+              Effect.orElseSucceed(() => null),
+            ),
+        };
+      }),
+    ).pipe(Layer.provide(NodeServices.layer)),
+    Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+      invalidate: () => Effect.void,
+      resolvePath: () => Effect.succeed(null),
+    }),
+  );
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-move-" });
+    const root = yield* fs.realPath(tmp);
+    const original = path.join(root, "original");
+    const destination = path.join(root, "destination");
+    const clone = path.join(root, "clone");
+    const ambiguous = path.join(root, "ambiguous");
+    const service = yield* ProjectService.ProjectService;
+    yield* fs.makeDirectory(original);
+    yield* service.importProjects([{ title: "Original", workspaceRoot: original }]);
+    const project = (yield* service.snapshot).projects[0]!;
+    yield* service.update({
+      commandId: CommandId.make("command:archive:original"),
+      projectId: project.id,
+      archived: true,
+    });
+    yield* fs.rename(original, destination);
+    yield* TestClock.adjust("2 minutes");
+
+    const submitted = `${destination}/`;
+    const moved = yield* service.importProjects([
+      { title: "Do not replace", workspaceRoot: submitted },
+    ]);
+    assert.deepEqual(moved.results, [{ workspaceRoot: submitted, status: "moved" }]);
+    const afterMove = (yield* service.snapshot).projects;
+    assert.deepEqual(
+      afterMove.map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })),
+      [{ id: project.id, title: "Original", workspaceRoot: destination }],
+    );
+    assert.isNotNull(afterMove[0]?.archivedAt);
+
+    yield* fs.makeDirectory(clone);
+    assert.equal(
+      (yield* service.importProjects([{ title: "Clone", workspaceRoot: clone }])).created,
+      1,
+    );
+    yield* fs.rename(destination, ambiguous);
+    const refused = yield* service.importProjects([
+      { title: "Ambiguous", workspaceRoot: ambiguous },
+    ]);
+    assert.equal(refused.failed, 1);
+    assert.equal(refused.moved, 0);
+    assert.equal(
+      (yield* service.snapshot).projects.find((entry) => entry.id === project.id)?.workspaceRoot,
+      destination,
+    );
+  }).pipe(Effect.provide(layerTestFor(metadata).pipe(Layer.provideMerge(NodeServices.layer))));
+});

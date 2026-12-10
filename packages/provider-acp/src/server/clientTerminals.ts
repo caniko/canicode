@@ -133,6 +133,7 @@ export interface AcpClientTerminalsOptions {
   /** Devin sends shell source in command, rather than an executable plus args. */
   readonly shellCommands?: boolean | undefined;
   readonly defaultCwd: string;
+  readonly canicodeHome?: string;
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly environmentForSession?:
     | ((sessionId: string) => NodeJS.ProcessEnv | undefined)
@@ -264,14 +265,21 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                   Object.entries(baseEnv).filter(
                     ([name]) =>
                       !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
-                      name.toUpperCase() !== "T3CODE_THREAD_ID",
+                      name.toUpperCase() !== "T3CODE_THREAD_ID" &&
+                      name.toUpperCase() !== "CANICODE_HOME",
                   ),
-                  Object.entries(sessionEnvironment ?? {}),
-                  requestEnvironment,
+                  Object.entries(sessionEnvironment ?? {}).filter(
+                    ([name]) => name.toUpperCase() !== "CANICODE_HOME",
+                  ),
+                  requestEnvironment.filter(([name]) => name.toUpperCase() !== "CANICODE_HOME"),
+                  ...(options.canicodeHome === undefined
+                    ? []
+                    : [[["CANICODE_HOME", options.canicodeHome] as const]]),
                 ])
               : composeWorkspaceConsumerEnv({
                   kind: "acp-terminal",
                   baseEnv,
+                  canicodeHome: options.canicodeHome,
                   isWindows,
                   delta: workspaceEnvironmentDelta,
                   ...(sessionEnvironment === undefined ? {} : { sessionEnv: sessionEnvironment }),

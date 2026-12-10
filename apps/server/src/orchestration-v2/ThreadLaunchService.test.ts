@@ -251,6 +251,7 @@ function makeHarness<E = never>(options: HarnessOptions<E> = {}) {
         snapshot: Effect.die("unused"),
         getShell: () => Effect.die("unused"),
         listShells: () => Effect.die("unused"),
+        importProjects: () => Effect.die("unused"),
       }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: () => Effect.succeed(project.workspaceRoot),

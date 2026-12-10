@@ -1,4 +1,5 @@
 import {
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
   requiredScopesForProjectMutation,
@@ -62,6 +63,16 @@ export const layer = HttpApiBuilder.group(
           const operation = mutateProjectWithClone(projects, projectClones, args.payload);
           return yield* startup
             .enqueueCommand(operation)
+            .pipe(traceLocalHandlerWork, Effect.catch(failProjectMutation));
+        }),
+      )
+      .handle(
+        "import",
+        Effect.fn("environment.projects.import")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* startup
+            .enqueueCommand(projects.importProjects(args.payload.projects))
             .pipe(traceLocalHandlerWork, Effect.catch(failProjectMutation));
         }),
       );

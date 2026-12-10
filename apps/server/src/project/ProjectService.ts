@@ -9,7 +9,11 @@ import {
   type ProjectUpdatePayload,
   type ProjectSnapshot,
   type ThreadId,
+  type ProjectImportItem,
+  type ProjectImportItemResult,
+  type ProjectImportResult,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -21,6 +25,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -188,6 +193,9 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    readonly importProjects: (
+      items: ReadonlyArray<ProjectImportItem>,
+    ) => Effect.Effect<ProjectImportResult, ProjectOperationError>;
   }
 >()("t3/project/ProjectService") {}
 
@@ -203,6 +211,7 @@ const FOLDER_SYNC_INTERVAL_MS = 30_000;
 const makeWithWriteLock = Effect.fnUntraced(function* (
   projectLocks: KeyedLock.KeyedLock<ProjectId>,
 ) {
+  const importSemaphore = yield* Semaphore.make(1);
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
@@ -986,6 +995,178 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     },
   );
 
+  const importProjects: ProjectService["Service"]["importProjects"] = Effect.fn(
+    "ProjectService.importProjects",
+  )(function* (items) {
+    return yield* importSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const existingRows = yield* projects
+          .list({ includeDeleted: true })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
+            ),
+          );
+        type ImportProject = Pick<
+          ProjectStore.ProjectRow,
+          "projectId" | "workspaceRoot" | "deletedAt"
+        >;
+        const byComparisonKey = new Map<string, ImportProject>();
+        const byId = new Map<ProjectId, ImportProject>();
+        const indexProject = (project: ImportProject) => {
+          byId.set(project.projectId, project);
+          byComparisonKey.set(normalizeProjectPathForComparison(project.workspaceRoot), project);
+        };
+        for (const row of existingRows) {
+          indexProject(row);
+          const realRoot = yield* fileSystem.realPath(row.workspaceRoot).pipe(Effect.option);
+          if (Option.isSome(realRoot)) {
+            byComparisonKey.set(normalizeProjectPathForComparison(realRoot.value), row);
+          }
+        }
+
+        const home = yield* HostProcess.HomeDirectory;
+        const results: Array<ProjectImportItemResult> = [];
+        const counts = { created: 0, existing: 0, moved: 0, skipped: 0, failed: 0 };
+        for (const item of items) {
+          const workspaceRoot = item.workspaceRoot.trim();
+          const record = (status: ProjectImportItemResult["status"], error?: string) => {
+            counts[status]++;
+            results.push({
+              workspaceRoot: item.workspaceRoot,
+              status,
+              ...(error === undefined ? {} : { error }),
+            });
+          };
+          if (workspaceRoot.length === 0) {
+            record("failed", "Workspace root must not be empty.");
+            continue;
+          }
+          const lexicalRoot = path.resolve(expandHomePath(workspaceRoot, home));
+          if (byComparisonKey.has(normalizeProjectPathForComparison(lexicalRoot))) {
+            record("existing");
+            continue;
+          }
+          const realRoot = yield* fileSystem.realPath(lexicalRoot).pipe(Effect.option);
+          if (Option.isNone(realRoot)) {
+            record("failed", `Invalid workspace root: ${item.workspaceRoot}`);
+            continue;
+          }
+          const normalizedRoot = realRoot.value;
+          if (byComparisonKey.has(normalizeProjectPathForComparison(normalizedRoot))) {
+            record("existing");
+            continue;
+          }
+          const stat = yield* fileSystem.stat(normalizedRoot).pipe(Effect.option);
+          if (Option.isNone(stat) || stat.value.type !== "Directory") {
+            record(
+              "failed",
+              `Workspace root does not exist or is not a directory: ${item.workspaceRoot}`,
+            );
+            continue;
+          }
+
+          const incomingIdentity = yield* projectEnrichment.readRepositoryIdentity(normalizedRoot);
+          if (incomingIdentity !== null) {
+            let target: ImportProject | undefined;
+            let ambiguous = false;
+            for (const candidate of byId.values()) {
+              // Looking up a vanished root can replace its last known identity with null.
+              const cached = yield* projectEnrichment.peek(candidate.workspaceRoot);
+              const candidateIdentity =
+                cached.repositoryIdentity ??
+                (yield* projectEnrichment.readRepositoryIdentity(candidate.workspaceRoot));
+              if (candidateIdentity?.canonicalKey !== incomingIdentity.canonicalKey) continue;
+              if (target !== undefined) {
+                ambiguous = true;
+                break;
+              }
+              target = candidate;
+            }
+            if (ambiguous) {
+              record("failed", `Ambiguous repository identity match for ${normalizedRoot}`);
+              continue;
+            }
+            if (
+              target !== undefined &&
+              !(yield* fileSystem
+                .exists(target.workspaceRoot)
+                .pipe(Effect.orElseSucceed(() => true)))
+            ) {
+              if (target.deletedAt !== null) {
+                record("existing");
+                continue;
+              }
+              const { projectId, workspaceRoot: expectedMissingWorkspaceRoot } = target;
+              const updated = yield* Effect.exit(
+                Effect.flatMap(
+                  idAllocator.allocate.command({
+                    fixtureName: normalizedRoot,
+                    commandName: "project-import-move",
+                  }),
+                  (commandId) =>
+                    update({
+                      commandId,
+                      projectId,
+                      workspaceRoot: normalizedRoot,
+                      expectedMissingWorkspaceRoot,
+                    }),
+                ),
+              );
+              if (Exit.isFailure(updated)) {
+                record("failed", `Failed to move project to ${normalizedRoot}`);
+                continue;
+              }
+              for (const [key, project] of byComparisonKey) {
+                if (project.projectId === projectId) byComparisonKey.delete(key);
+              }
+              indexProject({
+                projectId,
+                workspaceRoot: updated.value.workspaceRoot,
+                deletedAt: updated.value.deletedAt,
+              });
+              yield* projectEnrichment.readRepositoryIdentity(normalizedRoot);
+              record("moved");
+              continue;
+            }
+          }
+
+          const title = item.title.trim();
+          const created = yield* Effect.exit(
+            Effect.gen(function* () {
+              const commandId = yield* idAllocator.allocate.command({
+                fixtureName: normalizedRoot,
+                commandName: "project-import-create",
+              });
+              const projectId = yield* idAllocator.allocate.project({
+                fixtureName: normalizedRoot,
+              });
+              return yield* create({
+                commandId,
+                projectId,
+                workspaceRoot: normalizedRoot,
+                title: title || path.basename(normalizedRoot).trim() || "project",
+              });
+            }),
+          );
+          if (Exit.isFailure(created)) {
+            record("failed", `Failed to create project for ${normalizedRoot}`);
+            continue;
+          }
+          indexProject({
+            projectId: created.value.id,
+            workspaceRoot: created.value.workspaceRoot,
+            deletedAt: created.value.deletedAt,
+          });
+          if (incomingIdentity !== null)
+            yield* projectEnrichment.readRepositoryIdentity(normalizedRoot);
+          record("created");
+        }
+        return { ...counts, results };
+      }),
+    );
+  });
+
   return ProjectService.of({
     create,
     bootstrap,
@@ -998,6 +1179,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     listPage,
     getShell,
     listShells,
+    importProjects,
   });
 });
 

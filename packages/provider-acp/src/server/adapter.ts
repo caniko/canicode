@@ -1369,6 +1369,7 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapterV2.writeAcpMcpCallLauncher"
 function acpUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   resolveCommand: (server: string, command: string) => string,
+  canicodeHome: string | undefined,
 ): ReadonlyArray<EffectAcpSchema.McpServer> {
   return servers.map((server) =>
     server.transport.type === "stdio"
@@ -1377,9 +1378,10 @@ function acpUserMcpServers(
           name: server.name,
           command: resolveCommand(server.name, server.transport.command),
           args: [...server.transport.args],
-          env: Object.entries(mcpServerVariableRecord(server.transport.env)).map(
-            ([name, value]) => ({ name, value }),
-          ),
+          env: Object.entries({
+            ...mcpServerVariableRecord(server.transport.env),
+            ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
+          }).map(([name, value]) => ({ name, value })),
         }
       : {
           type: "http" as const,
@@ -1399,15 +1401,23 @@ export function acpMcpContext(
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
+  canicodeHome?: string,
 ): AcpMcpContext {
   if (session === undefined) {
-    return { servers: [], acpServers: [], httpServers: [] };
+    return {
+      servers: [],
+      acpServers: [],
+      httpServers: [],
+      ...(canicodeHome === undefined
+        ? {}
+        : { processEnvironment: { CANICODE_HOME: canicodeHome } }),
+    };
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand, canicodeHome);
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const gatewayPrefix = `${session.endpoint}/up/`;
@@ -1418,6 +1428,7 @@ export function acpMcpContext(
     ...acpUserMcpServers(
       sourceServers.filter((server) => !isRouted(server)),
       resolveCommand,
+      canicodeHome,
     ),
     ...sourceServers.filter(isRouted).map((server) => ({
       name: server.name,
@@ -1430,6 +1441,7 @@ export function acpMcpContext(
           value: server.transport.type === "http" ? server.transport.url : "",
         },
         { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+        ...(canicodeHome === undefined ? [] : [{ name: "CANICODE_HOME", value: canicodeHome }]),
       ],
     })),
   ];
@@ -1444,6 +1456,7 @@ export function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          ...(canicodeHome === undefined ? [] : [{ name: "CANICODE_HOME", value: canicodeHome }]),
           ...(bridgeToolExposure === undefined
             ? []
             : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]),
@@ -1478,6 +1491,7 @@ export function acpMcpContext(
       // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
       // because this package cannot reach apps/server).
       T3CODE_THREAD_ID: session.threadId,
+      ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
       T3_ACP_MCP_ENDPOINT: session.endpoint,
       T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
       T3_ACP_MCP_NODE: self.command,
@@ -2848,23 +2862,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
-  const readMcpContext = (threadId: ThreadId | null) =>
-    threadId === null
-      ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-        )
-      : Effect.gen(function* () {
-          const session = yield* mcpSessions.read(threadId);
-          const commands = yield* resolveCommands(session);
-          return acpMcpContext(
-            session,
-            self,
-            flavor.mcpOverHttp,
-            flavor.deferMcpTools,
-            callLauncher,
-            (server, command) => commands.get(server) ?? command,
-          );
-        });
+  const readMcpContext = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+    const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
+    const commands = yield* resolveCommands(session);
+    return acpMcpContext(
+      session,
+      self,
+      flavor.mcpOverHttp,
+      flavor.deferMcpTools,
+      callLauncher,
+      (server, command) => commands.get(server) ?? command,
+      host.paths.baseDir,
+    );
+  });
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 
@@ -2969,6 +2979,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ? undefined
             : yield* makeAcpClientTerminals({
                 defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
+                canicodeHome: host.paths.baseDir,
                 environment: options.clientTerminals.environment,
                 shellCommands: options.clientTerminals.shellCommands,
                 environmentForSession: (sessionId) => {

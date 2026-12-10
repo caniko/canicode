@@ -399,3 +399,26 @@ describe("resolveEmbeddedTerminalContent", () => {
     });
   });
 });
+
+describe("AcpClientTerminals CANICODE_HOME", () => {
+  it.live("injects authoritative canicodeHome over inherited, session, and request env", () =>
+    Effect.gen(function* () {
+      const terminals = yield* makeAcpClientTerminals({
+        defaultCwd: process.cwd(),
+        canicodeHome: "/authoritative/canicode-home",
+        environment: { ...process.env, CANICODE_HOME: "/wrong/inherited" },
+        environmentForSession: () => ({ CANICODE_HOME: "/wrong/session" }),
+      });
+      const created = yield* terminals.create({
+        sessionId: "sess-1",
+        command: process.execPath,
+        args: ["-e", "process.stdout.write(process.env.CANICODE_HOME ?? '')"],
+        env: [{ name: "CANICODE_HOME", value: "/wrong/request" }],
+      });
+      yield* terminals.waitForExit({ sessionId: "sess-1", terminalId: created.terminalId });
+      const out = yield* terminals.output({ sessionId: "sess-1", terminalId: created.terminalId });
+      expect(out.output).toBe("/authoritative/canicode-home");
+      yield* terminals.release({ sessionId: "sess-1", terminalId: created.terminalId });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
