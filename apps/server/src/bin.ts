@@ -72,6 +72,13 @@ if (
     // Single executables host the launcher here; other builds run it with `node -e`.
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
+  } else if (process.argv[2] === "acp-mcp-bridge") {
+    const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
+      await import("./outboundHttp.ts");
+    ignoreMacosTypeOfServiceEinval();
+    extendConnectionAttemptTimeout();
+    const { runAcpMcpBridgeCli } = await import("./mcp/acpMcpStdio.ts");
+    await runAcpMcpBridgeCli();
   } else {
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();
