@@ -84,7 +84,7 @@ import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
-import { projectTurnItemForDetail } from "./WireProjection.ts";
+import { projectOperatorTurnItemForWire, projectTurnItemForDetail } from "./WireProjection.ts";
 import {
   cancelledBeforeStart,
   continuationFailedBeforePrompt,
@@ -1085,7 +1085,10 @@ const make = Effect.gen(function* () {
         threadId: projection.thread.id,
         title: projection.thread.title,
         updatedAt: projection.updatedAt,
-        items: projection.visibleTurnItems,
+        items: projection.visibleTurnItems.map((row) => {
+          const item = projectOperatorTurnItemForWire(row.item);
+          return item === row.item ? row : { ...row, item };
+        }),
       };
       let sizeBytes = Buffer.byteLength(
         threadTranscriptHeader(yield* environment.getEnvironmentId, transcript),

@@ -70,6 +70,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as OperatorRequests from "../operatorRequests/OperatorRequests.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -446,6 +447,10 @@ export const layer = Layer.mergeAll(
   layerProviderRuntimeRecoveryProvided,
   ProjectionMaintenance.layer,
   layerLegacyV1ThreadImporterProvided,
+);
+
+export const layerOperatorRequests = OperatorRequests.layer.pipe(
+  Layer.provide(Layer.merge(layerOrchestratorProvided, ProjectionStore.layer)),
 );
 
 export const layerProduction = Layer.mergeAll(

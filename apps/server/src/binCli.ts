@@ -3,9 +3,10 @@ import { policyCommand } from "./cli/policy.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { Argument, Command } from "effect/cli";
+import { Argument, CliOutput, Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { normalizeOptionalFlagValue } from "@t3tools/shared/cliArgs";
@@ -22,6 +23,7 @@ import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outb
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { projectCommand } from "./cli/project.ts";
 import { feedbackCommand } from "./cli/feedback.ts";
+import { operatorRequestCommand } from "./cli/operatorRequest.ts";
 import { threadCommand } from "./cli/thread.ts";
 import { workflowCommand } from "./cli/workflow.ts";
 import { runDefaultServerCommand, serveCommand, startCommand } from "./cli/server.ts";
@@ -95,6 +97,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       environmentCommand,
       browserCommand,
       projectCommand,
+      operatorRequestCommand,
       threadCommand,
       feedbackCommand,
       workflowCommand,
@@ -126,6 +129,19 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
 
 export const cli = makeCli();
 
+export const cliPresenter: CliOutput.Presenter = {
+  present: (event) =>
+    event._tag === "InvalidInvocation" && event.commandPath[1] === "operator-request"
+      ? Console.Console.pipe(
+          Effect.flatMap((console) =>
+            CliOutput.defaultPresenter
+              .present(event)
+              .pipe(Effect.provideService(Console.Console, { ...console, log: console.error })),
+          ),
+        )
+      : CliOutput.defaultPresenter.present(event),
+};
+
 export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
@@ -149,6 +165,7 @@ export function runCli() {
           }),
     ),
     Effect.scoped,
+    Effect.provideService(CliOutput.Presenter, cliPresenter),
     Effect.provide(layerCliRuntime),
     NodeRuntime.runMain,
   );

@@ -85,6 +85,9 @@ export interface IssuedBearerSession {
 
 // MCP client tokens are restricted to /mcp; HTTP API and WebSocket RPC would bypass their access cap.
 const MCP_CLIENT_SUBJECT = "mcp-client";
+const LOCAL_OPERATOR_MCP_SUBJECT = "mcp-client:local-operator";
+const isMcpClientSubject = (subject: string) =>
+  subject === MCP_CLIENT_SUBJECT || subject === LOCAL_OPERATOR_MCP_SUBJECT;
 const MCP_CLIENT_SESSION_TTL = Duration.days(30);
 // A peer link's session moves back out to its full lifetime when a call finds it this far
 // short, so a used link never expires and a busy one writes at most once per step.
@@ -102,6 +105,7 @@ export interface McpClientSession {
   readonly access: AuthMcpClientAccess;
   /** Another T3 Code environment's link, whose work here stays within it. */
   readonly peerLink: boolean;
+  readonly localOperator?: boolean;
   /** When a peer link's session ends unless it is used again; the linking side keeps this. */
   readonly linkExpiresAt?: DateTime.Utc;
 }
@@ -666,6 +670,7 @@ export class EnvironmentAuth extends Context.Service<
        * refused when "revoke all others" has run since.
        */
       readonly approvedAtRevocationCount?: number;
+      readonly localOperator?: boolean;
     }) => Effect.Effect<
       {
         readonly sessionId: AuthSessionId;
@@ -729,7 +734,7 @@ function toBootstrapExchangeError(
 }
 
 const rejectMcpClientAudience = <S extends { readonly subject: string }>(session: S) =>
-  session.subject === MCP_CLIENT_SUBJECT
+  isMcpClientSubject(session.subject)
     ? Effect.fail(
         new ServerAuthInvalidCredentialError({
           diagnostic: "MCP client sessions are only accepted by the MCP endpoint.",
@@ -1695,7 +1700,7 @@ export const make = Effect.gen(function* () {
       mapSessionVerificationErrors,
       Effect.flatMap(
         Effect.fnUntraced(function* (session) {
-          if (session.subject !== MCP_CLIENT_SUBJECT || session.method !== "bearer-access-token") {
+          if (!isMcpClientSubject(session.subject) || session.method !== "bearer-access-token") {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: "Only MCP client sessions are accepted here.",
             });
@@ -1707,6 +1712,7 @@ export const make = Effect.gen(function* () {
               ? (session.runtimeModeCeiling ?? "approval-required")
               : "read-only",
             peerLink: session.peerLink === true,
+            ...(session.subject === LOCAL_OPERATOR_MCP_SUBJECT ? { localOperator: true } : {}),
           } satisfies McpClientSession;
           if (session.peerLink !== true || session.expiresAt === undefined) return client;
           return {
@@ -1729,7 +1735,7 @@ export const make = Effect.gen(function* () {
     );
     if (
       Option.isNone(session) ||
-      session.value.subject !== MCP_CLIENT_SUBJECT ||
+      !isMcpClientSubject(session.value.subject) ||
       session.value.method !== "bearer-access-token"
     ) {
       return false;
@@ -1740,7 +1746,7 @@ export const make = Effect.gen(function* () {
   const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) => {
     const issue = sessions
       .issue({
-        subject: MCP_CLIENT_SUBJECT,
+        subject: input.localOperator === true ? LOCAL_OPERATOR_MCP_SUBJECT : MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),
         ttl: MCP_CLIENT_SESSION_TTL,

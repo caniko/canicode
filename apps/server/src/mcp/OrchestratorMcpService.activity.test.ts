@@ -357,7 +357,7 @@ it("readThread preserves caller access errors and matches shell status and lates
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("readThread pages cut-off text without splitting an emoji across pages", async () => {
+it("readThread pages activity text without splitting emojis or exposing operator payloads", async () => {
   const text = "a😀bc";
   const itemId = TurnItemId.make("turn-item-mcp-reasoning");
   const webhookToolItemId = TurnItemId.make("turn-item-mcp-webhook-tool");
@@ -392,6 +392,54 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
       updatedAt: now,
     },
   };
+  const readPayload = {
+    toolName: "Read",
+    input: { path: "docs/t3_operator_request.md" },
+    output: "file contents",
+  };
+  const readTitle = "Read docs/t3_operator_request.md";
+  const operatorHistory = [
+    {
+      ...row,
+      sourceItemId: TurnItemId.make("turn-item-operator-request"),
+      item: {
+        ...row.item,
+        type: "operator_request",
+        title: "Review output",
+        request: {
+          requestId: "request-1",
+          kind: "custom",
+          privilege: "user",
+          title: "Review output",
+          status: "pending",
+          waitPolicy: { mode: "async" },
+          createdAt: DateTime.formatIso(now),
+          updatedAt: DateTime.formatIso(now),
+          reason: "Review the report.",
+          surfaces: { previewUrl: "https://example.test/?token=private-preview" },
+        },
+      },
+    },
+    {
+      ...row,
+      position: 1,
+      sourceItemId: TurnItemId.make("turn-item-operator-tool"),
+      item: {
+        ...row.item,
+        type: "dynamic_tool",
+        title: null,
+        toolName: "t3_operator_request_status_t3-code",
+        input: { previewUrl: "private-preview" },
+        output: { privateReceipt: { note: "private-decision" } },
+      },
+    },
+    {
+      ...row,
+      position: 2,
+      sourceItemId: TurnItemId.make("turn-item-read-docs"),
+      item: { ...row.item, type: "dynamic_tool", title: readTitle, ...readPayload },
+    },
+  ];
   const rows = [
     row,
     ...Array.from({ length: 11 }, (_, index) => ({
@@ -421,6 +469,7 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
         },
       },
     },
+    ...operatorHistory.map((entry, index) => ({ ...entry, position: 13 + index })),
   ];
 
   const layer = layerOrchestratorService.pipe(
@@ -530,6 +579,24 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
     expect(webhookToolText).toContain("/api/hooks/task-1/[withheld]");
     expect(webhookToolText).not.toContain(webhookToken);
     expect(webhookToolText).not.toContain('"s3"');
+    const activity = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      afterPosition: 12,
+    });
+    expect(activity.items).toMatchObject([
+      { type: "operator_request", text: "Review the report." },
+      { type: "dynamic_tool", title: null },
+      { type: "dynamic_tool", title: readTitle },
+    ]);
+    expect(JSON.parse(activity.items[1]?.text ?? "null")).toEqual({
+      toolName: "t3_operator_request_status",
+      input: null,
+    });
+    expect(JSON.parse(activity.items[2]?.text ?? "null")).toEqual(readPayload);
+    expect(JSON.stringify(activity)).not.toMatch(
+      /previewUrl|privateReceipt|private-(preview|decision)/,
+    );
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

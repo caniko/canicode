@@ -13,6 +13,18 @@ import {
   AgentToolsListInput,
 } from "./agentTools.ts";
 import {
+  OperatorRequestAnswerInput,
+  OperatorRequestAnswerResult,
+  OperatorRequestCancelInput,
+  OperatorRequestCancelResult,
+  OperatorRequestError,
+  OperatorRequestLaunchDesktopInput,
+  OperatorRequestLaunchDesktopResult,
+  OperatorRequestListPendingInput,
+  OperatorRequestListPendingResult,
+  OperatorRequestStatusInput,
+} from "./operatorRequest.ts";
+import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -702,6 +714,11 @@ export const WS_METHODS = {
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
   serverGetSettings: "server.getSettings",
+  operatorRequestsAnswer: "operatorRequests.answer",
+  operatorRequestsListPending: "operatorRequests.listPending",
+  operatorRequestsLaunchDesktop: "operatorRequests.launchDesktop",
+  operatorRequestsCancel: "operatorRequests.cancel",
+  operatorRequestsGetPreviewUrl: "operatorRequests.getPreviewUrl",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
@@ -1203,6 +1220,36 @@ const WsPeerLinksPairClientRpc = Rpc.make(WS_METHODS.peerLinksPairClient, {
   payload: PeerLinkClientPairingInput,
   success: PeerLinkClientPairingResult,
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+const OperatorRequestRpcError = Schema.Union([OperatorRequestError, EnvironmentAuthorizationError]);
+export const WsOperatorRequestsAnswerRpc = Rpc.make(WS_METHODS.operatorRequestsAnswer, {
+  payload: OperatorRequestAnswerInput,
+  success: OperatorRequestAnswerResult,
+  error: OperatorRequestRpcError,
+});
+export const WsOperatorRequestsListPendingRpc = Rpc.make(WS_METHODS.operatorRequestsListPending, {
+  payload: OperatorRequestListPendingInput,
+  success: OperatorRequestListPendingResult,
+  error: OperatorRequestRpcError,
+});
+export const WsOperatorRequestsLaunchDesktopRpc = Rpc.make(
+  WS_METHODS.operatorRequestsLaunchDesktop,
+  {
+    payload: OperatorRequestLaunchDesktopInput,
+    success: OperatorRequestLaunchDesktopResult,
+    error: OperatorRequestRpcError,
+  },
+);
+export const WsOperatorRequestsCancelRpc = Rpc.make(WS_METHODS.operatorRequestsCancel, {
+  payload: OperatorRequestCancelInput,
+  success: OperatorRequestCancelResult,
+  error: OperatorRequestRpcError,
+});
+const WsOperatorRequestsGetPreviewUrlRpc = Rpc.make(WS_METHODS.operatorRequestsGetPreviewUrl, {
+  payload: OperatorRequestStatusInput,
+  success: Schema.NullOr(Schema.String),
+  error: OperatorRequestRpcError,
 });
 
 const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
@@ -3006,6 +3053,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksThreadItemRpc,
   WsPeerLinksPairClientRpc,
   WsPeerLinksPairLinkRpc,
+  WsOperatorRequestsAnswerRpc,
+  WsOperatorRequestsListPendingRpc,
+  WsOperatorRequestsLaunchDesktopRpc,
+  WsOperatorRequestsCancelRpc,
+  WsOperatorRequestsGetPreviewUrlRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,

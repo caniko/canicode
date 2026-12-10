@@ -123,6 +123,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import { projectOperatorTurnItemForWire } from "../orchestration-v2/WireProjection.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -1270,6 +1271,10 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
         questions: item.questions,
       });
     }
+    case "operator_request":
+      return (
+        [item.request.reason, item.request.receipt?.summary].filter(Boolean).join("\n") || null
+      );
     case "file_change":
       return [
         item.fileName,
@@ -3952,7 +3957,7 @@ const make = Effect.gen(function* () {
           note: THREAD_READ_TRUNCATED_NOTE,
         },
         timeline.items.map((row) => ({
-          row,
+          row: { ...row, item: projectOperatorTurnItemForWire(row.item) },
           maxChars,
           messagesByThreadId,
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),

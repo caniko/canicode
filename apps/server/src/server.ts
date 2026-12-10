@@ -704,7 +704,10 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
-const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+const layerOrchestrationV2Runtime = Layer.merge(
+  RuntimeLayer.layerProduction,
+  RuntimeLayer.layerOperatorRequests,
+).pipe(
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
