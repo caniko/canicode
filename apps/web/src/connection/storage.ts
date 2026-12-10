@@ -530,7 +530,9 @@ export interface CatalogBackend {
   readonly write: (
     raw: string,
     sshTunnelClaim?: string,
+    expected?: { raw: string | null },
   ) => Effect.Effect<void, ConnectionTransientError>;
+  readonly readBeforeWrite?: true;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
 
@@ -542,9 +544,10 @@ function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
         try: () => bridge.getConnectionCatalog(),
         catch: (cause) => catalogError("load", cause),
       }),
-      write: (raw, sshTunnelClaim) =>
+      ...(bridge.onConnectionCatalogChanged === undefined ? {} : { readBeforeWrite: true }),
+      write: (raw, sshTunnelClaim, expected) =>
         Effect.tryPromise({
-          try: () => bridge.setConnectionCatalog(raw, sshTunnelClaim),
+          try: () => bridge.setConnectionCatalog(raw, sshTunnelClaim, expected),
           catch: (cause) => catalogError("save", cause),
         }).pipe(
           Effect.flatMap((stored) =>
@@ -582,7 +585,12 @@ interface CatalogStore {
 export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStore")(function* (
   backend: CatalogBackend,
 ) {
-  const state = yield* Ref.make<Option.Option<ConnectionCatalogDocumentType>>(Option.none());
+  const state = yield* Ref.make<
+    Option.Option<{
+      catalog: ConnectionCatalogDocumentType;
+      raw: string | null;
+    }>
+  >(Option.none());
   const lock = yield* Semaphore.make(1);
 
   const loadUnlocked = Effect.fn("web.connectionStorage.loadCatalog")(function* () {
@@ -596,18 +604,19 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
       catalog = yield* decodeCatalog(raw).pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
+            if (backend.quarantine === undefined) {
+              return yield* catalogError("decode", "Invalid desktop catalog");
+            }
             yield* Effect.logWarning("Discarding a corrupt web connection catalog.", {
               error: error.message,
             });
-            if (backend.quarantine !== undefined) {
-              yield* backend.quarantine(raw).pipe(
-                Effect.catch((cause) =>
-                  Effect.logWarning("Could not quarantine the corrupt web connection catalog.", {
-                    error: cause.message,
-                  }),
-                ),
-              );
-            }
+            yield* backend.quarantine(raw).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Could not quarantine the corrupt web connection catalog.", {
+                  error: cause.message,
+                }),
+              ),
+            );
             const encoded = yield* encodeCatalog(EMPTY_CONNECTION_CATALOG_DOCUMENT);
             yield* backend.write(encoded).pipe(
               Effect.catch((cause) =>
@@ -621,18 +630,28 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
         ),
       );
     }
-    yield* Ref.set(state, Option.some(catalog));
-    return catalog;
+    const snapshot = { catalog, raw };
+    yield* Ref.set(state, Option.some(snapshot));
+    return snapshot;
   });
 
-  const read = lock.withPermits(1)(loadUnlocked());
+  const read = lock
+    .withPermits(1)(loadUnlocked())
+    .pipe(Effect.map((snapshot) => snapshot.catalog));
   const update: CatalogStore["update"] = Effect.fn("web.connectionStorage.updateCatalog")(
     function* (transform, sshTunnelClaim) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
-          const next = transform(yield* loadUnlocked());
-          yield* backend.write(yield* encodeCatalog(next), sshTunnelClaim);
-          yield* Ref.set(state, Option.some(next));
+          if (backend.readBeforeWrite) yield* Ref.set(state, Option.none());
+          const previous = yield* loadUnlocked();
+          const catalog = transform(previous.catalog);
+          const raw = yield* encodeCatalog(catalog);
+          yield* backend.write(
+            raw,
+            sshTunnelClaim,
+            backend.readBeforeWrite ? { raw: previous.raw } : undefined,
+          );
+          yield* Ref.set(state, Option.some({ catalog, raw }));
         }),
       );
     },
@@ -768,6 +787,15 @@ export const layer = Layer.effectContext(
       makeDatabaseHandle(),
       (owned) => owned.close,
     );
+    const bridge = window.desktopBridge;
+    if (bridge?.onConnectionCatalogChanged !== undefined) {
+      const { onConnectionCatalogChanged } = bridge;
+      yield* Effect.acquireRelease(
+        // A new runtime hydrates persisted routes, profiles, and credentials together.
+        Effect.sync(() => onConnectionCatalogChanged(() => window.location.reload())),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      );
+    }
     const catalog = yield* makeCatalogStore(makeCatalogBackend(database));
     const pullRequestRoutingPermissions = makeBrowserPullRequestRoutingPermissions();
     // Remembers each thread row's encoding, so a save only encodes rows that changed.

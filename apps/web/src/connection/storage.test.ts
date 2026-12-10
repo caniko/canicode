@@ -62,6 +62,39 @@ describe("ConnectionStorage.makeCatalogStore", () => {
       expect(yield* Effect.flip(store.read)).toBe(failure);
     }),
   );
+
+  it.effect("applies a desktop edit to the catalog renewed since its first read", () =>
+    Effect.gen(function* () {
+      let raw = JSON.stringify(emptyCatalog);
+      const writes: Array<{ document: string; expected: string | null | undefined }> = [];
+      const store = yield* ConnectionStorage.makeCatalogStore({
+        read: Effect.sync(() => raw),
+        readBeforeWrite: true,
+        write: (document, _, expected) =>
+          Effect.sync(() => {
+            writes.push({ document, expected: expected?.raw });
+          }),
+      });
+      expect((yield* store.read).credentials).toEqual([]);
+      const renewed = {
+        ...emptyCatalog,
+        credentials: [
+          {
+            connectionId: "bearer:atlas",
+            credential: { _tag: "BearerConnectionCredential", token: "renewed-fixture" },
+          },
+        ],
+      };
+      raw = JSON.stringify(renewed);
+      const atlas = EnvironmentId.make("atlas");
+      yield* store.update((document) => ({ ...document, disabledEnvironmentIds: [atlas] }));
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.expected).toBe(raw);
+      expect(decodeCatalog(writes[0]!.document)).toEqual(
+        decodeCatalog(JSON.stringify({ ...renewed, disabledEnvironmentIds: [atlas] })),
+      );
+    }),
+  );
 });
 
 describe("IndexedDB connection recovery", () => {
