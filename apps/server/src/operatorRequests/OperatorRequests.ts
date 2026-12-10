@@ -355,14 +355,16 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       : undefined;
     if (key !== undefined) lookup = { ...input, requestId: key.requestId, threadId: key.threadId };
     const matches = yield* matching({ ...lookup, includeTerminal: true }, scope);
-    const [record, duplicate] = externalOnly
-      ? matches.filter(
-          (record) =>
-            (record.issuerNamespace ?? (record.threadId === undefined ? issuer : undefined)) ===
-              issuer &&
-            (key === undefined || (record.threadId === key.threadId && record.runId === key.runId)),
-        )
-      : matches;
+    const [record, duplicate] =
+      input.externalId !== undefined
+        ? matches.filter(
+            (record) =>
+              (record.issuerNamespace ?? (record.threadId === undefined ? issuer : undefined)) ===
+                issuer &&
+              (key === undefined ||
+                (record.threadId === key.threadId && record.runId === key.runId)),
+          )
+        : matches;
     if (duplicate !== undefined)
       return yield* failure("invalid_request", "Operator request identifier is ambiguous.");
     if (record === undefined) return yield* failure("not_found", "Operator request was not found.");
@@ -425,19 +427,23 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     return saved;
   });
 
-  const refresh = Effect.fnUntraced(function* (
-    record: OperatorRequestRecord,
-    scope?: RequestScope,
-  ) {
-    const now = yield* DateTime.now;
-    if (!isOperatorRequestDue(record, DateTime.toEpochMillis(now))) return record;
-    return yield* locks.withLock(
+  const refreshLocked = (record: OperatorRequestRecord, scope?: RequestScope) =>
+    locks.withLock(
       record.requestId,
       find({ requestId: record.requestId, threadId: record.threadId }, scope).pipe(
         Effect.flatMap(expire),
         Effect.uninterruptible,
       ),
     );
+
+  const refresh = Effect.fnUntraced(function* (
+    record: OperatorRequestRecord,
+    scope?: RequestScope,
+  ) {
+    const now = yield* DateTime.now;
+    return isOperatorRequestDue(record, DateTime.toEpochMillis(now))
+      ? yield* refreshLocked(record, scope)
+      : record;
   });
 
   const status: OperatorRequestService["status"] = Effect.fn("OperatorRequests.status")(
@@ -684,7 +690,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                   yield* io(() => writePrivateFile(keyPath, encodeExternalKey(existing)));
                 }
                 return {
-                  record: yield* refresh(existing, scope),
+                  record: yield* refreshLocked(existing, scope),
                   waiter: undefined,
                   sequence: undefined,
                 };

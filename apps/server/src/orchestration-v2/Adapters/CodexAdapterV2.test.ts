@@ -1156,42 +1156,53 @@ describe("CodexAdapterV2 session initialize", () => {
   const replayPreamble = (nativeThreadId: string) =>
     codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" });
 
-  it.effect(
-    "refuses to start a thread when config/read cannot identify its stdio MCP servers",
-    () =>
-      Effect.gen(function* () {
-        const session = yield* openReplaySession(
-          makeCodexReplayTranscript({
-            scenario: "config-read-failure",
-            entries: [
-              ...replayPreamble("never-started").slice(0, 3),
-              {
-                type: "expect_outbound",
-                label: "config/read",
-                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
-              },
-              {
-                type: "emit_inbound",
-                label: "config/read failure",
-                frame: { id: 2, error: { code: -32603, message: "workspace config unavailable" } },
-              },
-            ],
-          }),
-        );
-        const failure = yield* session.ensureThread("never-started").pipe(Effect.flip);
-        assert.propertyVal(failure.cause, "_tag", "CodexMcpConfigReadError");
-        assert.match(String(failure.cause), /cannot enforce CANICODE_HOME/);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
+  it.effect.each([
+    {
+      name: "unreadable config",
+      reply: { error: { code: -32603, message: "workspace config unavailable" } },
+      message: /cannot enforce CANICODE_HOME/,
+    },
+    {
+      name: "dotted stdio server",
+      reply: {
+        result: { config: { mcp_servers: { "env.probe": { command: "env" } } }, origins: {} },
+      },
+      message: /"env\.probe" has a dotted name/,
+    },
+  ])("refuses to start a thread with an unscopable MCP config: $name", ({ name, reply, message }) =>
+    Effect.gen(function* () {
+      const session = yield* openReplaySession(
+        makeCodexReplayTranscript({
+          scenario: name,
+          entries: [
+            ...replayPreamble("never-started").slice(0, 3),
+            {
+              type: "expect_outbound",
+              label: "config/read",
+              frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+            },
+            {
+              type: "emit_inbound",
+              label: name,
+              frame: { id: 2, ...reply },
+            },
+          ],
+        }),
+      );
+      const failure = yield* session.ensureThread("never-started").pipe(Effect.flip);
+      assert.propertyVal(failure.cause, "_tag", "CodexMcpConfigReadError");
+      assert.match(String(failure.cause), message);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
         ),
       ),
+    ),
   );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
@@ -2813,7 +2824,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       mcp_servers: {
                         envprobe: { command: "python3", env: { FOO: "bar" } },
                         remote: { url: "https://example.com/mcp" },
-                        "dotted.name": { command: "node" },
+                        "dotted.name": { url: "https://example.com/other-mcp" },
                       },
                     },
                     origins: {},

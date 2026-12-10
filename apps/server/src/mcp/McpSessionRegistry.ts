@@ -39,6 +39,12 @@ export interface McpSessionRegistryShape {
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
+  readonly rebindOperatorRequestCreate: (input: {
+    readonly rawToken: string;
+    readonly providerSessionId: string;
+    readonly previousRunId: RunId;
+    readonly runId: RunId;
+  }) => Effect.Effect<boolean>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -253,6 +259,32 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   return McpSessionRegistry.of({
     issue,
     resolve,
+    rebindOperatorRequestCreate: Effect.fn("McpSessionRegistry.rebindOperatorRequestCreate")(
+      function* ({ rawToken, providerSessionId, previousRunId, runId }) {
+        const tokenHash = yield* hashToken(rawToken);
+        const alive = yield* currentAliveMark;
+        return yield* SynchronizedRef.modify(state, (current) => {
+          const record = current.records.get(tokenHash);
+          if (
+            record?.scope.toolPolicy !== "operator-request-create" ||
+            record.scope.thread.providerSessionId !== providerSessionId ||
+            record.scope.thread.operatorRequestRunId !== previousRunId
+          )
+            return [false, current];
+          const records = new Map(current.records);
+          records.set(tokenHash, {
+            ...record,
+            lastAlive: alive,
+            expired: false,
+            scope: {
+              ...record.scope,
+              thread: { ...record.scope.thread, operatorRequestRunId: runId },
+            },
+          });
+          return [true, { records }];
+        });
+      },
+    ),
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {

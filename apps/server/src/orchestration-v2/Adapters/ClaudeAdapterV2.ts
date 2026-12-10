@@ -846,6 +846,7 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 export interface ClaudeAgentSdkQueryOpenInput {
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
+  readonly operatorRequestCreate?: McpProviderSession.OperatorRequestCreateBridge;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
@@ -1848,7 +1849,7 @@ export const layerQueryRunner: Layer.Layer<
         ),
         Stream.toAsyncIterable,
       );
-      // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
+      // Send HTTP MCP credentials over stdin, not argv or inherited command environments.
       const { mcpServers, ...sdkOptions } = input.options;
       // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
       let resumeSessionAt = sdkOptions.resumeSessionAt;
@@ -1886,6 +1887,8 @@ export const layerQueryRunner: Layer.Layer<
               }
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
+          // Native --mcp-config stdio servers inherit the CLI environment.
+          ...McpProviderSession.operatorRequestCreateEnvironment(input.operatorRequestCreate),
           // Claude keys task lists by session, so /clear would start an empty one.
           CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
             sdkOptions.env ?? hostEnvironment,
@@ -6009,6 +6012,7 @@ interface ClaudeLiveQueryContext {
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
+  operatorRequestCreate: McpProviderSession.OperatorRequestCreateBridge | undefined;
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
@@ -14525,6 +14529,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const bindCreate = mcpSession?.bindOperatorRequestCreate;
+          const bindLiveCreate = Effect.fnUntraced(function* (live: ClaudeLiveQueryContext) {
+            if (bindCreate === undefined) return live.operatorRequestCreate === undefined;
+            if (live.operatorRequestCreate === undefined) return false;
+            const grant = yield* bindCreate(turnInput.runId, live.operatorRequestCreate);
+            if (grant === undefined) return false;
+            live.operatorRequestCreate = grant;
+            return true;
+          });
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = () =>
@@ -14535,15 +14548,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
-          const mcpOverrides = claudeMcpQueryOverrides({
-            mcpSession,
-            canicodeHome: adapterOptions.environment.CANICODE_HOME,
-            readOnlySandbox:
-              sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
-            ...(queryPolicy.allowedTools === undefined
-              ? {}
-              : { allowedTools: queryPolicy.allowedTools }),
-          });
+          const mcpOverridesFor = (
+            mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
+          ) =>
+            claudeMcpQueryOverrides({
+              mcpSession,
+              canicodeHome: adapterOptions.environment.CANICODE_HOME,
+              readOnlySandbox:
+                sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
+              ...(queryPolicy.allowedTools === undefined
+                ? {}
+                : { allowedTools: queryPolicy.allowedTools }),
+            });
+          const mcpOverrides = mcpOverridesFor(mcpSession);
           const queryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
@@ -14557,7 +14574,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
-            isClaudeProviderContinuationTurn(turnInput)
+            isClaudeProviderContinuationTurn(turnInput) &&
+            (yield* bindLiveCreate(existing))
           ) {
             const continuationSelection = compileClaudeModelSelection(
               turnInput.modelSelection,
@@ -14678,7 +14696,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }),
                 );
             }
-            if ((yield* Ref.get(queryContext)) === existing && !existing.stopping) {
+            if (
+              (yield* Ref.get(queryContext)) === existing &&
+              !existing.stopping &&
+              (yield* bindLiveCreate(existing))
+            ) {
               return existing;
             }
           }
@@ -14743,6 +14765,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
+          const operatorRequestCreate = yield* (
+            bindCreate?.(turnInput.runId) ?? Effect.succeed(mcpSession?.operatorRequestCreate)
+          );
+          if (bindCreate !== undefined && operatorRequestCreate === undefined) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: CLAUDE_PROVIDER,
+              detail: "Could not bind Claude's operator request create grant.",
+            });
+          }
+          const launchMcpOverrides =
+            mcpSession === undefined || operatorRequestCreate === undefined
+              ? mcpOverrides
+              : mcpOverridesFor({ ...mcpSession, operatorRequestCreate });
           const sdkSettings = withThreadSkillSettings(
             launchArgSettings === undefined
               ? undefined
@@ -14776,12 +14811,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               shouldResume,
             ),
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
-            ...(mcpOverrides.allowedTools === undefined
+            ...(launchMcpOverrides.allowedTools === undefined
               ? {}
-              : { allowedTools: mcpOverrides.allowedTools }),
-            ...(mcpOverrides.mcpServers === undefined
+              : { allowedTools: launchMcpOverrides.allowedTools }),
+            ...(launchMcpOverrides.mcpServers === undefined
               ? {}
-              : { mcpServers: mcpOverrides.mcpServers }),
+              : { mcpServers: launchMcpOverrides.mcpServers }),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
@@ -14820,6 +14855,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
+                  ...(operatorRequestCreate === undefined ? {} : { operatorRequestCreate }),
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: reportStartupPhase,
                 })
@@ -14862,6 +14898,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             launchArgSettings,
             query: querySession,
             queryPolicyKey,
+            operatorRequestCreate,
             selection: compiledSelection,
             pendingSelection: undefined,
             program,

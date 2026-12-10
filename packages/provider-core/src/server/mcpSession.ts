@@ -77,6 +77,11 @@ export interface McpProviderSessionConfig {
   readonly authorizationHeader: string;
   readonly wrappedAuthorizationHeader?: string;
   readonly operatorRequestCreate?: OperatorRequestCreateBridge;
+  /** Bind a live process's create-only grant, or issue one for a new process. */
+  readonly bindOperatorRequestCreate?: (
+    runId: RunId,
+    liveGrant?: OperatorRequestCreateBridge,
+  ) => Effect.Effect<OperatorRequestCreateBridge | undefined>;
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;

@@ -743,30 +743,51 @@ export const layerWithOptions = (
                 mcpGateway.value.signInRequired(threadId, server),
             };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
-      const withCreateBridge = Effect.fnUntraced(function* (
+      const issueCreateBridge = Effect.fnUntraced(function* (
         config: McpProviderSessionConfig,
-        driver: ProviderDriverKind,
-        runId: RunId | undefined,
+        runId: RunId,
       ) {
-        if (
-          (driver !== "codex" && driver !== "claudeAgent") ||
-          runId === undefined ||
-          config.operatorRequestCreate?.runId === runId
-        )
-          return config;
         const { config: grant } = yield* mcpSessionRegistry.issue({
           threadId: config.threadId,
           providerInstanceId: config.providerInstanceId,
           operatorRequestCreateFor: { runId, providerSessionId: config.providerSessionId },
         });
-        return {
-          ...config,
-          operatorRequestCreate: {
-            runId,
-            endpoint: grant.endpoint,
-            authorizationHeader: grant.authorizationHeader,
-          },
-        };
+        return { runId, endpoint: grant.endpoint, authorizationHeader: grant.authorizationHeader };
+      });
+      const withCreateBridge = Effect.fnUntraced(function* (
+        config: McpProviderSessionConfig,
+        driver: ProviderDriverKind,
+        runId: RunId | undefined,
+      ) {
+        if (driver === "claudeAgent") {
+          if (config.bindOperatorRequestCreate !== undefined) return config;
+          const bindOperatorRequestCreate: NonNullable<
+            McpProviderSessionConfig["bindOperatorRequestCreate"]
+          > = (runId, liveGrant) =>
+            mcpPrepareLock.withLock(
+              config.threadId,
+              Effect.gen(function* () {
+                const current = yield* mcpSessions.read(config.threadId);
+                if (current?.providerSessionId !== config.providerSessionId) return undefined;
+                if (liveGrant === undefined) return yield* issueCreateBridge(config, runId);
+                const rebound = yield* mcpSessionRegistry.rebindOperatorRequestCreate({
+                  rawToken: liveGrant.authorizationHeader.slice("Bearer ".length),
+                  providerSessionId: config.providerSessionId,
+                  previousRunId: liveGrant.runId,
+                  runId,
+                });
+                return rebound ? { ...liveGrant, runId } : undefined;
+              }).pipe(Effect.uninterruptible),
+            );
+          return { ...config, bindOperatorRequestCreate };
+        }
+        if (
+          driver !== "codex" ||
+          runId === undefined ||
+          config.operatorRequestCreate?.runId === runId
+        )
+          return config;
+        return { ...config, operatorRequestCreate: yield* issueCreateBridge(config, runId) };
       });
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
@@ -2942,9 +2963,9 @@ export const layerWithOptions = (
               operatorRequestRunId: input.runId,
             }),
           ).pipe(
-            // An already attached provider keeps its main bearer; only stdio's create grant rotates.
+            // Codex reloads stdio MCP servers when the run's create-only grant rotates.
             Effect.andThen(
-              runtime.driver === "codex" || runtime.driver === "claudeAgent"
+              runtime.driver === "codex"
                 ? mcpPrepareLock.withLock(
                     input.threadId,
                     Effect.gen(function* () {

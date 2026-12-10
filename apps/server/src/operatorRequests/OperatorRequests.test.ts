@@ -39,6 +39,7 @@ function fixture(
   desktop: OperatorRequestDesktopRuntime = {},
   beforeCommit: (command: Command) => Effect.Effect<void, OrchestratorDispatchError> = () =>
     Effect.void,
+  afterExternalLookup: (externalId: string) => Effect.Effect<void> = () => Effect.void,
 ) {
   return Effect.gen(function* () {
     const created = yield* Deferred.make<void>();
@@ -57,6 +58,12 @@ function fixture(
                 (lookup.turnItemId === undefined || lookup.turnItemId === request.turnItemId) &&
                 (lookup.externalId === undefined || lookup.externalId === request.externalId) &&
                 (lookup.includeTerminal || !isOperatorRequestTerminalStatus(request.status)),
+            ),
+          ).pipe(
+            Effect.tap(() =>
+              lookup.externalId === undefined
+                ? Effect.void
+                : afterExternalLookup(lookup.externalId),
             ),
           ),
       },
@@ -189,6 +196,35 @@ describe("OperatorRequests", () => {
         ["expired", undefined],
       ]);
     }),
+  );
+
+  it.effect(
+    "returns the committed decision when duplicate create already read a pending snapshot",
+    () =>
+      Effect.gen(function* () {
+        const snapshotRead = yield* Deferred.make<void>();
+        const decisionCommitted = yield* Deferred.make<void>();
+        let pauseLookup = false;
+        const { service } = yield* fixture({}, undefined, () =>
+          pauseLookup
+            ? Deferred.succeed(snapshotRead, undefined).pipe(
+                Effect.andThen(Deferred.await(decisionCommitted)),
+              )
+            : Effect.void,
+        );
+        const create = { ...input, threadId, externalId: "decision-race" };
+        const original = yield* service.create(create);
+        pauseLookup = true;
+        const retry = yield* service.create(create).pipe(Effect.forkChild);
+        yield* Deferred.await(snapshotRead);
+        const decided = yield* service.resolve({
+          requestId: original.requestId,
+          status: "submitted",
+        });
+        yield* Deferred.succeed(decisionCommitted, undefined);
+        expect(decided.status).toBe("submitted");
+        expect(yield* Fiber.join(retry)).toEqual(decided);
+      }),
   );
 
   it.effect("retains issuer keys when their thread is deleted and the service restarts", () =>

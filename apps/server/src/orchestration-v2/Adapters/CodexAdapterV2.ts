@@ -1759,19 +1759,22 @@ const CODEX_DIRECT_ONLY_T3_TOOLS = [
 ];
 
 /** Names of the stdio MCP servers in a `config/read` config, the ones Codex starts per thread. */
-function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
-  if (mcpServers === null || typeof mcpServers !== "object") return [];
-  return Object.entries(mcpServers)
-    .filter(
-      ([name, server]) =>
-        // Codex splits config override keys on every dot.
-        !name.includes(".") &&
-        server !== null &&
-        typeof server === "object" &&
-        typeof Reflect.get(server, "command") === "string",
+const codexStdioMcpServerNames = Effect.fnUntraced(function* (mcpServers: unknown) {
+  const names: string[] = [];
+  if (mcpServers === null || typeof mcpServers !== "object") return names;
+  for (const [name, server] of Object.entries(mcpServers)) {
+    if (
+      server === null ||
+      typeof server !== "object" ||
+      typeof Reflect.get(server, "command") !== "string"
     )
-    .map(([name]) => name);
-}
+      continue;
+    // Codex splits flat override paths on every dot, including inside quotes.
+    if (name.includes(".")) return yield* new CodexMcpConfigReadError({ serverName: name });
+    names.push(name);
+  }
+  return names;
+});
 
 function codexHomeOverrides(home: string, stdioMcpServers: ReadonlyArray<string>) {
   return {
@@ -1784,10 +1787,12 @@ function codexHomeOverrides(home: string, stdioMcpServers: ReadonlyArray<string>
 
 class CodexMcpConfigReadError extends Schema.TaggedError<CodexMcpConfigReadError>()(
   "CodexMcpConfigReadError",
-  { cause: Schema.Defect() },
+  { cause: Schema.optionalKey(Schema.Defect()), serverName: Schema.optionalKey(Schema.String) },
 ) {
   override get message(): string {
-    return "Could not read Codex configuration (config/read); cannot enforce CANICODE_HOME for stdio MCP servers.";
+    return this.serverName === undefined
+      ? "Could not read Codex configuration (config/read); cannot enforce CANICODE_HOME for stdio MCP servers."
+      : `Codex stdio MCP server ${JSON.stringify(this.serverName)} has a dotted name. Rename it to configure its scoped environment.`;
   }
 }
 const isCodexMcpConfigReadError = Schema.is(CodexMcpConfigReadError);
@@ -2532,7 +2537,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           );
         const readStdioMcpServers = (cwd: string | null | undefined) =>
           readThreadConfig(cwd).pipe(
-            Effect.map((config) => codexStdioMcpServerNames(config.mcp_servers)),
+            Effect.flatMap((config) => codexStdioMcpServerNames(config.mcp_servers)),
           );
         const now = yield* DateTime.now;
         const session = providerSession({
@@ -8498,7 +8503,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
             const config = yield* readThreadConfig(turnInput.runtimePolicy.cwd);
             const configuredReasoningSummary = config.model_reasoning_summary ?? undefined;
-            const stdioMcpServers = codexStdioMcpServerNames(config.mcp_servers);
+            const stdioMcpServers = yield* codexStdioMcpServerNames(config.mcp_servers);
             const pinned = pinnedStdioMcpServers.get(threadId);
             const hasStdio =
               stdioMcpServers.length > 0 ||

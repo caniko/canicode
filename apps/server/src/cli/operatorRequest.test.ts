@@ -55,6 +55,7 @@ const statusWithPrivateReceipt = {
     note: "Reviewed",
   },
 };
+const previewUrl = "https://example.test/preview?token=fixture";
 
 const run = (args: string[], stdin?: string, home?: string, extraEnv?: Record<string, string>) =>
   Effect.gen(function* () {
@@ -114,23 +115,30 @@ it.live("round-trips all five subcommands over authenticated HTTP with JSON-only
         reply({ error: { code: -32603, message: `Do not print ${req.headers.authorization}` } });
         return;
       }
+      const providerOnlyFields =
+        req.headers.authorization === "Bearer provider-token"
+          ? {
+              surfaces: { ...statusWithPrivateReceipt.surfaces, previewUrl },
+              privateReceipt: statusWithPrivateReceipt.privateReceipt,
+            }
+          : {};
       const structuredContent =
         name === "t3_operator_request" && args.waitPolicy !== undefined
           ? statusWithPrivateReceipt
           : name === "t3_operator_request_list"
-            ? { requests: [record] }
+            ? { requests: [{ ...record, ...providerOnlyFields }] }
             : name === "t3_operator_request_status" && args.requestId === "req-1"
               ? {
                   ...statusWithPrivateReceipt,
                   surfaces: {
                     ...statusWithPrivateReceipt.surfaces,
-                    previewUrl: "https://example.test/preview?token=fixture",
+                    previewUrl,
                   },
                 }
               : name === "t3_operator_request_status" || name === "t3_operator_request_resolve"
-                ? terminalRecord
+                ? { ...terminalRecord, ...providerOnlyFields }
                 : name === "t3_operator_request_cancel"
-                  ? { ...record, status: "cancelled" }
+                  ? { ...record, status: "cancelled", ...providerOnlyFields }
                   : record;
       reply({ result: { structuredContent } });
     });
@@ -214,15 +222,22 @@ it.live("round-trips all five subcommands over authenticated HTTP with JSON-only
       T3_MCP_URL: `http://127.0.0.1:${address.port}/mcp`,
       T3_MCP_BEARER_TOKEN: "provider-token",
     };
-    for (const args of [
-      ["create", "--json", JSON.stringify({ ...createInput, waitPolicy: { mode: "sync" } })],
-      ["status", "--request-id", "req-1"],
-    ]) {
+    const publicTerminal = { ...terminalRecord, surfaces: statusWithPrivateReceipt.surfaces };
+    const publicPending = { ...record, surfaces: statusWithPrivateReceipt.surfaces };
+    for (const [args, expected] of [
+      [
+        ["create", "--json", JSON.stringify({ ...createInput, waitPolicy: { mode: "sync" } })],
+        publicTerminal,
+      ],
+      [["status", "--request-id", "req-1"], publicTerminal],
+      [["resolve", "--json", JSON.stringify(resolve)], publicTerminal],
+      [["list", "--thread", "thread-1"], { requests: [publicPending] }],
+      [["cancel", "--request-id", "req-1"], { ...publicPending, status: "cancelled" }],
+    ] satisfies Array<[string[], unknown]>) {
       const { result, stdout, stderr } = yield* run(args, undefined, undefined, providerEnv);
       expect(result._tag, stderr.join("\n")).toBe("Success");
-      const parsed = stdout.map((line) => JSON.parse(String(line)));
-      expect(parsed).toMatchObject([{ requestId: "req-1", status: "submitted" }]);
-      expect(JSON.stringify(stdout)).not.toMatch(/privateReceipt|answers|Reviewed|approved/);
+      expect(stderr).toEqual([]);
+      expect(stdout.map((line) => JSON.parse(String(line)))).toEqual([expected]);
     }
     const bridgeEnv = {
       T3CODE_THREAD_ID: "thread-1",

@@ -77,7 +77,7 @@ const call = <S extends Schema.Decoder<unknown>>(
   tool: string,
   args: Readonly<Record<string, unknown>>,
   schema: S,
-  publicSchema: Schema.Decoder<unknown> = schema,
+  publicSchema: Schema.Decoder<unknown>,
 ) =>
   withThreadTools(
     {
@@ -133,7 +133,13 @@ const resolveCommand = Command.make("resolve", { ...projectLocationFlags, json: 
     readJson(flags.json, OperatorRequestResolveParameters).pipe(
       Effect.flatMap(requireLookup),
       Effect.flatMap((input) =>
-        call(flags, "t3_operator_request_resolve", input, OperatorRequestRecord),
+        call(
+          flags,
+          "t3_operator_request_resolve",
+          input,
+          OperatorRequestRecord,
+          OperatorRequestMcpRecord,
+        ),
       ),
       reportErrors,
     ),
@@ -181,7 +187,13 @@ const listCommand = Command.make("list", {
       kind: Option.getOrUndefined(flags.kind),
     }).pipe(
       Effect.flatMap((input) =>
-        call(flags, "t3_operator_request_list", input, OperatorRequestListPendingResult),
+        call(
+          flags,
+          "t3_operator_request_list",
+          input,
+          OperatorRequestListPendingResult,
+          OperatorRequestToolkit.tools.t3_operator_request_list.successSchema,
+        ),
       ),
       reportErrors,
     ),
@@ -200,7 +212,13 @@ const cancelCommand = Command.make("cancel", {
     }).pipe(
       Effect.flatMap(requireLookup),
       Effect.flatMap((input) =>
-        call(flags, "t3_operator_request_cancel", input, OperatorRequestRecord),
+        call(
+          flags,
+          "t3_operator_request_cancel",
+          input,
+          OperatorRequestRecord,
+          OperatorRequestMcpRecord,
+        ),
       ),
       reportErrors,
     ),

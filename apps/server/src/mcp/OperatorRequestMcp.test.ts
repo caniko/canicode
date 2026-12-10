@@ -326,11 +326,29 @@ it.live("filters wrapped and create-only credentials on MCP discovery and invoca
         arguments: { ...input, externalId: "stale-request" },
       }),
     ).toMatchObject({ result: { isError: true } });
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(layerRequestFixtures, NodeHttpServer.layerTest, NodeCrypto.layer),
-    ),
-  ),
+
+    const previousRunId = caller.thread.operatorRequestRunId;
+    const runId = RunId.make("run:continuation");
+    const rawToken = grant.config.authorizationHeader.slice("Bearer ".length);
+    expect(
+      yield* registry.rebindOperatorRequestCreate({
+        rawToken,
+        providerSessionId: grant.config.providerSessionId,
+        previousRunId,
+        runId,
+      }),
+    ).toBe(true);
+    const rebound = yield* registry.resolve(rawToken);
+    if (rebound === undefined) throw new Error("The live stdio grant was revoked.");
+    const continuationInput = { ...input, externalId: "continuation" };
+    const createFromLiveServer = call("t3_operator_request", continuationInput, rebound);
+    expect(
+      (yield* createFromLiveServer.pipe(Effect.provideService(ActiveRun, previousRunId))).isError,
+    ).toBe(true);
+    expect(
+      (yield* createFromLiveServer.pipe(Effect.provideService(ActiveRun, runId))).structuredContent,
+    ).toMatchObject({ runId, status: "pending" });
+  }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.live("advertises the five tools and round-trips a demoted request by external ID", () =>
@@ -439,19 +457,30 @@ it.live("allows read-only lookups but reserves decisions for non-linked writable
   }).pipe(Effect.provide(layerTest)),
 );
 
+const decodeCreated = Schema.decodeUnknownSync(
+  OperatorRequestToolkit.tools.t3_operator_request.successSchema,
+);
+
 it.effect("keeps the operator preview URL in the turn item but out of every MCP reply", () =>
   Effect.gen(function* () {
     const previewUrl = "http://127.0.0.1:8123/request?token=operator-only";
     const cliCommand = "vagrant request status";
     const input = { ...create, surfaces: { previewUrl, cliCommand } };
-    const id = { threadId: ownThread, externalId: input.externalId };
+    const thread = { threadId: ownThread };
     const operatorScope = operator;
     const created = yield* call("t3_operator_request", input, caller);
+    const id = { ...thread, requestId: decodeCreated(created.structuredContent).requestId };
     const requests = yield* OperatorRequests.OperatorRequests;
-    expect((yield* requests.status(id)).surfaces?.previewUrl).toBe(previewUrl);
+    const record = yield* requests.status(
+      { ...thread, externalId: input.externalId },
+      {
+        issuerNamespace: `agent:${ownThread}`,
+      },
+    );
+    expect(record.surfaces?.previewUrl).toBe(previewUrl);
     expect(created.structuredContent).toMatchObject({
-      ...id,
-      requestId: expect.any(String),
+      ...thread,
+      requestId: record.requestId,
       status: "pending",
       surfaces: { cliCommand },
     });
@@ -469,13 +498,42 @@ it.effect("keeps the operator preview URL in the turn item but out of every MCP 
       status: "submitted",
       receipt: { decidedVia: "inline", status: "submitted" },
     });
-    const other = { ...id, externalId: "report-2" };
-    yield* call("t3_operator_request", { ...input, ...other }, caller);
-    const cancelled = yield* call("t3_operator_request_cancel", other, operatorScope);
+    const other = yield* call("t3_operator_request", { ...input, externalId: "report-2" }, caller);
+    const cancelled = yield* call(
+      "t3_operator_request_cancel",
+      { ...thread, requestId: decodeCreated(other.structuredContent).requestId },
+      operatorScope,
+    );
     expect(resolved.structuredContent).toMatchObject({ status: "submitted" });
     expect(cancelled.structuredContent).toMatchObject({ status: "cancelled" });
     for (const reply of [created, listed, resolved, status, cancelled]) {
       expect(JSON.stringify(reply)).not.toMatch(/previewUrl|operator-only/);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("agent status by external ID only matches its issuer in the same thread", () =>
+  Effect.gen(function* () {
+    const lookup = { externalId: create.externalId };
+    const target = { ...lookup, threadId: ownThread };
+    const operatorCard = yield* call("t3_operator_request", { ...create, ...target }, operator);
+    expect(operatorCard.structuredContent).toMatchObject({ ...target, status: "pending" });
+    for (const selector of [lookup, target]) {
+      expect((yield* call("t3_operator_request_status", selector, caller)).isError).toBe(true);
+    }
+
+    const agentCard = yield* call("t3_operator_request", { ...create, ...target }, caller);
+    expect(agentCard.structuredContent).toMatchObject({
+      ...target,
+      requestId: expect.any(String),
+      status: "pending",
+    });
+    expect(decodeCreated(agentCard.structuredContent).requestId).not.toBe(
+      decodeCreated(operatorCard.structuredContent).requestId,
+    );
+    for (const selector of [lookup, target]) {
+      const status = yield* call("t3_operator_request_status", selector, caller);
+      expect(status.structuredContent).toEqual(agentCard.structuredContent);
     }
   }).pipe(Effect.provide(layerTest)),
 );
@@ -490,12 +548,17 @@ it.live(
         client: { ...operator.client, sessionId: "bob", localOperator: false },
       };
       const bare = { externalId: create.externalId };
-      const id = { ...bare, threadId: ownThread };
-      expect((yield* call("t3_operator_request", create, caller)).structuredContent).toMatchObject({
+      const agentLookup = { ...bare, threadId: ownThread };
+      const created = yield* call("t3_operator_request", create, caller);
+      expect(created.structuredContent).toMatchObject({
         threadId: ownThread,
         runId: Testkit.liveThreadShell(ownThread).activeRunId,
         status: "pending",
       });
+      const id = {
+        requestId: decodeCreated(created.structuredContent).requestId,
+        threadId: ownThread,
+      };
       expect(
         (yield* call("t3_operator_request", { ...create, threadId: otherThread }, caller)).isError,
       ).toBe(true);
@@ -504,13 +567,18 @@ it.live(
       ).toBe(true);
       expect((yield* call("t3_operator_request_status", id, bob)).isError).toBe(true);
       expect((yield* call("t3_operator_request_cancel", id, bob)).isError).toBe(true);
+      const decision = {
+        ...id,
+        status: "submitted",
+        decidedVia: "cli",
+        answers: { approved: true },
+      };
       const bareDecision = {
         ...bare,
         status: "submitted",
         decidedVia: "cli",
         answers: { approved: true },
       };
-      const decision = { ...bareDecision, threadId: ownThread };
       expect((yield* call("t3_operator_request_resolve", decision, caller)).isError).toBe(true);
       expect((yield* call("t3_operator_request_status", bare, alice)).isError).toBe(true);
       expect((yield* call("t3_operator_request_resolve", bareDecision, alice)).isError).toBe(true);
@@ -576,7 +644,7 @@ it.live(
           Effect.provideService(ActiveRun, laterRunId),
         )).isError,
       ).toBe(true);
-      const laterStatus = yield* call("t3_operator_request_status", id, later);
+      const laterStatus = yield* call("t3_operator_request_status", agentLookup, later);
       expect(laterStatus.structuredContent).toMatchObject({ status: "submitted" });
       expect(laterStatus.structuredContent).not.toHaveProperty("privateReceipt");
       expect(
@@ -614,11 +682,16 @@ it.live("includes the private receipt in a synchronous agent response", () =>
       caller,
     ).pipe(Effect.provideService(RequestCreated, created), Effect.forkChild);
     yield* Deferred.await(created);
+    const requests = yield* OperatorRequests.OperatorRequests;
+    const pending = yield* requests.status(
+      { threadId: ownThread, externalId: create.externalId },
+      { issuerNamespace: `agent:${ownThread}` },
+    );
     const resolved = yield* call(
       "t3_operator_request_resolve",
       {
         threadId: ownThread,
-        externalId: create.externalId,
+        requestId: pending.requestId,
         status: "submitted",
         decidedVia: "inline",
         answers: { accepted: true },
