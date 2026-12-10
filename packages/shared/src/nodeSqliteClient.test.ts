@@ -51,6 +51,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
 
 const withReaderClient = <A, E>(
   use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E, SqlClient.SqlClient>,
+  readerCount?: number,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -63,7 +64,7 @@ const withReaderClient = <A, E>(
       yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
       yield* sql`INSERT INTO entries VALUES ('first')`;
       return yield* use(sql);
-    }).pipe(Effect.provide(SqliteClient.layer({ filename, readerWorker: true })));
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, readerWorker: true, readerCount })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 const countEntries = (sql: SqlClient.SqlClient) =>
@@ -371,77 +372,83 @@ it.effect("serves another read while a read-only transaction is open", () =>
   ),
 );
 
-it.effect("gives a queued read the first reader that frees up", () =>
-  withReaderClient((sql) =>
-    Effect.gen(function* () {
-      const holders = yield* Effect.forEach([0, 1, 2, 3], () =>
-        Effect.gen(function* () {
-          const held = yield* Deferred.make<void>();
-          const release = yield* Deferred.make<void>();
-          const fiber = yield* sql
-            .withTransaction(
-              countEntries(sql).pipe(
-                Effect.andThen(Deferred.succeed(held, undefined)),
-                Effect.andThen(Deferred.await(release)),
+it.effect.each([
+  { readerCount: undefined, slots: 2 },
+  { readerCount: 4, slots: 4 },
+])("gives a queued read the first of $slots readers that frees up", ({ readerCount, slots }) =>
+  withReaderClient(
+    (sql) =>
+      Effect.gen(function* () {
+        const holders = yield* Effect.forEach(Array.from({ length: slots }), () =>
+          Effect.gen(function* () {
+            const held = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const fiber = yield* sql
+              .withTransaction(
+                countEntries(sql).pipe(
+                  Effect.andThen(Deferred.succeed(held, undefined)),
+                  Effect.andThen(Deferred.await(release)),
+                ),
+              )
+              .pipe(SqliteClient.readOnly, Effect.forkChild);
+            yield* Deferred.await(held);
+            return { fiber, release };
+          }),
+        );
+        const cancelled = yield* Effect.uninterruptibleMask((restore) =>
+          SqliteClient.readOnly(restore(sql.withTransaction(countEntries(sql)))),
+        ).pipe((effect) => Effect.forkChild(effect, { startImmediately: true }));
+        yield* Fiber.interrupt(cancelled);
+        const cancelledRead = yield* Effect.uninterruptibleMask((restore) =>
+          SqliteClient.readOnly(restore(countEntries(sql))),
+        ).pipe((effect) => Effect.forkChild(effect, { startImmediately: true }));
+        yield* Fiber.interrupt(cancelledRead);
+        const queuedSpan = yield* Deferred.make<Tracer.Span>();
+        const observeQueued: Statement.Transformer = (statement, _sql, _fiber, span) =>
+          Deferred.succeed(queuedSpan, span).pipe(Effect.as(statement));
+        const queued = yield* countEntries(sql).pipe(
+          Effect.provideService(Statement.CurrentTransformer, observeQueued),
+          Effect.provideService(Statement.SpanPropagationEnabled, true),
+          SqliteClient.readOnly,
+          (effect) => Effect.forkChild(effect, { startImmediately: true }),
+        );
+        // Masked read-only work keeps its cancellation pending and still runs once a reader frees up.
+        let maskedRan = 0;
+        const maskedRuns = yield* Effect.forEach(
+          [
+            Effect.scoped(
+              Effect.flatMap(sql.reserve, (connection) =>
+                connection.executeUnprepared("SELECT 1", [], undefined),
               ),
-            )
-            .pipe(SqliteClient.readOnly, Effect.forkChild);
-          yield* Deferred.await(held);
-          return { fiber, release };
-        }),
-      );
-      const cancelled = yield* Effect.uninterruptibleMask((restore) =>
-        SqliteClient.readOnly(restore(sql.withTransaction(countEntries(sql)))),
-      ).pipe((effect) => Effect.forkChild(effect, { startImmediately: true }));
-      yield* Fiber.interrupt(cancelled);
-      const cancelledRead = yield* Effect.uninterruptibleMask((restore) =>
-        SqliteClient.readOnly(restore(countEntries(sql))),
-      ).pipe((effect) => Effect.forkChild(effect, { startImmediately: true }));
-      yield* Fiber.interrupt(cancelledRead);
-      const queuedSpan = yield* Deferred.make<Tracer.Span>();
-      const observeQueued: Statement.Transformer = (statement, _sql, _fiber, span) =>
-        Deferred.succeed(queuedSpan, span).pipe(Effect.as(statement));
-      const queued = yield* countEntries(sql).pipe(
-        Effect.provideService(Statement.CurrentTransformer, observeQueued),
-        Effect.provideService(Statement.SpanPropagationEnabled, true),
-        SqliteClient.readOnly,
-        (effect) => Effect.forkChild(effect, { startImmediately: true }),
-      );
-      // Masked read-only work keeps its cancellation pending and still runs once a reader frees up.
-      let maskedRan = 0;
-      const maskedRuns = yield* Effect.forEach(
-        [
-          Effect.scoped(
-            Effect.flatMap(sql.reserve, (connection) =>
-              connection.executeUnprepared("SELECT 1", [], undefined),
+            ).pipe(Effect.asVoid),
+            sql.withTransaction(countEntries(sql)).pipe(Effect.asVoid),
+          ],
+          (effect) =>
+            effect.pipe(
+              Effect.andThen(Effect.sync(() => maskedRan++)),
+              Effect.uninterruptible,
+              SqliteClient.readOnly,
+              (masked) => Effect.forkChild(masked, { startImmediately: true }),
             ),
-          ).pipe(Effect.asVoid),
-          sql.withTransaction(countEntries(sql)).pipe(Effect.asVoid),
-        ],
-        (effect) =>
-          effect.pipe(
-            Effect.andThen(Effect.sync(() => maskedRan++)),
-            Effect.uninterruptible,
-            SqliteClient.readOnly,
-            (masked) => Effect.forkChild(masked, { startImmediately: true }),
-          ),
-      );
-      const interrupting = yield* Effect.forEach(maskedRuns, (fiber) =>
-        Effect.forkChild(Fiber.interrupt(fiber), { startImmediately: true }),
-      );
-      yield* TestClock.adjust("1 second");
-      yield* Deferred.succeed(holders[1]!.release, undefined);
-      yield* Fiber.join(holders[1]!.fiber);
-      // Pinned to the first reader it saw, this read would wait for that reader's transaction.
-      assert.equal(yield* Fiber.join(queued), 1);
-      assert.equal((yield* Deferred.await(queuedSpan)).attributes.get("db.lock_wait_ms"), 1000);
-      for (const { fiber, release } of [holders[0]!, holders[2]!, holders[3]!]) {
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(fiber);
-      }
-      yield* Effect.forEach(interrupting, Fiber.join);
-      assert.equal(maskedRan, 2);
-    }),
+        );
+        const interrupting = yield* Effect.forEach(maskedRuns, (fiber) =>
+          Effect.forkChild(Fiber.interrupt(fiber), { startImmediately: true }),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.succeed(holders[1]!.release, undefined);
+        yield* Fiber.join(holders[1]!.fiber);
+        // Pinned to the first reader it saw, this read would wait for that reader's transaction.
+        assert.equal(yield* Fiber.join(queued), 1);
+        assert.equal((yield* Deferred.await(queuedSpan)).attributes.get("db.lock_wait_ms"), 1000);
+        for (const [index, { fiber, release }] of holders.entries()) {
+          if (index === 1) continue;
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(fiber);
+        }
+        yield* Effect.forEach(interrupting, Fiber.join);
+        assert.equal(maskedRan, 2);
+      }),
+    readerCount,
   ),
 );
 

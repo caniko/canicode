@@ -55,6 +55,13 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
         rows.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
       );
+      const pragmas = Effect.gen(function* () {
+        const cacheSize = yield* sql<{ cache_size: number }>`PRAGMA cache_size;`;
+        const tempStore = yield* sql<{ temp_store: number }>`PRAGMA temp_store;`;
+        return [cacheSize[0]?.cache_size, tempStore[0]?.temp_store];
+      });
+      assert.deepStrictEqual(yield* pragmas, [-8000, 1]);
+      assert.deepStrictEqual(yield* NodeSqliteClient.readOnly(pragmas), [-8000, 1]);
     }).pipe(
       Effect.provide(
         SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),

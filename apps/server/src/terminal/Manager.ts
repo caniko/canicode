@@ -107,7 +107,8 @@ export {
 };
 
 const DEFAULT_HISTORY_LINE_LIMIT = 5_000;
-const DEFAULT_HISTORY_BYTE_LIMIT = 8 * 1024 * 1024;
+const DEFAULT_HISTORY_BYTE_LIMIT = 2 * 1024 * 1024;
+const MAX_INACTIVE_HISTORY_BYTES = 16 * 1024 * 1024;
 // eCryptfs permits 143-byte names.
 const MAX_HISTORY_FILENAME_BYTES = 143;
 const MAX_HISTORY_CHUNK_LENGTH = 16 * 1024;
@@ -333,6 +334,8 @@ interface TerminalSessionState {
   status: TerminalSessionStatus;
   pid: number | null;
   history: BoundedTerminalHistory;
+  historyTrimmed: boolean;
+  pendingExit: Deferred.Deferred<void> | null;
   pendingHistoryControlSequence: string;
   pendingProcessEvents: Array<PendingProcessEvent | undefined>;
   pendingProcessEventIndex: number;
@@ -345,6 +348,7 @@ interface TerminalSessionState {
   cols: number;
   rows: number;
   process: PtyAdapter.PtyProcess | null;
+  scopeUnit: string | undefined;
   shell: string | null;
   unsubscribeData: (() => void) | null;
   unsubscribeExit: (() => void) | null;
@@ -393,6 +397,7 @@ type DrainProcessEventAction =
   | {
       type: "exit";
       process: PtyAdapter.PtyProcess | null;
+      exitPublished: Deferred.Deferred<void>;
       threadId: string;
       terminalId: string;
       sequence: number;
@@ -1065,6 +1070,16 @@ export class BoundedTerminalHistory {
     this.append(initial);
   }
 
+  get sizeBytes(): number {
+    return this.byteLength;
+  }
+
+  retainTail(maxBytes: number): void {
+    if (this.byteLength <= maxBytes) return;
+    this.trim(maxBytes);
+    this.cachedValue = null;
+  }
+
   append(text: string): void {
     if (text.length === 0) return;
     this.appendedLength += text.length;
@@ -1156,7 +1171,7 @@ export class BoundedTerminalHistory {
     this.lineBreaks -= lineBreaks;
   }
 
-  private trim(): void {
+  private trim(maxBytes = this.maxBytes): void {
     const trailingNewline = this.lastCodeUnit === 10;
     let linesToDrop = this.lineBreaks + (trailingNewline ? 0 : 1) - this.maxLines;
     while (linesToDrop > 0) {
@@ -1174,9 +1189,9 @@ export class BoundedTerminalHistory {
       linesToDrop = 0;
     }
 
-    while (this.byteLength > this.maxBytes) {
+    while (this.byteLength > maxBytes) {
       const first = this.chunks[this.start]!;
-      const bytesToDrop = this.byteLength - this.maxBytes;
+      const bytesToDrop = this.byteLength - maxBytes;
       if (first.byteLength <= bytesToDrop) {
         this.discardChunk();
         continue;
@@ -1224,6 +1239,14 @@ export class BoundedTerminalHistory {
     this.cachedValue = "";
   }
 
+  isPersisted(cursor?: TerminalHistoryPersistenceCursor): boolean {
+    return (
+      cursor !== undefined &&
+      cursor.generation === this.generation &&
+      cursor.offset === this.appendedLength
+    );
+  }
+
   persistenceUpdate(previous?: TerminalHistoryPersistenceCursor) {
     const offset = this.appendedLength;
     let data: string | undefined;
@@ -1247,6 +1270,7 @@ export class BoundedTerminalHistory {
     const output = append && data !== undefined ? data : this.value();
     return {
       data: output,
+      delta: data,
       append,
       cursor: {
         generation: this.generation,
@@ -1273,23 +1297,27 @@ const INHERITED_INPUT_RESET =
   "\u001b[?1;9;66;67;1000;1002;1003;1004;1005;1006;1015;2004l" +
   "\u001b[?25;1035;1036h\u001b[<100u\u001b[=0;1u\u001b[>4m";
 
-function neutralizeInheritedHistory(history: string, maxLines: number, maxBytes: number): string {
+function splitNeutralizedInheritedHistory(
+  history: string,
+  maxLines: number,
+  maxBytes: number,
+): { readonly base: string; readonly reset: string } {
   // Scan exactly the cold replay window, reserving the entire longest reset so
   // neither the server nor the client can trim away the entry after we choose its exit.
   const resetBytes = history.includes("\u001b")
     ? Buffer.byteLength(INHERITED_INPUT_RESET + "\u001b7\u001b[?1049l")
     : 0;
-  history = new BoundedTerminalHistory(
+  const base = new BoundedTerminalHistory(
     // The suffix occupies the empty line after a trailing newline, too.
     resetBytes > 0 && history.endsWith("\n") ? maxLines - 1 : maxLines,
     history,
     Math.max(0, maxBytes - resetBytes),
   ).value();
-  if (!history.includes("\u001b")) return history;
+  if (!base.includes("\u001b")) return { base, reset: "" };
   // An unconditional 1049 reset restores a stale saved cursor on the main
   // screen. The exit must match the inherited screen's cursor-save behavior.
   let alternateScreen: number | undefined;
-  for (const match of history.matchAll(/\u001b(?:\[\?([0-9;]+)([hl])|(c))/gu)) {
+  for (const match of base.matchAll(/\u001b(?:\[\?([0-9;]+)([hl])|(c))/gu)) {
     if (match[3]) alternateScreen = undefined;
     for (const parameter of (match[1] ?? "").split(";")) {
       const mode = Number(parameter);
@@ -1302,7 +1330,7 @@ function neutralizeInheritedHistory(history: string, maxLines: number, maxBytes:
   // cursor before exiting. On alternate this saves only the alternate cursor.
   const leaveAlternateScreen =
     alternateScreen === undefined ? "" : `\u001b7\u001b[?${alternateScreen}l`;
-  return history + leaveAlternateScreen + INHERITED_INPUT_RESET;
+  return { base, reset: leaveAlternateScreen + INHERITED_INPUT_RESET };
 }
 
 function isCsiFinalByte(codePoint: number): boolean {
@@ -2569,6 +2597,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   });
 
   const persistedHistory = new WeakMap<BoundedTerminalHistory, TerminalHistoryPersistenceCursor>();
+  // Tracks reopened histories whose replay buffer started shorter than the persisted disk log.
+  const reopenedTrimmed = new WeakSet<BoundedTerminalHistory>();
   // Flushes run outside the worker's dispatcher; writes stay one at a time, as when it ran them
   // all. Distinct terminal ids can also share a file on case-insensitive filesystems.
   const historyWrites = yield* Semaphore.make(1);
@@ -2592,28 +2622,42 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         return;
       }
 
+      const isReopenedTrimmed = reopenedTrimmed.has(request.history);
+      const priorCursor = persistedHistory.get(request.history);
       const update = request.history.persistenceUpdate(
-        request.immediate ? undefined : persistedHistory.get(request.history),
+        request.immediate && !isReopenedTrimmed ? undefined : priorCursor,
       );
       if (update.append && update.data.length === 0) return;
-      // An append may partially succeed before failing. Retry from a full snapshot,
-      // never from an uncertain file offset.
+      // Invalidate before any fallible compaction or write so errors never leave a stale cursor.
       persistedHistory.delete(request.history);
-      yield* fileSystem
-        .writeFileString(historyPath(threadId, terminalId), update.data, {
-          flag: update.append ? "a" : "w",
-        })
-        .pipe(
-          historyWrites.withPermits(1),
-          Effect.tap(() => Effect.sync(() => persistedHistory.set(request.history, update.cursor))),
-          Effect.catch((error) =>
-            Effect.logWarning("failed to persist terminal history", {
-              threadId,
-              terminalId,
-              error,
-            }),
-          ),
-        );
+      const writeAppend = update.append;
+      yield* Effect.gen(function* () {
+        let writeData = update.data;
+        if (isReopenedTrimmed && !writeAppend && update.delta !== undefined) {
+          const diskHistory = yield* readHistory(threadId, terminalId);
+          const merged = new BoundedTerminalHistory(
+            historyLineLimit,
+            diskHistory.value(),
+            historyByteLimit,
+          );
+          merged.append(update.delta);
+          writeData = merged.value();
+        }
+        yield* fileSystem.writeFileString(historyPath(threadId, terminalId), writeData, {
+          flag: writeAppend ? "a" : "w",
+        });
+        persistedHistory.set(request.history, update.cursor);
+        if (!writeAppend) reopenedTrimmed.delete(request.history);
+      }).pipe(
+        historyWrites.withPermits(1),
+        Effect.catch((error) =>
+          Effect.logWarning("failed to persist terminal history", {
+            threadId,
+            terminalId,
+            error,
+          }),
+        ),
+      );
     }),
   });
 
@@ -2764,6 +2808,32 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return new BoundedTerminalHistory(historyLineLimit, "", historyByteLimit);
   });
 
+  const loadReopenHistory = Effect.fn("terminal.loadReopenHistory")(function* (
+    threadId: string,
+    terminalId: string,
+  ) {
+    yield* flushPersist(threadId, terminalId);
+    const inherited = yield* readHistory(threadId, terminalId);
+    const { base, reset } = splitNeutralizedInheritedHistory(
+      inherited.value(),
+      historyLineLimit,
+      Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
+    );
+    const history = new BoundedTerminalHistory(historyLineLimit, base, historyByteLimit);
+    if (inherited.sizeBytes > history.sizeBytes + Buffer.byteLength(reset)) {
+      // Seed the cursor before appending any mode reset so the reset itself flushes to disk.
+      persistedHistory.set(history, history.persistenceUpdate(undefined).cursor);
+      reopenedTrimmed.add(history);
+    }
+    if (reset.length > 0) {
+      history.append(reset);
+      if (reopenedTrimmed.has(history)) {
+        yield* queuePersist(threadId, terminalId, history);
+      }
+    }
+    return history;
+  });
+
   const deleteHistory = Effect.fn("terminal.deleteHistory")(function* (
     threadId: string,
     terminalId: string,
@@ -2862,14 +2932,22 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
   });
 
+  const finalizingHistory = new WeakSet<TerminalSessionState>();
   const canEvictSession = (session: TerminalSessionState) =>
-    (session.status === "exited" || session.status === "error") && !reservedSessions.has(session);
+    (session.status === "exited" || session.status === "error") &&
+    !reservedSessions.has(session) &&
+    !finalizingHistory.has(session);
 
   const evictInactiveSessionsIfNeeded = Effect.fn("terminal.evictInactiveSessionsIfNeeded")(
     function* () {
-      yield* modifyManagerState((state) => {
+      yield* modifyManagerState<void>((state) => {
         const inactiveSessions = [...state.sessions.values()].filter(canEvictSession);
-        if (inactiveSessions.length <= maxRetainedInactiveSessions) {
+        let bytes = 0;
+        for (const session of inactiveSessions) bytes += session.history.sizeBytes;
+        if (
+          inactiveSessions.length <= maxRetainedInactiveSessions &&
+          bytes <= MAX_INACTIVE_HISTORY_BYTES
+        ) {
           return [undefined, state] as const;
         }
 
@@ -2882,8 +2960,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
         const sessions = new Map(state.sessions);
 
-        const toEvict = inactiveSessions.length - maxRetainedInactiveSessions;
-        for (const { threadId, terminalId } of inactiveSessions.slice(0, toEvict)) {
+        let retained = inactiveSessions.length;
+        for (const session of inactiveSessions) {
+          if (retained <= maxRetainedInactiveSessions && bytes <= MAX_INACTIVE_HISTORY_BYTES) break;
+          retained -= 1;
+          bytes -= session.history.sizeBytes;
+          const { threadId, terminalId } = session;
           const key = toSessionKey(threadId, terminalId);
           sessions.delete(key);
           closedSessionKeys.add(key);
@@ -2966,10 +3048,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           ? nextEvent.event.signal
           : null;
         const eventStamp = advanceEventSequence(session);
+        const exitPublished = Deferred.makeUnsafe<void>();
+        session.pendingExit = exitPublished;
+        // Protect every exiting session from eviction until its exit event is published.
+        finalizingHistory.add(session);
 
         return {
           type: "exit",
           process,
+          exitPublished,
           threadId: session.threadId,
           terminalId: session.terminalId,
           sequence: eventStamp.sequence,
@@ -2997,22 +3084,60 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         continue;
       }
 
-      yield* clearKillFiber(action.process);
-      yield* unregisterTerminal({
-        threadId: action.threadId,
-        terminalId: action.terminalId,
-      });
-      yield* publishEvent({
-        type: "exited",
-        threadId: action.threadId,
-        terminalId: action.terminalId,
-        sequence: action.sequence,
-        exitCode: action.exitCode,
-        exitSignal: action.exitSignal,
-      });
-      yield* evictInactiveSessionsIfNeeded();
+      yield* Effect.gen(function* () {
+        yield* clearKillFiber(action.process);
+        yield* unregisterTerminal({ threadId: action.threadId, terminalId: action.terminalId });
+        const current = yield* getSession(action.threadId, action.terminalId);
+        const stillExited =
+          Option.isSome(current) && current.value === session && session.status === "exited";
+        if (
+          stillExited &&
+          finalizingHistory.has(session) &&
+          session.history.sizeBytes > DEFAULT_MAX_TERMINAL_BUFFER_BYTES
+        ) {
+          yield* persistHistory(action.threadId, action.terminalId, session.history);
+          yield* modifyManagerState((state) => {
+            if (
+              session.status === "exited" &&
+              session.history.isPersisted(persistedHistory.get(session.history))
+            ) {
+              session.history.retainTail(DEFAULT_MAX_TERMINAL_BUFFER_BYTES);
+              session.historyTrimmed = true;
+            }
+            return [undefined, state] as const;
+          });
+        }
+        finalizingHistory.delete(session);
+        if (stillExited) {
+          yield* evictInactiveSessionsIfNeeded();
+        }
+        // Publish exited before releasing pendingExit so a concurrent reopen cannot emit started first.
+        yield* publishEvent({
+          type: "exited",
+          threadId: action.threadId,
+          terminalId: action.terminalId,
+          sequence: action.sequence,
+          exitCode: action.exitCode,
+          exitSignal: action.exitSignal,
+        });
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            finalizingHistory.delete(session);
+            if (session.pendingExit === action.exitPublished) {
+              session.pendingExit = null;
+            }
+          }).pipe(Effect.andThen(Deferred.succeed(action.exitPublished, undefined))),
+        ),
+      );
       return;
     }
+  });
+
+  const stopScope = Effect.fn("terminal.stopScope")(function* (session: TerminalSessionState) {
+    const unit = session.scopeUnit;
+    session.scopeUnit = undefined;
+    if (unit !== undefined) yield* agentScope.stop(unit);
   });
 
   const stopProcess = Effect.fn("terminal.stopProcess")(function* (session: TerminalSessionState) {
@@ -3042,7 +3167,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       terminalId: session.terminalId,
     });
     yield* startKillEscalation(process, session.threadId, session.terminalId);
-    yield* evictInactiveSessionsIfNeeded();
+    yield* stopScope(session);
   });
 
   const trySpawn = Effect.fn("terminal.trySpawn")(function* (
@@ -3052,7 +3177,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     index = 0,
     lastError: PtyAdapter.PtySpawnError | Cause.TimeoutError | null = null,
   ): Effect.fn.Return<
-    { process: PtyAdapter.PtyProcess; shell: string; shellLabel: string },
+    {
+      process: PtyAdapter.PtyProcess;
+      shell: string;
+      shellLabel: string;
+      scopeUnit: string | undefined;
+    },
     PtyAdapter.PtySpawnError | Cause.TimeoutError
   > {
     const candidate = shellCandidates[index];
@@ -3138,6 +3268,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         process: attempt.success,
         shell: candidate.shell,
         shellLabel: formatShellCandidate(candidate),
+        scopeUnit: launch.unit,
       };
     }
 
@@ -3160,7 +3291,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalStartInput,
     eventType: "started" | "restarted",
   ) {
+    if (session.pendingExit !== null) {
+      yield* Deferred.await(session.pendingExit);
+    }
     yield* stopProcess(session);
+    yield* stopScope(session);
     yield* Effect.annotateCurrentSpan({
       "terminal.thread_id": session.threadId,
       "terminal.id": session.terminalId,
@@ -3259,6 +3394,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             };
             yield* modifyManagerState((state) => {
               session.process = ptyProcess;
+              session.scopeUnit = spawnResult.scopeUnit;
               session.shell = spawnResult.shell;
               session.pid = processPid;
               session.status = "running";
@@ -3304,6 +3440,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       if (ptyProcess) {
         yield* startKillEscalation(ptyProcess, session.threadId, session.terminalId);
       }
+      yield* stopScope(session);
 
       yield* modifyManagerState((state) => {
         cleanupProcessHandles(session);
@@ -3353,8 +3490,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
     if (Option.isSome(session)) {
       yield* stopProcess(session.value);
+      yield* stopScope(session.value);
       yield* unregisterTerminal({ threadId, terminalId });
-      yield* persistHistory(threadId, terminalId, session.value.history);
+      if (!session.value.historyTrimmed) {
+        yield* persistHistory(threadId, terminalId, session.value.history);
+      }
     }
 
     yield* flushPersist(threadId, terminalId);
@@ -3634,17 +3774,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         }),
     );
     if (!existing) {
-      yield* flushPersist(input.threadId, terminalId);
-      const inherited = yield* readHistory(input.threadId, terminalId);
-      const history = new BoundedTerminalHistory(
-        historyLineLimit,
-        neutralizeInheritedHistory(
-          inherited.value(),
-          historyLineLimit,
-          Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
-        ),
-        historyByteLimit,
-      );
+      const history = yield* loadReopenHistory(input.threadId, terminalId);
       const cols = input.cols ?? DEFAULT_OPEN_COLS;
       const rows = input.rows ?? DEFAULT_OPEN_ROWS;
       const session: TerminalSessionState = {
@@ -3655,6 +3785,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         status: "starting",
         pid: null,
         history,
+        historyTrimmed: false,
+        pendingExit: null,
         pendingHistoryControlSequence: "",
         pendingProcessEvents: [],
         pendingProcessEventIndex: 0,
@@ -3667,6 +3799,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         cols,
         rows,
         process: null,
+        scopeUnit: undefined,
         shell: null,
         unsubscribeData: null,
         unsubscribeExit: null,
@@ -3721,27 +3854,35 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       liveSession.worktreePath !== nextWorktreePath;
 
     if (launchContextChanged) {
+      if (liveSession.pendingExit !== null) {
+        yield* Deferred.await(liveSession.pendingExit);
+      }
       yield* stopProcess(liveSession);
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.runtimeUnsetEnv = nextRuntimeUnsetEnv;
       liveSession.history.clear();
+      reopenedTrimmed.delete(liveSession.history);
+      liveSession.historyTrimmed = false;
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
       liveSession.processEventDrainRunning = false;
       yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
     } else if (liveSession.status === "exited" || liveSession.status === "error") {
+      if (liveSession.pendingExit !== null) {
+        yield* Deferred.await(liveSession.pendingExit);
+      }
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.runtimeUnsetEnv = nextRuntimeUnsetEnv;
       liveSession.worktreePath = nextWorktreePath;
-      liveSession.history.clear();
+      liveSession.history = yield* loadReopenHistory(liveSession.threadId, liveSession.terminalId);
+      liveSession.historyTrimmed = false;
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
       liveSession.processEventDrainRunning = false;
-      yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
     }
 
     if (!liveSession.process) {
@@ -4450,6 +4591,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           );
         }
         session.history.clear();
+        reopenedTrimmed.delete(session.history);
+        session.historyTrimmed = false;
         session.pendingProcessEvents = queuedExit ? [queuedExit] : [];
         session.pendingProcessEventIndex = 0;
         const eventStamp = advanceEventSequence(session);

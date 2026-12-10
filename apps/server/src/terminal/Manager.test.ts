@@ -22,6 +22,7 @@ import {
   terminalSequenceStateAfter,
   TerminalProviderInstanceNotFoundError,
 } from "@t3tools/contracts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
@@ -1477,6 +1478,83 @@ it.layer(
 
       const reopened = yield* manager.open(openInput());
       expect(reopened.history).toBe("\nline3-continued\nline4");
+    }),
+  );
+
+  it.effect("keeps disk scrollback while capping retained history across exited terminals", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter, logsDir } = yield* createManager();
+      const exits = yield* Queue.unbounded<string>();
+      const unsubscribe = yield* manager.subscribe((event) =>
+        event.type === "exited"
+          ? Queue.offer(exits, event.threadId).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+      const limit = DEFAULT_MAX_TERMINAL_BUFFER_BYTES;
+      const first = openInput({ threadId: "thread-00" });
+      const log = yield* historyLogPath(logsDir, first.threadId);
+      for (let index = 0; index <= 32; index++) {
+        const input = openInput({ threadId: `thread-${String(index).padStart(2, "0")}` });
+        yield* manager.open(input);
+        const pty = ptyAdapter.processes.at(-1)!;
+        pty.emitData("x".repeat(index === 0 ? 2 * 1024 * 1024 + 1 : limit + 1));
+        pty.emitExit({ exitCode: 0, signal: 0 });
+        expect(yield* Queue.take(exits)).toBe(input.threadId);
+        if (index === 0) {
+          expect((yield* readFileString(log)).length).toBe(2 * 1024 * 1024);
+          const events: TerminalAttachStreamEvent[] = [];
+          const stop = yield* manager.observeStream(input, (event) =>
+            Effect.sync(() => {
+              events.push(event);
+            }),
+          );
+          stop();
+          expect(events[0]?.type === "snapshot" && events[0].snapshot.history.length).toBe(limit);
+        }
+      }
+      expect((yield* manager.listMetadata).map((session) => session.threadId)).not.toContain(
+        first.threadId,
+      );
+      expect(yield* manager.listMetadata).toHaveLength(32);
+      expect((yield* manager.open(first)).history.length).toBe(limit);
+      expect((yield* readFileString(log)).length).toBe(2 * 1024 * 1024);
+      const retained = openInput({ threadId: "thread-01" });
+      const retainedLog = yield* historyLogPath(logsDir, retained.threadId);
+      yield* manager.close(retained);
+      expect((yield* readFileString(retainedLog)).length).toBe(limit + 1);
+    }),
+  );
+
+  it.effect("stops a terminal scope on explicit close but not on server scope shutdown", () =>
+    Effect.gen(function* () {
+      const stopped: string[] = [];
+      let nextScope = 0;
+      yield* Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager();
+        yield* manager.open(openInput());
+        ptyAdapter.processes[0]!.onKill = () =>
+          ptyAdapter.processes[0]!.emitExit({ exitCode: 0, signal: 0 });
+        yield* manager.close(openInput());
+        yield* manager.open(openInput());
+        ptyAdapter.processes[1]!.onKill = () =>
+          ptyAdapter.processes[1]!.emitExit({ exitCode: 0, signal: 0 });
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(AgentScope, {
+          ...AgentScope.defaultValue(),
+          wrap: ({ command, args, survivesRestart }) =>
+            Effect.sync(() => {
+              expect(survivesRestart).toBe(true);
+              return { command, args, unit: `terminal-${++nextScope}.scope` };
+            }),
+          stop: (unit) =>
+            Effect.sync(() => {
+              stopped.push(unit);
+            }),
+        }),
+      );
+      expect(stopped).toEqual(["terminal-1.scope"]);
     }),
   );
 
