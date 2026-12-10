@@ -3038,7 +3038,7 @@ export function claudeMcpQueryOverrides(input: {
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      ...claudeUserMcpServers(tools.servers, input.canicodeHome),
+      ...claudeUserMcpServers(tools.servers, input.canicodeHome, session),
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
@@ -3066,6 +3066,7 @@ export function claudeMcpQueryOverrides(input: {
 function claudeUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   canicodeHome: string | undefined,
+  session: McpProviderSession.McpProviderSessionConfig,
 ): NonNullable<ClaudeQueryOptions["mcpServers"]> {
   return Object.fromEntries(
     servers.map((server) => [
@@ -3078,6 +3079,10 @@ function claudeUserMcpServers(
             env: {
               ...mcpServerVariableRecord(server.transport.env),
               ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
+              ...(session.operatorRequestCreate === undefined
+                ? {}
+                : { [PortScanner.AGENT_THREAD_ENV]: session.threadId }),
+              ...McpProviderSession.operatorRequestCreateEnvironment(session.operatorRequestCreate),
             },
           }
         : claudeHttpMcpServer(server.transport),
@@ -6751,15 +6756,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     }),
     // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
     // so a steer naming one would sit unread until the running turn ends.
-    needsOwnTurn: Effect.fn("ClaudeAdapterV2.needsOwnTurn")(function* ({
+    needsOwnTurn: Effect.fn("ClaudeAdapterV2.needsOwnTurn")(function ({
       text,
       providerThreadId,
     }: {
       readonly text: string;
       readonly providerThreadId: string;
     }) {
-      const skills = runningTurnSkills.get(providerThreadId)?.skills;
-      return skills !== undefined && planClaudeSkillDispatch(text, skills) !== undefined;
+      return Effect.sync(() => {
+        const skills = runningTurnSkills.get(providerThreadId)?.skills;
+        return skills !== undefined && planClaudeSkillDispatch(text, skills) !== undefined;
+      });
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {

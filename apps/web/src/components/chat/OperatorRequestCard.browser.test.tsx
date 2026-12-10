@@ -3,7 +3,6 @@ import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render, stubGlobal } from "../../../test/render";
-import type * as SessionState from "~/state/session";
 import { OperatorRequestCard } from "./OperatorRequestCard";
 
 const mocks = vi.hoisted(() => ({
@@ -46,13 +45,6 @@ vi.mock("~/state/primaryEnvironment", async () => {
   const { Atom } = await import("effect/reactivity");
   return { primaryEnvironmentIdAtom: Atom.make(EnvironmentId.make("local")) };
 });
-vi.mock("~/state/session", async (importOriginal) => ({
-  ...(await importOriginal<typeof SessionState>()),
-  readPreparedConnection: (id: EnvironmentId) => ({
-    target: { _tag: id === environmentId ? "PrimaryConnectionTarget" : "SshConnectionTarget" },
-    httpBaseUrl: "http://127.0.0.1:3973",
-  }),
-}));
 
 function setup() {
   vi.clearAllMocks();
@@ -187,7 +179,11 @@ it("opens the tokenized preview externally and copies the CLI command", async ()
   setup();
   const url = "http://127.0.0.1:4321/review?token=test";
   mocks.getPreviewUrl.mockResolvedValue(AsyncResult.success(url));
-  using open = vi.spyOn(window, "open").mockReturnValue(null);
+  const openExternal = vi.fn().mockResolvedValue(true);
+  using _desktop = stubGlobal("desktopBridge", {
+    getHostEnvironmentId: async () => environmentId,
+    openExternal,
+  });
   const writeText = vi.fn().mockResolvedValue(undefined);
   using _copy = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(writeText);
   await using screen = await render(
@@ -199,7 +195,6 @@ it("opens the tokenized preview externally and copies the CLI command", async ()
         privilege: "fido2-user",
         surfaces: {
           previewAvailable: true,
-          desktopAction: { kind: "vagrant", requestId: "desktop" },
           cliCommand: "example attend",
         },
       }}
@@ -213,10 +208,10 @@ it("opens the tokenized preview externally and copies the CLI command", async ()
   await screen.getByRole("button", { name: "Prepare interactive preview" }).click();
   const launch = screen.getByRole("button", { name: "Open preview in browser" });
   await expect.element(launch).toBeEnabled();
-  expect(open).not.toHaveBeenCalled();
+  expect(openExternal).not.toHaveBeenCalled();
   expect(screen.container.innerHTML).not.toContain("token=test");
   await launch.click();
-  expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noopener,noreferrer");
+  await expect.poll(() => openExternal.mock.calls).toEqual([[url]]);
   expect(mocks.getPreviewUrl).toHaveBeenCalledWith({
     environmentId,
     input: { requestId: request.requestId, threadId },
@@ -226,15 +221,19 @@ it("opens the tokenized preview externally and copies the CLI command", async ()
   expect(writeText).toHaveBeenCalledWith("example attend");
 });
 
-it.each([null, "javascript:alert(1)", "http://127.0.0.1:4321/review?token=test"])(
-  "does not open a missing, unsafe, or unreachable preview: %s",
+it.each([null, "javascript:alert(1)"])(
+  "does not open a missing or unsafe local preview: %s",
   async (url) => {
     setup();
-    using open = vi.spyOn(window, "open").mockReturnValue(null);
+    const openExternal = vi.fn();
+    using _desktop = stubGlobal("desktopBridge", {
+      getHostEnvironmentId: async () => environmentId,
+      openExternal,
+    });
     mocks.getPreviewUrl.mockResolvedValue(AsyncResult.success(url));
     await using screen = await render(
       <OperatorRequestCard
-        environmentId={EnvironmentId.make("remote")}
+        environmentId={environmentId}
         request={{ ...request, surfaces: { previewAvailable: true } }}
       />,
     );
@@ -246,7 +245,39 @@ it.each([null, "javascript:alert(1)", "http://127.0.0.1:4321/review?token=test"]
           ? "The interactive preview is no longer available."
           : "The interactive preview is not reachable from your browser.",
       );
+    expect(openExternal).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["web browser", "desktop connected to another host"])(
+  "does not fetch or open a tokenized preview in a %s",
+  async (client) => {
+    setup();
+    expect(window.location.hostname).toMatch(/^(?:localhost|127\.0\.0\.1)$/);
+    mocks.getPreviewUrl.mockResolvedValue(
+      AsyncResult.success("http://127.0.0.1:4321/review?token=test"),
+    );
+    const openExternal = vi.fn();
+    using _desktop = stubGlobal(
+      "desktopBridge",
+      client === "web browser"
+        ? undefined
+        : { getHostEnvironmentId: async () => "another-host", openExternal },
+    );
+    using open = vi.spyOn(window, "open").mockReturnValue(null);
+    await using screen = await render(
+      <OperatorRequestCard
+        environmentId={environmentId}
+        request={{ ...request, surfaces: { previewAvailable: true } }}
+      />,
+    );
+    await screen.getByRole("button", { name: "Prepare interactive preview" }).click();
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("The interactive preview is not reachable from your browser.");
+    expect(mocks.getPreviewUrl).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
   },
 );
 

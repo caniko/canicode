@@ -59,19 +59,19 @@ export const OperatorRequestCancelParameters = Schema.Struct({
   reason: OperatorRequestCancelInput.fields.reason,
 });
 
-const mcpRecord = Schema.Struct({
+export const OperatorRequestMcpRecord = Schema.Struct({
   ...OperatorRequestRecord.fields,
   // The preview URL carries the operator's write-capable bearer token.
   surfaces: Schema.optional(OperatorRequestSurfaces.mapFields(Struct.omit(["previewUrl"]))),
 });
 const shared = {
-  success: mcpRecord,
+  success: OperatorRequestMcpRecord,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [McpInvocationContext, ThreadManagementService],
 };
 const withPrivateReceipt = Schema.Struct({
-  ...mcpRecord.fields,
+  ...OperatorRequestMcpRecord.fields,
   privateReceipt: Schema.optional(OperatorRequestReceipt),
 });
 
@@ -93,7 +93,7 @@ export const OperatorRequestToolkit = Toolkit.make(
     ...shared,
     description: "List operator requests. Set pending to exclude terminal requests.",
     parameters: OperatorRequestListParameters,
-    success: Schema.Struct({ requests: Schema.Array(mcpRecord) }),
+    success: Schema.Struct({ requests: Schema.Array(OperatorRequestMcpRecord) }),
   }).annotate(Tool.Readonly, true),
   Tool.make("t3_operator_request_resolve", {
     ...shared,

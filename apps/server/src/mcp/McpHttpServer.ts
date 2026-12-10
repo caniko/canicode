@@ -1671,6 +1671,16 @@ export const layerDeviceToolkit = Layer.mergeAll(
   layerDeviceScreenshotRegistration,
 );
 
+const layerCredentialToolVisibility = McpServer.visibility(
+  ({ method, target }) =>
+    Effect.gen(function* () {
+      if (method !== "tools/list" && method !== "tools/call") return true;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      return Option.isNone(scope) || McpToolAccess.allowsTool(scope.value, target);
+    }),
+  { global: true },
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1688,7 +1698,7 @@ export const layerInProcessMcpServer = McpServer.middleware<{
       }),
     ),
   { global: true },
-).pipe(Layer.provideMerge(McpServer.McpServer.layer));
+).pipe(Layer.merge(layerCredentialToolVisibility), Layer.provideMerge(McpServer.McpServer.layer));
 
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
@@ -1697,7 +1707,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
     allowSessionTermination: true,
-    registrations,
+    registrations: Layer.merge(registrations, layerCredentialToolVisibility),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
@@ -1751,9 +1761,19 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () =>
-            (tool.name !== "t3_workflow" || McpInvocationContext.hiddenFromThreads()) &&
-            isToolRegistrationEnabled(annotations),
+          isEnabled: () => {
+            const fiber = Fiber.getCurrent();
+            const scope = fiber
+              ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+              : undefined;
+            return (
+              (scope === undefined || McpToolAccess.allowsTool(scope, tool.name)) &&
+              (scope?.toolExposure !== "deferred-proxy" ||
+                !McpToolAccess.isOperatorRequestTool(tool.name)) &&
+              (tool.name !== "t3_workflow" || McpInvocationContext.hiddenFromThreads()) &&
+              isToolRegistrationEnabled(annotations)
+            );
+          },
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1812,7 +1832,12 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+        if (
+          !McpToolAccess.allowsTool(invocation, McpToolExposure.TOOL_CALL) ||
+          McpToolAccess.isOperatorRequestTool(name) ||
+          name === McpToolExposure.TOOL_CALL ||
+          name === McpToolExposure.TOOL_SEARCH
+        ) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );

@@ -13,6 +13,7 @@ import {
   OperatorRequestCancelParameters,
   OperatorRequestCreateParameters,
   OperatorRequestListParameters,
+  OperatorRequestMcpRecord,
   OperatorRequestResolveParameters,
   OperatorRequestStatusParameters,
   OperatorRequestToolkit,
@@ -78,10 +79,17 @@ const call = <S extends Schema.Decoder<unknown>>(
   schema: S,
   publicSchema: Schema.Decoder<unknown> = schema,
 ) =>
-  withThreadTools({ ...flags, json: true, localOperator: true }, (tools, providerScoped) =>
-    tools
-      .call(tool, args, providerScoped ? publicSchema : schema)
-      .pipe(Effect.flatMap((result) => Console.log(JSON.stringify(result)))),
+  withThreadTools(
+    {
+      ...flags,
+      json: true,
+      localOperator: true,
+      allowCreateOnlyBridge: tool === "t3_operator_request",
+    },
+    (tools, providerScoped) =>
+      tools
+        .call(tool, args, providerScoped ? publicSchema : schema)
+        .pipe(Effect.flatMap((result) => Console.log(JSON.stringify(result)))),
   ).pipe(
     Effect.catchTags({
       ThreadToolFailedError: () =>
@@ -112,7 +120,7 @@ const createCommand = Command.make("create", { ...projectLocationFlags, json: js
           "t3_operator_request",
           input,
           OperatorRequestToolkit.tools.t3_operator_request.successSchema,
-          OperatorRequestRecord,
+          OperatorRequestMcpRecord,
         ),
       ),
       reportErrors,
@@ -152,7 +160,7 @@ const statusCommand = Command.make("status", { ...projectLocationFlags, ...looku
           "t3_operator_request_status",
           input,
           OperatorRequestToolkit.tools.t3_operator_request_status.successSchema,
-          OperatorRequestRecord,
+          OperatorRequestMcpRecord,
         ),
       ),
       reportErrors,

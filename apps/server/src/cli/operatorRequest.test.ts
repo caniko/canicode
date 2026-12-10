@@ -224,6 +224,44 @@ it.live("round-trips all five subcommands over authenticated HTTP with JSON-only
       expect(parsed).toMatchObject([{ requestId: "req-1", status: "submitted" }]);
       expect(JSON.stringify(stdout)).not.toMatch(/privateReceipt|answers|Reviewed|approved/);
     }
+    const bridgeEnv = {
+      T3CODE_THREAD_ID: "thread-1",
+      CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: `http://127.0.0.1:${address.port}/mcp`,
+      CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "Bearer create-only-token",
+    };
+    const syncCreate = JSON.stringify({ ...createInput, waitPolicy: { mode: "sync" } });
+    const beforeBridge = authorizations.length;
+    const bridged = yield* run(["create", "--json", "-"], syncCreate, directory, bridgeEnv);
+    expect(bridged.result._tag, bridged.stderr.join("\n")).toBe("Success");
+    expect(bridged.stderr).toEqual([]);
+    expect(bridged.stdout.map((line) => JSON.parse(String(line)))).toEqual([
+      { ...terminalRecord, surfaces: statusWithPrivateReceipt.surfaces },
+    ]);
+    expect(authorizations.slice(beforeBridge)).toEqual(
+      expect.arrayContaining(["Bearer create-only-token"]),
+    );
+    expect(
+      authorizations.slice(beforeBridge).every((header) => header === "Bearer create-only-token"),
+    ).toBe(true);
+
+    const beforeDenied = authorizations.length;
+    for (const [args, stdin, env] of [
+      [["resolve", "--json", "-"], JSON.stringify(resolve), bridgeEnv],
+      [["status", "--request-id", "req-1"], undefined, bridgeEnv],
+      [["list"], undefined, bridgeEnv],
+      [["create", "--json", "-"], syncCreate, { T3CODE_THREAD_ID: "thread-1" }],
+      [
+        ["create", "--json", "-"],
+        syncCreate,
+        { ...bridgeEnv, CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "" },
+      ],
+    ] as const) {
+      const denied = yield* run([...args], stdin, directory, env);
+      expect(denied.result._tag).toBe("Failure");
+      expect(denied.stdout).toEqual([]);
+      expect(denied.stderr.join()).toContain("one complete scoped MCP credential pair");
+    }
+    expect(authorizations).toHaveLength(beforeDenied);
     const failure = yield* run(
       ["status", "--external-id", "transport-error"],
       undefined,

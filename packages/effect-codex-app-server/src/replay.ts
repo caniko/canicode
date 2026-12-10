@@ -284,6 +284,7 @@ function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<s
     Object.entries(config as Record<string, unknown>).filter(
       ([key]) =>
         key !== "mcp_servers" &&
+        // Per-thread stdio env overrides include the run-scoped operator request bridge.
         !key.startsWith("mcp_servers.") &&
         key !== "shell_environment_policy.set.T3CODE_THREAD_ID" &&
         key !== "shell_environment_policy.set.CANICODE_HOME",

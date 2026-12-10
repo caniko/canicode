@@ -11,17 +11,13 @@ import {
   type OperatorRequestRecord,
   type OperatorRequestStatus,
 } from "@t3tools/contracts";
-import { isLoopbackHost } from "@t3tools/shared/preview";
 import { msg, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode } from "react";
 
-import { resolveReachableExternalServerUrl } from "~/browser/browserTargetResolver";
 import { isWebUrl } from "~/browser/webUrl";
-import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { ensureLocalApi } from "~/localApi";
 import { operatorRequestEnvironment } from "~/state/operatorRequests";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
-import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -412,11 +408,19 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
                 variant="outline"
                 disabled={!canGetPreviewUrl || busy}
                 onClick={() => {
+                  // The preview RPC returns a tokenized server-loopback URL, not a proxied route.
+                  const requireSameDevice = async () => {
+                    if ((await window.desktopBridge?.getHostEnvironmentId?.()) !== environmentId) {
+                      throw new Error(
+                        gt`The interactive preview is not reachable from your browser.`,
+                      );
+                    }
+                  };
                   if (externalPreview !== undefined) {
                     setExternalPreview(undefined);
-                    // A fresh user gesture lets browsers open the external tab after the RPC.
                     void run(
                       async () => {
+                        await requireSameDevice();
                         try {
                           await ensureLocalApi().shell.openExternal(externalPreview);
                         } catch {
@@ -429,6 +433,7 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
                   }
                   void run(
                     async () => {
+                      await requireSameDevice();
                       const preview = await getPreviewUrl({ environmentId, input: target });
                       if (preview._tag === "Failure") {
                         throw new Error(gt`Could not load the interactive preview.`);
@@ -436,27 +441,10 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
                       if (preview.value === null) {
                         throw new Error(gt`The interactive preview is no longer available.`);
                       }
-                      const connection = readPreparedConnection(environmentId);
-                      const unreachable = gt`The interactive preview is not reachable from your browser.`;
-                      if (
-                        !isWebUrl(preview.value) ||
-                        !connection ||
-                        (connection.target._tag !== "PrimaryConnectionTarget" &&
-                          !isDesktopLocalConnectionTarget(connection.target))
-                      ) {
-                        throw new Error(unreachable);
-                      }
-                      try {
-                        // Never send a loopback service's attendance token to a different host.
-                        const reachable = resolveReachableExternalServerUrl(
-                          environmentId,
-                          preview.value,
+                      if (!isWebUrl(preview.value)) {
+                        throw new Error(
+                          gt`The interactive preview is not reachable from your browser.`,
                         );
-                        if (!isLoopbackHost(new URL(reachable).hostname)) {
-                          throw new Error(unreachable);
-                        }
-                      } catch {
-                        throw new Error(unreachable);
                       }
                       setExternalPreview(preview.value);
                     },

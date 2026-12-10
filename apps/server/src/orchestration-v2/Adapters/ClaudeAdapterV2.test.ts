@@ -560,6 +560,11 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     const threadId = ThreadId.make("thread-claude-user-tools");
     const mcpSession: McpProviderSession.McpProviderSessionConfig = {
       ...mcpSessionFor(threadId),
+      operatorRequestCreate: {
+        runId: RunId.make("run:claude-stdio"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer create-only-token",
+      },
       tools: {
         servers: [
           {
@@ -615,7 +620,12 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           type: "stdio",
           command: "npx",
           args: ["-y", "@supabase/mcp-server-supabase"],
-          env: { SUPABASE_ACCESS_TOKEN: "token" },
+          env: {
+            SUPABASE_ACCESS_TOKEN: "token",
+            T3CODE_THREAD_ID: threadId,
+            CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "http://127.0.0.1:43123/mcp",
+            CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "Bearer create-only-token",
+          },
         },
         gmail,
         ...T3_MCP_SERVERS,

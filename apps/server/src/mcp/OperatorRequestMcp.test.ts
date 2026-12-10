@@ -1,9 +1,12 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
   EnvironmentId,
   isOperatorRequestTerminalStatus,
   type OrchestrationV2TurnItem,
+  OrchestratorMcpFailure,
+  ProviderInstanceId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -15,9 +18,12 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { McpSchema, McpServer } from "effect/ai";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as OperatorRequests from "../operatorRequests/OperatorRequests.ts";
 import {
   DispatchModeLimit,
@@ -25,8 +31,17 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { layerInProcessMcpServer, layerOperatorRequestToolkit } from "./McpHttpServer.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  layerInProcessMcpServer,
+  layerMcpTransport,
+  layerOperatorRequestToolkit,
+  toolkitRegistration,
+} from "./McpHttpServer.ts";
 import { McpInvocationContext, type McpInvocationScope } from "./McpInvocationContext.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
+import { OperatorRequestToolkit } from "./toolkits/operatorRequest/tools.ts";
 import * as Testkit from "./McpToolAccess.testkit.ts";
 
 const operator = {
@@ -85,94 +100,237 @@ const call = (name: string, args: Record<string, unknown>, scope: McpInvocationS
     Effect.provideService(McpSchema.McpServerClient, profile),
   );
 
-const layerTest = layerOperatorRequestToolkit.pipe(
-  Layer.provideMerge(layerInProcessMcpServer),
-  Layer.provide(
-    Layer.mock(ThreadManagementService)({
-      getThreadShell: (threadId) =>
-        ActiveRun.pipe(
-          Effect.map((activeRunId) => Testkit.liveThreadShell(threadId, { activeRunId })),
-        ),
+const layerRequestFixtures = Layer.merge(
+  Layer.mock(ThreadManagementService)({
+    getThreadShell: (threadId) =>
+      ActiveRun.pipe(
+        Effect.map((activeRunId) => Testkit.liveThreadShell(threadId, { activeRunId })),
+      ),
+  }),
+  Layer.effect(
+    OperatorRequests.OperatorRequests,
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cards = new Map<
+        string,
+        Extract<OrchestrationV2TurnItem, { type: "operator_request" }>
+      >();
+      return yield* OperatorRequests.make({
+        stateDir: yield* fs.makeTempDirectoryScoped(),
+        desktop: { getUid: () => 1000 },
+        projection: {
+          listOperatorRequests: (input) =>
+            Effect.sync(() =>
+              [...cards.values()].filter(
+                (card) =>
+                  (input.threadId === undefined || input.threadId === card.threadId) &&
+                  (input.turnItemId === undefined || input.turnItemId === card.id) &&
+                  (input.requestId === undefined || input.requestId === card.request.requestId) &&
+                  (input.externalId === undefined ||
+                    input.externalId === card.request.externalId) &&
+                  (input.includeTerminal === true ||
+                    !isOperatorRequestTerminalStatus(card.request.status)),
+              ),
+            ),
+        },
+        orchestrator: {
+          dispatch: (command) =>
+            Effect.gen(function* () {
+              if (command.type !== "operator_request.record")
+                throw new Error("Unexpected command.");
+              const limit = yield* DispatchModeLimit;
+              const modes = { runtimeMode: "full-access", interactionMode: "default" } as const;
+              const mode =
+                limit === undefined ? undefined : exceededDispatchModeLimit(limit, modes);
+              if (mode !== undefined) {
+                if (limit?.refused !== undefined) {
+                  yield* Ref.set(limit.refused, { threadId: command.threadId, ...modes, mode });
+                }
+                return yield* new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Above caller limit",
+                });
+              }
+              const { request } = command;
+              const now = DateTime.makeUnsafe(request.updatedAt);
+              const terminal = isOperatorRequestTerminalStatus(request.status);
+              cards.set(command.turnItemId, {
+                type: "operator_request",
+                id: command.turnItemId,
+                threadId: command.threadId,
+                title: request.title,
+                status: terminal ? "completed" : "waiting",
+                request,
+                runId: request.runId ?? null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                startedAt: now,
+                completedAt: terminal ? now : null,
+                updatedAt: now,
+              });
+              const created = yield* RequestCreated;
+              if (created !== undefined) yield* Deferred.succeed(created, undefined);
+              return { sequence: cards.size, storedEvents: [] };
+            }),
+        },
+      });
     }),
   ),
-  Layer.provideMerge(
-    Layer.effect(
-      OperatorRequests.OperatorRequests,
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const cards = new Map<
-          string,
-          Extract<OrchestrationV2TurnItem, { type: "operator_request" }>
-        >();
-        return yield* OperatorRequests.make({
-          stateDir: yield* fs.makeTempDirectoryScoped(),
-          desktop: { getUid: () => 1000 },
-          projection: {
-            listOperatorRequests: (input) =>
-              Effect.sync(() =>
-                [...cards.values()].filter(
-                  (card) =>
-                    (input.threadId === undefined || input.threadId === card.threadId) &&
-                    (input.turnItemId === undefined || input.turnItemId === card.id) &&
-                    (input.requestId === undefined || input.requestId === card.request.requestId) &&
-                    (input.externalId === undefined ||
-                      input.externalId === card.request.externalId) &&
-                    (input.includeTerminal === true ||
-                      !isOperatorRequestTerminalStatus(card.request.status)),
-                ),
-              ),
-          },
-          orchestrator: {
-            dispatch: (command) =>
-              Effect.gen(function* () {
-                if (command.type !== "operator_request.record")
-                  throw new Error("Unexpected command.");
-                const limit = yield* DispatchModeLimit;
-                const modes = { runtimeMode: "full-access", interactionMode: "default" } as const;
-                const mode =
-                  limit === undefined ? undefined : exceededDispatchModeLimit(limit, modes);
-                if (mode !== undefined) {
-                  if (limit?.refused !== undefined) {
-                    yield* Ref.set(limit.refused, { threadId: command.threadId, ...modes, mode });
-                  }
-                  return yield* new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause: "Above caller limit",
-                  });
-                }
-                const { request } = command;
-                const now = DateTime.makeUnsafe(request.updatedAt);
-                const terminal = isOperatorRequestTerminalStatus(request.status);
-                cards.set(command.turnItemId, {
-                  type: "operator_request",
-                  id: command.turnItemId,
-                  threadId: command.threadId,
-                  title: request.title,
-                  status: terminal ? "completed" : "waiting",
-                  request,
-                  runId: request.runId ?? null,
-                  nodeId: null,
-                  providerThreadId: null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
-                  ordinal: 1,
-                  startedAt: now,
-                  completedAt: terminal ? now : null,
-                  updatedAt: now,
-                });
-                const created = yield* RequestCreated;
-                if (created !== undefined) yield* Deferred.succeed(created, undefined);
-                return { sequence: cards.size, storedEvents: [] };
-              }),
-          },
-        });
+).pipe(Layer.provide(NodeServices.layer), Layer.provide(NodeCrypto.layer));
+
+const layerTest = layerOperatorRequestToolkit.pipe(
+  Layer.provideMerge(layerInProcessMcpServer),
+  Layer.provideMerge(layerRequestFixtures),
+);
+
+it.live("filters wrapped and create-only credentials on MCP discovery and invocation", () =>
+  Effect.gen(function* () {
+    const otherTool = Toolkit.make(
+      Tool.make("t3_thread_send", {
+        description: "Test a registered tool outside the create grant.",
+        success: Schema.String,
+        failure: OrchestratorMcpFailure,
+        failureMode: "return",
       }),
+    );
+    const registry = yield* McpSessionRegistry.__testing.make().pipe(
+      Effect.provideService(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(operator.environmentId),
+        getDescriptor: Effect.die("unused"),
+      }),
+    );
+    const openCode = yield* registry.issue({
+      threadId: ownThread,
+      providerInstanceId: ProviderInstanceId.make("custom-opencode-instance"),
+      operatorRequestRunId: caller.thread.operatorRequestRunId,
+      toolPolicy: "wrapped",
+    });
+    const grant = yield* registry.issue({
+      threadId: ownThread,
+      providerInstanceId: caller.thread.providerInstanceId,
+      operatorRequestCreateFor: {
+        runId: caller.thread.operatorRequestRunId,
+        providerSessionId: "codex-session",
+      },
+    });
+    const transport = layerMcpTransport(
+      Layer.merge(
+        layerOperatorRequestToolkit,
+        toolkitRegistration(
+          otherTool,
+          McpToolAccess.toLayer(otherTool, {
+            t3_thread_send: McpToolAccess.reads(() => Effect.succeed("other-tool-result")),
+          }),
+        ),
+      ),
+    ).pipe(
+      Layer.provide(layerRequestFixtures),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+    );
+    yield* HttpRouter.serve(transport, { disableListenLog: true, disableLogger: true }).pipe(
+      Layer.build,
+    );
+    const client = yield* HttpClient.HttpClient;
+    const connect = Effect.fnUntraced(function* (authorization: string) {
+      const base = { accept: "application/json, text/event-stream", authorization };
+      const request = (method: string, params: object, headers: Record<string, string> = base) =>
+        client.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+            "application/json",
+          ),
+        });
+      const init = yield* request("initialize", profile.initializePayload);
+      return (method: string, params: object) =>
+        request(method, params, {
+          ...base,
+          "mcp-session-id": init.headers["mcp-session-id"]!,
+          "mcp-protocol-version": "2025-06-18",
+        }).pipe(Effect.flatMap((response) => response.json));
+    });
+    const wrapped = yield* connect(openCode.config.authorizationHeader);
+    const narrow = yield* connect(grant.config.authorizationHeader);
+    expect(yield* wrapped("tools/list", {})).toMatchObject({
+      result: { tools: [{ name: "t3_thread_send" }] },
+    });
+    expect(yield* narrow("tools/list", {})).toMatchObject({
+      result: { tools: [{ name: "t3_operator_request" }] },
+    });
+    const previewUrl = "http://127.0.0.1:4321/review?token=private-preview";
+    const input = { ...create, surfaces: { previewUrl } };
+    const blocked = (name: string) => ({
+      error: { message: expect.stringContaining(name) },
+    });
+    for (const [name, args] of [
+      ["t3_operator_request", input],
+      ["t3_operator_request_status", { externalId: create.externalId }],
+      ["t3_operator_request_list", {}],
+      [
+        "t3_operator_request_resolve",
+        { externalId: create.externalId, status: "submitted", decidedVia: "cli" },
+      ],
+      ["t3_operator_request_cancel", { externalId: create.externalId }],
+    ] as const satisfies ReadonlyArray<
+      readonly [keyof typeof OperatorRequestToolkit.tools, object]
+    >) {
+      expect(yield* wrapped("tools/call", { name, arguments: args })).toMatchObject(blocked(name));
+      if (name !== "t3_operator_request") {
+        expect(yield* narrow("tools/call", { name, arguments: args })).toMatchObject(blocked(name));
+      }
+    }
+    expect(yield* narrow("tools/call", { name: "t3_thread_send", arguments: {} })).toMatchObject(
+      blocked("t3_thread_send"),
+    );
+    expect(
+      yield* narrow("tools/call", {
+        name: "t3_operator_request",
+        arguments: { ...input, threadId: otherThread },
+      }),
+    ).toMatchObject({ result: { isError: true } });
+    const created = yield* narrow("tools/call", { name: "t3_operator_request", arguments: input });
+    expect(created).toMatchObject({
+      result: {
+        structuredContent: {
+          threadId: ownThread,
+          runId: caller.thread.operatorRequestRunId,
+          status: "pending",
+        },
+      },
+    });
+    expect(JSON.stringify(created)).not.toMatch(/privateReceipt|previewUrl|private-preview/);
+    const requests = yield* OperatorRequests.OperatorRequests;
+    const record = yield* requests.status(
+      { externalId: create.externalId, threadId: ownThread },
+      { issuerNamespace: `agent:${ownThread}` },
+    );
+    expect(record.issuerNamespace).toBe(`agent:${ownThread}`);
+    const staleGrant = yield* registry.issue({
+      threadId: ownThread,
+      providerInstanceId: caller.thread.providerInstanceId,
+      operatorRequestCreateFor: {
+        runId: RunId.make("run:completed"),
+        providerSessionId: "stale-session",
+      },
+    });
+    const stale = yield* connect(staleGrant.config.authorizationHeader);
+    expect(
+      yield* stale("tools/call", {
+        name: "t3_operator_request",
+        arguments: { ...input, externalId: "stale-request" },
+      }),
+    ).toMatchObject({ result: { isError: true } });
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(layerRequestFixtures, NodeHttpServer.layerTest, NodeCrypto.layer),
     ),
   ),
-  Layer.provide(NodeServices.layer),
-  Layer.provide(NodeCrypto.layer),
 );
 
 it.live("advertises the five tools and round-trips a demoted request by external ID", () =>

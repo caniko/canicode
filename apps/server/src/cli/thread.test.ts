@@ -95,6 +95,14 @@ it.effect.each([
   },
   { name: "thread marker without credentials", env: { T3CODE_THREAD_ID: threadId } },
   {
+    name: "create-only bridge credentials",
+    env: {
+      T3CODE_THREAD_ID: threadId,
+      CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "http://localhost:3379/mcp",
+      CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "Bearer create-only-token",
+    },
+  },
+  {
     name: "ACP launcher marker without credentials",
     env: { T3_ACP_MCP_CALL: "/bin/t3-acp-mcp-call" },
   },

@@ -87,6 +87,50 @@ it.effect("a bearer keeps its original operator-request run when a new run gets 
   }),
 );
 
+it.effect("rotates the create grant without changing the wrapped or direct credentials", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const threadId = ThreadId.make("thread:stdio");
+    const providerInstanceId = ProviderInstanceId.make("custom-codex");
+    const { config: direct } = yield* registry.issue({
+      threadId,
+      providerInstanceId,
+      issueWrappedCredential: true,
+    });
+    const issue = (runId: RunId) =>
+      registry
+        .issue({
+          threadId,
+          providerInstanceId,
+          operatorRequestCreateFor: { runId, providerSessionId: direct.providerSessionId },
+        })
+        .pipe(Effect.map(({ config }) => config.authorizationHeader));
+    const resolve = (authorization: string) =>
+      registry.resolve(authorization.slice("Bearer ".length));
+    const first = RunId.make("run:first");
+    const second = RunId.make("run:second");
+    const firstBearer = yield* issue(first);
+    expect(yield* resolve(firstBearer)).toMatchObject({
+      thread: { threadId, operatorRequestRunId: first },
+      toolPolicy: "operator-request-create",
+      capabilities: new Set(),
+    });
+    const secondBearer = yield* issue(second);
+    expect(yield* resolve(firstBearer)).toBeUndefined();
+    expect(yield* resolve(secondBearer)).toMatchObject({
+      thread: { threadId, operatorRequestRunId: second },
+      toolPolicy: "operator-request-create",
+    });
+    expect(yield* resolve(direct.authorizationHeader)).not.toHaveProperty("toolPolicy");
+    expect(yield* resolve(direct.wrappedAuthorizationHeader!)).toMatchObject({
+      toolPolicy: "wrapped",
+    });
+    yield* registry.revokeProviderSession(direct.providerSessionId);
+    expect(yield* resolve(secondBearer)).toBeUndefined();
+    expect(yield* resolve(direct.wrappedAuthorizationHeader!)).toBeUndefined();
+  }),
+);
+
 it.effect("always grants pull-requests and gates browser and device access independently", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry(() => 1_000);

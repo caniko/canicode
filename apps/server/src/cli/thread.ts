@@ -18,6 +18,10 @@ import {
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
+import {
+  OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
+  OPERATOR_REQUEST_CREATE_ENDPOINT_ENV,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -296,6 +300,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly json: boolean;
     readonly clientLabel?: string;
     readonly localOperator?: true;
+    readonly allowCreateOnlyBridge?: boolean;
     readonly admission?: Option.Option<string>;
   },
   run: (tools: ThreadTools, providerScoped: boolean) => Effect.Effect<A, E, R>,
@@ -310,6 +315,8 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     acpNode: Config.option(Config.String("T3_ACP_MCP_NODE")),
     acpEntrypoint: Config.option(Config.String("T3_ACP_MCP_ENTRYPOINT")),
     acpCall: Config.option(Config.String("T3_ACP_MCP_CALL")),
+    createEndpoint: Config.option(Config.String(OPERATOR_REQUEST_CREATE_ENDPOINT_ENV)),
+    createAuthorization: Config.option(Config.String(OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV)),
   });
   const pi = Option.isSome(inherited.piEndpoint) || Option.isSome(inherited.piToken);
   const acp =
@@ -318,16 +325,31 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     Option.isSome(inherited.acpNode) ||
     Option.isSome(inherited.acpEntrypoint) ||
     Option.isSome(inherited.acpCall);
-  if (pi || acp || Option.isSome(inherited.threadId)) {
+  const createBridge =
+    Option.isSome(inherited.createEndpoint) || Option.isSome(inherited.createAuthorization);
+  const fromProviderThread = Option.isSome(inherited.threadId);
+  if (pi || acp || createBridge || fromProviderThread) {
     if (flags.admission !== undefined && Option.isSome(flags.admission)) {
       return yield* new ThreadUsageError({
         detail: "Paperclip admission must be used outside a provider's scoped MCP session.",
       });
     }
-    const endpoint = Option.getOrUndefined(acp ? inherited.acpEndpoint : inherited.piEndpoint);
-    const authorization = acp
-      ? Option.getOrUndefined(inherited.acpAuthorization)
-      : Option.map(inherited.piToken, (token) => `Bearer ${token}`).pipe(Option.getOrUndefined);
+    const useCreateBridge =
+      flags.allowCreateOnlyBridge === true && fromProviderThread && !pi && !acp;
+    const endpoint = Option.getOrUndefined(
+      useCreateBridge
+        ? inherited.createEndpoint
+        : acp
+          ? inherited.acpEndpoint
+          : inherited.piEndpoint,
+    );
+    const authorization = Option.getOrUndefined(
+      useCreateBridge
+        ? inherited.createAuthorization
+        : acp
+          ? inherited.acpAuthorization
+          : Option.map(inherited.piToken, (token) => `Bearer ${token}`),
+    );
     const url = endpoint === undefined ? null : URL.parse(endpoint);
     if (
       (pi && acp) ||

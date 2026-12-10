@@ -10,6 +10,10 @@ import * as NodePerfHooks from "node:perf_hooks";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import {
+  OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
+  OPERATOR_REQUEST_CREATE_ENDPOINT_ENV,
+} from "./mcpSession.ts";
 
 const usesWindowsPaths = NodePath.sep === "\\";
 
@@ -86,6 +90,8 @@ function isBridgeVariable(name: string) {
     key.startsWith("T3_ACP_MCP_") ||
     key === "T3CODE_THREAD_ID" ||
     key === "CANICODE_HOME" ||
+    key === OPERATOR_REQUEST_CREATE_ENDPOINT_ENV ||
+    key === OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV ||
     key === "T3_ANTIGRAVITY_TRUSTED_POOL_PROXY_URL"
   );
 }

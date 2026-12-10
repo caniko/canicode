@@ -115,6 +115,8 @@ describe("workspace environment probing", () => {
       T3_ACP_MCP_ENTRYPOINT: "bridge",
       T3_ANTIGRAVITY_TRUSTED_POOL_PROXY_URL: "bridge",
       T3CODE_THREAD_ID: "bridge",
+      CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "bridge",
+      CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "bridge",
     };
     const exports: string[] = [];
     const resolver = makeWorkspaceEnvironmentResolver({

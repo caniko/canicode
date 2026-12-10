@@ -50,6 +50,20 @@ import {
   unavailable,
 } from "./threadAccess.ts";
 
+export const isOperatorRequestTool = (name: string): boolean =>
+  name === "t3_operator_request" || name.startsWith("t3_operator_request_");
+
+export function allowsTool(scope: McpInvocationContext.McpInvocationScope, name: string): boolean {
+  switch (scope.toolPolicy) {
+    case "operator-request-create":
+      return name === "t3_operator_request";
+    case "wrapped":
+      return !isOperatorRequestTool(name);
+    default:
+      return true;
+  }
+}
+
 /** Private constructors only enforce types; the token also blocks runtime construction. */
 const builtHere: unique symbol = Symbol("t3/mcp/McpToolAccess/builtHere");
 
@@ -181,7 +195,13 @@ export const createsOperatorRequest = <P, A, E, R>(
   handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
 ) =>
   declare(
-    (params: P) => orchestratingCaller.pipe(Effect.flatMap((caller) => handle(params, caller))),
+    (params: P) =>
+      McpInvocationContext.McpInvocationContext.pipe(
+        Effect.flatMap((scope) =>
+          scope.toolPolicy === "operator-request-create" ? writingCaller : orchestratingCaller,
+        ),
+        Effect.flatMap((caller) => handle(params, caller)),
+      ),
     () => orchestratingCaller,
   );
 

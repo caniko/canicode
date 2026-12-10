@@ -89,7 +89,12 @@ export const layer = Access.toLayer(
       record: OperatorRequestRecord,
       caller: Caller,
     ) {
-      if (caller.scope.client?.linked === true || record.receipt === undefined) return record;
+      if (
+        caller.scope.toolPolicy === "operator-request-create" ||
+        caller.scope.client?.linked === true ||
+        record.receipt === undefined
+      )
+        return record;
       const origin = caller.scope.thread;
       if (origin !== undefined) {
         if (
