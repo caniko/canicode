@@ -477,17 +477,25 @@ it("readThread pages activity text without splitting emojis or exposing operator
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getTimelinePage: (_threadId, options) => {
-            const remaining = rows.filter(
-              (candidate) =>
-                candidate.position > (options.afterPosition ?? -1) &&
-                (options.itemId === undefined || candidate.sourceItemId === options.itemId),
+            const visible = rows.filter(
+              (row) =>
+                row.item.type !== "operator_request" ||
+                options.operatorRequestThreadId === undefined ||
+                options.operatorRequestThreadId === row.sourceThreadId,
             );
+            const remaining = visible
+              .map((row, position) => ({ ...row, position }))
+              .filter(
+                (candidate) =>
+                  candidate.position > (options.afterPosition ?? -1) &&
+                  (options.itemId === undefined || candidate.sourceItemId === options.itemId),
+              );
             return Effect.succeed({
               items: remaining.slice(
                 0,
                 options.limit,
               ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
-              totalItems: rows.length,
+              totalItems: visible.length,
               hasMore: remaining.length > options.limit,
               hasEarlier: false,
             });
@@ -597,6 +605,25 @@ it("readThread pages activity text without splitting emojis or exposing operator
     expect(JSON.stringify(activity)).not.toMatch(
       /previewUrl|privateReceipt|private-(preview|decision)/,
     );
+    const oauth = {
+      ...makeScope(),
+      thread: undefined,
+      client: { sessionId: "oauth", label: "OAuth", access: "read-only" as const },
+    };
+    const oauthActivity = yield* service.readThread(oauth, {
+      threadId: parentThreadId,
+      view: "activity",
+      afterPosition: 12,
+      limit: 1,
+    });
+    expect(oauthActivity.items).toMatchObject([{ type: "dynamic_tool", position: 13 }]);
+    expect(JSON.stringify(oauthActivity)).not.toMatch(/Review output|Review the report/);
+    const hiddenItem = yield* service.readThread(oauth, {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: operatorHistory[0]!.sourceItemId,
+    });
+    expect(hiddenItem.items).toEqual([]);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
@@ -705,10 +732,25 @@ it("readThread returns the newest items that fit the response budget", async () 
     );
 
     expect(pageOptions).toEqual([
-      { beforePosition: Number.POSITIVE_INFINITY, limit: 100, view: "activity" },
-      { beforePosition: Number.POSITIVE_INFINITY, limit: 100, view: "activity" },
-      { afterPosition: -1, limit: 100, view: "activity" },
-      { beforePosition: Number.POSITIVE_INFINITY, limit: 100, view: "activity" },
+      {
+        beforePosition: Number.POSITIVE_INFINITY,
+        limit: 100,
+        view: "activity",
+        operatorRequestThreadId: parentThreadId,
+      },
+      {
+        beforePosition: Number.POSITIVE_INFINITY,
+        limit: 100,
+        view: "activity",
+        operatorRequestThreadId: null,
+      },
+      { afterPosition: -1, limit: 100, view: "activity", operatorRequestThreadId: parentThreadId },
+      {
+        beforePosition: Number.POSITIVE_INFINITY,
+        limit: 100,
+        view: "activity",
+        operatorRequestThreadId: null,
+      },
     ]);
     // Claude Code saves results over ~50k chars of this JSON to a file instead of showing them.
     expect(JSON.stringify(result).length).toBeLessThan(31_000);

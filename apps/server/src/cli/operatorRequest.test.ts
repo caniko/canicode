@@ -56,7 +56,7 @@ const statusWithPrivateReceipt = {
   },
 };
 
-const run = (args: string[], stdin?: string, home?: string) =>
+const run = (args: string[], stdin?: string, home?: string, extraEnv?: Record<string, string>) =>
   Effect.gen(function* () {
     const result = yield* Command.runWith(cli, { version: "0.0.0" })([
       "operator-request",
@@ -72,7 +72,9 @@ const run = (args: string[], stdin?: string, home?: string) =>
         TestConsole.layer,
         CliOutput.layerPresenter(cliPresenter),
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: home === undefined ? {} : { CANICODE_HOME: home } }),
+          ConfigProvider.fromEnv({
+            env: { ...(home === undefined ? {} : { CANICODE_HOME: home }), ...extraEnv },
+          }),
         ),
         stdin === undefined
           ? Layer.empty
@@ -207,6 +209,21 @@ it.live("round-trips all five subcommands over authenticated HTTP with JSON-only
     );
     expect(authorizations.length).toBeGreaterThan(0);
     expect(authorizations.every((header) => header?.startsWith("Bearer "))).toBe(true);
+    const providerEnv = {
+      T3CODE_THREAD_ID: "thread-1",
+      T3_MCP_URL: `http://127.0.0.1:${address.port}/mcp`,
+      T3_MCP_BEARER_TOKEN: "provider-token",
+    };
+    for (const args of [
+      ["create", "--json", JSON.stringify({ ...createInput, waitPolicy: { mode: "sync" } })],
+      ["status", "--request-id", "req-1"],
+    ]) {
+      const { result, stdout, stderr } = yield* run(args, undefined, undefined, providerEnv);
+      expect(result._tag, stderr.join("\n")).toBe("Success");
+      const parsed = stdout.map((line) => JSON.parse(String(line)));
+      expect(parsed).toMatchObject([{ requestId: "req-1", status: "submitted" }]);
+      expect(JSON.stringify(stdout)).not.toMatch(/privateReceipt|answers|Reviewed|approved/);
+    }
     const failure = yield* run(
       ["status", "--external-id", "transport-error"],
       undefined,

@@ -515,6 +515,8 @@ export interface ProjectionTimelinePageOptions {
   readonly itemId?: TurnItemId;
   readonly attachmentId?: string;
   readonly view?: "messages" | "activity";
+  /** Undefined admits all request cards; null hides all; a thread ID admits only its own cards. */
+  readonly operatorRequestThreadId?: ThreadId | null;
   readonly limit: number;
 }
 export interface ProjectionTimelinePage {
@@ -662,6 +664,7 @@ export interface ProjectionStoreV2Shape {
     readonly requestId?: string | undefined;
     readonly externalId?: string | undefined;
     readonly includeTerminal?: boolean | undefined;
+    readonly includeDeleted?: boolean;
   }) => Effect.Effect<
     ReadonlyArray<Extract<OrchestrationV2TurnItem, { type: "operator_request" }>>,
     ProjectionStoreV2Error
@@ -7341,7 +7344,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       sql<{ payload_json: string }>`SELECT item.payload_json
         FROM orchestration_v2_projection_turn_items item
         JOIN orchestration_v2_projection_threads t ON t.thread_id = item.thread_id
-        WHERE item.type = 'operator_request' AND t.deleted_at IS NULL
+        WHERE item.type = 'operator_request'
+          ${input.includeDeleted === true ? sql`` : sql`AND t.deleted_at IS NULL`}
           ${input.includeTerminal === true ? sql`` : sql`AND item.status IN ('pending', 'running', 'waiting') AND item.status = 'waiting'`}
           ${input.threadId === undefined ? sql`` : sql`AND item.thread_id = ${input.threadId}`}
           ${input.turnItemId === undefined ? sql`` : sql`AND item.turn_item_id = ${input.turnItemId}`}
@@ -7879,6 +7883,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const openLocalTimeline = Effect.fn("ProjectionStore.openLocalTimeline")(function* (
       threadId: ThreadId,
       includePersistentOutput = false,
+      hideOperatorRequests = false,
     ) {
       // A read that only the full index can answer left it cached, and it answers faster than
       // a window. The key is the one `readSnapshotTimelineIndex` uses.
@@ -7981,6 +7986,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           }),
       );
+      const requestRows = hideOperatorRequests
+        ? yield* sql<
+            Pick<HiddenCandidate, "turn_item_id" | "ordinal" | "type"> & { run_id: string | null }
+          >`
+            SELECT turn_item_id, ordinal, type, run_id FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId} AND type = 'operator_request'`
+        : [];
+      const alreadyHidden =
+        requestRows.length === 0 ? undefined : new Set(hidden.map((row) => row.turn_item_id));
+      const allHidden =
+        alreadyHidden === undefined
+          ? hidden
+          : [...hidden, ...requestRows.filter((row) => !alreadyHidden.has(row.turn_item_id))];
       /** Counts the visible rows that sort before the given ordinal and item id. */
       const visibleBefore = Effect.fn("ProjectionStore.countVisibleTimelineRows")(function* (
         ordinal: number,
@@ -7989,7 +8007,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const rows = yield* sql<{ count: number }>`
           SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId} AND (ordinal, turn_item_id) < (${ordinal}, ${itemId})`;
-        const hiddenBefore = hidden.filter(
+        const hiddenBefore = allHidden.filter(
           (row) =>
             row.ordinal < ordinal ||
             (row.ordinal === ordinal &&
@@ -7999,8 +8017,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       });
       return {
         records,
-        isVisible,
-        hidden,
+        isVisible: (item: Parameters<typeof isVisible>[0]) =>
+          !(hideOperatorRequests && item.type === "operator_request") && isVisible(item),
+        hidden: allHidden,
         visibleBefore,
         read: (where: Statement.Fragment, limit?: Statement.Fragment) =>
           readTimelineWindow(threadId, includePersistentOutput, where, limit),
@@ -8850,7 +8869,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (options.beforePosition === undefined ||
                 options.beforePosition === Number.POSITIVE_INFINITY ||
                 Number.isSafeInteger(options.beforePosition))
-                ? yield* openLocalTimeline(threadId)
+                ? yield* openLocalTimeline(
+                    threadId,
+                    false,
+                    options.operatorRequestThreadId !== undefined &&
+                      options.operatorRequestThreadId !== threadId,
+                  )
                 : null;
             const whole = Effect.gen(function* () {
               const index = yield* readSnapshotTimelineIndex(threadId, false);
@@ -8868,7 +8892,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         (row) => `${row.thread_id}:${row.turn_item_id}`,
                       ),
                     );
-              const inView = index.visible
+              const visible =
+                options.operatorRequestThreadId === undefined
+                  ? index.visible
+                  : index.visible.filter(
+                      (row) =>
+                        row.item.type !== "operator_request" ||
+                        row.sourceThreadId === options.operatorRequestThreadId,
+                    );
+              const inView = visible
                 .map((row, position) => ({ ...row, position }))
                 .filter((row) =>
                   options.itemId === undefined
@@ -8895,7 +8927,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const pageStart = page[0]?.position ?? (options.afterPosition ?? -1) + 1;
               return {
                 page,
-                totalItems: index.visible.length,
+                totalItems: visible.length,
                 hasMore:
                   options.beforePosition === undefined
                     ? matching.length > page.length

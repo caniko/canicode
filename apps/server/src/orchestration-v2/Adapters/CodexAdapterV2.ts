@@ -4159,19 +4159,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.flatMap(decodeCodexChildThread),
                   Effect.orElseSucceed(() => null),
                   Effect.flatMap(
-                    (response): Effect.Effect<typeof CodexChildSelection.Type, unknown> => {
-                      if (
-                        response?.thread.id === input.nativeThreadId &&
-                        response.thread.model?.trim()
-                      ) {
+                    (response): Effect.Effect<typeof CodexChildSelection.Type | null, unknown> => {
+                      if (response?.thread.id !== input.nativeThreadId) return Effect.succeed(null);
+                      if (response.thread.model?.trim()) {
                         return Effect.succeed({
                           thread: response.thread,
                           model: response.thread.model,
                           reasoningEffort: response.thread.reasoningEffort,
                         });
                       }
+                      const cwd = response.thread.cwd?.trim();
+                      if (!cwd) return Effect.succeed(null);
                       return Effect.gen(function* () {
-                        const cwd = response?.thread.cwd ?? input.context.input.runtimePolicy.cwd;
                         const servers = yield* readStdioMcpServers(cwd);
                         const resumed = yield* client.raw.request("thread/resume", {
                           threadId: input.nativeThreadId,
@@ -4185,7 +4184,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) =>
-                    response.thread.id === input.nativeThreadId &&
+                    response?.thread.id === input.nativeThreadId &&
                     !subagentSelections.has(input.nativeThreadId)
                       ? updateSubagentSelection(
                           input.nativeThreadId,

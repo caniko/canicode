@@ -204,6 +204,8 @@ export const OperatorRequestRecord = Schema.Struct({
     })),
   ),
   requestId: TrimmedNonEmptyString,
+  issuerNamespace: Schema.optional(TrimmedNonEmptyString),
+  issuerGrantId: Schema.optional(TrimmedNonEmptyString),
   waitPolicy: OperatorRequestWaitPolicy,
   status: OperatorRequestStatus,
   demotedToAsync: Schema.optional(Schema.Boolean),

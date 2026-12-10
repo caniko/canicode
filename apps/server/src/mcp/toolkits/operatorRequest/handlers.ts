@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import {
   LOCAL_OPERATOR_OWNER,
   OperatorRequests,
+  OPERATOR_CLI_ISSUER,
 } from "../../../operatorRequests/OperatorRequests.ts";
 import { assertSameLink } from "../../linkOrigin.ts";
 import * as Access from "../../McpToolAccess.ts";
@@ -64,6 +65,13 @@ const visible = Effect.fn("mcp.operatorRequest.visible")(function* (
 });
 
 const requestScope = (caller: Caller, action: ThreadAction) => ({
+  issuerNamespace:
+    caller.scope.thread !== undefined
+      ? `agent:${caller.scope.thread.threadId}`
+      : caller.scope.client?.localOperator === true
+        ? OPERATOR_CLI_ISSUER
+        : `oauth:${caller.scope.client?.sessionId ?? ""}`,
+  issuerGrantId: caller.scope.thread?.providerSessionId,
   ownerPrincipal:
     caller.scope.thread !== undefined || caller.scope.client?.linked === true
       ? null
@@ -82,25 +90,17 @@ export const layer = Access.toLayer(
       caller: Caller,
     ) {
       if (caller.scope.client?.linked === true || record.receipt === undefined) return record;
-      if (
-        record.threadId !== undefined &&
-        caller.scope.thread === undefined &&
-        caller.scope.client?.localOperator !== true
-      )
-        return record;
-      if (record.threadId !== undefined) {
-        const thread =
-          caller.caller?.id === record.threadId
-            ? caller.caller
-            : yield* caller.threads
-                .getThreadShell(record.threadId)
-                .pipe(Effect.mapError(unavailable));
+      const origin = caller.scope.thread;
+      if (origin !== undefined) {
         if (
-          thread === null ||
-          thread.deletedAt !== null ||
-          (caller.scope.thread !== undefined && caller.scope.thread.threadId !== record.threadId)
+          origin.threadId !== record.threadId ||
+          origin.operatorRequestRunId === undefined ||
+          origin.operatorRequestRunId !== record.runId ||
+          origin.providerSessionId !== record.issuerGrantId
         )
           return record;
+      } else if (record.threadId !== undefined && caller.scope.client?.localOperator !== true) {
+        return record;
       }
       const privateReceipt = yield* requests
         .readPrivateReceipt(record)
@@ -126,10 +126,12 @@ export const layer = Access.toLayer(
           Effect.gen(function* () {
             const { summary, prompt, ...request } = input;
             const threadId = request.threadId ?? caller.scope.thread?.threadId;
-            const runId = caller.caller?.activeRunId;
+            const runId = caller.scope.thread?.operatorRequestRunId;
             if (
               caller.scope.thread !== undefined &&
-              (threadId !== caller.scope.thread.threadId || runId == null)
+              (threadId !== caller.scope.thread.threadId ||
+                runId === undefined ||
+                runId !== caller.caller?.activeRunId)
             ) {
               return yield* new OrchestratorMcpFailure({
                 code: "parent_not_active",

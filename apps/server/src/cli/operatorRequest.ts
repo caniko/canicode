@@ -76,15 +76,17 @@ const call = <S extends Schema.Decoder<unknown>>(
   tool: string,
   args: Readonly<Record<string, unknown>>,
   schema: S,
+  publicSchema: Schema.Decoder<unknown> = schema,
 ) =>
-  withThreadTools({ ...flags, json: true, localOperator: true }, (tools) =>
-    tools.call(tool, args, schema),
+  withThreadTools({ ...flags, json: true, localOperator: true }, (tools, providerScoped) =>
+    tools
+      .call(tool, args, providerScoped ? publicSchema : schema)
+      .pipe(Effect.flatMap((result) => Console.log(JSON.stringify(result)))),
   ).pipe(
     Effect.catchTags({
       ThreadToolFailedError: () =>
         Effect.fail(usage(`The Canicode server rejected ${tool} or returned an invalid result.`)),
     }),
-    Effect.flatMap((result) => Console.log(JSON.stringify(result))),
   );
 
 const isReportedError = Schema.is(
@@ -110,6 +112,7 @@ const createCommand = Command.make("create", { ...projectLocationFlags, json: js
           "t3_operator_request",
           input,
           OperatorRequestToolkit.tools.t3_operator_request.successSchema,
+          OperatorRequestRecord,
         ),
       ),
       reportErrors,
@@ -149,6 +152,7 @@ const statusCommand = Command.make("status", { ...projectLocationFlags, ...looku
           "t3_operator_request_status",
           input,
           OperatorRequestToolkit.tools.t3_operator_request_status.successSchema,
+          OperatorRequestRecord,
         ),
       ),
       reportErrors,

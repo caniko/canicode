@@ -224,6 +224,88 @@ it.effect("a pending operator request closes on Stop without a wake or a later a
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("guarded Stop closes only cards from the stopped run and full Stop closes the rest", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:scoped-operator-stop");
+    const now = yield* DateTime.now;
+    const createCard = (requestId: string, runId?: RunId) =>
+      orchestrator.dispatch({
+        type: "operator_request.record",
+        commandId: CommandId.make(`record:${requestId}`),
+        threadId,
+        turnItemId: TurnItemId.make(`item:${requestId}`),
+        request: {
+          ...(runId === undefined ? {} : { runId }),
+          requestId,
+          kind: "custom",
+          privilege: "user",
+          title: "Confirm the next step",
+          waitPolicy: { mode: "async" },
+          status: "pending",
+          createdAt: DateTime.formatIso(now),
+          updatedAt: DateTime.formatIso(now),
+        },
+      });
+    yield* createThread(threadId);
+    yield* send(threadId, "Earlier run", "start_immediately");
+    const earlier = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    yield* createCard("earlier-card", earlier.id);
+    yield* createCard("runless-card");
+    yield* projection.apply({
+      id: EventId.make("event:scoped-operator-stop:completed"),
+      type: "run.updated",
+      threadId,
+      runId: earlier.id,
+      occurredAt: now,
+      payload: { ...earlier, status: "completed", startedAt: now, completedAt: now },
+    });
+    yield* send(threadId, "Active run", "start_immediately");
+    const active = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    yield* createCard("active-card", active.id);
+    const options = { view: "activity", limit: 100 } as const;
+    const full = yield* projection.getTimelinePage(threadId, options);
+    const filtered = yield* projection.getTimelinePage(threadId, {
+      ...options,
+      operatorRequestThreadId: null,
+    });
+    assert.deepEqual(
+      filtered.items.map((row) => row.sourceItemId),
+      full.items
+        .filter((row) => row.item.type !== "operator_request")
+        .map((row) => row.sourceItemId),
+    );
+    assert.equal(filtered.totalItems, full.totalItems - 3);
+    assert.deepEqual(
+      (yield* projection.getTimelinePage(threadId, {
+        ...options,
+        operatorRequestThreadId: null,
+        itemId: TurnItemId.make("item:runless-card"),
+      })).items,
+      [],
+    );
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop:scoped-operator-request"),
+      threadId,
+      expectedRunId: active.id,
+    });
+    assert.deepEqual(
+      (yield* projection.listOperatorRequests({ threadId }))
+        .map(({ request }) => request.requestId)
+        .sort(),
+      ["earlier-card", "runless-card"],
+    );
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop:full-operator-request"),
+      threadId,
+    });
+    assert.deepEqual(yield* projection.listOperatorRequests({ threadId }), []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("an operator decision crossing its deadline commits expiry without a wake", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

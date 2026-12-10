@@ -298,7 +298,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly localOperator?: true;
     readonly admission?: Option.Option<string>;
   },
-  run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+  run: (tools: ThreadTools, providerScoped: boolean) => Effect.Effect<A, E, R>,
 ) {
   // Provider subprocesses already have a scoped client. Do not initialize owner auth there.
   const inherited = yield* Config.all({
@@ -349,7 +349,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       clientName: "t3-thread-cli",
     }).pipe(
       Effect.mapError((cause) => new ThreadServerUnreachableError({ origin: url.origin, cause })),
-      Effect.flatMap((session) => run(makeThreadTools(session, url.origin))),
+      Effect.flatMap((session) => run(makeThreadTools(session, url.origin), true)),
       Effect.scoped,
     );
   }
@@ -410,7 +410,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
           : new ThreadServerUnreachableError({ origin, cause }),
       ),
     );
-    return yield* run(makeThreadTools(session, origin));
+    return yield* run(makeThreadTools(session, origin), false);
   }).pipe(
     Effect.scoped,
     Effect.provideService(References.MinimumLogLevel, minimumLogLevel),

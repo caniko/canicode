@@ -12523,7 +12523,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               !isActiveRun(run) ||
               (request.nodeId !== undefined && request.nodeId !== run.rootNodeId) ||
               (yield* stopReachedRun(command, threadId, run.id)))) ||
-          (request.runId === undefined && request.nodeId !== undefined))
+          (request.runId === undefined &&
+            (request.nodeId !== undefined || request.issuerGrantId !== undefined)))
       ) {
         return yield* reject("Operator request target is not active.");
       }
@@ -12577,6 +12578,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
       readonly threadId: ThreadId;
       readonly now: DateTime.Utc;
+      readonly scopedRunId?: RunId;
     }) {
       const { turnItems } = yield* projectionStore
         .getThreadRecords(input.threadId, ["turnItems"], {
@@ -12589,6 +12591,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       for (const item of turnItems) {
         if (
           item.type !== "operator_request" ||
+          (input.scopedRunId !== undefined && item.runId !== input.scopedRunId) ||
           isOperatorRequestTerminalStatus(item.request.status)
         )
           continue;

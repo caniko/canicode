@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   isOperatorRequestTerminalStatus,
   type OrchestrationV2TurnItem,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -66,12 +67,16 @@ const caller = {
     threadId: ownThread,
     providerInstanceId: Testkit.liveThreadShell(ownThread).providerInstanceId,
     providerSessionId: "caller",
+    operatorRequestRunId: RunId.make("run:mcp-test"),
   },
 };
 const RequestCreated = Context.Reference<Deferred.Deferred<void> | undefined>(
   "test/OperatorRequestMcp/RequestCreated",
   { defaultValue: () => undefined },
 );
+const ActiveRun = Context.Reference<RunId>("test/OperatorRequestMcp/ActiveRun", {
+  defaultValue: () => caller.thread.operatorRequestRunId,
+});
 
 const call = (name: string, args: Record<string, unknown>, scope: McpInvocationScope = operator) =>
   McpServer.McpServer.pipe(
@@ -85,9 +90,9 @@ const layerTest = layerOperatorRequestToolkit.pipe(
   Layer.provide(
     Layer.mock(ThreadManagementService)({
       getThreadShell: (threadId) =>
-        Effect.succeed({
-          ...Testkit.liveThreadShell(threadId),
-        }),
+        ActiveRun.pipe(
+          Effect.map((activeRunId) => Testkit.liveThreadShell(threadId, { activeRunId })),
+        ),
     }),
   ),
   Layer.provideMerge(
@@ -146,7 +151,7 @@ const layerTest = layerOperatorRequestToolkit.pipe(
                   title: request.title,
                   status: terminal ? "completed" : "waiting",
                   request,
-                  runId: null,
+                  runId: request.runId ?? null,
                   nodeId: null,
                   providerThreadId: null,
                   providerTurnId: null,
@@ -326,7 +331,8 @@ it.live(
         ...operator,
         client: { ...operator.client, sessionId: "bob", localOperator: false },
       };
-      const id = { externalId: create.externalId };
+      const bare = { externalId: create.externalId };
+      const id = { ...bare, threadId: ownThread };
       expect((yield* call("t3_operator_request", create, caller)).structuredContent).toMatchObject({
         threadId: ownThread,
         runId: Testkit.liveThreadShell(ownThread).activeRunId,
@@ -340,13 +346,28 @@ it.live(
       ).toBe(true);
       expect((yield* call("t3_operator_request_status", id, bob)).isError).toBe(true);
       expect((yield* call("t3_operator_request_cancel", id, bob)).isError).toBe(true);
-      const decision = {
-        ...id,
+      const bareDecision = {
+        ...bare,
         status: "submitted",
         decidedVia: "cli",
         answers: { approved: true },
       };
+      const decision = { ...bareDecision, threadId: ownThread };
       expect((yield* call("t3_operator_request_resolve", decision, caller)).isError).toBe(true);
+      expect((yield* call("t3_operator_request_status", bare, alice)).isError).toBe(true);
+      expect((yield* call("t3_operator_request_resolve", bareDecision, alice)).isError).toBe(true);
+      for (const scope of [caller, bob]) {
+        expect(
+          (yield* call(
+            "t3_operator_request",
+            {
+              ...create,
+              externalId: "ops:reserved",
+            },
+            scope,
+          )).isError,
+        ).toBe(true);
+      }
       expect(
         (yield* call("t3_operator_request_status", id, alice)).structuredContent,
       ).toMatchObject({
@@ -377,8 +398,39 @@ it.live(
           privateReceipt: { answers: { approved: true } },
         });
       }
+      const laterRunId = RunId.make("run:mcp-later");
+      const later = {
+        ...caller,
+        thread: { ...caller.thread, operatorRequestRunId: laterRunId, providerSessionId: "later" },
+      };
+      expect(
+        (yield* call(
+          "t3_operator_request",
+          {
+            ...create,
+            externalId: "stale-credential",
+          },
+          caller,
+        ).pipe(Effect.provideService(ActiveRun, laterRunId))).isError,
+      ).toBe(true);
+      expect(
+        (yield* call("t3_operator_request", create, later).pipe(
+          Effect.provideService(ActiveRun, laterRunId),
+        )).isError,
+      ).toBe(true);
+      const laterStatus = yield* call("t3_operator_request_status", id, later);
+      expect(laterStatus.structuredContent).toMatchObject({ status: "submitted" });
+      expect(laterStatus.structuredContent).not.toHaveProperty("privateReceipt");
+      expect(
+        (yield* call("t3_operator_request", { ...create, externalId: "new-card" }, later).pipe(
+          Effect.provideService(ActiveRun, laterRunId),
+        )).structuredContent,
+      ).toMatchObject({ runId: laterRunId, status: "pending" });
       expect((yield* call("t3_operator_request_list", {}, alice)).structuredContent).toMatchObject({
-        requests: [expect.not.objectContaining({ privateReceipt: expect.anything() })],
+        requests: [
+          expect.not.objectContaining({ privateReceipt: expect.anything() }),
+          expect.not.objectContaining({ privateReceipt: expect.anything() }),
+        ],
       });
       const explicit = { threadId: ownThread, externalId: "principal-created" };
       expect(

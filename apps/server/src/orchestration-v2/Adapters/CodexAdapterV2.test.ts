@@ -10521,125 +10521,160 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("sets CANICODE_HOME when resuming a native child to discover its model", () =>
-    Effect.gen(function* () {
-      const selected = yield* Deferred.make<OrchestrationV2Subagent>();
-      const requests: Array<unknown> = [];
-      const cwd = "/workspace/child";
-      const harness = yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario: RESUME_SCENARIO,
-          entries: [
-            ...codexReplayPreamble({
-              nativeThreadId: RESUME_NATIVE_THREAD,
-              nativeTurnId: RESUME_NATIVE_TURN,
-              prompt: RESUME_PROMPT,
-            }),
-            {
-              type: "emit_inbound",
-              frame: {
-                method: "item/completed",
-                params: {
-                  item: {
-                    type: "subAgentActivity",
-                    id: "discover-child-model",
-                    kind: "started",
-                    agentThreadId: RESUME_CHILD_THREAD,
-                    agentPath: "/root/resume_agent",
-                  },
-                  threadId: RESUME_NATIVE_THREAD,
-                  turnId: RESUME_NATIVE_TURN,
-                  completedAtMs: 1782622441000,
-                },
-              },
-            },
-            {
-              type: "expect_outbound",
-              frame: {
-                id: 4,
-                method: "thread/read",
-                params: { threadId: RESUME_CHILD_THREAD, includeTurns: false },
-              },
-            },
-            {
-              type: "emit_inbound",
-              frame: { id: 4, result: { thread: { id: RESUME_CHILD_THREAD, cwd } } },
-            },
-            {
-              type: "expect_outbound",
-              frame: { id: 5, method: "config/read", params: { cwd, includeLayers: false } },
-            },
-            {
-              type: "emit_inbound",
-              frame: {
-                id: 5,
-                result: {
-                  config: {
-                    mcp_servers: {
-                      envprobe: { command: "node" },
-                      remote: { url: "https://example.test/mcp" },
+  it.effect.each(["known cwd", "missing cwd", "wrong thread", "read failed"] as const)(
+    "resumes child metadata only with a verified child cwd (%s)",
+    (metadata) =>
+      Effect.gen(function* () {
+        const selected = yield* Deferred.make<OrchestrationV2Subagent>();
+        const read = yield* Deferred.make<void>();
+        const requests: Array<unknown> = [];
+        const configAfterRead: Array<unknown> = [];
+        const cwd = "/workspace/child";
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: RESUME_SCENARIO,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId: RESUME_NATIVE_THREAD,
+                nativeTurnId: RESUME_NATIVE_TURN,
+                prompt: RESUME_PROMPT,
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/completed",
+                  params: {
+                    item: {
+                      type: "subAgentActivity",
+                      id: "discover-child-model",
+                      kind: "started",
+                      agentThreadId: RESUME_CHILD_THREAD,
+                      agentPath: "/root/resume_agent",
                     },
+                    threadId: RESUME_NATIVE_THREAD,
+                    turnId: RESUME_NATIVE_TURN,
+                    completedAtMs: 1782622441000,
                   },
-                  origins: {},
                 },
               },
-            },
-            {
-              type: "expect_outbound",
-              frame: {
-                id: 6,
-                method: "thread/resume",
-                params: { threadId: RESUME_CHILD_THREAD, excludeTurns: true, config: {} },
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: 4,
+                  method: "thread/read",
+                  params: { threadId: RESUME_CHILD_THREAD, includeTurns: false },
+                },
               },
-            },
-            {
-              type: "emit_inbound",
-              frame: {
-                id: 6,
-                result: { thread: { id: RESUME_CHILD_THREAD }, model: "child-model" },
+              {
+                type: "emit_inbound",
+                frame:
+                  metadata === "read failed"
+                    ? { id: 4, error: { code: -32603, message: "Child metadata unavailable" } }
+                    : {
+                        id: 4,
+                        result: {
+                          thread: {
+                            id: metadata === "wrong thread" ? "another-child" : RESUME_CHILD_THREAD,
+                            ...(metadata === "missing cwd" ? {} : { cwd }),
+                          },
+                        },
+                      },
               },
-            },
-          ],
-        }),
-        (event) =>
-          event.type === "subagent.updated" && event.subagent.model === "child-model"
-            ? Deferred.succeed(selected, event.subagent)
-            : Effect.void,
-        (method, params) =>
-          Effect.sync(() => {
-            if (method === "thread/resume") requests.push(params);
+              ...(metadata === "known cwd"
+                ? ([
+                    {
+                      type: "expect_outbound",
+                      frame: {
+                        id: 5,
+                        method: "config/read",
+                        params: { cwd, includeLayers: false },
+                      },
+                    },
+                    {
+                      type: "emit_inbound",
+                      frame: {
+                        id: 5,
+                        result: {
+                          config: {
+                            mcp_servers: {
+                              envprobe: { command: "node" },
+                              remote: { url: "https://example.test/mcp" },
+                            },
+                          },
+                          origins: {},
+                        },
+                      },
+                    },
+                    {
+                      type: "expect_outbound",
+                      frame: {
+                        id: 6,
+                        method: "thread/resume",
+                        params: { threadId: RESUME_CHILD_THREAD, excludeTurns: true, config: {} },
+                      },
+                    },
+                    {
+                      type: "emit_inbound",
+                      frame: {
+                        id: 6,
+                        result: { thread: { id: RESUME_CHILD_THREAD }, model: "child-model" },
+                      },
+                    },
+                  ] satisfies Array<CodexReplay.CodexAppServerReplayEntry>)
+                : []),
+            ],
           }),
-      );
-      yield* harness.runtime.startTurn(
-        makeCodexTestTurnInput({
-          threadId: harness.threadId,
-          providerThread: harness.providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("attempt-discover-child-model"),
-          text: RESUME_PROMPT,
-        }),
-      );
-      yield* Deferred.await(selected);
-      assert.deepEqual(requests, [
-        {
-          threadId: RESUME_CHILD_THREAD,
-          excludeTurns: true,
-          config: {
-            "shell_environment_policy.set.CANICODE_HOME": harness.serverConfig.baseDir,
-            "mcp_servers.envprobe.env.CANICODE_HOME": harness.serverConfig.baseDir,
+          (event) =>
+            event.type === "subagent.updated" && event.subagent.model === "child-model"
+              ? Deferred.succeed(selected, event.subagent)
+              : Effect.void,
+          (method, params) =>
+            method === "thread/read"
+              ? Deferred.succeed(read, undefined).pipe(Effect.asVoid)
+              : Effect.sync(() => {
+                  if (method === "thread/resume") requests.push(params);
+                  if (method === "config/read" && Deferred.isDoneUnsafe(read)) {
+                    configAfterRead.push(params);
+                  }
+                }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-discover-child-model"),
+            text: RESUME_PROMPT,
+          }),
+        );
+        if (metadata !== "known cwd") {
+          yield* Deferred.await(read);
+          yield* TestClock.adjust("5 seconds");
+          assert.deepEqual(requests, []);
+          assert.deepEqual(configAfterRead, []);
+          return;
+        }
+        yield* Deferred.await(selected);
+        assert.deepEqual(requests, [
+          {
+            threadId: RESUME_CHILD_THREAD,
+            excludeTurns: true,
+            config: {
+              "shell_environment_policy.set.CANICODE_HOME": harness.serverConfig.baseDir,
+              "mcp_servers.envprobe.env.CANICODE_HOME": harness.serverConfig.baseDir,
+            },
           },
-        },
-      ]);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(

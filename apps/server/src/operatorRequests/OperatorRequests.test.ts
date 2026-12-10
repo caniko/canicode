@@ -93,7 +93,7 @@ function fixture(
           }),
       },
     }).pipe(Effect.provide(NodeCrypto.layer));
-    return { service, commands, created };
+    return { service, commands, created, cards };
   });
 }
 
@@ -172,24 +172,74 @@ describe("OperatorRequests", () => {
     }),
   );
 
-  it.effect("returns a synchronous answer without a second wake", () =>
+  it.effect("expires a duplicate in place and never enqueues a wake", () =>
     Effect.gen(function* () {
-      const { service, commands, created } = yield* fixture();
-      const waiting = yield* service
-        .create({
-          ...input,
-          threadId,
-          externalId: "sync",
-          waitPolicy: { mode: "sync", syncTimeoutMs: 5_000 },
-        })
-        .pipe(Effect.forkChild);
-      yield* Deferred.await(created);
-      const answered = yield* service.resolve({ externalId: "sync", status: "submitted" });
-      expect(yield* Fiber.join(waiting)).toEqual(answered);
-      expect(answered.receipt?.status).toBe("submitted");
-      expect(commands).toHaveLength(2);
-      expect(commands.every((command) => command.wake === undefined)).toBe(true);
+      const { service, commands } = yield* fixture();
+      const expiresAt = "2026-01-01T00:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(expiresAt) - 1);
+      const create = { ...input, threadId, externalId: "expiry-retry", expiresAt };
+      const original = yield* service.create(create);
+      yield* TestClock.setTime(Date.parse(expiresAt));
+      expect(yield* service.create(create)).toMatchObject({
+        requestId: original.requestId,
+        status: "expired",
+      });
+      expect(commands.map(({ request, wake }) => [request.status, wake])).toEqual([
+        ["pending", undefined],
+        ["expired", undefined],
+      ]);
     }),
+  );
+
+  it.effect("retains issuer keys when their thread is deleted and the service restarts", () =>
+    Effect.gen(function* () {
+      const { service, cards } = yield* fixture();
+      const externalId = "ops:deleted-thread";
+      yield* service.create({ ...input, threadId, externalId });
+      cards.clear();
+      const reopened = (yield* fixture()).service;
+      expect(
+        yield* Effect.flip(
+          reopened.create({
+            ...input,
+            threadId: ThreadId.make("replacement-thread"),
+            externalId,
+          }),
+        ),
+      ).toMatchObject({ reason: "invalid_request" });
+      expect(
+        yield* Effect.flip(reopened.resolve({ externalId, status: "submitted" })),
+      ).toMatchObject({ reason: "not_found" });
+    }),
+  );
+
+  it.effect.each([undefined, false, true])(
+    "handles explicit wake %s with a sync waiter",
+    (wakeThread) =>
+      Effect.gen(function* () {
+        const { service, commands, created } = yield* fixture();
+        const waiting = yield* service
+          .create({
+            ...input,
+            threadId,
+            externalId: "sync",
+            waitPolicy: { mode: "sync", syncTimeoutMs: 5_000 },
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(created);
+        const answered = yield* service.resolve({
+          externalId: "sync",
+          status: "submitted",
+          wakeThread,
+        });
+        expect(yield* Fiber.join(waiting)).toEqual(answered);
+        expect(answered.receipt?.status).toBe("submitted");
+        expect(commands).toHaveLength(2);
+        expect(commands.map(({ wake, wakeOnly }) => [wake !== undefined, wakeOnly])).toEqual([
+          [false, undefined],
+          [wakeThread === true, undefined],
+        ]);
+      }),
   );
 
   it.effect("wakes exactly once when a sync caller disconnects during decision persistence", () =>

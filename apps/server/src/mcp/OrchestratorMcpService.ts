@@ -3904,6 +3904,13 @@ const make = Effect.gen(function* () {
       const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
+      const operatorRequestThreadId =
+        scope.client?.localOperator === true
+          ? undefined
+          : (scope.thread?.threadId ??
+            (scope.client?.linked === true && shell.linkOrigin?.sessionId === scope.client.sessionId
+              ? shell.id
+              : null));
       const timeline = yield* threadManagement
         .getTimelinePage(shell.id, {
           ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
@@ -3912,6 +3919,7 @@ const make = Effect.gen(function* () {
             : {}),
           limit,
           view,
+          ...(operatorRequestThreadId === undefined ? {} : { operatorRequestThreadId }),
           ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
         })
         .pipe(Effect.mapError(threadManagementFailure));

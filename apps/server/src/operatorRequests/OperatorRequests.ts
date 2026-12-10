@@ -35,6 +35,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
@@ -44,12 +45,15 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 
 export const LOCAL_OPERATOR_OWNER = "owner";
+export const OPERATOR_CLI_ISSUER = "operator-cli";
 
 type RecordCommand = Extract<OrchestrationV2InternalCommand, { type: "operator_request.record" }>;
 type RequestEffect<A> = Effect.Effect<A, OperatorRequestError>;
 type RequestScope = {
   /** Null disables standalone access; omitted preserves legacy local ownership. */
   readonly ownerPrincipal?: string | null;
+  readonly issuerNamespace?: string | undefined;
+  readonly issuerGrantId?: string | undefined;
   readonly allowThread?: (threadId: ThreadId) => Effect.Effect<boolean, { readonly _tag: string }>;
 };
 type OperatorRequestService = {
@@ -118,6 +122,20 @@ const decodeStandalone = Schema.decodeUnknownSync(standaloneJson);
 const encodeStandalone = Schema.encodeSync(standaloneJson);
 const standaloneOwner = (scope?: RequestScope) =>
   scope?.ownerPrincipal === undefined ? LOCAL_OPERATOR_OWNER : scope.ownerPrincipal;
+const issuerOf = (scope?: RequestScope) =>
+  scope?.issuerNamespace ??
+  (standaloneOwner(scope) === LOCAL_OPERATOR_OWNER
+    ? OPERATOR_CLI_ISSUER
+    : `oauth:${standaloneOwner(scope) ?? ""}`);
+const externalKeyJson = Schema.fromJsonString(
+  Schema.Struct({
+    requestId: OperatorRequestRecord.fields.requestId,
+    threadId: OperatorRequestRecord.fields.threadId,
+    runId: OperatorRequestRecord.fields.runId,
+  }),
+);
+const decodeExternalKey = Schema.decodeUnknownSync(externalKeyJson);
+const encodeExternalKey = Schema.encodeSync(externalKeyJson);
 const decodeCreate = Schema.decodeUnknownSync(OperatorRequestCreateInput);
 const receiptJson = Schema.fromJsonString(OperatorRequestReceipt);
 const decodeReceipt = Schema.decodeUnknownSync(receiptJson);
@@ -247,6 +265,22 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   const creationLock = yield* Semaphore.make(1);
   const io = <A>(action: () => Promise<A>) =>
     Effect.tryPromise({ try: action, catch: storeFailure });
+  const externalKeyPath = (issuerNamespace: string, externalId: string) =>
+    NodePath.join(
+      storage,
+      "external-ids",
+      `${NodeCrypto.createHash("sha256")
+        .update(JSON.stringify([issuerNamespace, externalId]))
+        .digest("hex")}.json`,
+    );
+  const readExternalKey = (path: string) =>
+    io(async () => {
+      const data = await NodeFSP.readFile(path, "utf8").catch((cause: unknown) => {
+        if (errno(cause) !== "ENOENT") throw cause;
+        return undefined;
+      });
+      return data === undefined ? undefined : decodeExternalKey(data);
+    });
   // Standalone records are local to this server instance, just like its projection DB.
   for (const record of yield* io(async () => {
     const files = await NodeFSP.readdir(recordsDir).catch((cause: unknown) => {
@@ -309,7 +343,26 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     ) {
       return yield* failure("invalid_request", "Supply a requestId, turnItemId, or externalId.");
     }
-    const [record, duplicate] = yield* matching({ ...input, includeTerminal: true }, scope);
+    let lookup = input;
+    const externalOnly =
+      input.externalId !== undefined &&
+      input.threadId === undefined &&
+      input.requestId === undefined &&
+      input.turnItemId === undefined;
+    const issuer = issuerOf(scope);
+    const key = externalOnly
+      ? yield* readExternalKey(externalKeyPath(issuer, input.externalId))
+      : undefined;
+    if (key !== undefined) lookup = { ...input, requestId: key.requestId, threadId: key.threadId };
+    const matches = yield* matching({ ...lookup, includeTerminal: true }, scope);
+    const [record, duplicate] = externalOnly
+      ? matches.filter(
+          (record) =>
+            (record.issuerNamespace ?? (record.threadId === undefined ? issuer : undefined)) ===
+              issuer &&
+            (key === undefined || (record.threadId === key.threadId && record.runId === key.runId)),
+        )
+      : matches;
     if (duplicate !== undefined)
       return yield* failure("invalid_request", "Operator request identifier is ambiguous.");
     if (record === undefined) return yield* failure("not_found", "Operator request was not found.");
@@ -492,7 +545,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           };
     const { record: saved } = yield* persist(
       { ...record, status: input.status, updatedAt: decidedAt, receipt },
-      waiter === undefined ? wake : undefined,
+      waiter === undefined || input.wakeThread === true ? wake : undefined,
       undefined,
       undefined,
       writeLocalReceipt
@@ -508,7 +561,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       return yield* alreadyTerminal();
     }
     if (waiter !== undefined) {
-      if (wake !== undefined) {
+      if (wake !== undefined && input.wakeThread === undefined) {
         const limit = yield* DispatchModeLimit;
         waiter.fallback = persist(saved, wake, undefined, true).pipe(
           Effect.provideService(DispatchModeLimit, limit),
@@ -550,6 +603,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
             catch: () => failure("invalid_request", "Invalid operator request."),
           });
           const owner = standaloneOwner(scope);
+          const issuerNamespace = issuerOf(scope);
+          if (validated.externalId?.startsWith("ops:") && issuerNamespace !== OPERATOR_CLI_ISSUER)
+            return yield* failure("invalid_request", "Operator request identifier is reserved.");
           if (validated.threadId === undefined && owner === null) {
             return yield* failure(
               "invalid_request",
@@ -577,38 +633,61 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           }
           const { record, waiter, sequence } = yield* creationLock.withPermit(
             Effect.gen(function* () {
-              const lookup = {
-                ...(validated.externalId === undefined
-                  ? { requestId }
-                  : { externalId: validated.externalId }),
-                includeTerminal: true,
-              };
-              if (validated.externalId !== undefined) {
-                const conflict =
-                  validated.threadId === undefined
-                    ? owner === LOCAL_OPERATOR_OWNER &&
-                      (yield* projection
-                        .listOperatorRequests(lookup)
-                        .pipe(Effect.mapError(storeFailure))).length !== 0
-                    : matchingStandalone(lookup, LOCAL_OPERATOR_OWNER).length !== 0;
-                if (conflict)
-                  return yield* failure(
-                    "invalid_request",
-                    "Operator request identifier is in use.",
-                  );
-              }
-              const [existing] =
-                validated.threadId === undefined
-                  ? matchingStandalone(lookup, owner)
-                  : yield* matching(lookup, { ownerPrincipal: null });
+              const byExternal = validated.externalId !== undefined;
+              const lookup = byExternal
+                ? { externalId: validated.externalId, includeTerminal: true }
+                : { requestId, includeTerminal: true };
+              const keyPath =
+                validated.externalId === undefined
+                  ? undefined
+                  : externalKeyPath(issuerNamespace, validated.externalId);
+              const key = keyPath === undefined ? undefined : yield* readExternalKey(keyPath);
+              const candidates = yield* matching(lookup, { ownerPrincipal: owner });
+              const conflict = () =>
+                failure("invalid_request", "Operator request identifier is in use.");
+              const existing = candidates.find(
+                (candidate) =>
+                  (candidate.issuerNamespace ??
+                    (candidate.threadId === undefined ? issuerNamespace : undefined)) ===
+                  issuerNamespace,
+              );
+              if (
+                byExternal &&
+                key === undefined &&
+                (yield* projection
+                  .listOperatorRequests({
+                    ...lookup,
+                    includeDeleted: true,
+                  })
+                  .pipe(Effect.mapError(storeFailure))).some(
+                  ({ request }) => request.issuerNamespace === undefined,
+                )
+              )
+                return yield* conflict();
+              if (
+                key !== undefined &&
+                (existing === undefined ||
+                  key.requestId !== existing.requestId ||
+                  key.threadId !== existing.threadId ||
+                  key.runId !== existing.runId)
+              )
+                return yield* conflict();
               if (existing !== undefined) {
-                if (existing.threadId !== validated.threadId) {
-                  return yield* failure(
-                    "invalid_request",
-                    "Operator request identifier is in use.",
-                  );
+                if (
+                  existing.threadId !== validated.threadId ||
+                  existing.runId !== validated.runId ||
+                  existing.issuerGrantId !== scope?.issuerGrantId ||
+                  (validated.requestId !== undefined && validated.requestId !== existing.requestId)
+                )
+                  return yield* conflict();
+                if (keyPath !== undefined && key === undefined) {
+                  yield* io(() => writePrivateFile(keyPath, encodeExternalKey(existing)));
                 }
-                return { record: existing, waiter: undefined, sequence: undefined };
+                return {
+                  record: yield* refresh(existing, scope),
+                  waiter: undefined,
+                  sequence: undefined,
+                };
               }
               const turnItemId =
                 validated.turnItemId ??
@@ -631,6 +710,12 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
               );
               if (standalone.has(requestId) || conflicts.length !== 0)
                 return yield* failure("invalid_request", "Operator request ID is in use.");
+              // Reserve before publication so a crash cannot leave a card with a reusable key.
+              if (keyPath !== undefined) {
+                yield* io(() =>
+                  writePrivateFile(keyPath, encodeExternalKey({ ...validated, requestId })),
+                );
+              }
               const now = DateTime.formatIso(yield* DateTime.now);
               const waitPolicy = validated.waitPolicy ?? { mode: "async" };
               const waiter =
@@ -642,6 +727,10 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                 {
                   ...validated,
                   requestId,
+                  issuerNamespace,
+                  ...(scope?.issuerGrantId === undefined
+                    ? {}
+                    : { issuerGrantId: scope.issuerGrantId }),
                   ...(turnItemId === undefined ? {} : { turnItemId }),
                   waitPolicy,
                   status: "pending",
