@@ -1,4 +1,5 @@
 import type {
+  RunId,
   ThreadId,
   WorktreeSetupSnapshot,
   WorktreeSetupStage,
@@ -74,12 +75,13 @@ export class WorktreeSetupTracker extends Context.Service<
     readonly awaitWorkspaceRelease: (threadId: ThreadId) => Effect.Effect<void>;
     readonly trackWorkspaceRetry: (
       threadId: ThreadId,
+      runId: RunId,
     ) => Effect.Effect<
       { readonly awaitStop: Effect.Effect<void>; readonly isStopped: Effect.Effect<boolean> },
       never,
       Scope.Scope
     >;
-    readonly stopWorkspaceRetries: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly stopWorkspaceRetries: (threadId: ThreadId, runId?: RunId) => Effect.Effect<void>;
     readonly get: (threadId: ThreadId) => Effect.Effect<WorktreeSetupSnapshot | null>;
     readonly stream: (threadId: ThreadId) => Stream.Stream<WorktreeSetupSnapshot | null>;
   }
@@ -122,7 +124,7 @@ export const make = Effect.gen(function* () {
     ThreadId,
     { count: number; readonly released: Deferred.Deferred<void> }
   >();
-  const workspaceRetries = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
+  const workspaceRetries = new Map<ThreadId, Map<Deferred.Deferred<void>, RunId>>();
   const changes = yield* PubSub.unbounded<{
     readonly threadId: ThreadId;
     readonly snapshot: WorktreeSetupSnapshot | null;
@@ -353,13 +355,14 @@ export const make = Effect.gen(function* () {
 
   const trackWorkspaceRetry = Effect.fn("WorktreeSetupTracker.trackWorkspaceRetry")(function* (
     threadId: ThreadId,
+    runId: RunId,
   ) {
     const stopped = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const stopped = Deferred.makeUnsafe<void>();
         let retries = workspaceRetries.get(threadId);
-        if (retries === undefined) workspaceRetries.set(threadId, (retries = new Set()));
-        retries.add(stopped);
+        if (retries === undefined) workspaceRetries.set(threadId, (retries = new Map()));
+        retries.set(stopped, runId);
         return stopped;
       }),
       (stopped) =>
@@ -377,10 +380,11 @@ export const make = Effect.gen(function* () {
 
   const stopWorkspaceRetries = Effect.fn("WorktreeSetupTracker.stopWorkspaceRetries")(function* (
     threadId: ThreadId,
+    runId?: RunId,
   ) {
     yield* Effect.sync(() => {
-      for (const stopped of workspaceRetries.get(threadId) ?? []) {
-        Deferred.doneUnsafe(stopped, Effect.void);
+      for (const [stopped, ownerRunId] of workspaceRetries.get(threadId) ?? []) {
+        if (runId === undefined || runId === ownerRunId) Deferred.doneUnsafe(stopped, Effect.void);
       }
     });
   });

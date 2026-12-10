@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -15,6 +16,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -475,5 +477,167 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
         updatedAt: "2026-11-23T14:02:17.000Z",
       },
     ]);
+  }),
+);
+
+it.effect("guarded interrupt refuses shared-session work unless the target run owns it", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:scoped-interrupt-restart");
+    const sessionId = ProviderSessionId.make("session:scoped-interrupt-restart");
+    const providerTurnId = ProviderTurnId.make("turn:scoped-interrupt-restart");
+    const attemptId = RunAttemptId.make("attempt:scoped-interrupt-restart");
+    const expectedRunId = RunId.make("run:scoped-interrupt:expected");
+    const foreignRunId = RunId.make("run:scoped-interrupt:foreign");
+    const providerThread = {
+      id: ProviderThreadId.make("provider-thread:scoped-interrupt-restart"),
+      driver,
+      providerInstanceId,
+      providerSessionId: sessionId,
+    } as unknown as OrchestrationV2ProviderThread;
+    const projection = makeProjection({
+      now,
+      threadId,
+      providerThread,
+      providerTurnId,
+      attemptId,
+    });
+    type InterruptInput = Parameters<
+      ProviderAdapter.ProviderAdapterV2SessionRuntime["interruptTurn"]
+    >[0];
+    const interrupts: Array<InterruptInput> = [];
+    const runtime = {
+      instanceId: providerInstanceId,
+      driver,
+      providerSessionId: sessionId,
+      interruptTurn: (input: InterruptInput) => Effect.sync(() => void interrupts.push(input)),
+    } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+
+    const buildLayer = (input: {
+      readonly turnStatus: "running" | "completed";
+      readonly expectedRunStatus: "failed" | "running" | "completed";
+      readonly soleRun?: true;
+      readonly tasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
+      readonly items?: ReadonlyArray<OrchestrationV2TurnItem>;
+    }) => {
+      const currentProviderThread = {
+        ...providerThread,
+        ...(input.tasks === undefined ? {} : { pendingBackgroundTasks: input.tasks }),
+      };
+      return ProviderTurnControlService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getProviderControlContext: () =>
+                Effect.succeed({
+                  providerThread: currentProviderThread,
+                  providerTurn: {
+                    ...projection.providerTurns[0]!,
+                    status: input.turnStatus,
+                  },
+                  attempt: projection.attempts[0],
+                  message: undefined,
+                  run: {
+                    id: expectedRunId,
+                    status: input.expectedRunStatus,
+                    activeAttemptId: attemptId,
+                  } as OrchestrationV2Run,
+                }),
+              getThreadRecords: () =>
+                Effect.succeed({
+                  ...projection,
+                  runs: [
+                    ...(input.soleRun ? [] : [{ id: foreignRunId, status: "completed" }]),
+                    { id: expectedRunId, status: input.expectedRunStatus },
+                  ],
+                  providerThreads: [currentProviderThread],
+                  turnItems: input.items ?? [],
+                }) as unknown as ReturnType<
+                  ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]
+                >,
+            }),
+            layerSessions(sessionId, runtime),
+            Layer.mock(EventSink.EventSinkV2)({
+              latestSequence: () => Effect.succeed(0),
+              stream: () => Stream.empty,
+            }),
+            Layer.mock(McpAppModelContext.McpAppModelContext)({}),
+          ),
+        ),
+      );
+    };
+
+    const interrupt = Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      yield* control.interrupt({
+        threadId,
+        providerSessionId: sessionId,
+        providerThreadId: providerThread.id,
+        providerTurnId,
+        expectedRunId,
+      });
+    });
+    const untaggedTask = { taskId: "bg:unknown", kind: "command" } as const;
+    const foreignTask = { ...untaggedTask, runId: foreignRunId };
+    const untaggedItem = {
+      id: TurnItemId.make("item:scoped-interrupt:unknown"),
+      type: "command_execution",
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: providerThread.id,
+      providerTurnId,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "running",
+      title: "Detached command",
+      input: "background work",
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+    } as const satisfies OrchestrationV2TurnItem;
+    for (const input of [
+      { turnStatus: "completed", expectedRunStatus: "completed", tasks: [foreignTask] },
+      { turnStatus: "running", expectedRunStatus: "running", tasks: [foreignTask] },
+      { turnStatus: "completed", expectedRunStatus: "failed", tasks: [untaggedTask] },
+      { turnStatus: "completed", expectedRunStatus: "failed", items: [untaggedItem] },
+      {
+        turnStatus: "completed",
+        expectedRunStatus: "completed",
+        items: [
+          {
+            ...untaggedItem,
+            runId: foreignRunId,
+            providerThreadId: ProviderThreadId.make("provider-thread:scoped-interrupt:child"),
+          },
+        ],
+      },
+    ] as const) {
+      const refused = yield* interrupt.pipe(Effect.provide(buildLayer(input)), Effect.exit);
+      assert.isTrue(Exit.isFailure(refused));
+      assert.isEmpty(interrupts);
+    }
+
+    for (const input of [
+      {
+        turnStatus: "completed",
+        expectedRunStatus: "completed",
+        tasks: [{ ...untaggedTask, runId: expectedRunId }],
+      },
+      {
+        turnStatus: "completed",
+        expectedRunStatus: "failed",
+        soleRun: true,
+        tasks: [untaggedTask],
+        items: [untaggedItem],
+      },
+    ] as const) {
+      yield* interrupt.pipe(Effect.provide(buildLayer(input)));
+    }
+    assert.deepEqual(
+      interrupts.map(({ requestRuntimeRestart }) => requestRuntimeRestart),
+      [true, true],
+    );
   }),
 );

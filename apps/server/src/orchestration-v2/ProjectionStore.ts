@@ -4050,13 +4050,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND (completed_at IS NULL) = 1
           AND status <> 'queued'
           AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+        -- Stop needs a second non-queued run to rule out ownership of untagged work.
         UNION
         SELECT run_id FROM (
           SELECT run_id
           FROM orchestration_v2_projection_runs
           WHERE thread_id = ${threadId} ${forStop ? sql`AND status <> 'queued'` : sql``}
           ORDER BY ordinal DESC
-          LIMIT 1
+          LIMIT ${forStop ? 2 : 1}
         )
         UNION
         SELECT run_id FROM (

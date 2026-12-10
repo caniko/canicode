@@ -1,10 +1,8 @@
 import {
-  CommandId,
   MessageId,
   type ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
-  type OrchestrationV2Run,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   type TaskFolderError,
@@ -12,9 +10,7 @@ import {
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
-import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -189,18 +185,6 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   return { type: "worktree" as const, baseRef: branch };
 });
 
-/** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
-const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
-  namespace: string,
-  key: string,
-) {
-  const crypto = yield* Digest.Digest;
-  // @effect-diagnostics-next-line globalJsonInEffect:off - a JSON pair keeps the caller apart from the key.
-  const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
-  const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
-  return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
-});
-
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -229,19 +213,6 @@ const withSavedProjectSettings = Effect.gen(function* () {
 const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
 );
-
-const originalRunForMessage = (runs: readonly OrchestrationV2Run[], messageId: MessageId) => {
-  let original: OrchestrationV2Run | undefined;
-  for (const run of runs) {
-    if (
-      run.userMessageId === messageId &&
-      (original === undefined || run.ordinal < original.ordinal)
-    ) {
-      original = run;
-    }
-  }
-  return original;
-};
 
 const launchThread = (requiresAdmission: boolean) =>
   McpToolAccess.startsThreads(
@@ -286,10 +257,10 @@ const launchThread = (requiresAdmission: boolean) =>
         // command it already accepted.
         const commandId =
           admission !== undefined
-            ? yield* launchCommandId("m3-paperclip-launch-v1", admission.requestId)
+            ? Paperclip.startAdmissionCommandId(admission.requestId)
             : input.clientRequestId === undefined
               ? yield* newCommandId()
-              : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+              : Paperclip.launchCommandId(scope.requestNamespace, input.clientRequestId);
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
         const attachments = input.attachments ?? [];
@@ -406,7 +377,7 @@ const launchThread = (requiresAdmission: boolean) =>
           }
           if (launched !== null) {
             const receipt = yield* context.threads
-              .getCommandReceipt(CommandId.make(`${commandId}:initial-message`))
+              .getCommandReceipt(Paperclip.initialMessageCommandId(commandId))
               .pipe(Effect.mapError(unavailable));
             if (Option.isSome(receipt)) {
               if (
@@ -422,7 +393,7 @@ const launchThread = (requiresAdmission: boolean) =>
               const { runs } = yield* context.threads
                 .getThreadRecords(threadId, ["runs"])
                 .pipe(Effect.mapError(unavailable));
-              const run = originalRunForMessage(runs, messageId);
+              const run = Paperclip.originalRunForMessage(runs, messageId);
               if (run === undefined) return yield* unavailable();
               if (run.status === "preparing") {
                 const launch = yield* ThreadLaunch.ThreadLaunchService;
@@ -711,7 +682,7 @@ const launchThread = (requiresAdmission: boolean) =>
         const run =
           admission === undefined
             ? result.projection.runs.find((run) => run.userMessageId === messageId)
-            : originalRunForMessage(result.projection.runs, messageId);
+            : Paperclip.originalRunForMessage(result.projection.runs, messageId);
         return {
           threadId: thread.id,
           link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),

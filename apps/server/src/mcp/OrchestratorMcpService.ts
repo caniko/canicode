@@ -4066,26 +4066,21 @@ const make = Effect.gen(function* () {
       }
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(admission?.requestId ?? input.clientRequestId);
-      const commandScope =
+      const { messageId, commandId } =
         admission === undefined
-          ? scope
-          : {
-              ...scope,
-              requestNamespace: `m3-paperclip-launch-v1:${input.threadId}`,
-            };
-      const messageId = stableOperationMessageId({
-        scope: commandScope,
-        requestKey: key,
-        operation: "thread-send",
-      });
+          ? {
+              messageId: stableOperationMessageId({
+                scope,
+                requestKey: key,
+                operation: "thread-send",
+              }),
+              commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
+            }
+          : Paperclip.admissionSendIds(input.threadId, key);
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope: commandScope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -4121,6 +4116,7 @@ const make = Effect.gen(function* () {
         messageId,
         runId: result.run.id,
         ...(result.originalRunId === undefined ? {} : { originalRunId: result.originalRunId }),
+        ...(result.originalRunIdPruned === true ? { originalRunIdPruned: true as const } : {}),
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,

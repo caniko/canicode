@@ -14,6 +14,7 @@ import {
 } from "../persistence/OrchestrationEventStore.ts";
 import * as SqliteMaint from "../persistence/Services/SqliteMaintService.ts";
 import { deletionClosure, readJson, runOwnershipEdges } from "../persistence/ThreadRetention.ts";
+import { admissionSendCommandPrefix } from "./PaperclipDispatchPolicy.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
@@ -144,6 +145,16 @@ export const layerFromMaintenance = Layer.effect(
               WHEN event.application_event_version = 1 THEN 0
               -- The legacy importer treats a thread without thread.created as not yet imported.
               WHEN event.event_type = 'thread.created' THEN 0
+              -- The accepted send receipt points at this event even after a steer is requeued.
+              WHEN event.event_type = 'message.updated'
+                AND event.command_id GLOB ${`${admissionSendCommandPrefix}*:thread-send:*`}
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads AS thread
+                  WHERE thread.thread_id = event.stream_id
+                    AND CASE WHEN json_valid(thread.payload_json)
+                      THEN json_extract(thread.payload_json, '$.paperclipPolicy.rootThreadId')
+                    END = event.stream_id
+                ) THEN 0
               -- Codex usage history reads the selection a run attempt started with.
               WHEN event.event_type = 'run.updated'
                 AND json_extract(event.payload_json, '$.status') = 'running' THEN 0

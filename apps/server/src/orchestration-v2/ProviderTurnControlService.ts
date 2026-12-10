@@ -1,4 +1,5 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   MessageId,
   type ModelSelection,
@@ -7,6 +8,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  type RunId,
   ThreadId,
   withMessageSenderNote,
 } from "@t3tools/contracts";
@@ -62,6 +64,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
+    readonly expectedRunId?: RunId;
   }) => Effect.Effect<
     void | ProviderAdapter.ProviderAdapterV2SubagentOutcome,
     ProviderTurnControlError
@@ -308,6 +311,73 @@ export const layer: Layer.Layer<
                 ? {}
                 : { requestedAt: input.subagent.requestedAt }),
             });
+          }
+          if (input.expectedRunId !== undefined) {
+            const scope = yield* projections
+              .getThreadRecords(input.threadId, ["runs", "providerThreads", "turnItems"], {
+                turnItemStatuses: ["pending", "running", "waiting"],
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderTurnControlError({
+                      threadId: input.threadId,
+                      operation: "interrupt",
+                      providerTurnId: input.providerTurnId,
+                      cause,
+                    }),
+                ),
+              );
+            const nonQueuedRuns = scope.runs.filter((run) => run.status !== "queued");
+            const canAttributeUntaggedWork =
+              nonQueuedRuns.length === 1 && nonQueuedRuns[0]?.id === input.expectedRunId;
+            const sessionProviderThreadIds = new Set(
+              scope.providerThreads
+                .filter(
+                  (candidate) =>
+                    candidate.id === loaded.providerThread.id ||
+                    (loaded.providerThread.providerSessionId !== null &&
+                      candidate.providerSessionId === loaded.providerThread.providerSessionId),
+                )
+                .map((candidate) => candidate.id),
+            );
+            const knownProviderThreadIds = new Set(
+              scope.providerThreads.map((candidate) => candidate.id),
+            );
+            const hasForeignSessionWork =
+              scope.runs.some(
+                (run) =>
+                  run.id !== input.expectedRunId &&
+                  (run.status === "preparing" ||
+                    run.status === "starting" ||
+                    run.status === "running" ||
+                    run.status === "waiting"),
+              ) ||
+              pendingBackgroundTurnItems(scope).some(
+                (item) =>
+                  item.providerThreadId != null &&
+                  (sessionProviderThreadIds.has(item.providerThreadId) ||
+                    !knownProviderThreadIds.has(item.providerThreadId)) &&
+                  (item.runId != null
+                    ? item.runId !== input.expectedRunId
+                    : !canAttributeUntaggedWork),
+              ) ||
+              scope.providerThreads
+                .filter((candidate) => sessionProviderThreadIds.has(candidate.id))
+                .flatMap((candidate) => candidate.pendingBackgroundTasks ?? [])
+                .some((task) =>
+                  task.runId !== undefined
+                    ? task.runId !== input.expectedRunId
+                    : !canAttributeUntaggedWork,
+                );
+            if (hasForeignSessionWork) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: `Cannot interrupt shared provider session for ${input.expectedRunId} while live work may belong to another run.`,
+              });
+            }
           }
           // Settled turns still reach adapters, which alone know whether background work remains.
           yield* session.value

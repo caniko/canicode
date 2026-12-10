@@ -349,7 +349,7 @@ it.effect.each(["accepted", "missing receipt event", "promoted"] as const)(
         { id: current, status: promoted ? "running" : "queued" },
       ],
       providerTurns: [],
-      messages: [{ id: messageId, runId: current }],
+      messages: [{ id: messageId, runId: scenario === "accepted" ? original : current }],
       turnItems: promoted
         ? [
             {
@@ -432,9 +432,12 @@ it.effect.each(["accepted", "missing receipt event", "promoted"] as const)(
         status: promoted ? "running" : "queued",
       });
       expect(sent.delivery).toBe(promoted ? "steered" : "queued");
-      expect(sent.originalRunId ?? sent.run.id).toBe(
-        scenario === "missing receipt event" ? current : original,
+      expect(sent.originalRunIdPruned).toBe(
+        scenario === "missing receipt event" ? true : undefined,
       );
+      if (scenario !== "missing receipt event") {
+        expect(sent.originalRunId ?? sent.run.id).toBe(original);
+      }
     }).pipe(Effect.provide(layer));
   },
 );

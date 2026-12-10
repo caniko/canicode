@@ -582,6 +582,8 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   runId: RunId,
   /** The accepted receipt's run, when different from the effective delivery run. */
   originalRunId: Schema.optional(RunId),
+  /** The admission event is gone; runId is only the effective delivery run. */
+  originalRunIdPruned: Schema.optional(Schema.Literal(true)),
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),

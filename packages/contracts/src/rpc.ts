@@ -349,6 +349,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2PaperclipReadError,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadHandoff,
@@ -2612,6 +2613,33 @@ const WsOrchestrationV2GetThreadProjectionRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetPaperclipAdmissionStatusRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionStatus,
+  {
+    payload: OrchestrationV2RpcSchemas.getPaperclipAdmissionStatus.input,
+    success: OrchestrationV2RpcSchemas.getPaperclipAdmissionStatus.output,
+    error: Schema.Union([OrchestrationV2PaperclipReadError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetPaperclipAdmissionReceiptRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionReceipt,
+  {
+    payload: OrchestrationV2RpcSchemas.getPaperclipAdmissionReceipt.input,
+    success: OrchestrationV2RpcSchemas.getPaperclipAdmissionReceipt.output,
+    error: Schema.Union([OrchestrationV2PaperclipReadError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetPaperclipRunDrainStateRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getPaperclipRunDrainState,
+  {
+    payload: OrchestrationV2RpcSchemas.getPaperclipRunDrainState.input,
+    success: OrchestrationV2RpcSchemas.getPaperclipRunDrainState.output,
+    error: Schema.Union([OrchestrationV2PaperclipReadError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2StopWorkflowRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.stopWorkflow, {
   payload: OrchestrationV2RpcSchemas.stopWorkflow.input,
   success: OrchestrationV2RpcSchemas.stopWorkflow.output,
@@ -3198,6 +3226,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
+  WsOrchestrationV2GetPaperclipAdmissionStatusRpc,
+  WsOrchestrationV2GetPaperclipAdmissionReceiptRpc,
+  WsOrchestrationV2GetPaperclipRunDrainStateRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,

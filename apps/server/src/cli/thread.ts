@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -176,6 +177,31 @@ export const reportThreadErrors = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const decodeFailureText = Schema.decodeUnknownOption(Schema.fromJsonString(OrchestratorMcpFailure));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 export const printJson = (value: unknown) => Console.log(encodeJson(value));
+
+export const AdmittedLineWriter = Context.Reference<
+  (line: string, callback: (error?: Error | null) => void) => void
+>("t3/cli/thread/AdmittedLineWriter", {
+  defaultValue: () => (line, callback) => {
+    process.stdout.write(line, callback);
+  },
+});
+
+const writeAdmittedLine = Effect.fn("cli.thread.writeAdmittedLine")(function* (value: unknown) {
+  const write = yield* AdmittedLineWriter;
+  const line = encodeJson(value) + "\n";
+  yield* Effect.callback<void, ThreadToolFailedError>((resume) => {
+    write(line, (error) =>
+      resume(
+        error == null
+          ? Effect.void
+          : new ThreadToolFailedError({
+              tool: "stdout",
+              detail: `Could not write admission receipt: ${error.message}`,
+            }),
+      ),
+    );
+  });
+});
 
 const ToolResult = Schema.Struct({
   isError: Schema.optional(Schema.Boolean),
@@ -887,7 +913,7 @@ export const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
-    readonly admittedRunId?: RunId;
+    readonly admittedRunId?: RunId | null;
     readonly delivery?: OrchestratorMcpThreadSendResult["delivery"];
   },
 ) {
@@ -1183,6 +1209,14 @@ const threadStartCommand = Command.make("start", {
             },
             ThreadLaunchResult,
           );
+          if (flags.wait && flags.json && Option.isSome(flags.admission)) {
+            yield* writeAdmittedLine({
+              event: "admitted",
+              threadId: launched.threadId,
+              runId: launched.runId,
+              admittedRunId: launched.runId,
+            });
+          }
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);
             return yield* finishRun(tools, {
@@ -1225,15 +1259,23 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const { originalRunId, ...sent } = yield* tools.call(
+          const { originalRunId, originalRunIdPruned, ...sent } = yield* tools.call(
             "t3_thread_send",
             { threadId, message, mode: "queue", ...output },
             OrchestratorMcpThreadSendResult,
           );
           const receipt = Option.isSome(flags.admission)
-            ? { admittedRunId: originalRunId ?? sent.runId }
+            ? { admittedRunId: originalRunIdPruned ? null : (originalRunId ?? sent.runId) }
             : {};
           if (flags.wait) {
+            if (flags.json && Option.isSome(flags.admission)) {
+              yield* writeAdmittedLine({
+                event: "admitted",
+                threadId,
+                runId: sent.runId,
+                ...receipt,
+              });
+            }
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,

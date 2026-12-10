@@ -5,6 +5,7 @@ import { it } from "@effect/vitest";
 import {
   EnvironmentId,
   type ModelSelection,
+  OrchestrationV2RpcSchemas,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -14,13 +15,15 @@ import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { describe, expect } from "vite-plus/test";
+import * as Schema from "effect/Schema";
+import { describe, expect, vi } from "vite-plus/test";
 import {
   type Admission,
   allowedChild,
   allowedPrimary,
   allowedThreadSelection,
   authenticateAdmission,
+  getPaperclipAdmissionStatus,
   matchesCheckout,
   matchesPrimary,
   verifyAdmission,
@@ -63,6 +66,7 @@ const keyConfig = (path?: string) =>
   ConfigProvider.layer(
     ConfigProvider.fromEnv({
       env: path === undefined ? {} : { CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE: path },
+      preserveEmptyStrings: true,
     }),
   );
 
@@ -95,11 +99,44 @@ describe("Paperclip admission and persisted run policy", () => {
     expect(verifyAdmission(sign({ ...claim, requestId: "bad id" }), key, now)).toBeUndefined();
   });
 
+  it("rejects malformed UTF-16 in Paperclip receipt keys", () => {
+    const valid = Schema.is(OrchestrationV2RpcSchemas.getPaperclipAdmissionReceipt.input);
+    expect(valid({ action: "send", requestId: "wake-42", threadId: "thread:😀" })).toBe(true);
+    expect(valid({ action: "send", requestId: "wake-42", threadId: "thread:\ud800" })).toBe(false);
+    expect(valid({ action: "send", requestId: "\udc00", threadId: "thread" })).toBe(false);
+  });
+
   it.effect("authenticates Paperclip only with the configured server public key", () =>
     Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      vi.stubEnv("CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE", undefined);
       const fs = yield* FileSystem.FileSystem;
       const pem = yield* fs.makeTempFileScoped();
       yield* fs.writeFileString(pem, key.export({ type: "spki", format: "pem" }).toString());
+      expect(yield* getPaperclipAdmissionStatus().pipe(Effect.provide(keyConfig()))).toEqual({
+        admissionRequired: false,
+        publicKeyFingerprint: null,
+      });
+      expect(yield* getPaperclipAdmissionStatus().pipe(Effect.provide(keyConfig(pem)))).toEqual({
+        admissionRequired: true,
+        publicKeyFingerprint: NodeCrypto.createHash("sha256")
+          .update(key.export({ type: "spki", format: "der" }))
+          .digest("hex"),
+      });
+      const unreadable = yield* getPaperclipAdmissionStatus().pipe(
+        Effect.provide(keyConfig(`${pem}/missing`)),
+        Effect.flip,
+      );
+      expect(unreadable.message).toMatch(/unreadable or invalid/);
+      const malformedConfig = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE: { unexpected: "path" },
+        }),
+      );
+      for (const layer of [keyConfig(""), keyConfig(" "), malformedConfig]) {
+        const error = yield* getPaperclipAdmissionStatus().pipe(Effect.provide(layer), Effect.flip);
+        expect(error._tag).toBe("InvalidAdmissionPublicKey");
+      }
       const claim = {
         ...start,
         expiresAt: Math.floor((yield* Clock.currentTimeMillis) / 1000) + 60,
@@ -107,17 +144,28 @@ describe("Paperclip admission and persisted run policy", () => {
       const authenticate = authenticateAdmission(sign(claim));
       expect(yield* authenticate.pipe(Effect.provide(keyConfig(pem)))).toEqual(claim);
       expect(yield* authenticate.pipe(Effect.provide(keyConfig()))).toBeUndefined();
-      expect(yield* authenticate.pipe(Effect.provide(keyConfig(`${pem}/missing`)))).toBeUndefined();
+      expect(
+        (yield* authenticate.pipe(Effect.provide(keyConfig(`${pem}/missing`)), Effect.flip))._tag,
+      ).toBe("InvalidAdmissionPublicKey");
       yield* fs.writeFileString(
         pem,
         privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
       );
-      expect(yield* authenticate.pipe(Effect.provide(keyConfig(pem)))).toBeUndefined();
+      expect((yield* authenticate.pipe(Effect.provide(keyConfig(pem)), Effect.flip))._tag).toBe(
+        "InvalidAdmissionPublicKey",
+      );
       yield* fs.writeFileString(
         pem,
         "-----BEGIN PUBLIC KEY-----\ninvalid\n-----END PUBLIC KEY-----",
       );
-      expect(yield* authenticate.pipe(Effect.provide(keyConfig(pem)))).toBeUndefined();
+      expect((yield* authenticate.pipe(Effect.provide(keyConfig(pem)), Effect.flip))._tag).toBe(
+        "InvalidAdmissionPublicKey",
+      );
+      const malformed = yield* getPaperclipAdmissionStatus().pipe(
+        Effect.provide(keyConfig(pem)),
+        Effect.flip,
+      );
+      expect(malformed.message).toMatch(/unreadable or invalid/);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

@@ -331,7 +331,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
-  const advertisesAdmission = (yield* Paperclip.admissionPublicKeyFile).length > 0;
+  const advertisesAdmission = yield* Paperclip.admissionPublicKeyFile().pipe(
+    Effect.match({ onSuccess: (path) => path !== undefined, onFailure: () => true }),
+  );
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -415,6 +417,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? undefined
         : yield* Paperclip.authenticateAdmission(admissionToken).pipe(
             Effect.provideService(ConfigProvider.ConfigProvider, configProvider),
+            Effect.catchTags({ InvalidAdmissionPublicKey: () => Effect.undefined }),
           );
     if (
       admissionToken !== undefined &&

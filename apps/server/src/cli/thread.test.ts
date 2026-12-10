@@ -31,6 +31,7 @@ import {
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import {
+  AdmittedLineWriter,
   finishRun,
   launchModelSelection,
   readLatestMessages,
@@ -224,6 +225,7 @@ it.effect.each([
   { command: "start", supported: false },
   { command: "start", supported: true },
   { command: "start", supported: true, launchToolMissing: true },
+  { command: "start", supported: true, accepted: true },
   { command: "send", supported: false },
   { command: "send", supported: true },
   { command: "send", supported: true, accepted: true },
@@ -243,7 +245,13 @@ it.effect.each([
         delivery: "steered",
       };
       let promoted = false;
+      let pruned = false;
       let expectsAdmission = true;
+      const admissionWrite = Promise.withResolvers<{ line: string; flush: () => void }>();
+      let admissionFlushed = false;
+      let requestedAdmittedWait = false;
+      const waitStarted = Promise.withResolvers<void>();
+      const finishWait = Promise.withResolvers<void>();
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-admission-" });
@@ -293,14 +301,22 @@ it.effect.each([
         if (request.params?.name === "t3_thread_wait") {
           assert.isNull(header);
           const waitedRunId = request.params.arguments?.runId;
-          if (waitedRunId !== undefined) assert.equal(waitedRunId, effectiveRunId);
+          if (waitedRunId !== undefined) {
+            requestedAdmittedWait = true;
+            if (expectsAdmission) assert.isTrue(admissionFlushed);
+            assert.equal(waitedRunId, promoted ? effectiveRunId : runId);
+            if (expectsAdmission) {
+              waitStarted.resolve();
+              await finishWait.promise;
+            }
+          }
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
             result: {
               structuredContent: {
                 threadId,
-                runId: effectiveRunId,
+                runId: promoted ? effectiveRunId : runId,
                 status: waitedRunId === undefined ? "running" : "completed",
                 timedOut: waitedRunId === undefined,
               },
@@ -321,7 +337,7 @@ it.effect.each([
                   createdBy: "agent",
                   creationSource: "mcp",
                   status: "completed",
-                  latestRunId: effectiveRunId,
+                  latestRunId: promoted ? effectiveRunId : runId,
                   activeRunId: null,
                   providerInstanceId: "ohmypi",
                   model: "test",
@@ -365,7 +381,17 @@ it.effect.each([
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
-            result: { structuredContent: promoted ? { ...steered, originalRunId } : sent },
+            result: {
+              structuredContent:
+                command === "start"
+                  ? { threadId, runId, projectId: "project-1" }
+                  : promoted
+                    ? {
+                        ...steered,
+                        ...(pruned ? { originalRunIdPruned: true } : { originalRunId }),
+                      }
+                    : sent,
+            },
           });
         }
         return new Response(null, {
@@ -375,31 +401,89 @@ it.effect.each([
       });
       if (accepted) {
         const run = Command.runWith(threadCommand, { version: "0.0.0" });
-        const args = ["send", threadId, "Continue.", "--base-dir", baseDir, "--json"];
-        yield* run([...args, "--admission", admission]);
-        promoted = true;
-        yield* run([...args, "--admission", admission]);
-        yield* run([...args, "--admission", admission, "--wait"]);
-        assert.lengthOf(
-          methods.filter((method) => method === "t3_thread_wait"),
-          2,
+        const args = [
+          command,
+          command === "start" ? "project-1" : threadId,
+          "Continue.",
+          "--base-dir",
+          baseDir,
+          "--json",
+        ];
+        if (command === "send") {
+          yield* run([...args, "--admission", admission]);
+          promoted = true;
+          yield* run([...args, "--admission", admission]);
+          pruned = true;
+          yield* run([...args, "--admission", admission]);
+          const logs = yield* TestConsole.logLines;
+          assert.deepEqual(
+            logs.map((line) => JSON.parse(String(line))),
+            [
+              { ...sent, admittedRunId: runId },
+              { ...steered, admittedRunId: runId },
+              { ...steered, admittedRunId: null },
+            ],
+          );
+        }
+
+        const offset = (yield* TestConsole.logLines).length;
+        const waitedRunId = promoted ? effectiveRunId : runId;
+        const waiting = yield* run([...args, "--admission", admission, "--wait"]).pipe(
+          Effect.provideService(AdmittedLineWriter, (line, flush) =>
+            admissionWrite.resolve({ line, flush }),
+          ),
+          Effect.forkChild,
         );
-        promoted = false;
-        expectsAdmission = false;
-        yield* run(args);
-        const logs = yield* TestConsole.logLines;
-        assert.deepEqual(JSON.parse(String(logs[0])), { ...sent, admittedRunId: runId });
-        assert.deepEqual(JSON.parse(String(logs[1])), { ...steered, admittedRunId: runId });
-        assert.deepEqual(JSON.parse(String(logs[2])), {
+        const { line, flush } = yield* Effect.raceFirst(
+          Effect.promise(() => admissionWrite.promise),
+          Fiber.join(waiting).pipe(Effect.andThen(Effect.die("No admission receipt was written"))),
+        );
+        assert.deepEqual(JSON.parse(line), {
+          event: "admitted",
           threadId,
-          runId: effectiveRunId,
-          admittedRunId: runId,
-          delivery: "steered",
+          runId: waitedRunId,
+          admittedRunId: pruned ? null : runId,
+        });
+        assert.isTrue(line.endsWith("\n"));
+        assert.isFalse(requestedAdmittedWait);
+        admissionFlushed = true;
+        flush();
+        yield* Effect.raceFirst(
+          Effect.promise(() => waitStarted.promise),
+          Fiber.join(waiting),
+        );
+        finishWait.resolve();
+        yield* Fiber.join(waiting);
+        const final = {
+          threadId,
+          runId: waitedRunId,
+          admittedRunId: pruned ? null : runId,
+          ...(command === "send" ? { delivery: "steered" } : {}),
           status: "completed",
           reply: null,
           error: null,
-        });
-        assert.deepEqual(JSON.parse(String(logs[3])), sent);
+        };
+        assert.deepEqual(
+          (yield* TestConsole.logLines).slice(offset).map((line) => JSON.parse(String(line))),
+          [final],
+        );
+
+        promoted = false;
+        expectsAdmission = false;
+        yield* run([...args, "--wait"]);
+        assert.deepEqual(
+          (yield* TestConsole.logLines).slice(offset + 1).map((line) => JSON.parse(String(line))),
+          [
+            {
+              threadId,
+              runId,
+              ...(command === "send" ? { delivery: "queued" } : {}),
+              status: "completed",
+              reply: null,
+              error: null,
+            },
+          ],
+        );
         return;
       }
       const outcome = yield* Command.runWith(threadCommand, { version: "0.0.0" })([

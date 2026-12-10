@@ -4442,8 +4442,17 @@ describe("OrchestratorMcpService thread lookup", () => {
             status: "running",
             delivery: "steered",
           });
-          assert.lengthOf(commands, 2);
-          assert.equal(commands[0], commands[1]);
+          const prunedReplay = yield* mcp.sendToThread(
+            { ...client, requestNamespace: "after-pruning", paperclipAdmission: admission },
+            input,
+          );
+          assert.include(prunedReplay, {
+            runId: replay.runId,
+            originalRunIdPruned: true,
+            delivery: "steered",
+          });
+          assert.notProperty(prunedReplay, "originalRunId");
+          assert.deepEqual(commands, [commands[0], commands[0], commands[0]]);
         }).pipe(
           Effect.provide(
             service(
@@ -4453,10 +4462,12 @@ describe("OrchestratorMcpService thread lookup", () => {
                 getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
                 sendToThread: (input) => {
                   commands.push(input.commandId);
-                  if (commands.length === 2) {
+                  if (commands.length > 1) {
                     return Effect.succeed({
                       run: { id: RunId.make("run:paperclip-steered"), status: "running" },
-                      originalRunId: RunId.make("run:paperclip-continued"),
+                      ...(commands.length === 2
+                        ? { originalRunId: RunId.make("run:paperclip-continued") }
+                        : { originalRunIdPruned: true }),
                       delivery: "steered",
                     } as never);
                   }

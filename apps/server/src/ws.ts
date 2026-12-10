@@ -84,6 +84,7 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2PaperclipReadError,
   OrchestrationV2ThreadLaunchError,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
@@ -142,6 +143,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import * as Paperclip from "./orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -2589,6 +2591,29 @@ export const layerWsRpc = (
                       }),
                   ),
                 ),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionStatus]: () =>
+          Paperclip.getPaperclipAdmissionStatus().pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2PaperclipReadError({ operation: "admission status", cause }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionReceipt]: (input) =>
+          threadManagement.getPaperclipAdmissionReceipt(input).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2PaperclipReadError({ operation: "admission receipt", cause }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getPaperclipRunDrainState]: (input) =>
+          threadManagement.getPaperclipRunDrainState(input).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2PaperclipReadError({ operation: "run drain state", cause }),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>

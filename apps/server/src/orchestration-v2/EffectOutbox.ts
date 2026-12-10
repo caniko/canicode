@@ -68,6 +68,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    expectedRunId: Schema.optional(RunId),
     subagent: Schema.optional(Schema.Struct({ id: NodeId, nativeTaskId: Schema.String })),
   }),
   Schema.Struct({
@@ -142,6 +143,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated-tasks.stop"),
+    expectedRunId: Schema.optional(RunId),
     reason: Schema.optional(Schema.String),
   }),
 ]);
@@ -159,6 +161,15 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",
+] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+
+export const THREAD_TEARDOWN_EFFECT_TYPES = [
+  "provider-session.detach",
+  "scheduled-tasks.cleanup",
+  "terminal.cleanup",
+  "preview.cleanup",
+  "attachment.cleanup",
+  "thread-content.purge",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -247,6 +258,7 @@ export interface EffectOutboxV2Shape {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
+    readonly runId?: RunId;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -542,7 +554,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason }) {
+        function* ({ threadId, effectTypes, reason, runId }) {
           if (effectTypes.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly effect_id: string }>`
@@ -556,6 +568,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              ${runId === undefined ? sql`` : sql`AND json_extract(payload_json, '$.runId') = ${runId}`}
             RETURNING effect_id
           `;
           return rows.map(({ effect_id }) => effect_id);
@@ -808,6 +821,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             FROM orchestration_v2_effect_outbox
             WHERE status IN ('succeeded', 'cancelled')
               AND completed_at < ${cutoff}
+              -- A settled start retry is evidence that the failed run no longer owes one.
+              AND NOT (
+                effect_type = 'provider-runtime.continue'
+                AND command_id GLOB 'command:restart-continuation-retry:*'
+              )
+              -- Keep proof that teardown recovered while the earlier failed row is retained.
+              AND NOT (
+                status = 'succeeded'
+                AND effect_type IN ${sql.in(THREAD_TEARDOWN_EFFECT_TYPES)}
+                AND effect_type <> 'attachment.cleanup'
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_effect_outbox AS failed
+                  WHERE failed.thread_id = orchestration_v2_effect_outbox.thread_id
+                    AND failed.effect_type = orchestration_v2_effect_outbox.effect_type
+                    AND failed.status = 'failed'
+                    AND failed.rowid < orchestration_v2_effect_outbox.rowid
+                    AND (failed.effect_type <> 'provider-session.detach'
+                      OR (json_extract(orchestration_v2_effect_outbox.payload_json, '$.providerSessionId') =
+                          json_extract(failed.payload_json, '$.providerSessionId')
+                        AND json_extract(orchestration_v2_effect_outbox.payload_json, '$.handoffRunId') IS NULL
+                        AND (coalesce(json_extract(failed.payload_json, '$.revokeMcpCredential'), 0) != 1
+                          OR json_extract(orchestration_v2_effect_outbox.payload_json, '$.revokeMcpCredential') = 1)))
+                )
+              )
               AND NOT (
                 effect_type = 'provider-runtime.continue'
                 AND EXISTS (

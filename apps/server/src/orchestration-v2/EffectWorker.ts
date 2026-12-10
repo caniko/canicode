@@ -293,6 +293,9 @@ export const layerExecutor: Layer.Layer<
                 providerSessionId: request.providerSessionId,
                 providerThreadId: request.providerThreadId,
                 providerTurnId: request.providerTurnId,
+                ...(request.expectedRunId === undefined
+                  ? {}
+                  : { expectedRunId: request.expectedRunId }),
                 ...(request.subagent === undefined
                   ? {}
                   : {
@@ -353,6 +356,9 @@ export const layerExecutor: Layer.Layer<
                           threadId: effect.threadId,
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
+                          ...(request.expectedRunId === undefined
+                            ? {}
+                            : { expectedRunId: request.expectedRunId }),
                         }),
                 ),
                 Effect.mapError(
@@ -752,6 +758,7 @@ export const layerExecutor: Layer.Layer<
               .stopDelegatedTasks({
                 threadId: effect.threadId,
                 commandId: effect.commandId,
+                expectedRunId: effect.request.expectedRunId,
                 reason: effect.request.reason,
               })
               .pipe(
