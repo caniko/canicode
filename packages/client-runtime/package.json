@@ -339,6 +339,10 @@
       "types": "./src/state/orchestration.ts",
       "default": "./src/state/orchestration.ts"
     },
+    "./state/thread-transcript": {
+      "types": "./src/state/threadTranscriptCopy.ts",
+      "default": "./src/state/threadTranscriptCopy.ts"
+    },
     "./state/thread-stream": {
       "types": "./src/state/threadStream.ts",
       "default": "./src/state/threadStream.ts"
