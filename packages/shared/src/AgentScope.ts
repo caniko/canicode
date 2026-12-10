@@ -1,6 +1,45 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
+export const CGROUP_ROOT = "/sys/fs/cgroup";
+
+export const readCgroupMemoryLimits = Effect.fn("readCgroupMemoryLimits")(function* (
+  cgroup: string,
+  readFile: (path: string) => Effect.Effect<string>,
+) {
+  const limits: Array<{ path: string; max: number; high: number }> = [];
+  for (
+    let path = cgroup;
+    path === CGROUP_ROOT || path.startsWith(`${CGROUP_ROOT}/`);
+    path = path.slice(0, path.lastIndexOf("/"))
+  ) {
+    const max = Number(
+      /^(\d+)$/.exec((yield* readFile(`${path}/memory.max`)).trim())?.[1] ?? Infinity,
+    );
+    const high = Number(
+      /^(\d+)$/.exec((yield* readFile(`${path}/memory.high`)).trim())?.[1] ?? Infinity,
+    );
+    if (Number.isFinite(max) || Number.isFinite(high)) limits.push({ path, max, high });
+  }
+  return limits;
+});
+
+/** False when any cgroup along `cgroup`'s ancestry prohibits swap via `memory.swap.max=0`. */
+export const cgroupAllowsSwap = Effect.fn("cgroupAllowsSwap")(function* (
+  cgroup: string,
+  readFile: (path: string) => Effect.Effect<string>,
+) {
+  for (
+    let path = cgroup;
+    path === CGROUP_ROOT || path.startsWith(`${CGROUP_ROOT}/`);
+    path = path.slice(0, path.lastIndexOf("/"))
+  ) {
+    const swapMax = /^(\d+)$/.exec((yield* readFile(`${path}/memory.swap.max`)).trim())?.[1];
+    if (swapMax !== undefined && Number(swapMax) === 0) return false;
+  }
+  return true;
+});
+
 export interface AgentScopeShape {
   readonly wrap: (input: {
     readonly command: string;
@@ -13,6 +52,7 @@ export interface AgentScopeShape {
     /**
      * Keep a shared process running after a tool OOM when supported.
      * Falls back to ordinary scope behavior on older systemd.
+     * Shared processes are budgeted at the slice level, not per scope.
      */
     readonly shared?: boolean | undefined;
   }) => Effect.Effect<AgentScopeCommand>;

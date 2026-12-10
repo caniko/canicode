@@ -8,6 +8,9 @@ import {
   agentScopeCommand,
   type AgentScopeShape,
   type AgentSystemdScope,
+  cgroupAllowsSwap,
+  CGROUP_ROOT,
+  readCgroupMemoryLimits,
 } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
@@ -43,9 +46,33 @@ const GiB = 1024 ** 3;
  */
 function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
   return {
-    high: hasSwap ? Math.max(totalBytes - 6 * GiB, Math.floor(totalBytes / 2)) : "infinity",
+    high: hasSwap
+      ? Math.max(totalBytes - 6 * GiB, Math.floor(totalBytes / 2))
+      : ("infinity" as const),
     max: Math.max(totalBytes - 4 * GiB, Math.floor(totalBytes * 0.75)),
   };
+}
+
+function scopeMemoryOptions(cap: number, hasSwap: boolean, env: NodeJS.ProcessEnv) {
+  const maxOverride = Number(env.T3CODE_AGENT_SCOPE_MEMORY_MAX_MB) * 1024 ** 2;
+  const highOverride = Number(env.T3CODE_AGENT_SCOPE_MEMORY_HIGH_MB) * 1024 ** 2;
+  const max = Math.min(
+    cap,
+    Number.isSafeInteger(maxOverride) && maxOverride > 0
+      ? maxOverride
+      : Math.min(12 * GiB, Math.max(3 * GiB, Math.floor(cap * 0.65))),
+  );
+  const hasExplicitHigh = Number.isSafeInteger(highOverride) && highOverride > 0;
+  // Without swap, MemoryHigh stalls the scope instead of reaching OOM kill; only apply it when swap exists or explicitly configured.
+  const high = hasExplicitHigh
+    ? Math.min(max, highOverride)
+    : hasSwap
+      ? Math.min(max, Math.min(8 * GiB, Math.max(2 * GiB, Math.floor(cap * 0.45))))
+      : undefined;
+  return [
+    ...(high === undefined ? [] : [`--property=MemoryHigh=${high}`]),
+    `--property=MemoryMax=${max}`,
+  ];
 }
 
 export interface ScopeState {
@@ -134,10 +161,19 @@ export const make = Effect.gen(function* () {
   const run = (command: string, args: ReadonlyArray<string>) =>
     runner.run({ command, args, timeout: "5 seconds" }).pipe(Effect.option);
 
+  const readFile = (file: string) =>
+    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
   const readCgroupFile = (controlGroup: string, file: string) =>
-    fileSystem
-      .readFileString(path.join("/sys/fs/cgroup", controlGroup, file))
-      .pipe(Effect.orElseSucceed(() => ""));
+    readFile(path.join(CGROUP_ROOT, controlGroup, file));
+  let sliceControlGroup: string | undefined;
+  const findAgentSlice = Effect.fn("agentScope.findAgentSlice")(function* (systemctl: string) {
+    if (sliceControlGroup !== undefined) return sliceControlGroup;
+    const shown = yield* run(systemctl, ["--user", "show", AGENT_SLICE, "--property=ControlGroup"]);
+    const controlGroup =
+      shown._tag === "Some" ? parseKeyValues(shown.value.stdout).get("ControlGroup") : undefined;
+    if (controlGroup?.startsWith("/")) sliceControlGroup = controlGroup;
+    return sliceControlGroup;
+  });
 
   // Old agents keep their scopes when the server is killed, and the restarted
   // server resumes their sessions. Stop them first, so two copies of one
@@ -195,6 +231,15 @@ export const make = Effect.gen(function* () {
         yield* Effect.logInfo("Agent scopes are off: no systemd user manager");
         return undefined;
       }
+      const supportsScopeMemory = yield* probe([
+        ...SCOPE_OPTIONS,
+        ...scopeMemoryOptions(NodeOS.totalmem(), true, {}),
+      ]);
+      if (!supportsScopeMemory) {
+        yield* Effect.logWarning(
+          "Could not set per-agent scope memory limits; keeping slice limits",
+        );
+      }
       const setProperties = Effect.fn("agentScope.setProperties")(function* (
         slice: string,
         properties: ReadonlyArray<string>,
@@ -221,37 +266,46 @@ export const make = Effect.gen(function* () {
         Effect.map((text) => /^SwapTotal:\s*0 kB$/m.exec(text) === null),
         Effect.orElseSucceed(() => true),
       );
-      let appliedTotal: number | undefined;
-      let appliedHasSwap: boolean | undefined;
+      let applied: { max: number; high: number } | undefined;
       const memoryLimitsLock = yield* Semaphore.make(1);
       const applyMemoryLimits = memoryLimitsLock.withPermits(1)(
         Effect.gen(function* () {
-          const total = NodeOS.totalmem();
-          const hasSwap = yield* readHasSwap;
-          if (total === appliedTotal && hasSwap === appliedHasSwap) return;
-          const limits = agentSliceMemoryLimits(total, hasSwap);
-          const applied = yield* setProperties(AGENT_SLICE, [
-            `MemoryHigh=${limits.high}`,
-            `MemoryMax=${limits.max}`,
-          ]);
-          if (!applied) return;
-          if (appliedTotal !== undefined) {
-            yield* Effect.logInfo("Agent memory limits follow a memory change", {
-              slice: AGENT_SLICE,
-              previousTotal: appliedTotal,
-              total,
-              ...limits,
-            });
+          const hostHasSwap = yield* readHasSwap;
+          const slice = yield* findAgentSlice(systemctl);
+          const sliceCgroup = slice === undefined ? undefined : path.join(CGROUP_ROOT, slice);
+          const hasSwap =
+            hostHasSwap &&
+            (sliceCgroup === undefined || (yield* cgroupAllowsSwap(sliceCgroup, readFile)));
+          const desired = agentSliceMemoryLimits(NodeOS.totalmem(), hasSwap);
+          let max = desired.max;
+          let high = desired.high === "infinity" ? Infinity : desired.high;
+          if (sliceCgroup !== undefined) {
+            const parent = path.dirname(sliceCgroup);
+            for (const limit of yield* readCgroupMemoryLimits(parent, readFile)) {
+              max = Math.min(max, limit.max);
+              high = Math.min(high, limit.high);
+            }
           }
-          appliedTotal = total;
-          appliedHasSwap = hasSwap;
+          high = Number.isFinite(high) ? Math.min(high, max) : high;
+          if (applied?.max === max && applied.high === high) {
+            return { max, hasSwap, sliceCgroup };
+          }
+          if (
+            yield* setProperties(AGENT_SLICE, [
+              `MemoryHigh=${Number.isFinite(high) ? high : "infinity"}`,
+              `MemoryMax=${max}`,
+            ])
+          ) {
+            applied = { max, high };
+          }
+          return { max: Math.min(max, applied?.max ?? max), hasSwap, sliceCgroup };
         }),
       );
-      yield* applyMemoryLimits;
+      const { max: effectiveCap } = yield* applyMemoryLimits;
       yield* setProperties(AGENTS_PARENT_SLICE, AGENTS_PARENT_PROPERTIES);
       yield* Effect.logInfo("Agent scopes are on", {
         slice: AGENT_SLICE,
-        ...agentSliceMemoryLimits(NodeOS.totalmem(), yield* readHasSwap),
+        effectiveCap,
         oomPolicy: supportsOomPolicy,
       });
       return {
@@ -259,6 +313,7 @@ export const make = Effect.gen(function* () {
         systemctl,
         runtimeDir,
         supportsOomPolicy,
+        supportsScopeMemory,
         applyMemoryLimits,
       };
     }),
@@ -436,41 +491,45 @@ export const make = Effect.gen(function* () {
     return killed._tag === "Some" && killed.value.code === 0;
   });
 
-  let sliceControlGroup: string | undefined;
   const controlGroups: AgentScopeShape["controlGroups"] = Effect.gen(function* () {
     const scope = yield* systemd;
     if (scope === undefined) return undefined;
-    if (sliceControlGroup === undefined) {
-      const shown = yield* run(scope.systemctl, [
-        "--user",
-        "show",
-        AGENT_SLICE,
-        "--property=ControlGroup",
-      ]);
-      const controlGroup =
-        shown._tag === "Some" ? parseKeyValues(shown.value.stdout).get("ControlGroup") : undefined;
-      // Empty until the first agent starts the slice.
-      if (controlGroup === undefined || controlGroup.length === 0) return undefined;
-      sliceControlGroup = controlGroup;
-    }
-    const ownedControlGroup = path.join(sliceControlGroup, ownedSlice);
-    const entries = yield* fileSystem
-      .readDirectory(path.join("/sys/fs/cgroup", ownedControlGroup))
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const slice = yield* findAgentSlice(scope.systemctl);
+    if (slice === undefined) return undefined;
+    const ownedControlGroup = path.join(slice, ownedSlice);
+    const root = path.join(CGROUP_ROOT, slice);
+    const entries = yield* fileSystem.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
     const threadByUnit = new Map(
       [...scopeByThread].flatMap(([threadId, tracked]) =>
         tracked.shared ? [] : [[tracked.unit, threadId] as const],
       ),
     );
-    return {
-      slice: sliceControlGroup,
-      scopes: entries.flatMap((unit) => {
-        const agent = /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(unit)?.[1];
-        return agent === undefined
-          ? []
-          : [{ path: path.join(ownedControlGroup, unit), threadId: threadByUnit.get(unit), agent }];
-      }),
-    } satisfies AgentControlGroups;
+    const scopes: Array<AgentControlGroups["scopes"][number]> = [];
+    for (const unit of entries) {
+      const group = path.join(slice, unit);
+      if (unit.startsWith("app-t3code-agents-") && unit.endsWith(".slice")) {
+        const children = yield* fileSystem
+          .readDirectory(path.join(root, unit))
+          .pipe(Effect.orElseSucceed(() => []));
+        for (const child of children) {
+          const agent = /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(child)?.[1];
+          if (agent !== undefined) {
+            scopes.push({
+              path: path.join(group, child),
+              threadId: group === ownedControlGroup ? threadByUnit.get(child) : undefined,
+              agent,
+            });
+          }
+        }
+      } else if (unit.endsWith(".scope") || unit.endsWith(".service")) {
+        scopes.push({
+          path: group,
+          threadId: threadByUnit.get(unit),
+          agent: /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(unit)?.[1] ?? unit,
+        });
+      }
+    }
+    return { slice, scopes };
   });
 
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
@@ -493,7 +552,15 @@ export const make = Effect.gen(function* () {
       if (resolved === null) return { command, args };
       const scope = yield* systemd;
       if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
-      yield* scope.applyMemoryLimits;
+      const { max: effectiveCap, hasSwap, sliceCgroup } = yield* scope.applyMemoryLimits;
+      const destCgroup =
+        sliceCgroup === undefined
+          ? undefined
+          : survivesRestart === true
+            ? sliceCgroup
+            : path.join(sliceCgroup, ownedSlice);
+      const scopeHasSwap =
+        hasSwap && (destCgroup === undefined || (yield* cgroupAllowsSwap(destCgroup, readFile)));
       const unit = `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
@@ -512,6 +579,9 @@ export const make = Effect.gen(function* () {
           ...SCOPE_OPTIONS,
           ...(scope.supportsOomPolicy
             ? [`--property=OOMPolicy=${continuing ? "continue" : "stop"}`]
+            : []),
+          ...(!shared && scope.supportsScopeMemory
+            ? scopeMemoryOptions(effectiveCap, scopeHasSwap, hostEnvironment)
             : []),
           ...(owned ? [] : ["--collect"]),
         ],

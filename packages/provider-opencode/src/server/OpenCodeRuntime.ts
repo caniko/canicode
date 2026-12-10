@@ -648,9 +648,10 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ...(input.environment !== undefined ? { environment: input.environment } : {}),
       }) || Base64Url.encode(yield* random.randomBytes(32));
 
-    // Scopes close in reverse order. Forking this before the group kill is
-    // registered forgets the ledger entry only once the group is stopped.
+    const unit = launch.unit;
     const ledgerScope = yield* Scope.fork(runtimeScope);
+    // Finalizers run in reverse: kill the group, reap its scope, then forget the ledger entry.
+    if (unit !== undefined) yield* Scope.addFinalizer(runtimeScope, agentScope.stop(unit));
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {

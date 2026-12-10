@@ -314,12 +314,70 @@ function heaviestAgents(
     }));
 }
 
-const CGROUP_ROOT = "/sys/fs/cgroup";
-
 function cgroupNumber(text: string, pattern: RegExp): number | null {
   const value = pattern.exec(text)?.[1];
   return value === undefined ? null : Number(value);
 }
+
+const readCgroupFile = (fs: FileSystem.FileSystem, path: string) =>
+  fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
+
+const readServerCgroup = (fs: FileSystem.FileSystem) =>
+  readCgroupFile(fs, "/proc/self/cgroup").pipe(
+    Effect.map((text) => {
+      const path = /^0::(\/.*)$/m.exec(text)?.[1];
+      return path === undefined ? null : `${AgentScope.CGROUP_ROOT}${path.replace(/\/$/, "")}`;
+    }),
+  );
+
+export const makeLinuxMemorySnapshot = Effect.fn("makeLinuxMemorySnapshot")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const readFile = (path: string) => readCgroupFile(fs, path);
+  return yield* Effect.cachedWithTTL(
+    Effect.gen(function* () {
+      const meminfo = yield* readFile("/proc/meminfo");
+      const available = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+      const hostTotalMemoryBytes = NodeOS.totalmem();
+      const hostAvailableMemoryBytes =
+        available === undefined ? NodeOS.freemem() : Number(available) * 1024;
+      let totalMemoryBytes = hostTotalMemoryBytes;
+      let availableMemoryBytes = hostAvailableMemoryBytes;
+      let availableRatio =
+        hostTotalMemoryBytes > 0
+          ? Math.min(1, Math.max(0, hostAvailableMemoryBytes / hostTotalMemoryBytes))
+          : 1;
+      const cgroup = yield* readServerCgroup(fs);
+      if (cgroup !== null) {
+        for (const { path, max, high } of yield* AgentScope.readCgroupMemoryLimits(
+          cgroup,
+          readFile,
+        )) {
+          totalMemoryBytes = Math.min(totalMemoryBytes, max);
+          const current = cgroupNumber(yield* readFile(`${path}/memory.current`), /^(\d+)$/m);
+          if (current === null) continue;
+          const stat = yield* readFile(`${path}/memory.stat`);
+          const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
+          const effectiveLimit = Math.min(max, high);
+          const headroom = Math.max(0, effectiveLimit - Math.max(0, current - reclaimable));
+          // Both reclaim and throttling happen at the cgroup charging the memory.
+          availableMemoryBytes = Math.min(availableMemoryBytes, headroom);
+          if (Number.isFinite(effectiveLimit)) {
+            availableRatio = Math.min(
+              availableRatio,
+              effectiveLimit > 0 ? Math.min(1, headroom / effectiveLimit) : 0,
+            );
+          }
+        }
+      }
+      return {
+        totalMemoryBytes,
+        availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
+        availableRatio,
+      };
+    }),
+    "5 seconds",
+  );
+});
 
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -338,16 +396,9 @@ const make = Effect.fn("makeHostResources")(function* () {
     readonly usage: ReadonlyMap<string, number>;
   } | null>(null);
 
-  const readFile = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
-
-  // cgroup v2 only; the server's own cgroup, which is `/` inside a container.
-  const serverCgroup = Effect.gen(function* () {
-    const path =
-      platform === "linux"
-        ? /^0::(\/.*)$/m.exec(yield* readFile("/proc/self/cgroup"))?.[1]
-        : undefined;
-    return path === undefined ? null : `${CGROUP_ROOT}${path.replace(/\/$/, "")}`;
-  });
+  const readFile = (path: string) => readCgroupFile(fs, path);
+  const serverCgroup = platform === "linux" ? readServerCgroup(fs) : Effect.succeed(null);
+  const linuxMemory = platform === "linux" ? yield* makeLinuxMemorySnapshot() : undefined;
 
   const readCpuLimit = Effect.fnUntraced(function* (cgroup: string | null) {
     const cpuMax = cgroup
@@ -378,7 +429,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     if (cgroup !== null && options?.ancestors) {
       for (
         let parent = cgroup.slice(0, cgroup.lastIndexOf("/"));
-        parent.length >= CGROUP_ROOT.length;
+        parent.length >= AgentScope.CGROUP_ROOT.length;
         parent = parent.slice(0, parent.lastIndexOf("/"))
       ) {
         const limit = yield* readCpuLimit(parent);
@@ -447,9 +498,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     const ioPsi = linux ? yield* readFile("/proc/pressure/io") : "";
     const agentsPsi =
       agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/memory.pressure`);
-    const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
-    const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
-    const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+    const memory = linuxMemory === undefined ? undefined : yield* linuxMemory;
     // The running sidecar reads it: under pressure a newly spawned `sysctl` may never start.
     const darwinMemoryLevel =
       platform === "darwin"
@@ -496,10 +545,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       memorySome: psiAverage(memoryPsi, "some", "avg10"),
       memoryFull: psiAverage(memoryPsi, "full", "avg10"),
       agentsMemoryFull: psiAverage(agentsPsi, "full", "avg10"),
-      memoryAvailableShare:
-        memoryAvailable === undefined || memoryTotal === undefined || Number(memoryTotal) === 0
-          ? null
-          : Number(memoryAvailable) / Number(memoryTotal),
+      memoryAvailableShare: memory === undefined ? null : memory.availableRatio,
       darwinMemoryLevel,
       cpuSome,
       ioFull: psiAverage(ioPsi, "full", "avg60"),
@@ -633,14 +679,11 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuUtilization = idle === null ? null : Math.min(1, Math.max(0, 1 - idle / capacity));
     }
 
-    let totalMemoryBytes = NodeOS.totalmem();
+    const memory = linuxMemory === undefined ? undefined : yield* linuxMemory;
+    const totalMemoryBytes = memory?.totalMemoryBytes ?? NodeOS.totalmem();
     // On Windows libuv returns GlobalMemoryStatusEx.ullAvailPhys, including standby memory.
-    let availableMemoryBytes = NodeOS.freemem();
-    if (platform === "linux") {
-      const meminfo = yield* readFile("/proc/meminfo");
-      const available = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
-      if (available) availableMemoryBytes = Number(available) * 1024;
-    } else if (platform === "darwin") {
+    let availableMemoryBytes = memory?.availableMemoryBytes ?? NodeOS.freemem();
+    if (platform === "darwin") {
       const output = yield* spawner
         .string(ChildProcess.make("/usr/bin/vm_stat", [], { stdin: "ignore", stderr: "ignore" }))
         .pipe(
@@ -648,24 +691,6 @@ const make = Effect.fn("makeHostResources")(function* () {
           Effect.orElseSucceed(() => ""),
         );
       availableMemoryBytes = darwinAvailableMemory(output) ?? availableMemoryBytes;
-    }
-    const memoryMax = cgroup
-      ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
-      : null;
-    const memoryCurrent =
-      memoryMax === null
-        ? null
-        : cgroupNumber(yield* readFile(`${cgroup}/memory.current`), /^(\d+)$/m);
-    // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
-    if (memoryMax !== null && memoryCurrent !== null) {
-      totalMemoryBytes = Math.min(totalMemoryBytes, memoryMax);
-      // inactive_file is page cache the kernel reclaims before hitting memory.max.
-      const stat = yield* readFile(`${cgroup}/memory.stat`);
-      const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
-      availableMemoryBytes = Math.min(
-        availableMemoryBytes,
-        memoryMax - (memoryCurrent - reclaimable),
-      );
     }
     const disk = yield* diskSpace;
     return {

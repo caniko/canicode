@@ -701,6 +701,8 @@ function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly maxIdleRuntimes?: number;
+  readonly memoryAvailableKb?: number;
   readonly failEventStream?: boolean;
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -845,6 +847,7 @@ function layerTest(input: {
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
       ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
+      ...(input.maxIdleRuntimes === undefined ? {} : { maxIdleRuntimes: input.maxIdleRuntimes }),
     }).pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -861,6 +864,20 @@ function layerTest(input: {
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          ...(input.memoryAvailableKb === undefined
+            ? []
+            : [
+                Layer.effect(
+                  FileSystem.FileSystem,
+                  Effect.map(FileSystem.FileSystem, (fs) => ({
+                    ...fs,
+                    readFileString: (path, encoding) =>
+                      path === "/proc/meminfo"
+                        ? Effect.succeed(`MemAvailable: ${input.memoryAvailableKb} kB\n`)
+                        : fs.readFileString(path, encoding),
+                  })),
+                ),
+              ]),
         ),
       ),
     ),
@@ -1867,13 +1884,13 @@ it.effect(
 );
 
 it.effect.each([
-  { resume: "native resume", supportsNativeResume: true, minutes: 2 },
-  { resume: "no native resume", supportsNativeResume: false, minutes: 30 },
+  { resume: "native resume", supportsNativeResume: true, minutes: 1 },
+  { resume: "no native resume", supportsNativeResume: false, minutes: 10 },
   {
     resume: "turn resume but no restart resume",
     supportsNativeResume: true,
     canResumeAfterRestart: false,
-    minutes: 30,
+    minutes: 10,
   },
 ])(
   "ProviderSessionManagerV2 releases an idle session with $resume after $minutes minutes",
@@ -1915,9 +1932,67 @@ it.effect.each([
     }),
 );
 
-const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
+it.effect.each([{ pressure: false }, { pressure: true }])(
+  "evicts the oldest eligible runtime while preserving requests (memory pressure: $pressure)",
+  ({ pressure }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const open = Effect.fnUntraced(function* (name: string) {
+          const threadId = ThreadId.make(`thread-idle-budget-${name}`);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [
+              yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+            ],
+          });
+          const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+          yield* manager.open(input);
+          return input;
+        });
+        const pending = yield* open("pending");
+        const now = yield* DateTime.now;
+        const { events } = yield* makePendingRuntimeRequestEvents({
+          ...pending,
+          idAllocator,
+          now,
+          providerThread: makeProviderThread({ ...pending, idAllocator, now }),
+        });
+        yield* eventSink.write({ events });
+        const first = yield* open("first");
+        const second = yield* open("second");
+        if (!pressure) yield* manager.open(first);
+        const third = yield* open("third");
+
+        assert.isTrue(yield* manager.isLive(pending.providerSessionId));
+        assert.strictEqual(yield* manager.isLive(first.providerSessionId), !pressure);
+        assert.isFalse(yield* manager.isLive(second.providerSessionId));
+        assert.isTrue(yield* manager.isLive(third.providerSessionId));
+        assert.strictEqual((yield* Ref.get(state)).closeCount, pressure ? 2 : 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            canResumeAfterRestart: true,
+            maxIdleRuntimes: 2,
+            ...(pressure ? { memoryAvailableKb: 1 } : {}),
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, pressure ? "linux" : "win32"),
+      );
+    }),
+);
+
+const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn", budget?: number) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
+    const unloads = yield* Queue.unbounded<string>();
     yield* Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -1999,9 +2074,22 @@ const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
       });
       // The event pump marks the run idle before it publishes the event.
       yield* Fiber.join(terminal);
-      yield* TestClock.adjust("2 seconds");
+      if (budget === undefined) {
+        yield* TestClock.adjust("2 seconds");
+      } else {
+        assert.strictEqual(yield* Queue.take(unloads), "close");
+      }
       assert.isFalse(yield* manager.isLive(providerSessionId));
-    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 1_000,
+          unloads,
+          ...(budget === undefined ? {} : { maxIdleRuntimes: budget, canResumeAfterRestart: true }),
+        }),
+      ),
+    );
   });
 
 it.effect.each([
@@ -2010,6 +2098,10 @@ it.effect.each([
 ] as const)(
   "ProviderSessionManagerV2 keeps a session through a $run that outlasts the idle timeout",
   ({ start }) => idleReleaseAroundRun(start),
+);
+
+it.effect("evicts a resumable runtime at turn end when the idle budget is zero", () =>
+  idleReleaseAroundRun("resumeTurn", 0),
 );
 
 it.effect.each(["session metadata", "session status changes", "provider work"] as const)(

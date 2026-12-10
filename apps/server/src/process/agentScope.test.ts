@@ -51,6 +51,9 @@ const withFakeSystemd = <A, E>(
     noBinSh = false,
     noScopes = false,
     relativePath = false,
+    agentSliceParentLimits,
+    scopeMemory = true,
+    scopeEnvironment,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
@@ -59,6 +62,9 @@ const withFakeSystemd = <A, E>(
     readonly noBinSh?: boolean;
     readonly noScopes?: boolean;
     readonly relativePath?: boolean;
+    readonly agentSliceParentLimits?: { readonly high: number; readonly max: number };
+    readonly scopeMemory?: boolean;
+    readonly scopeEnvironment?: NodeJS.ProcessEnv;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -88,6 +94,9 @@ const withFakeSystemd = <A, E>(
           if (!oomPolicy && args.some((arg) => arg.startsWith("--property=OOMPolicy="))) {
             return output("", 1);
           }
+          if (!scopeMemory && args.some((arg) => arg.startsWith("--property=MemoryMax="))) {
+            return output("", 1);
+          }
           const [, verb, unit = ""] = args;
           if (failingVerbs.has(verb!)) return output("", 1);
           if (stopFails && verb === "stop") {
@@ -113,13 +122,33 @@ const withFakeSystemd = <A, E>(
     if (leftovers) {
       units.set(ownedAgentSlice(stateDir), { activeState: "active", result: "success" });
     }
+    if (agentSliceParentLimits !== undefined) {
+      const parent = "/user.slice/app-t3code.slice";
+      const controlGroup = `${parent}/app-t3code-agents.slice`;
+      units.set("app-t3code-agents.slice", {
+        activeState: "active",
+        result: "success",
+        controlGroup,
+      });
+      NodeFS.mkdirSync(NodePath.join(cgroupRoot, controlGroup), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(cgroupRoot, parent, "memory.high"),
+        String(agentSliceParentLimits.high),
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(cgroupRoot, parent, "memory.max"),
+        String(agentSliceParentLimits.max),
+      );
+    }
     const scope = yield* make.pipe(
       Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: liveOwner }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(
         HostProcess.Environment,
-        noScopes ? { PATH: searchPath } : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
+        noScopes
+          ? { PATH: searchPath }
+          : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1", ...scopeEnvironment },
       ),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
@@ -327,6 +356,89 @@ describe("AgentScope service", () => {
       }),
     );
   });
+
+  it.effect("clamps scope limits against the ancestor cap and ranks direct slice children", () =>
+    withFakeSystemd(
+      ({ scope, calls, cgroupRoot, stateDir, units }) =>
+        Effect.gen(function* () {
+          expect(calls).toContainEqual([
+            "--user",
+            "set-property",
+            "--runtime",
+            "app-t3code-agents.slice",
+            `MemoryHigh=${4 * GiB}`,
+            `MemoryMax=${6 * GiB}`,
+          ]);
+          const agent = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "test",
+            threadId: "a",
+          });
+          expect(agent.args).toContain(`--property=MemoryHigh=${Math.floor(6 * GiB * 0.45)}`);
+          expect(agent.args).toContain(`--property=MemoryMax=${Math.floor(6 * GiB * 0.65)}`);
+          const shared = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "shared",
+            shared: true,
+          });
+          expect(shared.args.filter((arg) => arg.startsWith("--property=Memory"))).toEqual([]);
+          const group = units.get("app-t3code-agents.slice")?.controlGroup;
+          assert.isDefined(group);
+          const nested = `${ownedAgentSlice(stateDir)}/${unitOf(agent)}`;
+          for (const unit of [nested, "t3code-terminal-12345678.scope", "surviving.service"]) {
+            NodeFS.mkdirSync(NodePath.join(cgroupRoot, group!, unit), { recursive: true });
+          }
+          expect((yield* scope.controlGroups)?.scopes).toEqual(
+            expect.arrayContaining([
+              { path: `${group}/${nested}`, threadId: "a", agent: "test" },
+              {
+                path: `${group}/t3code-terminal-12345678.scope`,
+                threadId: undefined,
+                agent: "terminal",
+              },
+              {
+                path: `${group}/surviving.service`,
+                threadId: undefined,
+                agent: "surviving.service",
+              },
+            ]),
+          );
+        }),
+      { agentSliceParentLimits: { high: 4 * GiB, max: 6 * GiB } },
+    ),
+  );
+
+  it.effect("honors configured per-scope caps without exceeding the slice hard limit", () =>
+    withFakeSystemd(
+      ({ scope }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "test" });
+          expect(agent.args).toContain(`--property=MemoryHigh=${3 * GiB}`);
+          expect(agent.args).toContain(`--property=MemoryMax=${6 * GiB}`);
+        }),
+      {
+        agentSliceParentLimits: { high: 4 * GiB, max: 6 * GiB },
+        scopeEnvironment: {
+          T3CODE_AGENT_SCOPE_MEMORY_HIGH_MB: "3072",
+          T3CODE_AGENT_SCOPE_MEMORY_MAX_MB: "16384",
+        },
+      },
+    ),
+  );
+
+  it.effect("keeps the agent scoped when systemd rejects per-scope memory properties", () =>
+    withFakeSystemd(
+      ({ scope }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "test" });
+          expect(agent.args).toContain("--property=OOMPolicy=stop");
+          expect(agent.args.filter((arg) => arg.startsWith("--property=Memory"))).toEqual([]);
+        }),
+      { scopeMemory: false },
+    ),
+  );
 
   it.effect("stops agents a killed server left before startup completes", () =>
     withFakeSystemd(
