@@ -1156,6 +1156,44 @@ describe("CodexAdapterV2 session initialize", () => {
   const replayPreamble = (nativeThreadId: string) =>
     codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" });
 
+  it.effect(
+    "refuses to start a thread when config/read cannot identify its stdio MCP servers",
+    () =>
+      Effect.gen(function* () {
+        const session = yield* openReplaySession(
+          makeCodexReplayTranscript({
+            scenario: "config-read-failure",
+            entries: [
+              ...replayPreamble("never-started").slice(0, 3),
+              {
+                type: "expect_outbound",
+                label: "config/read",
+                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+              },
+              {
+                type: "emit_inbound",
+                label: "config/read failure",
+                frame: { id: 2, error: { code: -32603, message: "workspace config unavailable" } },
+              },
+            ],
+          }),
+        );
+        const failure = yield* session.ensureThread("never-started").pipe(Effect.flip);
+        assert.propertyVal(failure.cause, "_tag", "CodexMcpConfigReadError");
+        assert.match(String(failure.cause), /cannot enforce CANICODE_HOME/);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
     Effect.gen(function* () {
       const initializeAwaitingResponse = yield* Deferred.make<void>();
@@ -10483,6 +10521,127 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("sets CANICODE_HOME when resuming a native child to discover its model", () =>
+    Effect.gen(function* () {
+      const selected = yield* Deferred.make<OrchestrationV2Subagent>();
+      const requests: Array<unknown> = [];
+      const cwd = "/workspace/child";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: RESUME_SCENARIO,
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: RESUME_NATIVE_THREAD,
+              nativeTurnId: RESUME_NATIVE_TURN,
+              prompt: RESUME_PROMPT,
+            }),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/completed",
+                params: {
+                  item: {
+                    type: "subAgentActivity",
+                    id: "discover-child-model",
+                    kind: "started",
+                    agentThreadId: RESUME_CHILD_THREAD,
+                    agentPath: "/root/resume_agent",
+                  },
+                  threadId: RESUME_NATIVE_THREAD,
+                  turnId: RESUME_NATIVE_TURN,
+                  completedAtMs: 1782622441000,
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 4,
+                method: "thread/read",
+                params: { threadId: RESUME_CHILD_THREAD, includeTurns: false },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: { id: 4, result: { thread: { id: RESUME_CHILD_THREAD, cwd } } },
+            },
+            {
+              type: "expect_outbound",
+              frame: { id: 5, method: "config/read", params: { cwd, includeLayers: false } },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 5,
+                result: {
+                  config: {
+                    mcp_servers: {
+                      envprobe: { command: "node" },
+                      remote: { url: "https://example.test/mcp" },
+                    },
+                  },
+                  origins: {},
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 6,
+                method: "thread/resume",
+                params: { threadId: RESUME_CHILD_THREAD, excludeTurns: true, config: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 6,
+                result: { thread: { id: RESUME_CHILD_THREAD }, model: "child-model" },
+              },
+            },
+          ],
+        }),
+        (event) =>
+          event.type === "subagent.updated" && event.subagent.model === "child-model"
+            ? Deferred.succeed(selected, event.subagent)
+            : Effect.void,
+        (method, params) =>
+          Effect.sync(() => {
+            if (method === "thread/resume") requests.push(params);
+          }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-discover-child-model"),
+          text: RESUME_PROMPT,
+        }),
+      );
+      yield* Deferred.await(selected);
+      assert.deepEqual(requests, [
+        {
+          threadId: RESUME_CHILD_THREAD,
+          excludeTurns: true,
+          config: {
+            "shell_environment_policy.set.CANICODE_HOME": harness.serverConfig.baseDir,
+            "mcp_servers.envprobe.env.CANICODE_HOME": harness.serverConfig.baseDir,
+          },
+        },
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(
     "creates a child from %s without the parent's effort",
     (source) =>
@@ -11041,6 +11200,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   if (id === undefined) return;
                   const emit = (result: unknown) =>
                     Queue.offer(input, encoder.encode(JSON.stringify({ id, result }) + "\n"));
+                  if (method === "config/read") {
+                    yield* emit({ config: {}, origins: {} });
+                    return;
+                  }
                   if (method === "thread/turns/list") {
                     yield* emit({
                       data: nativeTurns

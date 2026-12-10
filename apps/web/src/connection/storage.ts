@@ -532,7 +532,7 @@ export interface CatalogBackend {
     sshTunnelClaim?: string,
     expected?: { raw: string | null },
   ) => Effect.Effect<void, ConnectionTransientError>;
-  readonly readBeforeWrite?: true;
+  readonly reloadOnConflict?: () => void;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
 
@@ -544,7 +544,9 @@ function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
         try: () => bridge.getConnectionCatalog(),
         catch: (cause) => catalogError("load", cause),
       }),
-      ...(bridge.onConnectionCatalogChanged === undefined ? {} : { readBeforeWrite: true }),
+      ...(bridge.onConnectionCatalogChanged === undefined
+        ? {}
+        : { reloadOnConflict: () => window.location.reload() }),
       write: (raw, sshTunnelClaim, expected) =>
         Effect.tryPromise({
           try: () => bridge.setConnectionCatalog(raw, sshTunnelClaim, expected),
@@ -642,15 +644,25 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
     function* (transform, sshTunnelClaim) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
-          if (backend.readBeforeWrite) yield* Ref.set(state, Option.none());
           const previous = yield* loadUnlocked();
           const catalog = transform(previous.catalog);
           const raw = yield* encodeCatalog(catalog);
-          yield* backend.write(
-            raw,
-            sshTunnelClaim,
-            backend.readBeforeWrite ? { raw: previous.raw } : undefined,
-          );
+          const reload = backend.reloadOnConflict;
+          if (reload === undefined) {
+            yield* backend.write(raw, sshTunnelClaim);
+          } else {
+            // The registry was hydrated from this snapshot plus this renderer's own writes.
+            yield* backend.write(raw, sshTunnelClaim, { raw: previous.raw }).pipe(
+              Effect.tapError(() =>
+                backend.read.pipe(
+                  Effect.tap((current) =>
+                    current === previous.raw ? Effect.void : Effect.sync(reload),
+                  ),
+                  Effect.ignore,
+                ),
+              ),
+            );
+          }
           yield* Ref.set(state, Option.some({ catalog, raw }));
         }),
       );

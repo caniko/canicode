@@ -3,7 +3,10 @@
 //! agree between target and profile. Unrelated catalog state is never imported or reset.
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -17,12 +20,50 @@ use url::Url;
 pub(crate) const CATALOG_FILE: &str = "desktop-connection-catalog.json";
 const LOCK_FILE: &str = "desktop-connection-catalog.lock";
 
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        deserialize_object(input).map(Self)
+    }
+}
+
+fn deserialize_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
+    struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    input.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+}
+
+fn deserialize_objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Vec<T>, D::Error> {
+    Vec::<ObjectOnly<T>>::deserialize(input)
+        .map(|items| items.into_iter().map(|item| item.0).collect())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImportDocument {
     schema_version: u32,
+    #[serde(deserialize_with = "deserialize_objects")]
     targets: Vec<Target>,
+    #[serde(deserialize_with = "deserialize_objects")]
     profiles: Vec<Profile>,
+    #[serde(deserialize_with = "deserialize_objects")]
     credentials: Vec<Credential>,
     #[serde(rename = "remoteDpopTokens")]
     _remote_dpop_tokens: [(); 0],
@@ -71,6 +112,7 @@ struct Profile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Credential {
     connection_id: String,
+    #[serde(deserialize_with = "deserialize_object")]
     credential: Bearer,
 }
 
@@ -127,6 +169,11 @@ impl ImportDocument {
                     && nonempty_trimmed(&target.environment_id)
                     && nonempty_trimmed(&target.label),
                 "Invalid ID or label in targets entry {}",
+                index + 1
+            );
+            ensure!(
+                !(target.connection_id.starts_with("learned:") && target.connection_id.contains('@')),
+                "Target entry {} uses a learned connectionId with a different credential key",
                 index + 1
             );
             ensure!(
@@ -220,10 +267,16 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
 
 fn read_input(path: &Path, stdin: impl Read) -> Result<ImportDocument> {
     fn decode(reader: impl Read) -> Result<ImportDocument> {
-        serde_json::from_reader(reader).map_err(|error| {
-            // Serde errors can include the rejected value or an attacker-controlled key.
-            anyhow::anyhow!("Invalid import document at line {}, column {} (expected a v1 bearer connection catalog)", error.line(), error.column())
-        })
+        serde_json::from_reader::<_, ObjectOnly<ImportDocument>>(reader)
+            .map(|value| value.0)
+            .map_err(|error| {
+                // Serde errors can include the rejected value or an attacker-controlled key.
+                anyhow::anyhow!(
+                    "Invalid import document at line {}, column {} (expected a v1 bearer connection catalog)",
+                    error.line(),
+                    error.column()
+                )
+            })
     }
     let document = if path == OsStr::new("-") {
         decode(stdin)?
@@ -333,10 +386,19 @@ pub(crate) fn write_renderer_catalog(
 ) -> Result<()> {
     let value = decode_renderer_value(value)?;
     let _lock = lock_catalog(home)?;
-    ensure!(
-        read_renderer_catalog(home)? == expected.raw,
-        "Connection catalog changed on disk; retry the operation"
-    );
+    let current = read_renderer_catalog(home)?;
+    // The renderer sends its own JSON encoding after a successful write; serde may reorder keys.
+    let matches = current == expected.raw
+        || current
+            .as_deref()
+            .zip(expected.raw.as_deref())
+            .is_some_and(|(current, expected)| {
+                serde_json::from_str::<Value>(current)
+                    .ok()
+                    .zip(serde_json::from_str::<Value>(expected).ok())
+                    .is_some_and(|(current, expected)| current == expected)
+            });
+    ensure!(matches, "Connection catalog changed on disk; retry the operation");
     persist(home, &value)
 }
 
@@ -655,6 +717,55 @@ mod tests {
     }
 
     #[test]
+    fn rejects_positional_arrays_at_every_object_boundary() -> Result<()> {
+        let valid = fixture("bearer:atlas", "atlas", TOKEN);
+        let positional = json!([
+            1, valid["targets"], valid["profiles"], valid["credentials"], [], []
+        ]);
+        assert!(read_input(Path::new("-"), positional.to_string().as_bytes()).is_err());
+        for (pointer, value) in [
+            (
+                "/targets/0",
+                json!(["BearerConnectionTarget", "bearer:atlas", "atlas", "Fleet"]),
+            ),
+            (
+                "/profiles/0",
+                json!([
+                    "BearerConnectionProfile", "bearer:atlas", "atlas", "Fleet",
+                    "https://fleet.example/", "wss://fleet.example/"
+                ]),
+            ),
+            (
+                "/credentials/0",
+                json!(["bearer:atlas", valid["credentials"][0]["credential"]]),
+            ),
+            (
+                "/credentials/0/credential",
+                json!(["BearerConnectionCredential", TOKEN]),
+            ),
+        ] {
+            let mut input = valid.clone();
+            *input.pointer_mut(pointer).context("missing test field")? = value;
+            assert!(
+                read_input(Path::new("-"), input.to_string().as_bytes()).is_err(),
+                "{pointer}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_learned_alias_whose_credential_key_differs() {
+        let input = fixture(
+            "learned:atlas:https://fleet.example@bearer:atlas",
+            "atlas",
+            TOKEN,
+        );
+        let error = read_input(Path::new("-"), input.to_string().as_bytes()).err();
+        assert!(error.is_some_and(|error| error.to_string().contains("different credential key")));
+    }
+
+    #[test]
     fn stale_renderer_write_cannot_replace_imported_credentials() -> Result<()> {
         let home = tempfile::tempdir()?;
         let original = fixture("bearer:atlas", "atlas", TOKEN);
@@ -672,7 +783,9 @@ mod tests {
         write_renderer_catalog(
             home.path(),
             json!(fresh.to_string()),
-            ExpectedCatalog { raw: Some(raw) },
+            ExpectedCatalog {
+                raw: Some(serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?),
+            },
         )?;
         assert_eq!(fresh["credentials"][0]["credential"]["token"], RENEWED);
         assert_eq!(read_disk(home.path())?, Some(fresh));

@@ -99,6 +99,7 @@ it.live.each(
         const hostEnv = yield* HostProcess.Environment;
         const ambient = {
           CODEX_HOME: "/user/.codex",
+          CANICODE_HOME: path.join(sharedHome, "wrong-canicode-home"),
           ACCESS_TOKEN: "ambient-bearer",
           T3CODE_HOME: path.join(sharedHome, "wrong-server-home"),
           OPENAI_API_KEY: "dummy-global-key",
@@ -116,6 +117,10 @@ it.live.each(
         yield* Effect.gen(function* () {
           const effective = yield* runtime.resolve;
           assert.strictEqual(leases, 1);
+          assert.equal(
+            effective.environment.CANICODE_HOME,
+            (yield* ServerConfig.ServerConfig).baseDir,
+          );
           assert.strictEqual(effective.config.binaryPath, executable.executablePath);
           assert.notStrictEqual(effective.config.homePath, ambient.CODEX_HOME);
           assert.equal(runtime.homeLayout.sharedHomePath, sharedHome);

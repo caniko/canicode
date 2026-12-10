@@ -248,6 +248,9 @@ export interface EventSinkV2Shape {
     { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
     EventSinkV2Error
   >;
+  readonly commitProjectBatch: (
+    inputs: ReadonlyArray<Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]>,
+  ) => Effect.Effect<void, EventSinkV2Error>;
   readonly commitRejectedProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -1019,35 +1022,43 @@ const layerBase: Layer.Layer<
         ),
       );
 
-    const commitProjectCommandEffect = Effect.fn("orchestrationV2.EventSink.commitProjectCommand")(
-      function* (input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]) {
-        const result = yield* commitThenPublish(
-          [],
-          Effect.gen(function* () {
-            const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
-              commandId: input.commandId,
-              projectId: input.projectId,
-              commandType: input.commandType,
-              acceptedAt: input.acceptedAt,
-              resultSequence: 0,
-              status: "accepted",
-              error: null,
-            };
-            if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
-              return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
-            }
-            const event = yield* eventStore.appendProjectEvent(input.event);
-            yield* projectStore.apply(event);
-            const receipt = { ...reserved, resultSequence: event.sequence };
-            yield* commandReceipts.upsert(receipt);
-            return { receipt, event };
-          }),
-          (result) =>
-            result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
-        );
-        return { receipt: result.receipt, committed: result.event !== undefined };
-      },
-    );
+    const appendProjectCommand = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0],
+      requireNew = false,
+    ) {
+      const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
+        commandId: input.commandId,
+        projectId: input.projectId,
+        commandType: input.commandType,
+        acceptedAt: input.acceptedAt,
+        resultSequence: 0,
+        status: "accepted",
+        error: null,
+      };
+      if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+        if (requireNew) return yield* Effect.fail("Project batch command ID already used.");
+        return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+      }
+      const event = yield* eventStore.appendProjectEvent(input.event);
+      yield* projectStore.apply(event);
+      const receipt = { ...reserved, resultSequence: event.sequence };
+      yield* commandReceipts.upsert(receipt);
+      return { receipt, event };
+    });
+
+    const commitProjectBatch = Effect.fn("orchestrationV2.EventSink.commitProjectBatch")(function* (
+      inputs: ReadonlyArray<Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]>,
+    ) {
+      yield* commitThenPublish(
+        [],
+        Effect.forEach(inputs, (input) =>
+          appendProjectCommand(input, true).pipe(Effect.map(({ event }) => event)),
+        ),
+        (events) => eventStore.publishCommitted(events.filter((event) => event !== undefined)),
+      ).pipe(
+        Effect.mapError((cause) => new EventSinkWriteError({ eventCount: inputs.length, cause })),
+      );
+    });
 
     const commitRejectedProjectCommandEffect = Effect.fn(
       "orchestrationV2.EventSink.commitRejectedProjectCommand",
@@ -1362,12 +1373,16 @@ const layerBase: Layer.Layer<
           ),
         ),
       commitProjectCommand: (input) =>
-        commitProjectCommandEffect(input).pipe(
+        commitThenPublish([], appendProjectCommand(input), ({ event }) =>
+          event === undefined ? Effect.void : eventStore.publishCommitted([event]),
+        ).pipe(
+          Effect.map(({ receipt, event }) => ({ receipt, committed: event !== undefined })),
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({ commandId: input.commandId, eventCount: 1, cause }),
           ),
         ),
+      commitProjectBatch,
       commitRejectedProjectCommand: (input) =>
         commitRejectedProjectCommandEffect(input).pipe(
           Effect.mapError(

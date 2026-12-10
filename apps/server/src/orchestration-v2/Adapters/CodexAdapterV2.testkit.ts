@@ -45,6 +45,8 @@ export const CodexOrchestratorReplayHarnessError = Schema.Union([
 ]);
 export type CodexOrchestratorReplayHarnessError = typeof CodexOrchestratorReplayHarnessError.Type;
 
+const REPLAY_CHILD_CWD = "/replay-unrecorded-codex-child";
+
 export function withCodexReplayChildMetadata(
   client: CodexClient.CodexAppServerClient["Service"],
   transcript: CodexReplay.CodexAppServerReplayTranscript,
@@ -52,7 +54,7 @@ export function withCodexReplayChildMetadata(
     threadId: string,
     method: "thread/read" | "thread/resume",
   ) => Effect.Effect<unknown, CodexError.CodexAppServerError> = (threadId) =>
-    Effect.succeed({ thread: { id: threadId }, model: null }),
+    Effect.succeed({ thread: { id: threadId, cwd: REPLAY_CHILD_CWD }, model: null }),
 ): CodexClient.CodexAppServerClient["Service"] {
   const childThreadIds = new Set(
     transcript.entries.flatMap((entry) => {
@@ -68,8 +70,26 @@ export function withCodexReplayChildMetadata(
         : [];
     }),
   );
+  const recordedChildReads = new Set(
+    transcript.entries.flatMap((entry) => {
+      if (entry.type !== "expect_outbound" || !Predicate.isObject(entry.frame)) return [];
+      const { method, params } = entry.frame;
+      return method === "thread/read" &&
+        Predicate.isObject(params) &&
+        typeof params.threadId === "string" &&
+        childThreadIds.has(params.threadId)
+        ? [params.threadId]
+        : [];
+    }),
+  );
   return {
     ...client,
+    request: ((method, params) =>
+      method === "config/read" &&
+      Predicate.isObject(params) &&
+      Reflect.get(params, "cwd") === REPLAY_CHILD_CWD
+        ? Effect.succeed({ config: {}, origins: {} })
+        : client.request(method, params)) as typeof client.request,
     raw: {
       ...client.raw,
       request: (method, params) =>
@@ -77,7 +97,8 @@ export function withCodexReplayChildMetadata(
         Predicate.isObject(params) &&
         (method === "thread/read" ? params.includeTurns === false : params.excludeTurns === true) &&
         typeof params.threadId === "string" &&
-        childThreadIds.has(params.threadId)
+        childThreadIds.has(params.threadId) &&
+        !recordedChildReads.has(params.threadId)
           ? readMetadata(params.threadId, method)
           : client.raw.request(method, params),
     },

@@ -3,7 +3,11 @@ import {
   PrimaryConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { ConnectionCatalogDocument, Persistence } from "@t3tools/client-runtime/platform";
+import {
+  ConnectionCatalogDocument,
+  Persistence,
+  setRoutesInCatalog,
+} from "@t3tools/client-runtime/platform";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -63,36 +67,63 @@ describe("ConnectionStorage.makeCatalogStore", () => {
     }),
   );
 
-  it.effect("applies a desktop edit to the catalog renewed since its first read", () =>
+  it.effect("rejects a stale route replacement and reloads the imported route and metadata", () =>
     Effect.gen(function* () {
-      let raw = JSON.stringify(emptyCatalog);
-      const writes: Array<{ document: string; expected: string | null | undefined }> = [];
-      const store = yield* ConnectionStorage.makeCatalogStore({
-        read: Effect.sync(() => raw),
-        readBeforeWrite: true,
-        write: (document, _, expected) =>
-          Effect.sync(() => {
-            writes.push({ document, expected: expected?.raw });
-          }),
+      const atlas = EnvironmentId.make("atlas");
+      const original = {
+        _tag: "BearerConnectionTarget",
+        connectionId: "bearer:original",
+        environmentId: atlas,
+        label: "Atlas",
+      } as const;
+      const imported = { ...original, connectionId: "bearer:imported" };
+      let raw = JSON.stringify({ ...emptyCatalog, targets: [original] });
+      const reload = vi.fn();
+      const conflict = new ConnectionTransientError({
+        reason: "remote-unavailable",
+        detail: "Catalog changed on disk",
       });
-      expect((yield* store.read).credentials).toEqual([]);
-      const renewed = {
+      const backend: ConnectionStorage.CatalogBackend = {
+        read: Effect.sync(() => raw),
+        reloadOnConflict: reload,
+        write: (document, _, expected) =>
+          Effect.suspend(() => {
+            if (expected?.raw !== raw) {
+              return Effect.fail(conflict);
+            }
+            raw = document;
+            return Effect.void;
+          }),
+      };
+      const store = yield* ConnectionStorage.makeCatalogStore(backend);
+      const loaded = yield* store.read;
+      const onDisk = JSON.stringify({
         ...emptyCatalog,
-        credentials: [
+        targets: [original, imported],
+        profiles: [
           {
-            connectionId: "bearer:atlas",
-            credential: { _tag: "BearerConnectionCredential", token: "renewed-fixture" },
+            ...imported,
+            _tag: "BearerConnectionProfile",
+            httpBaseUrl: "https://atlas.example/",
+            wsBaseUrl: "wss://atlas.example/",
           },
         ],
-      };
-      raw = JSON.stringify(renewed);
-      const atlas = EnvironmentId.make("atlas");
-      yield* store.update((document) => ({ ...document, disabledEnvironmentIds: [atlas] }));
-      expect(writes).toHaveLength(1);
-      expect(writes[0]?.expected).toBe(raw);
-      expect(decodeCatalog(writes[0]!.document)).toEqual(
-        decodeCatalog(JSON.stringify({ ...renewed, disabledEnvironmentIds: [atlas] })),
-      );
+        credentials: [
+          {
+            connectionId: imported.connectionId,
+            credential: { _tag: "BearerConnectionCredential", token: "imported-fixture" },
+          },
+        ],
+      });
+      raw = onDisk;
+      const failure = yield* store
+        .update((document) => setRoutesInCatalog(document, atlas, loaded.targets))
+        .pipe(Effect.flip);
+      expect(failure).toBe(conflict);
+      expect(raw).toBe(onDisk);
+      expect(reload).toHaveBeenCalledOnce();
+      const reloaded = yield* ConnectionStorage.makeCatalogStore(backend);
+      expect(yield* reloaded.read).toEqual(decodeCatalog(onDisk));
     }),
   );
 });
