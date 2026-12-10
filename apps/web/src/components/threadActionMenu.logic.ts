@@ -32,6 +32,8 @@ export type ThreadActionMenuId =
   | "copy-branch"
   | "copy-thread"
   | "copy-thread-id"
+  | "copy-transcript-ai"
+  | "copy-transcript-human"
   | "archive"
   | "delete";
 
@@ -155,6 +157,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-branch",
     "copy-thread",
     "copy-thread-id",
+    "copy-transcript-ai",
+    "copy-transcript-human",
   ].includes(action);
 }
 
@@ -351,6 +355,8 @@ export function buildThreadActionMenuItems(
           icon: "message-square",
         },
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
+        { id: "copy-transcript-ai", label: resolve(msg("Cleaned thread (AI-friendly)")) },
+        { id: "copy-transcript-human", label: resolve(msg("Cleaned thread (Human-friendly)")) },
       ],
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },

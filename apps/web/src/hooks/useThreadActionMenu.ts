@@ -29,6 +29,7 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { copyThreadTranscript } from "../lib/copyThreadTranscript";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -338,6 +339,14 @@ export function useThreadActionMenu(input: {
           return;
         case "copy-thread-id":
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+          return;
+        case "copy-transcript-ai":
+        case "copy-transcript-human":
+          await copyThreadTranscript({
+            ...threadRef,
+            workspaceRoot: thread.worktreePath ?? projectCwd,
+            format: action === "copy-transcript-ai" ? "ai" : "human",
+          });
           return;
         case "archive": {
           if (confirmThreadArchive) {

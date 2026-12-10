@@ -1402,6 +1402,10 @@ function ThreadRouteContent(
               gitControls={threadGitControlProps}
               hasThreadCwd={selectedThreadCwd !== null}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
+              transcriptThreadRef={selectedThreadDetailRef}
+              transcriptWorkspaceRoot={
+                selectedThreadCwd ?? selectedThreadProject?.workspaceRoot ?? null
+              }
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
               onReturnToThread={props.onReturnToThread}

@@ -281,6 +281,7 @@ import {
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { copyThreadTranscript } from "../lib/copyThreadTranscript";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { Button } from "./ui/button";
 import { isProjectPinShortcut, ProjectPinButton } from "./ProjectPinButton";
@@ -3423,6 +3424,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "copy-thread-id":
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+            return;
+          case "copy-transcript-ai":
+          case "copy-transcript-human":
+            await copyThreadTranscript({
+              ...threadRef,
+              workspaceRoot: threadWorkspacePath,
+              format: clicked.value === "copy-transcript-ai" ? "ai" : "human",
+            });
             return;
           case "archive": {
             if (confirmThreadArchive) {

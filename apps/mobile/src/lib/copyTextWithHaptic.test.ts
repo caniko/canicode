@@ -32,6 +32,12 @@ describe("copyTextWithHaptic", () => {
     vi.restoreAllMocks();
   });
 
+  it("reports a declined clipboard write as a failure", async () => {
+    mocks.setStringAsync.mockResolvedValueOnce(false);
+
+    await expect(tryCopyTextWithHaptic("thread transcript")).resolves.toBe(false);
+  });
+
   it("reports structured failures without including clipboard contents", async () => {
     const content = "https://accounts.google.com/auth?state=private-state&code=private-code";
     const clipboardCause = new Error(`Cannot copy ${content}`);

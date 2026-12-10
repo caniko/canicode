@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import {
+  buildThreadActionMenuItems,
+  threadActionRequiresOperate,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
@@ -65,6 +69,19 @@ describe("buildThreadActionMenuItems", () => {
       ).toBe(true);
     },
   );
+
+  it("allows both transcript formats for read-only users", () => {
+    const items = buildThreadActionMenuItems({ ...baseState, canOperate: false });
+    const copy = items.find((item) => item.id === "copy");
+    const availableActions = copy?.disabled
+      ? []
+      : (copy?.children ?? [])
+          .filter((child) => !child.disabled && !threadActionRequiresOperate(child.id))
+          .map((child) => child.id);
+    expect(availableActions).toEqual(
+      expect.arrayContaining(["copy-transcript-ai", "copy-transcript-human"]),
+    );
+  });
 
   it("disables archive, moving and turning into a project while the thread is running", () => {
     const items = buildThreadActionMenuItems({

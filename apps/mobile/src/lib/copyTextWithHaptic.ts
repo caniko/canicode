@@ -41,8 +41,7 @@ export async function tryCopyTextWithHaptic(
 
   const clipboardWrite = (async () => {
     try {
-      await Clipboard.setStringAsync(value);
-      return true;
+      return await Clipboard.setStringAsync(value);
     } catch (cause) {
       const error = new CopyTextClipboardWriteError({ target, cause });
       console.error(error.message, { _tag: error._tag, target, stack: error.stack });
