@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
+  InboxIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -22,6 +23,7 @@ import {
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { usePendingOperatorRequestCount } from "../../state/operatorRequests";
 import { CanicodeMark } from "../CanicodeMark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -210,14 +212,49 @@ function SidebarUtilityItem({
   );
 }
 
+export function SidebarOperatorRequestsEntry({ collapsed = false }: { collapsed?: boolean }) {
+  const gt = useGT();
+  const count = usePendingOperatorRequestCount();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const label = count === 0 ? gt`Operator requests` : gt`Operator requests (${{ count }} pending)`;
+  const open = () => {
+    if (isMobile) setOpenMobile(false);
+    void navigate({ to: "/operator-requests" });
+  };
+  const icon = (
+    <span className="relative inline-flex" aria-hidden="true">
+      <InboxIcon className="size-4" />
+      {count > 0 && (
+        <span className="absolute -top-2 -right-2 min-w-3.5 rounded-full bg-primary px-0.5 text-center text-3xs/3.5 font-semibold tabular-nums text-primary-foreground">
+          {count > 99 ? "99+" : count}
+        </span>
+      )}
+    </span>
+  );
+  if (!collapsed) return <SidebarUtilityItem icon={icon} label={label} onClick={open} />;
+  return (
+    <div className="pointer-events-auto ml-1 shrink-0" data-operator-requests-collapsed="">
+      <SharedTooltipTrigger
+        render={
+          <SidebarMenuButton aria-label={label} onClick={open} size="icon">
+            {icon}
+          </SidebarMenuButton>
+        }
+        label={label}
+        side="bottom"
+      />
+    </div>
+  );
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const isOnUtilityPage = useLocation({
-    select: (location) => isSidebarUtilityPage(location.pathname),
-  });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const isOnUtilityPage = isSidebarUtilityPage(pathname);
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
@@ -304,6 +341,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           ) : null}
         </>
       )}
+      {pathname !== "/operator-requests" && <SidebarOperatorRequestsEntry />}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
     </SidebarMenu>

@@ -520,7 +520,8 @@ function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
     item.type === "secret_request" ||
     item.type === "feedback_request" ||
     item.type === "handoff_request" ||
-    item.type === "link_request"
+    item.type === "link_request" ||
+    item.type === "operator_request"
   );
 }
 
@@ -648,6 +649,8 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
       return "computer";
     case "link_request":
       return "globe";
+    case "operator_request":
+      return "alert";
   }
 }
 
@@ -730,6 +733,8 @@ function itemSummary(
       return resolve(msg("Move this thread"));
     case "link_request":
       return resolve(msg`Link ${{ target: linkRequestTargetName(item, resolve) }}`);
+    case "operator_request":
+      return item.request.title;
     case "dynamic_tool": {
       const classified = classifyToolActivity({
         itemType: "dynamic_tool_call",
@@ -803,6 +808,8 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M): string | null {
     case "secret_request":
     case "link_request":
       return item.reason || null;
+    case "operator_request":
+      return item.request.receipt?.summary ?? item.request.reason ?? null;
     case "feedback_request":
       return item.preview.subject;
     case "handoff_request":
