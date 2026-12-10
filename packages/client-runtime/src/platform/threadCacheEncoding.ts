@@ -4,6 +4,7 @@ import {
   restoreLocalVisibleTurnItems,
 } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -93,28 +94,33 @@ interface EncodedRow {
   readonly length: number;
 }
 
-/**
- * Thread saves yield while encoding, so they can finish after a later save, a
- * removal, or an environment clear. Each takes a ticket when it starts; a save
- * writes only while no newer ticket exists for its thread or environment.
- */
+/** A save's fiber owns its ticket until completion, including interruption during encoding. */
 export function makeThreadCacheWriteOrder() {
-  let latest = 0;
-  const tickets = new Map<string, number>();
-  const threadKey = (environmentId: string, threadId: string) =>
-    `${environmentId}\u0000${threadId}`;
+  const active = new Map<string, Map<string, () => void>>();
   return {
     beginSave: (environmentId: string, threadId: string) => {
-      const ticket = ++latest;
-      const key = threadKey(environmentId, threadId);
-      tickets.set(key, ticket);
-      return () => tickets.get(key) === ticket && (tickets.get(environmentId) ?? 0) < ticket;
+      const fiber = Fiber.getCurrent();
+      if (!fiber) throw new Error("Thread cache saves must run in an Effect fiber");
+      const threads = active.get(environmentId) ?? new Map<string, () => void>();
+      const isLatest = () => threads.get(threadId) === release;
+      const release = () => {
+        if (!isLatest()) return;
+        threads.delete(threadId);
+        if (threads.size === 0) active.delete(environmentId);
+        unobserve();
+      };
+      const unobserve = fiber.addObserver(release);
+      threads.get(threadId)?.();
+      threads.set(threadId, release);
+      active.set(environmentId, threads);
+      return isLatest;
     },
     removeThread: (environmentId: string, threadId: string) => {
-      tickets.set(threadKey(environmentId, threadId), ++latest);
+      active.get(environmentId)?.get(threadId)?.();
     },
     clearEnvironment: (environmentId: string) => {
-      tickets.set(environmentId, ++latest);
+      const threads = active.get(environmentId);
+      if (threads) for (const release of threads.values()) release();
     },
   };
 }

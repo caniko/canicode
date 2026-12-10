@@ -6,7 +6,9 @@ import {
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -18,6 +20,7 @@ import {
 import {
   decodeStoredThreadSnapshot,
   makeStoredThreadSnapshotEncoder,
+  makeThreadCacheWriteOrder,
 } from "./threadCacheEncoding.ts";
 
 const environmentId = EnvironmentId.make("environment-thread-cache");
@@ -136,6 +139,44 @@ describe("cooperative thread cache encoding", () => {
         expect(Option.isNone(yield* encode(large))).toBe(true);
         expect(Option.isNone(yield* encode(large))).toBe(true);
       }
+    }),
+  );
+});
+
+describe("thread cache write ordering", () => {
+  it.effect("never resurrects an older save when a newer ticket settles or is invalidated", () =>
+    Effect.gen(function* () {
+      const order = makeThreadCacheWriteOrder();
+      const started = yield* Deferred.make<() => boolean>();
+      const finish = yield* Deferred.make<void>();
+      const older = yield* Effect.gen(function* () {
+        const isLatest = order.beginSave(environmentId, v2ThreadId);
+        yield* Deferred.succeed(started, isLatest);
+        yield* Deferred.await(finish);
+        return isLatest();
+      }).pipe(Effect.forkChild);
+      const isOlderLatest = yield* Deferred.await(started);
+      expect(isOlderLatest()).toBe(true);
+
+      const newer = yield* Effect.sync(() => {
+        const isLatest = order.beginSave(environmentId, v2ThreadId);
+        expect(isLatest()).toBe(true);
+        return isLatest;
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      const isNewerLatest = yield* Fiber.join(newer);
+      expect(isNewerLatest()).toBe(false);
+      expect(isOlderLatest()).toBe(false);
+
+      const removed = order.beginSave(environmentId, v2ThreadId);
+      const cleared = order.beginSave(environmentId, otherThreadId);
+      order.removeThread(environmentId, v2ThreadId);
+      expect(removed()).toBe(false);
+      expect(cleared()).toBe(true);
+      order.clearEnvironment(environmentId);
+      expect(cleared()).toBe(false);
+
+      yield* Deferred.succeed(finish, undefined);
+      expect(yield* Fiber.join(older)).toBe(false);
     }),
   );
 });

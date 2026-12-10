@@ -363,6 +363,30 @@ describe("terminal session reducers", () => {
     expect(state.lifecycleVersion).toBe(2);
   });
 
+  it("bounds replay after repeated erases without resetting a caught-up reader", () => {
+    const budget = 32;
+    const erase = "\u001b[H\u001b[2J\u001b[3J";
+    let state = applyTerminalAttachStreamEvent(
+      EMPTY_TERMINAL_BUFFER_STATE,
+      { type: "snapshot", snapshot: BASE_SNAPSHOT },
+      budget,
+    );
+    let { cursor } = readTerminalOutputUpdate(state.output, INITIAL_TERMINAL_OUTPUT_CURSOR);
+    for (let index = 0; index < 12; index += 1) {
+      state = applyTerminalAttachStreamEvent(
+        state,
+        { type: "cleared", threadId: TARGET.threadId, terminalId: TARGET.terminalId },
+        budget,
+      );
+      const update = readTerminalOutputUpdate(state.output, cursor);
+      expect(update).toMatchObject({ type: "append", data: erase });
+      cursor = update.cursor;
+    }
+
+    expect(state.output.retainedBytes).toBeLessThanOrEqual(2 * budget);
+    expect(terminalOutputText(state.output)).toBe("");
+  });
+
   it("does not reuse a renderer cursor when a fresh attach has matching counters", () => {
     const first = applyTerminalAttachStreamEvent(nextTerminalAttachSeedState(), {
       type: "snapshot",
