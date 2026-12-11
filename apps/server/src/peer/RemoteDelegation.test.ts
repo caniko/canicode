@@ -144,7 +144,7 @@ interface BoxThread {
   readonly nestedSettled: Deferred.Deferred<void>;
   /** Waiting there fails with this, as a thread deleted there does. */
   readonly gone: Ref.Ref<boolean>;
-  readonly missingRun: Ref.Ref<boolean>;
+  readonly missingRun: Ref.Ref<boolean | "implicit">;
   readonly interrupted: Ref.Ref<number>;
   /** What each interrupt or stop there did, once per command id. */
   readonly stops: Ref.Ref<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>;
@@ -199,7 +199,7 @@ const makeBoxThread = Effect.gen(function* () {
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
     gone: yield* Ref.make(false),
-    missingRun: yield* Ref.make(false),
+    missingRun: yield* Ref.make<boolean | "implicit">(false),
     interrupted: yield* Ref.make(0),
     stops: yield* Ref.make<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>([]),
     runless: yield* Ref.make(false),
@@ -361,10 +361,11 @@ const boxToolkitLayer = (thread: BoxThread) => {
             threadId: input.threadId,
           });
         }
-        if (input.runId !== undefined && (yield* Ref.get(thread.missingRun))) {
+        const missingRun = yield* Ref.get(thread.missingRun);
+        if (input.runId === undefined ? missingRun === "implicit" : missingRun === true) {
           return yield* new ThreadManagement.ThreadManagementRunNotFoundError({
             threadId: input.threadId,
-            runId: input.runId,
+            runId: input.runId ?? runId,
           });
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
@@ -2678,6 +2679,7 @@ it.effect.each(
       "revoked",
       "thread gone",
       "run gone",
+      "implicit proof run gone",
       "run gone with descendants",
       "direct cancel",
       "terminal",
@@ -2704,12 +2706,17 @@ it.effect.each(
     const pending = yield* steppedRetries;
     const ack = yield* Deferred.make<void>();
     const releases = yield* Queue.unbounded<{ id: string; confirmedStopped: boolean }>();
-    const gone = outcome === "thread gone" || outcome === "run gone";
+    const gone =
+      outcome === "thread gone" || outcome === "run gone" || outcome === "implicit proof run gone";
     const failed =
       outcome === "revoked" ||
       outcome === "deleted local parent" ||
       outcome === "run gone with descendants";
-    const confirmedStopped = !failed && outcome !== "legacy terminal root" && outcome !== "runless";
+    const confirmedStopped =
+      !failed &&
+      outcome !== "legacy terminal root" &&
+      outcome !== "runless" &&
+      outcome !== "implicit proof run gone";
     const claim = { id: "claim-recovery", host: "nomad" as const, holder: "laptop" };
     const makePlacement = (recovering: boolean) =>
       Layer.succeed(FleetixPlacement.FleetixPlacement, {
@@ -2770,7 +2777,13 @@ it.effect.each(
             result: "Cancelled locally.",
           });
           if (outcome === "thread gone") yield* Ref.set(thread.gone, true);
-          else {
+          else if (outcome === "implicit proof run gone") {
+            yield* a.threads.stopDelegatedTasks({
+              threadId: parentThreadId,
+              commandId: CommandId.make("command:whole-thread-stop-before-peer-lookup"),
+            });
+            yield* Ref.set(thread.missingRun, "implicit");
+          } else {
             yield* Ref.set(thread.status, "queued");
             yield* Ref.set(thread.missingRun, true);
           }
@@ -2822,6 +2835,10 @@ it.effect.each(
           remoteChild: { fleetixClaim: { ...claim, confirmedStopped } },
         });
         expect(task?.remoteChild?.stoppedThere === true).toBe(confirmedStopped);
+        if (outcome === "implicit proof run gone") {
+          expect(task?.result).toBe("Cancelled locally.");
+          expect(yield* Ref.get(thread.waitedFor)).toEqual([undefined]);
+        }
         if (outcome === "deleted local parent") {
           expect(task?.result).toBe("The calling thread was not found.");
           expect(waits).toBe(0);

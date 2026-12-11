@@ -8,6 +8,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -412,10 +413,25 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const recovering = new Set<string>();
+  const admissions = new Map<string, number>();
+  const releasing = new Set<string>();
+  const releaseProgress = new Map<string, "attempted" | "acknowledged">();
+  const releasedDuringGrant = new Set<string>();
+  let pendingGrants = 0;
+
   const releaseJournaledClaim = Effect.fn("FleetixPlacement.releaseJournaledClaim")(
     function* (claim: FleetixActiveClaim, confirmedStopped: boolean) {
-      if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
+      if (releaseProgress.get(claim.id) !== "acknowledged") {
+        releaseProgress.set(claim.id, "attempted");
+        if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
+        // A failed DELETE must not reopen admission or send another release to Hub.
+        releaseProgress.set(claim.id, "acknowledged");
+      }
       yield* sql`DELETE FROM fleetix_claim_journal WHERE claim_id = ${claim.id}`;
+      // Hub may already have returned this ID to an overlapping admission.
+      if (pendingGrants > 0) releasedDuringGrant.add(claim.id);
+      releaseProgress.delete(claim.id);
       return true;
     },
     Effect.catch((cause) =>
@@ -423,50 +439,34 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const ownedByTask = sql`EXISTS (
-    SELECT 1 FROM orchestration_v2_projection_subagents AS task
-    WHERE task.thread_id = journal.parent_thread_id
-      AND ${readJson(sql, "task.payload_json", "$.remoteChild.fleetixClaim.id")} = journal.claim_id
-  )`;
-  const recovering = new Set<string>();
-  const admissions = new Map<string, number>();
-  const releasing = new Set<string>();
-  const releasedDuringGrant = new Set<string>();
-  let pendingGrants = 0;
+  const ownedByTask = (parentThreadId: Statement.Fragment, claimId: Statement.Fragment) => sql`
+    EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_subagents AS task
+      WHERE task.thread_id = ${parentThreadId}
+        AND ${readJson(sql, "task.payload_json", "$.remoteChild.fleetixClaim.id")} = ${claimId}
+    )`;
 
   const withClaimRelease = <E>(id: string, release: Effect.Effect<boolean, E>) =>
     Effect.suspend(() => {
       if (admissions.has(id) || releasing.has(id) || recovering.has(id))
         return Effect.succeed(false);
       releasing.add(id);
-      return release.pipe(
-        Effect.tap((ack) =>
-          Effect.sync(() => {
-            // Hub may already have returned this ID to an overlapping admission.
-            if (ack && pendingGrants > 0) releasedDuringGrant.add(id);
-          }),
-        ),
-        Effect.ensuring(Effect.sync(() => releasing.delete(id))),
-      );
+      return release.pipe(Effect.ensuring(Effect.sync(() => releasing.delete(id))));
     }).pipe(Effect.uninterruptible);
   if (enabled) {
     // Take the snapshot before accepting new admissions. Rows claimed by a task are
     // recovered by its follower; orphaned launches require Hub reconciliation.
     const pending = yield* sql<FleetixActiveClaim & { readonly confirmedStopped: number }>`
       SELECT claim_id AS id, host, holder, confirmed_stopped AS "confirmedStopped"
-      FROM fleetix_claim_journal AS journal WHERE NOT ${ownedByTask}
+      FROM fleetix_claim_journal AS journal
+      WHERE NOT ${ownedByTask(sql`journal.parent_thread_id`, sql`journal.claim_id`)}
     `;
     for (const claim of pending) {
       recovering.add(claim.id);
       yield* forkParked(
         releaseJournaledClaim(claim, claim.confirmedStopped === 1).pipe(
           Effect.repeat({ schedule: Schedule.spaced("5 seconds"), while: (ack) => !ack }),
-          Effect.tap(() =>
-            Effect.sync(() => {
-              if (pendingGrants > 0) releasedDuringGrant.add(claim.id);
-              recovering.delete(claim.id);
-            }),
-          ),
+          Effect.tap(() => Effect.sync(() => recovering.delete(claim.id))),
         ),
       );
     }
@@ -593,24 +593,26 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const releaseOrphan = (claim: FleetixActiveClaim, confirmedStopped: boolean) =>
+  const releaseOrphan = (
+    claim: FleetixActiveClaim,
+    parentThreadId: string,
+    confirmedStopped: boolean,
+  ) =>
     withClaimRelease(
       claim.id,
       Effect.gen(function* () {
-        const pending = yield* sql`
-          SELECT 1 FROM fleetix_claim_journal AS journal
-          WHERE claim_id = ${claim.id} AND NOT ${ownedByTask}
-        `;
-        if (pending.length === 0) return false;
+        const ownerThread = sql`COALESCE(
+          (SELECT parent_thread_id FROM fleetix_claim_journal WHERE claim_id = ${claim.id}),
+          ${parentThreadId}
+        )`;
+        const owned = yield* sql`SELECT 1 WHERE ${ownedByTask(ownerThread, sql`${claim.id}`)}`;
+        if (owned.length > 0) return false;
         if (confirmedStopped) {
           yield* sql`
             UPDATE fleetix_claim_journal SET confirmed_stopped = 1 WHERE claim_id = ${claim.id}
           `;
         }
-        const ack = yield* releaseJournaledClaim(claim, confirmedStopped);
-        // A missing acknowledgement does not make an attempted release safe to adopt.
-        if (!ack) recovering.add(claim.id);
-        return ack;
+        return yield* releaseJournaledClaim(claim, confirmedStopped);
       }),
     ).pipe(Effect.ignore({ log: true }));
 
@@ -620,15 +622,15 @@ const make = Effect.gen(function* () {
     else admissions.set(id, remaining);
   };
 
-  const finalizeManagedClaim = (state: ManagedClaimState, admitted: boolean) =>
+  const finalizeManagedClaim = (state: ManagedClaimState, parentThreadId?: string) =>
     Fiber.interrupt(state.pulse).pipe(
       Effect.andThen(
         Effect.suspend(() => {
-          if (admitted) endAdmission(state.claim.id);
+          if (parentThreadId !== undefined) endAdmission(state.claim.id);
           const action = state.finalizeAction();
-          return action === "handoff"
+          return action === "handoff" || parentThreadId === undefined
             ? Effect.void
-            : releaseOrphan(state.claim, action === "release-confirmed");
+            : releaseOrphan(state.claim, parentThreadId, action === "release-confirmed");
         }),
       ),
     );
@@ -668,6 +670,7 @@ const make = Effect.gen(function* () {
           if (
             recovering.has(claim.id) ||
             releasing.has(claim.id) ||
+            releaseProgress.has(claim.id) ||
             releasedDuringGrant.has(claim.id)
           ) {
             return yield* busy("Hub is still reconciling this claim.");
@@ -702,11 +705,11 @@ const make = Effect.gen(function* () {
           Effect.onExit((exit) => {
             if (exit._tag === "Success") return Effect.void;
             endAdmission(claim.id);
-            return releaseOrphan(claim, false);
+            return releaseOrphan(claim, input.parentThreadId, false);
           }),
         );
       }),
-      (state) => finalizeManagedClaim(state, true),
+      (state) => finalizeManagedClaim(state, input.parentThreadId),
     );
     return Option.some(state.handle);
   });
@@ -729,7 +732,7 @@ const make = Effect.gen(function* () {
         initialRunningConfirmed: initial === "ok",
         initialPersisted: true,
       }),
-      (state) => finalizeManagedClaim(state, false),
+      (state) => finalizeManagedClaim(state),
     );
     return Option.some(state.handle);
   });

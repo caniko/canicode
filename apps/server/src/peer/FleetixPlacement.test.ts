@@ -563,6 +563,74 @@ it.effect.each(["release pending", "grant reply delayed"] as const)(
     }),
 );
 
+it.effect("fences a delayed grant after Hub release succeeds but journal DELETE fails", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const grantPending = yield* Deferred.make<void>();
+    const finishGrant = yield* Deferred.make<void>();
+    let grants = 0;
+    const { placement, calls } = yield* fixture(
+      { CANICODE_FLEETIX_PLACEMENT: "1" },
+      {
+        database,
+        beforeClaimReply: Effect.suspend(() =>
+          ++grants === 2
+            ? Deferred.succeed(grantPending, undefined).pipe(
+                Effect.andThen(Deferred.await(finishGrant)),
+              )
+            : Effect.void,
+        ),
+      },
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const handle = Option.getOrThrow(yield* placement.acquireClaim(input));
+        handle.markPersisted();
+      }),
+    );
+    yield* sql`
+      CREATE TRIGGER reject_claim_delete BEFORE DELETE ON fleetix_claim_journal
+      BEGIN SELECT RAISE(ABORT, 'injected DELETE failure'); END
+    `;
+    const retry = yield* Effect.scoped(
+      placement.acquireClaim(input).pipe(
+        Effect.tap((handle) => Effect.sync(() => Option.getOrUndefined(handle)?.detach())),
+      ),
+    ).pipe(Effect.flip, Effect.forkScoped);
+    yield* Deferred.await(grantPending);
+    const release = placement.releasePersistedClaim(claim, { confirmedStopped: true });
+    const saved = sql`SELECT claim_id FROM fleetix_claim_journal`;
+    expect(yield* release).toBe(false);
+    expect(calls.at(-1)?.args).toEqual(releaseConfirmed);
+    expect(yield* saved).toEqual([{ claim_id: claim.id }]);
+    yield* Deferred.succeed(finishGrant, undefined);
+    expect(yield* Fiber.join(retry)).toMatchObject({ _tag: "FleetixPlacementBusyError" });
+    yield* sql`DROP TRIGGER reject_claim_delete`;
+    expect(yield* release).toBe(true);
+    expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
+      releaseConfirmed,
+    ]);
+    expect(yield* saved).toEqual([]);
+  }),
+);
+
+it.effect("releases an unowned Hub grant unconfirmed when the journal INSERT fails", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const { placement, calls } = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" }, { database });
+    yield* sql`
+      CREATE TRIGGER reject_claim_insert BEFORE INSERT ON fleetix_claim_journal
+      BEGIN SELECT RAISE(ABORT, 'injected INSERT failure'); END
+    `;
+    const error = yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip);
+    expect(error.reason).toBe("Unable to record the granted Fleetix claim.");
+    expect(calls.slice(1).map(({ args }) => args)).toEqual([releaseUnconfirmed]);
+    expect(yield* sql`SELECT claim_id FROM fleetix_claim_journal`).toEqual([]);
+  }),
+);
+
 it.effect("hands off persisted live claims unfenced on shutdown and drops lost leases on resume", () =>
   Effect.gen(function* () {
     // Unpersisted claim interrupted before launch: release unconfirmed.

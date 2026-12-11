@@ -1234,9 +1234,10 @@ const make = Effect.gen(function* () {
             ? ("terminal" as const)
             : ("unconfirmed" as const);
         }),
-        Effect.catchIf(
-          (error) => options?.queuedOnly === true && peerRunMissing(error),
-          () => Effect.succeed("terminal" as const),
+        Effect.catchIf(peerRunMissing, () =>
+          Effect.succeed<"terminal" | "unconfirmed">(
+            options?.queuedOnly === true ? "terminal" : "unconfirmed",
+          ),
         ),
       );
   });
