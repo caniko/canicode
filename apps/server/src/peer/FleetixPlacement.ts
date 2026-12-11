@@ -12,7 +12,7 @@ import type * as Statement from "effect/sql/Statement";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
-import { readJson } from "../persistence/ThreadRetention.ts";
+import { readJson, restoreTaskOnlyFleetixClaims } from "../persistence/ThreadRetention.ts";
 
 export const FleetixComputeHost = Schema.Literals(["atlas", "nomad"]);
 export type FleetixComputeHost = typeof FleetixComputeHost.Type;
@@ -251,6 +251,12 @@ interface ClaimInput {
   readonly idempotencyKey: string;
 }
 
+interface PersistedClaimRelease {
+  readonly parentThreadId: string;
+  readonly confirmedStopped: boolean;
+  readonly generation?: { readonly taskId: string; readonly stopCount: number };
+}
+
 export class FleetixPlacement extends Context.Service<
   FleetixPlacement,
   {
@@ -273,7 +279,7 @@ export class FleetixPlacement extends Context.Service<
     ) => Effect.Effect<Option.Option<FleetixClaimHandle>, never, Scope.Scope>;
     readonly releasePersistedClaim: <E = never>(
       claim: FleetixActiveClaim,
-      options: { readonly parentThreadId: string; readonly confirmedStopped: boolean },
+      options: PersistedClaimRelease,
       clearTask?: Effect.Effect<void, E>,
     ) => Effect.Effect<boolean, E>;
   }
@@ -442,14 +448,17 @@ const make = Effect.gen(function* () {
     claim: FleetixActiveClaim,
     parentThreadId: string,
     confirmedStopped: boolean,
+    isCurrent?: Effect.Effect<boolean>,
   ) {
     const progress = releaseProgress.get(claim.id);
     if (progress === "journal-acknowledged") return true;
     if (progress !== "acknowledged") {
+      // An orphan retry has no task generation to validate.
+      const journalProof = Number(isCurrent === undefined && confirmedStopped);
       const saved = yield* sql`
         INSERT INTO fleetix_claim_journal
           (claim_id, parent_thread_id, host, holder, confirmed_stopped, release_attempted)
-        VALUES (${claim.id}, ${parentThreadId}, ${claim.host}, ${claim.holder}, ${Number(confirmedStopped)}, 1)
+        VALUES (${claim.id}, ${parentThreadId}, ${claim.host}, ${claim.holder}, ${journalProof}, 1)
         ON CONFLICT(claim_id) DO UPDATE SET
           confirmed_stopped = excluded.confirmed_stopped, release_attempted = 1
       `.pipe(
@@ -462,13 +471,15 @@ const make = Effect.gen(function* () {
       );
       if (!saved) return false;
       releaseProgress.set(claim.id, "attempted");
+      if (isCurrent !== undefined && !(yield* isCurrent)) return false;
       if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
       releaseProgress.set(claim.id, "acknowledged");
     }
-    const saved = yield* sql`
+    const saved = yield* sql<{ readonly claim_id: string }>`
       UPDATE fleetix_claim_journal SET hub_acknowledged = 1 WHERE claim_id = ${claim.id}
+      RETURNING claim_id
     `.pipe(
-      Effect.as(true),
+      Effect.map((rows) => rows.length === 1),
       Effect.catch((cause) =>
         Effect.logWarning("fleetix-placement.release-ack-write-failed", cause).pipe(
           Effect.as(false),
@@ -486,8 +497,11 @@ const make = Effect.gen(function* () {
     parentThreadId: string,
     confirmedStopped: boolean,
     clearTask?: Effect.Effect<void, E>,
+    isCurrent?: Effect.Effect<boolean>,
   ) {
-    if (!(yield* acknowledgeRelease(claim, parentThreadId, confirmedStopped))) return false;
+    if (!(yield* acknowledgeRelease(claim, parentThreadId, confirmedStopped, isCurrent))) {
+      return false;
+    }
     if (clearTask !== undefined) yield* clearTask;
     if (yield* deleteReleasedClaim(claim.id)) return true;
     if (clearTask === undefined) return false;
@@ -528,6 +542,7 @@ const make = Effect.gen(function* () {
 
   if (enabled) {
     // Restore fences before serving admissions; only the owning follower may clear its task claim.
+    yield* restoreTaskOnlyFleetixClaims(sql);
     const pending = yield* sql<
       FleetixActiveClaim & {
         readonly parentThreadId: string;
@@ -546,14 +561,15 @@ const make = Effect.gen(function* () {
     for (const claim of pending) {
       if (claim.hubAcknowledged === 1) releaseProgress.set(claim.id, "journal-acknowledged");
       else if (claim.releaseAttempted === 1) releaseProgress.set(claim.id, "attempted");
+    }
+    // Owned releases are retried by their follower with the current Stop generation.
+    for (const claim of pending) {
       const confirmed = claim.confirmedStopped === 1;
       if (claim.owned === 0) {
         yield* recoverOrphan(
           claim.id,
           releaseJournaledClaim(claim, claim.parentThreadId, confirmed),
         );
-      } else if (claim.hubAcknowledged === 0 && claim.releaseAttempted === 1) {
-        yield* recoverOrphan(claim.id, acknowledgeRelease(claim, claim.parentThreadId, confirmed));
       }
     }
   }
@@ -829,15 +845,35 @@ const make = Effect.gen(function* () {
 
   const releasePersistedClaim = Effect.fn("FleetixPlacement.releasePersistedClaim")(function* <
     E = never,
-  >(
-    claim: FleetixActiveClaim,
-    options: { readonly parentThreadId: string; readonly confirmedStopped: boolean },
-    clearTask?: Effect.Effect<void, E>,
-  ) {
+  >(claim: FleetixActiveClaim, options: PersistedClaimRelease, clearTask?: Effect.Effect<void, E>) {
     if (!enabled) return false;
+    const isCurrent =
+      options.generation === undefined
+        ? undefined
+        : sql`
+          SELECT 1 FROM orchestration_v2_projection_subagents
+          WHERE subagent_id = ${options.generation.taskId}
+            AND thread_id = ${options.parentThreadId}
+            AND ${readJson(sql, "payload_json", "$.remoteChild.fleetixClaim.id")} = ${claim.id}
+            AND coalesce(${readJson(sql, "payload_json", "$.remoteChild.stopCount")}, 0) = ${options.generation.stopCount}
+            AND coalesce(${readJson(sql, "payload_json", "$.remoteChild.fleetixClaim.confirmedStopped")}, 0) = ${Number(options.confirmedStopped)}
+        `.pipe(
+            Effect.map((rows) => rows.length === 1),
+            Effect.catch((cause) =>
+              Effect.logWarning("fleetix-placement.release-generation-read-failed", cause).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
     return yield* withClaimRelease(
       claim.id,
-      releaseJournaledClaim(claim, options.parentThreadId, options.confirmedStopped, clearTask),
+      releaseJournaledClaim(
+        claim,
+        options.parentThreadId,
+        options.confirmedStopped,
+        clearTask,
+        isCurrent,
+      ),
     );
   });
 

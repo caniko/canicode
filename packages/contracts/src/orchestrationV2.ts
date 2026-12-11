@@ -1101,8 +1101,8 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   stoppedThere: Schema.optional(Schema.Boolean),
   /** Automatic following ended without proof that the peer stopped. A new Stop can retry. */
   stopUnavailable: Schema.optional(Schema.Boolean),
-  /** A pending Stop scoped to this run rather than the whole peer thread. */
-  stopRunId: Schema.optional(RunId),
+  /** A pending scoped Stop; null means the legacy task did not record its peer run. */
+  stopRunId: Schema.optional(Schema.NullOr(RunId)),
   /** Reuse the direct cancel's peer receipt when its follower retries the Stop. */
   directStop: Schema.optional(
     Schema.Struct({ key: Schema.String, reason: Schema.optional(Schema.String) }),
@@ -4197,7 +4197,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
     /** A direct Stop request, with its observation if one is already available. */
-    stopRequest: Schema.optional(Schema.Struct({ runId: Schema.optional(RunId) })),
+    stopRequest: Schema.optional(Schema.Struct({ runId: Schema.optional(Schema.NullOr(RunId)) })),
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.claim-released"),
@@ -4216,7 +4216,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
-    runId: Schema.optional(RunId),
+    runId: Schema.optional(Schema.NullOr(RunId)),
     directStop: Schema.optional(
       Schema.Struct({ key: Schema.String, reason: Schema.optional(Schema.String) }),
     ),

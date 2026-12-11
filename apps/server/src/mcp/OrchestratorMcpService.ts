@@ -3999,6 +3999,7 @@ const make = Effect.gen(function* () {
             Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
+          ...(input.untilScopedStopSettled === true ? { untilScopedStopSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -4044,6 +4045,7 @@ const make = Effect.gen(function* () {
           : {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
+        ...(result.scopedStopSettled === true ? { scopedStopSettled: true } : {}),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
@@ -4125,19 +4127,28 @@ const make = Effect.gen(function* () {
           projectId: target.thread.projectId,
           commandId,
           threadId: input.threadId,
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
+          ...(input.runId === undefined ? {} : { runId: input.runId, followRestart: true }),
           reason,
         })
         .pipe(
-          Effect.tap(() =>
-            input.runId === undefined
-              ? Effect.void
-              : threadManagement.stopDelegatedTasks({
+          Effect.tap((result) =>
+            Effect.gen(function* () {
+              if (input.runId === undefined) return;
+              yield* threadManagement.stopDelegatedTasks({
+                threadId: input.threadId,
+                runId: input.runId,
+                commandId,
+                reason,
+              });
+              if (result.type !== "no_active_run" && result.run.id !== input.runId) {
+                yield* threadManagement.stopDelegatedTasks({
                   threadId: input.threadId,
-                  runId: input.runId,
-                  commandId,
+                  runId: result.run.id,
+                  commandId: CommandId.make(`${commandId}:continuation:${result.run.id}`),
                   reason,
-                }),
+                });
+              }
+            }),
           ),
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
@@ -4174,7 +4185,7 @@ const make = Effect.gen(function* () {
             event.payload.id === result.run.id &&
             event.payload.status === "cancelled",
         )
-          ? { queuedCancelled: true }
+          ? { queuedCancelled: true, scopedStopSettled: true }
           : {}),
       } satisfies OrchestratorMcpThreadInterruptResult;
     }),

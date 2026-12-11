@@ -87,6 +87,36 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect("restores the fence after v133 deleted the journal but not the task claim", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 133 });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+      VALUES ('task','parent','node','remote','app_owned','completed','2026-01-01',
+        '{"remoteChild":{"fleetixClaim":{"id":"lease","host":"nomad","holder":"holder"}}}')
+    `;
+    yield* sql`
+      INSERT INTO fleetix_claim_journal (claim_id, parent_thread_id, host, holder)
+      VALUES ('lease', 'parent', 'nomad', 'holder')
+    `;
+    yield* sql`DELETE FROM fleetix_claim_journal WHERE claim_id = 'lease'`;
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* sql`SELECT * FROM fleetix_claim_journal`, [
+      {
+        claim_id: "lease",
+        parent_thread_id: "parent",
+        host: "nomad",
+        holder: "holder",
+        confirmed_stopped: 0,
+        hub_acknowledged: 1,
+        release_attempted: 1,
+      },
+    ]);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 describe("Web Push migration id collisions", () => {
   // Fork builds recorded Web Push at 73, then 74, 78, 80, 86, then 117, before upstream took each id.
   it.effect.each([73, 74, 78, 80, 86, 117, 127])(

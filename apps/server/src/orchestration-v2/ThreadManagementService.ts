@@ -78,6 +78,7 @@ import { projectTurnItemForDetail } from "./WireProjection.ts";
 import {
   cancelledBeforeStart,
   delegatedTaskRuns,
+  delegatedTaskAwaitsWork,
   latestRestartContinuation,
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
@@ -205,6 +206,7 @@ export interface ThreadManagementWaitInput {
    * completion delivery will wake it again, as a delegated task's result does.
    */
   readonly untilDelegatedWorkSettled?: boolean;
+  readonly untilScopedStopSettled?: true;
   /**
    * Also wait until the run has the result it was asked for. A turn may end without one while
    * its agent waits to be woken, and submit it from a later turn.
@@ -218,6 +220,7 @@ export interface ThreadManagementWaitResult {
   readonly timedOut: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
+  readonly scopedStopSettled?: true;
 }
 
 export interface ThreadManagementInterruptInput {
@@ -1109,6 +1112,67 @@ const make = Effect.gen(function* () {
     return { runId: run.id };
   });
 
+  const scopedStopState = Effect.fn("ThreadManagementService.scopedStopState")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const pending = [{ threadId, runId }];
+    const visited = new Set<RunId>();
+    while (pending.length > 0) {
+      const target = pending.pop()!;
+      if (visited.has(target.runId)) continue;
+      visited.add(target.runId);
+      const records = yield* orchestrator.getThreadRecords(
+        target.threadId,
+        ["runs", "subagents", "providerThreads"],
+        {
+          runIds: [target.runId],
+          includeRestartContinuations: true,
+        },
+      );
+      if (!records.runs.some((run) => run.id === target.runId)) return "unconfirmed" as const;
+      const runIds = new Set<RunId | null>(records.runs.map((run) => run.id));
+      if (
+        records.runs.some((run) => !isTerminalRunStatus(run.status)) ||
+        delegatedTaskAwaitsWork(records.runs, {
+          providerThreads: records.providerThreads,
+          subagents: records.subagents.filter((task) => task.origin !== "app_owned"),
+        }) ||
+        threadPullRequestsOf(records.thread).some(
+          (link) => link.watch?.ownerRunId !== undefined && runIds.has(link.watch.ownerRunId),
+        )
+      ) {
+        return "pending" as const;
+      }
+      for (const task of records.subagents) {
+        if (task.origin !== "app_owned" || !runIds.has(task.runId)) continue;
+        if (task.remoteChild !== undefined) {
+          if (task.remoteChild.stopUnavailable === true) return "unconfirmed" as const;
+          if (task.remoteChild.stoppedThere !== true) return "pending" as const;
+        }
+        if (task.childThreadId === null) {
+          if (task.remoteChild === undefined && isOrchestrationV2WorkActive(task.status)) {
+            return "unconfirmed" as const;
+          }
+          continue;
+        }
+        const child = yield* orchestrator.getThreadRecords(
+          task.childThreadId,
+          ["runs", "messages"],
+          { messageRoles: ["user"] },
+        );
+        const originalRunId =
+          child.thread.forkedFrom?.type === "node" && child.thread.forkedFrom.nodeId === task.id
+            ? child.runs[0]?.id
+            : undefined;
+        for (const run of delegatedTaskRuns(child, task.id, originalRunId)) {
+          pending.push({ threadId: task.childThreadId, runId: run.id });
+        }
+      }
+    }
+    return "settled" as const;
+  });
+
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
     "ThreadManagementService.waitForThread",
   )(function* (input) {
@@ -1197,6 +1261,17 @@ const make = Effect.gen(function* () {
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
+      if (current.settled && input.untilScopedStopSettled === true && input.runId !== undefined) {
+        const state = yield* scopedStopState(input.threadId, input.runId).pipe(
+          Effect.mapError(loadError),
+        );
+        return {
+          ...current,
+          settled: state !== "pending",
+          resultRun: undefined,
+          scopedStopSettled: state === "settled" ? (true as const) : undefined,
+        };
+      }
       if (!current.settled || !untilDelegatedWorkSettled) {
         return { ...current, resultRun: undefined };
       }
@@ -1208,13 +1283,16 @@ const make = Effect.gen(function* () {
       run: current.run,
       timedOut: !current.settled,
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...("scopedStopSettled" in current && current.scopedStopSettled === true
+        ? { scopedStopSettled: true as const }
+        : {}),
     });
     const initial = yield* evaluate(runs);
     if (initial.settled) return settledResult(initial);
 
     // A declined continuation records no event, so its effect settling wakes
     // the wait too.
-    const wait = Stream.merge(
+    const runChanges = Stream.merge(
       Stream.mergeAll(
         (
           [
@@ -1250,6 +1328,10 @@ const make = Effect.gen(function* () {
         ? Stream.fromEffect(orchestrator.awaitRestartContinuation(initial.run))
         : Stream.empty,
     ).pipe(
+      // Descendants can settle on another thread without writing an event on this one.
+      Stream.merge(input.untilScopedStopSettled === true ? Stream.tick("1 second") : Stream.empty),
+    );
+    const wait = runChanges.pipe(
       Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
       Stream.filter((current) => current.settled),
       Stream.runHead,
@@ -1935,7 +2017,7 @@ const make = Effect.gen(function* () {
         // One with its result keeps it, but its thread there may run follow-up work.
         const remote = task.remoteChild;
         if (remote === undefined) continue;
-        const runId = input.runId === undefined ? undefined : remote.runId;
+        const runId = input.runId === undefined ? undefined : (remote.runId ?? null);
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
         yield* (input.remoteDispatch ?? dispatch)(
           task.result === null

@@ -375,8 +375,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
         if (input.runId === boxQueuedRunId) return yield* Effect.never;
-        const waitForWorkload =
-          input.untilDelegatedWorkSettled === true && !(yield* Ref.get(thread.legacyWait));
+        const scopedStop = input.untilScopedStopSettled === true;
+        const legacyWait = yield* Ref.get(thread.legacyWait);
+        const waitForWorkload = input.untilDelegatedWorkSettled === true && !legacyWait;
         if (input.runId === boxLaterRunId) {
           const laterDone = yield* Deferred.await(thread.laterFinished).pipe(
             Effect.timeoutOption(input.timeoutMs),
@@ -402,13 +403,23 @@ const boxToolkitLayer = (thread: BoxThread) => {
                     : run,
                 }
               : {}),
+            ...(Option.isSome(laterDone) && scopedStop && !legacyWait
+              ? { scopedStopSettled: true as const }
+              : {}),
           };
         }
-        const done = yield* Deferred.await(thread.finished).pipe(
-          Effect.timeoutOption(input.timeoutMs),
-        );
+        const status = yield* Ref.get(thread.status);
+        const done =
+          scopedStop &&
+          (status === "completed" || status === "interrupted" || status === "cancelled")
+            ? Option.some(undefined)
+            : yield* Deferred.await(thread.finished).pipe(Effect.timeoutOption(input.timeoutMs));
         // Only a waiter that asks waits past the run for the thread's own task.
-        if (Option.isSome(done) && waitForWorkload && (yield* Ref.get(thread.nested))) {
+        if (
+          Option.isSome(done) &&
+          (waitForWorkload || (scopedStop && !legacyWait)) &&
+          (yield* Ref.get(thread.nested))
+        ) {
           yield* Deferred.succeed(thread.nestedWaiting, undefined);
           const settled = yield* Deferred.await(thread.nestedSettled).pipe(
             Effect.timeoutOption(input.timeoutMs),
@@ -420,6 +431,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
             ...(Option.isSome(settled)
               ? { resultRun: { id: boxLaterRunId, status: "completed" } as OrchestrationV2Run }
               : {}),
+            ...(Option.isSome(settled) && scopedStop ? { scopedStopSettled: true as const } : {}),
           };
         }
         // Unpinned, a wait reports the latest run: a later one once there is one.
@@ -433,6 +445,11 @@ const boxToolkitLayer = (thread: BoxThread) => {
           run,
           timedOut: Option.isNone(done),
           ...(Option.isSome(done) && waitForWorkload ? { resultRun: run } : {}),
+          ...(Option.isSome(done) && scopedStop
+            ? legacyWait
+              ? { resultRun: run }
+              : { scopedStopSettled: true as const }
+            : {}),
         };
       }),
     getTimelinePage: (threadId, options) =>
@@ -2657,6 +2674,8 @@ it.effect.each([false, true])(
         yield* Deferred.await(thread.interruptedOnce);
         expect(yield* Ref.get(thread.interrupted)).toBe(1);
         if (scoped) {
+          yield* Ref.set(thread.status, "interrupted");
+          yield* Deferred.succeed(thread.finished, undefined);
           yield* stoppedThere(a, delegated.taskId);
           expect(yield* Ref.get(thread.stops)).toEqual(["interrupt"]);
         }
@@ -2765,6 +2784,7 @@ it.effect.each(
     const confirmedStopped =
       !failed &&
       outcome !== "legacy terminal root" &&
+      outcome !== "thread gone" &&
       outcome !== "runless" &&
       outcome !== "run gone" &&
       outcome !== "implicit proof run gone";
@@ -3210,6 +3230,8 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       const after = yield* makeLaptop(database, offers, linking);
       yield* after.remote.start();
       yield* Deferred.await(thread.interruptedOnce);
+      yield* Ref.set(thread.status, "interrupted");
+      yield* Deferred.succeed(thread.finished, undefined);
       // Once the stop is recorded, nothing is owed there any more.
       yield* stoppedThere(after, delegated.taskId);
       expect(yield* after.projections.getOpenRemoteDelegatedTasks).toEqual([]);
@@ -3699,11 +3721,13 @@ it.effect("a stale run_not_found cannot acknowledge a newer whole-thread Stop", 
 );
 
 it.effect.each([
-  "visible completed with newer active",
+  "attested with newer active",
+  "legacy terminal receipt with newer active",
+  "legacy task without peer run",
   "old terminal",
   "old missing",
   "queued then completed",
-] as const)("releases the workload unconfirmed after a run-scoped Stop: %s", (scenario) =>
+] as const)("releases only the scoped workload with attestation: %s", (scenario) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
     const b = yield* serveBox(thread);
@@ -3728,7 +3752,9 @@ it.effect.each([
     yield* linkTo(a.links, b, "full-access");
     yield* seedParent(a);
     const { taskId } = yield* delegateToBox(a);
-    yield* Ref.set(thread.nested, true);
+    const attested = scenario === "attested with newer active";
+    const unknownRun = scenario === "legacy task without peer run";
+    yield* Ref.set(thread.legacyWait, !attested);
     if (scenario === "queued then completed") {
       yield* Ref.set(thread.status, "queued");
       yield* Ref.set(thread.beforeInterrupt, Ref.set(thread.status, "completed"));
@@ -3738,26 +3764,47 @@ it.effect.each([
       });
     } else {
       yield* Ref.set(thread.status, "completed");
-      if (scenario === "visible completed with newer active") {
+      if (attested || unknownRun || scenario === "legacy terminal receipt with newer active") {
         yield* Ref.set(thread.sent, ["Newer work"]);
       } else {
         yield* Ref.set(thread.newerRuns, 50);
       }
       yield* Ref.set(thread.missingRun, scenario === "old missing");
-      yield* a.threads.dispatch({
-        type: "delegated_task.remote.complete",
-        commandId: CommandId.make("command:cancel-old-root"),
-        parentThreadId,
-        taskId,
-        status: "cancelled",
-        result: "Cancelled locally.",
-      });
+      if (unknownRun) {
+        const sql = Context.get(database, SqlClient.SqlClient);
+        yield* sql`
+          UPDATE orchestration_v2_projection_subagents
+          SET payload_json = json_remove(payload_json, '$.remoteChild.runId')
+          WHERE subagent_id = ${taskId}
+        `;
+        yield* a.threads.stopDelegatedTasks({
+          threadId: parentThreadId,
+          runId: parentRunId,
+          commandId: CommandId.make("command:scoped-stop-legacy-task"),
+        });
+      } else {
+        yield* a.threads.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make("command:cancel-old-root"),
+          parentThreadId,
+          taskId,
+          status: "cancelled",
+          result: "Cancelled locally.",
+        });
+      }
     }
     yield* Deferred.succeed(begin, undefined);
-    expect(yield* Deferred.await(released)).toBe(false);
+    expect(yield* Deferred.await(released)).toBe(attested);
     yield* claimCleared(a, taskId);
-    expect(stops).toEqual([expect.objectContaining({ runId: boxRunId })]);
-    expect(stops[0]?.stop).not.toBe(true);
+    if (unknownRun) {
+      expect(stops).toEqual([]);
+    } else {
+      expect(new Set(stops.map(({ clientRequestId }) => clientRequestId)).size).toBe(1);
+      for (const stop of stops) {
+        expect(stop).toMatchObject({ runId: boxRunId });
+        expect(stop.stop).not.toBe(true);
+      }
+    }
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 

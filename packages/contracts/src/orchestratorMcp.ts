@@ -599,6 +599,7 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
         "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
     }),
   ),
+  untilScopedStopSettled: Schema.optionalKey(Schema.Literal(true)),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -616,6 +617,7 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
+  scopedStopSettled: Schema.optionalKey(Schema.Literal(true)),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
 });
@@ -645,6 +647,7 @@ export const OrchestratorMcpThreadInterruptResult = Schema.Struct({
     Schema.Literals(["completed", "failed", "cancelled", "interrupted", "rolled_back"]),
   ]),
   queuedCancelled: Schema.optionalKey(Schema.Literal(true)),
+  scopedStopSettled: Schema.optionalKey(Schema.Literal(true)),
 });
 export type OrchestratorMcpThreadInterruptResult = typeof OrchestratorMcpThreadInterruptResult.Type;
 

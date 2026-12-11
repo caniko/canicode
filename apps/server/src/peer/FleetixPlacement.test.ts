@@ -708,16 +708,8 @@ it.effect.each(["task clearance", "Hub acknowledgement write"] as const)(
         }),
       );
 
-      const recovering = yield* Deferred.make<void>();
-      const acknowledge = yield* Deferred.make<void>();
       if (failure === "Hub acknowledgement write") yield* sql`DROP TRIGGER reject_hub_ack`;
-      const { placement, calls } = yield* fixture(env, {
-        database,
-        beforeReleaseReply: Deferred.succeed(recovering, undefined).pipe(
-          Effect.andThen(Deferred.await(acknowledge)),
-        ),
-      });
-      if (failure === "Hub acknowledgement write") yield* Deferred.await(recovering);
+      const { placement, calls } = yield* fixture(env, { database });
       expect(yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip)).toMatchObject({
         reason: "Hub is still reconciling this claim.",
       });
@@ -725,11 +717,7 @@ it.effect.each(["task clearance", "Hub acknowledgement write"] as const)(
       expect(yield* journal).toEqual([
         { hub_acknowledged: Number(failure === "task clearance"), release_attempted: 1 },
       ]);
-      if (failure === "Hub acknowledgement write") {
-        yield* Deferred.succeed(acknowledge, undefined);
-        yield* TestClock.adjust("0 seconds");
-        expect(yield* journal).toEqual([{ hub_acknowledged: 1, release_attempted: 1 }]);
-      }
+      expect(calls.filter(({ args }) => args[4] === "release")).toEqual([]);
       const clearTask = sql`
       UPDATE orchestration_v2_projection_subagents
       SET payload_json = json_remove(payload_json, '$.remoteChild.fleetixClaim')
@@ -750,9 +738,93 @@ it.effect.each(["task clearance", "Hub acknowledgement write"] as const)(
           .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrThrow(handle).detach()))),
       );
       expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual(
-        failure === "Hub acknowledgement write" ? [releaseConfirmed] : [],
+        failure === "Hub acknowledgement write" ? [releaseUnconfirmed] : [],
       );
     }),
+);
+
+it.effect("fences an already-upgraded task-only claim until its follower clears it", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+      VALUES ('remote-task', ${input.parentThreadId}, 'node', 'remote', 'app_owned',
+        'completed', '2026-01-01', ${JSON.stringify({ remoteChild: { fleetixClaim: claim } })})
+    `;
+    const { placement, calls } = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" }, { database });
+    expect(yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip)).toMatchObject({
+      reason: "Hub is still reconciling this claim.",
+    });
+    expect(
+      yield* placement.releasePersistedClaim(
+        claim,
+        confirmedProof,
+        sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = 'remote-task'`.pipe(
+          Effect.asVoid,
+        ),
+      ),
+    ).toBe(true);
+    expect(calls.filter(({ args }) => args[4] === "release")).toEqual([]);
+    yield* Effect.scoped(
+      placement
+        .acquireClaim(input)
+        .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrThrow(handle).detach()))),
+    );
+  }),
+);
+
+it.effect("a paused release cannot send confirmed proof from a superseded Stop", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const { placement, calls } = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" }, { database });
+    const taskId = "remote-task";
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+      VALUES (${taskId}, ${input.parentThreadId}, 'node', 'remote', 'app_owned', 'interrupted',
+        '2026-01-01', ${JSON.stringify({
+          remoteChild: {
+            stopCount: 1,
+            stoppedThere: true,
+            fleetixClaim: { ...claim, confirmedStopped: true },
+          },
+        })})
+    `;
+    const paused = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const release = (stopCount: number, confirmedStopped: boolean) =>
+      placement.releasePersistedClaim(claim, {
+        ...confirmedProof,
+        confirmedStopped,
+        generation: { taskId, stopCount },
+      });
+    const stale = yield* Deferred.succeed(paused, undefined).pipe(
+      Effect.andThen(Deferred.await(resume)),
+      Effect.andThen(release(1, true)),
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(paused);
+    yield* sql`
+      UPDATE orchestration_v2_projection_subagents
+      SET payload_json = ${JSON.stringify({
+        remoteChild: {
+          stopCount: 2,
+          stopUnavailable: true,
+          fleetixClaim: { ...claim, confirmedStopped: false },
+        },
+      })}
+      WHERE subagent_id = ${taskId}
+    `;
+    yield* Deferred.succeed(resume, undefined);
+    expect(yield* Fiber.join(stale)).toBe(false);
+    expect(yield* release(2, false)).toBe(true);
+    expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
+      releaseUnconfirmed,
+    ]);
+  }),
 );
 
 it.effect.each(["owner lookup after failed INSERT", "proof UPDATE"] as const)(

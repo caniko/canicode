@@ -973,8 +973,12 @@ function syncedPullRequestWatch(
   },
 ): ThreadPullRequestWatch | undefined {
   if (command.watch === null) return undefined;
-  // Only the agent sets `until`, so a read in flight keeps what the watch has now.
-  const watch = withUntil(command.watch, existing?.until ?? "checks");
+  // Only an explicit registration sets ownership or `until`.
+  const updated =
+    command.watch.ownerRunId === existing?.ownerRunId
+      ? command.watch
+      : { ...command.watch, ownerRunId: existing?.ownerRunId };
+  const watch = withUntil(updated, existing?.until ?? "checks");
   // A push cleared the answer while this read was in flight, so its answer is the old head's.
   if (command.checksPendingBefore === undefined || existing?.checksPending !== undefined) {
     return watch;
@@ -5844,7 +5848,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) {
             return thread;
           }
-          const watch =
+          let watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
                 ? syncedPullRequestWatch(existing.watch, command)
@@ -5900,6 +5904,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     },
                     command.until,
                   );
+          if (
+            command.type === "thread.pull-request.watch" &&
+            command.ownerRunId !== undefined &&
+            existing.watch !== undefined &&
+            watch !== undefined &&
+            watch.ownerRunId !== command.ownerRunId
+          ) {
+            // A read started by the previous owner cannot update or end this renewal.
+            watch = {
+              ...watch,
+              ownerRunId: command.ownerRunId,
+              startedAt:
+                startedAt > existing.watch.startedAt
+                  ? startedAt
+                  : DateTime.formatIso(
+                      DateTime.makeUnsafe(Date.parse(existing.watch.startedAt) + 1),
+                    ),
+            };
+          }
           if (watch === existing.watch && links === linked) return thread;
           const final =
             command.type === "thread.pull-request-watch.sync" && watch === undefined
@@ -11356,7 +11379,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const remoteStopOwed = (
     remote: OrchestrationV2RemoteTaskChild,
-    stopRunId?: RunId,
+    stopRunId?: RunId | null,
     directStop?: OrchestrationV2RemoteTaskChild["directStop"],
   ): OrchestrationV2RemoteTaskChild => ({
     ...remote,

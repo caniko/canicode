@@ -4404,7 +4404,7 @@ describe("OrchestratorMcpService thread stop", () => {
       scoped: false,
     },
     {
-      name: "stops run A's delegate and watch while newer run B keeps running",
+      name: "settles run A's delegate and leaves run B and its renewed watch active",
       scoped: true,
     },
   ])("t3_thread_interrupt $name", ({ scoped }) =>
@@ -4522,19 +4522,24 @@ describe("OrchestratorMcpService thread stop", () => {
           .childThreadId!;
 
         if (scoped) {
-          const watch = (number: number, ownerRunId: RunId) =>
+          const watch = (number: number, ownerRunId: RunId, until?: "merged") =>
             orchestrator.dispatch({
               type: "thread.pull-request.watch",
-              commandId: CommandId.make(`watch:${number}`),
+              commandId: CommandId.make(`watch:${number}:${ownerRunId}`),
               threadId,
               host: "github.com",
               repository: "pingdotgg/t3code",
               number,
               watching: true,
               ownerRunId,
+              ...(until === undefined ? {} : { until }),
               link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
             });
           yield* watch(1, runningRun.id);
+          yield* watch(2, runningRun.id);
+          const oldWatch = (yield* orchestrator.getThreadProjection(
+            threadId,
+          )).thread.pullRequests!.find((link) => link.number === 1)!.watch!;
           const firstCompleted = yield* orchestrator.streamDomainEvents.pipe(
             Stream.filter(
               (event) =>
@@ -4562,7 +4567,21 @@ describe("OrchestratorMcpService thread stop", () => {
             occurredAt: now,
             payload: { ...later, status: "running", startedAt: now },
           });
-          yield* watch(2, laterRunId);
+          yield* watch(1, laterRunId, "merged");
+          const staleSync = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("watch:stale-sync"),
+              threadId,
+              host: "github.com",
+              repository: "pingdotgg/t3code",
+              number: 1,
+              startedAt: oldWatch.startedAt,
+              watch: null,
+              endedWatch: oldWatch,
+            }),
+          );
+          assert.isTrue(Exit.isFailure(staleSync));
         }
         const stopped = yield* service.interruptThread(client, {
           threadId,
@@ -4619,13 +4638,27 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           yield* worker.drain().pipe(Effect.forkScoped);
           yield* Fiber.join(childInterrupted);
+          assert.deepEqual(
+            yield* service.waitForThread(client, {
+              threadId,
+              runId: runningRun.id,
+              untilScopedStopSettled: true,
+            }),
+            {
+              threadId,
+              runId: runningRun.id,
+              status: "interrupted",
+              timedOut: false,
+              scopedStopSettled: true,
+            },
+          );
           const after = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(after.runs.find((run) => run.id === laterRunId)?.status, "running");
           assert.deepEqual(
             after.thread.pullRequests
               ?.filter((link) => link.watch !== undefined)
-              .map((link) => link.number),
-            [2],
+              .map(({ number, watch }) => [number, watch?.ownerRunId, watch?.until]),
+            [[1, laterRunId, "merged"]],
           );
         }
       }).pipe(Effect.provide(layerTest));
