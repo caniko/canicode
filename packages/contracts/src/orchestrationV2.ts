@@ -1099,7 +1099,7 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * `false`: a Stop here owes one to a task that already had its result.
    */
   stoppedThere: Schema.optional(Schema.Boolean),
-  /** The peer could not be reached via this link for a definitive stop. A new Stop can retry. */
+  /** Automatic following ended without proof that the peer stopped. A new Stop can retry. */
   stopUnavailable: Schema.optional(Schema.Boolean),
   /**
    * Stops asked for here once the task had its result. The count names the
@@ -4180,9 +4180,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
     executedModel: Schema.optional(Schema.String),
     /**
      * `ran-out` does not settle a concurrent cancel or Stop; `stopped` does.
+     * `ran-out-unconfirmed` preserves the result when a run ended without workload proof.
      * `unreachable` ends automatic Stop attempts without claiming terminal proof.
      */
-    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped", "unreachable"])),
+    stoppedThere: Schema.optional(
+      Schema.Literals(["ran-out", "ran-out-unconfirmed", "stopped", "unreachable"]),
+    ),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
   }),

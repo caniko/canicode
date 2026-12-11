@@ -12,6 +12,7 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
+  type OrchestratorMcpThreadWaitResult,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   type ProjectId,
@@ -57,6 +58,7 @@ import * as FleetixPlacement from "./FleetixPlacement.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import { isPeerToolFailure } from "./PeerMcpClient.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -152,6 +154,15 @@ export class RemoteDelegation extends Context.Service<
 const isModeRefusal = (error: OrchestratorMcpFailure) =>
   error.code === "runtime_mode_escalation_denied" ||
   error.code === "interaction_mode_escalation_denied";
+
+const peerThreadMissing = (error: OrchestratorMcpFailure) =>
+  error.code === "thread_not_found" && isPeerToolFailure(error);
+
+const peerRunMissing = (error: OrchestratorMcpFailure) =>
+  error.code === "run_not_found" && isPeerToolFailure(error);
+
+const hasWorkloadSettlement = (waited: OrchestratorMcpThreadWaitResult) =>
+  waited.resultRun !== undefined && isTerminal(waited.resultRun.status);
 
 /**
  * Refusals that following again cannot change: the link was revoked, expired
@@ -1077,7 +1088,7 @@ const make = Effect.gen(function* () {
     taskId: NodeId,
     status: "completed" | "failed" | "cancelled" | "interrupted",
     result: string,
-    stoppedThere: "ran-out" | "stopped" | "unreachable" | undefined,
+    stoppedThere: "ran-out" | "ran-out-unconfirmed" | "stopped" | "unreachable" | undefined,
     stopCount?: number,
     executedModel?: string,
   ) {
@@ -1163,9 +1174,8 @@ const make = Effect.gen(function* () {
         })
         .pipe(
           Effect.map((result) => ({ status: result.status, queuedOnly: true })),
-          Effect.catchIf(
-            (error) => error.code === "run_not_found",
-            () => Effect.succeed({ status: "cancelled" as const, queuedOnly: true }),
+          Effect.catchIf(peerRunMissing, () =>
+            Effect.succeed({ status: "cancelled" as const, queuedOnly: true }),
           ),
         );
     return forwarding
@@ -1215,13 +1225,16 @@ const make = Effect.gen(function* () {
         untilDelegatedWorkSettled: options?.queuedOnly !== true,
       })
       .pipe(
-        Effect.map((waited) =>
-          !waited.timedOut && (waited.runId === null || isTerminal(waited.status))
+        Effect.map((waited) => {
+          if (waited.timedOut || (waited.runId !== null && !isTerminal(waited.status))) {
+            return "running" as const;
+          }
+          return options?.queuedOnly === true || hasWorkloadSettlement(waited)
             ? ("terminal" as const)
-            : ("running" as const),
-        ),
+            : ("unconfirmed" as const);
+        }),
         Effect.catchIf(
-          (error) => options?.queuedOnly === true && error.code === "run_not_found",
+          (error) => options?.queuedOnly === true && peerRunMissing(error),
           () => Effect.succeed("terminal" as const),
         ),
       );
@@ -1337,9 +1350,6 @@ const make = Effect.gen(function* () {
   const noReply = "(The thread in the linked environment ended without a reply.)";
 
   type FollowStep = "continue" | "done";
-
-  const workloadGone = (error: OrchestratorMcpFailure) =>
-    error.code === "thread_not_found" || error.code === "run_not_found";
 
   const owesPeerStop = (task: OrchestrationV2Subagent, remote: OrchestrationV2RemoteTaskChild) =>
     remote.stopUnavailable !== true &&
@@ -1460,19 +1470,22 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ status: "refused" as const, queuedOnly: false })),
           ),
         );
+        let observed: "stopped" | "unreachable" =
+          stopOutcome.status === "refused" ? "unreachable" : "stopped";
         if (claim !== undefined && !isTerminal(stopOutcome.status)) {
           // Even after a write-mode refusal, the read-only wait can prove the workload ended.
           const state = yield* confirmRemoteTerminal(scope, remote, FOLLOW_WAIT_MS, {
             queuedOnly: stopOutcome.queuedOnly,
           });
-          if (state !== "terminal") return "continue" as FollowStep;
+          if (state === "running") return "continue" as FollowStep;
+          observed = state === "terminal" ? "stopped" : "unreachable";
         }
         yield* complete(
           parentThreadId,
           taskId,
           terminalStatus(task.status),
           task.result,
-          stopOutcome.status === "refused" && claim === undefined ? "unreachable" : "stopped",
+          observed,
           remote.stopCount,
         ).pipe(Effect.retry(followRetry));
         return "continue" as FollowStep;
@@ -1509,6 +1522,9 @@ const make = Effect.gen(function* () {
       // The next look reads the result and stops it there.
       if ("endedHere" in waited) return "continue" as FollowStep;
       if (waited.timedOut) return "continue" as FollowStep;
+      // Persisted delegated-task claims cover child work; an older peer only proves the run ended.
+      const observed =
+        claim === undefined || hasWorkloadSettlement(waited) ? "ran-out" : "ran-out-unconfirmed";
       // A task recorded without its run waits on the thread's latest; a
       // thread there with none has nothing left to wait for.
       if (waited.runId === null) {
@@ -1518,7 +1534,7 @@ const make = Effect.gen(function* () {
           taskId,
           reply.text === undefined ? "failed" : "completed",
           reply.text ?? "The thread in the linked environment has no run to follow.",
-          "ran-out",
+          observed,
         );
         return "continue" as FollowStep;
       }
@@ -1560,7 +1576,7 @@ const make = Effect.gen(function* () {
         taskId,
         terminalStatus(resultRun.status),
         result.text ?? noReply,
-        "ran-out",
+        observed,
         undefined,
         result.executedModel,
       );
@@ -1570,10 +1586,7 @@ const make = Effect.gen(function* () {
       Effect.catchTags({
         OrchestratorMcpFailure: Effect.fn("RemoteDelegation.followFailed")(function* (error) {
           // A whole-thread Stop cannot be proved by the disappearance of one run.
-          if (
-            error.code === "run_not_found" &&
-            (task.result !== null || remote.runId === undefined)
-          ) {
+          if (peerRunMissing(error) && (task.result !== null || remote.runId === undefined)) {
             return yield* error;
           }
           const reason = yield* finalReason(remote.environmentId, error);
@@ -1583,7 +1596,7 @@ const make = Effect.gen(function* () {
             taskId,
             "failed",
             reason,
-            workloadGone(error) ? "stopped" : "unreachable",
+            peerThreadMissing(error) || peerRunMissing(error) ? "stopped" : "unreachable",
             remote.stopCount,
           ).pipe(Effect.retry(followRetry));
           return "continue" as FollowStep;
@@ -1678,11 +1691,7 @@ const make = Effect.gen(function* () {
         if (following.has(task.id)) return false;
         return yield* confirmRemoteTerminal(there, remote, 5_000, { queuedOnly }).pipe(
           Effect.map((state) => state === "terminal"),
-          Effect.catch((error) =>
-            Effect.succeed(
-              error._tag === "OrchestratorMcpFailure" && error.code === "thread_not_found",
-            ),
-          ),
+          Effect.catch((error) => Effect.succeed(peerThreadMissing(error))),
         );
       });
 
@@ -1702,10 +1711,7 @@ const make = Effect.gen(function* () {
               ? Effect.succeed(false)
               : confirmStop(stopStatus, queuedOnly),
           ),
-          Effect.catchIf(
-            (error) => error.code === "thread_not_found",
-            () => Effect.succeed(true),
-          ),
+          Effect.catchIf(peerThreadMissing, () => Effect.succeed(true)),
           Effect.tap(
             Effect.fnUntraced(function* (confirmed) {
               if (!confirmed) return;
@@ -1740,7 +1746,7 @@ const make = Effect.gen(function* () {
       );
       const confirmedStop = stopResult.ok
         ? yield* confirmStop(stopResult.status, stopResult.queuedOnly)
-        : stopResult.error.code === "thread_not_found";
+        : peerThreadMissing(stopResult.error);
       const unstopped = !stopResult.ok && !confirmedStop ? stopResult.error.message : undefined;
       const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
       yield* complete(

@@ -134,6 +134,7 @@ interface BoxThread {
   /** The run each wait asked for, in order. */
   readonly waitedFor: Ref.Ref<ReadonlyArray<RunId | undefined>>;
   readonly beforeRunOnlyWait: Ref.Ref<Effect.Effect<void>>;
+  readonly legacyWait: Ref.Ref<boolean>;
   /** The thread's run ends with a task of its own still running, whose result wakes it again. */
   readonly nested: Ref.Ref<boolean>;
   /** Completed once a wait there blocks on that task. */
@@ -192,6 +193,7 @@ const makeBoxThread = Effect.gen(function* () {
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
     beforeRunOnlyWait: yield* Ref.make<Effect.Effect<void>>(Effect.void),
+    legacyWait: yield* Ref.make(false),
     nested: yield* Ref.make(false),
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
@@ -366,31 +368,31 @@ const boxToolkitLayer = (thread: BoxThread) => {
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
         if (input.runId === boxQueuedRunId) return yield* Effect.never;
+        const waitForWorkload =
+          input.untilDelegatedWorkSettled === true && !(yield* Ref.get(thread.legacyWait));
         if (input.runId === boxLaterRunId) {
           const laterDone = yield* Deferred.await(thread.laterFinished).pipe(
             Effect.timeoutOption(input.timeoutMs),
           );
           // Settled, the thread's answer is the run queued behind it, once there is one.
           const queued =
-            Option.isSome(laterDone) &&
-            input.untilDelegatedWorkSettled === true &&
-            (yield* Ref.get(thread.queuedReply)) !== null;
+            Option.isSome(laterDone) && waitForWorkload && (yield* Ref.get(thread.queuedReply)) !== null;
           // A restarted run is reported as its continuation, as the box follows the chain.
           const restarted = (yield* Ref.get(thread.restart))?.of;
           const latest = (runId: RunId) => (runId === restarted ? continuationOf(runId) : runId);
+          const run = {
+            id: latest(boxLaterRunId),
+            status: Option.isSome(laterDone) ? "completed" : "running",
+          } as OrchestrationV2Run;
           return {
             threadId: input.threadId,
-            run: {
-              id: latest(boxLaterRunId),
-              status: Option.isSome(laterDone) ? "completed" : "running",
-            } as OrchestrationV2Run,
+            run,
             timedOut: Option.isNone(laterDone),
-            ...(queued
+            ...(Option.isSome(laterDone) && waitForWorkload
               ? {
-                  resultRun: {
-                    id: latest(boxQueuedRunId),
-                    status: "completed",
-                  } as OrchestrationV2Run,
+                  resultRun: queued
+                    ? ({ id: latest(boxQueuedRunId), status: "completed" } as OrchestrationV2Run)
+                    : run,
                 }
               : {}),
           };
@@ -399,11 +401,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
           Effect.timeoutOption(input.timeoutMs),
         );
         // Only a waiter that asks waits past the run for the thread's own task.
-        if (
-          Option.isSome(done) &&
-          input.untilDelegatedWorkSettled === true &&
-          (yield* Ref.get(thread.nested))
-        ) {
+        if (Option.isSome(done) && waitForWorkload && (yield* Ref.get(thread.nested))) {
           yield* Deferred.succeed(thread.nestedWaiting, undefined);
           const settled = yield* Deferred.await(thread.nestedSettled).pipe(
             Effect.timeoutOption(input.timeoutMs),
@@ -419,13 +417,15 @@ const boxToolkitLayer = (thread: BoxThread) => {
         }
         // Unpinned, a wait reports the latest run: a later one once there is one.
         const later = input.runId === undefined && (yield* Ref.get(thread.laterReply)) !== null;
+        const run = {
+          id: later ? boxLaterRunId : runId,
+          status: later ? "completed" : yield* Ref.get(thread.status),
+        } as OrchestrationV2Run;
         return {
           threadId: input.threadId,
-          run: {
-            id: later ? boxLaterRunId : runId,
-            status: later ? "completed" : yield* Ref.get(thread.status),
-          } as OrchestrationV2Run,
+          run,
           timedOut: Option.isNone(done),
+          ...(Option.isSome(done) && waitForWorkload ? { resultRun: run } : {}),
         };
       }),
     getTimelinePage: (threadId, options) =>
@@ -2672,12 +2672,21 @@ const claimCleared = (env: Effect.Success<ReturnType<typeof makeLaptop>>, taskId
     );
 
 it.effect.each(
-  (["revoked", "thread gone", "run gone", "direct cancel", "terminal", "runless"] as const).flatMap(
-    (outcome) => [
-      { outcome, initial: "disabled placement" },
-      { outcome, initial: "no Hub ack" },
-    ],
-  ),
+  (
+    [
+      "revoked",
+      "thread gone",
+      "run gone",
+      "direct cancel",
+      "terminal",
+      "runless",
+      "deleted local parent",
+      "legacy terminal root",
+    ] as const
+  ).flatMap((outcome) => [
+    { outcome, initial: "disabled placement" },
+    { outcome, initial: "no Hub ack" },
+  ]),
 )("recovers $outcome claim release after $initial", ({ outcome, initial }) =>
   Effect.gen(function* () {
     const disabled = initial === "disabled placement";
@@ -2694,7 +2703,8 @@ it.effect.each(
     const ack = yield* Deferred.make<void>();
     const releases = yield* Queue.unbounded<{ id: string; confirmedStopped: boolean }>();
     const gone = outcome === "thread gone" || outcome === "run gone";
-    const confirmedStopped = outcome !== "revoked";
+    const failed = outcome === "revoked" || outcome === "deleted local parent";
+    const confirmedStopped = !failed && outcome !== "legacy terminal root" && outcome !== "runless";
     const claim = { id: "claim-recovery", host: "nomad" as const, holder: "laptop" };
     const makePlacement = (recovering: boolean) =>
       Layer.succeed(FleetixPlacement.FleetixPlacement, {
@@ -2727,7 +2737,7 @@ it.effect.each(
       });
     const expectedRelease = { id: claim.id, confirmedStopped };
     const expectedStatus =
-      gone || outcome === "direct cancel" ? "cancelled" : confirmedStopped ? "completed" : "failed";
+      gone || outcome === "direct cancel" ? "cancelled" : failed ? "failed" : "completed";
     const read = (env: Effect.Success<ReturnType<typeof makeLaptop>>, taskId: NodeId) =>
       env.orchestrator
         .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
@@ -2766,7 +2776,18 @@ it.effect.each(
         } else if (outcome === "revoked") {
           const [session] = yield* b.linkedSessions;
           yield* b.auth.revokeSession(session!.sessionId);
+        } else if (outcome === "deleted local parent") {
+          yield* a.orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("command:delete-parent-before-peer-wait"),
+            threadId: parentThreadId,
+          });
         } else {
+          if (outcome === "legacy terminal root") {
+            yield* Ref.set(thread.legacyWait, true);
+            yield* Ref.set(thread.nested, true);
+            yield* Ref.set(thread.reply, "Root reply from an older peer.");
+          }
           yield* Ref.set(thread.status, "completed");
           yield* Deferred.succeed(thread.finished, undefined);
         }
@@ -2793,6 +2814,15 @@ it.effect.each(
           remoteChild: { fleetixClaim: { ...claim, confirmedStopped } },
         });
         expect(task?.remoteChild?.stoppedThere === true).toBe(confirmedStopped);
+        if (outcome === "deleted local parent") {
+          expect(task?.result).toBe("The calling thread was not found.");
+          expect(waits).toBe(0);
+          expect(stops).toEqual([]);
+        }
+        if (outcome === "legacy terminal root") {
+          expect(task?.result).toBe("Root reply from an older peer.");
+          expect(yield* Deferred.isDone(thread.nestedSettled)).toBe(false);
+        }
         if (outcome === "revoked") {
           expect(task?.result).toContain("revoked");
           yield* SubscriptionRef.changes(offers).pipe(

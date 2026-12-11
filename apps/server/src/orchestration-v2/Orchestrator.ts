@@ -11391,6 +11391,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return;
     const observed = command.stoppedThere;
+    const ranOut = observed === "ran-out" || observed === "ran-out-unconfirmed";
+    const confirmedStopped = observed === "ran-out" || observed === "stopped";
     const remoteChild =
       observed === undefined
         ? command.status === "interrupted"
@@ -11398,16 +11400,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : remote
         : {
             ...remote,
-            ...(observed === "unreachable"
-              ? { stopUnavailable: true }
-              : { stoppedThere: true, stopUnavailable: undefined }),
+            ...(confirmedStopped
+              ? { stoppedThere: true, stopUnavailable: undefined }
+              : { stopUnavailable: true }),
             ...(remote.fleetixClaim === undefined
               ? {}
               : {
                   fleetixClaim: {
                     ...remote.fleetixClaim,
-                    confirmedStopped:
-                      observed !== "unreachable" || remote.fleetixClaim.confirmedStopped === true,
+                    confirmedStopped: confirmedStopped || remote.fleetixClaim.confirmedStopped === true,
                   },
                 }),
           };
@@ -11421,7 +11422,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.status === "cancelled" ||
         task.status === "interrupted" ||
         remote.stoppedThere === false;
-      if (remote.stoppedThere === true || (owesStop && observed === "ran-out")) return;
+      if (remote.stoppedThere === true || (owesStop && ranOut)) return;
       const now = yield* DateTime.now;
       yield* emit(
         events,
