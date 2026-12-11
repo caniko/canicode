@@ -562,7 +562,15 @@ export function runDirenvProcess(
         } else {
           child.kill(signal);
         }
-      } catch {
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "ESRCH"
+        ) {
+          return;
+        }
         try {
           child.kill(signal);
         } catch {
@@ -593,19 +601,23 @@ export function runDirenvProcess(
     });
     child.stderr?.resume();
     child.once("error", (error) => {
-      if (!timedOut) finish(error);
+      if (settled || timedOut) return;
+      if (isPosix && child.pid !== undefined) killGroup("SIGKILL");
+      finish(error);
     });
-    child.once("close", (code, signal) => {
-      if (timedOut) return;
-      if (code === 0 && signal === null) {
-        finish(undefined, Buffer.concat(chunks).toString("utf8"));
-      } else {
+    child.once("exit", (code, signal) => {
+      if (settled || timedOut) return;
+      if (code !== 0 || signal !== null) {
+        if (isPosix) killGroup("SIGKILL");
         const exitError = Object.assign(
           new Error(`Process exited with code=${String(code)} signal=${String(signal)}`),
           code === null ? {} : { code },
         );
         finish(exitError);
       }
+    });
+    child.once("close", () => {
+      if (!settled && !timedOut) finish(undefined, Buffer.concat(chunks).toString("utf8"));
     });
 
     // @effect-diagnostics-next-line globalTimers:off -- Bounded child timeout inside Promise helper.

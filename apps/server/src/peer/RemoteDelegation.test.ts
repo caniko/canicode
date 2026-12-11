@@ -10,7 +10,7 @@ import {
   NodeId,
   type OrchestrationV2Run,
   OrchestratorMcpFailure,
-  type OrchestratorMcpThreadReadInput,
+  OrchestratorMcpThreadReadInput,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -36,11 +36,11 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ExitCode } from "effect/process/ChildProcessSpawner";
 import { McpSchema, McpServer } from "effect/ai";
@@ -827,6 +827,8 @@ const adapter = {
   openSession: () => Effect.die("No provider process needed"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
+const decodePeerThreadRead = Schema.decodeUnknownSync(OrchestratorMcpThreadReadInput);
+
 /**
  * The laptop: a real orchestrator (in-memory SQLite) whose parent thread has
  * a live run, the real orchestrator toolkit, and RemoteDelegation. Built in
@@ -849,6 +851,7 @@ const makeLaptop = (
     ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
     readonly beforeRecoveryScan?: Effect.Effect<void>;
     readonly onPeerStop?: (input: Record<string, unknown>) => void;
+    readonly peerReads?: Array<OrchestratorMcpThreadReadInput>;
   },
 ) =>
   Effect.gen(function* () {
@@ -923,6 +926,8 @@ const makeLaptop = (
                         Effect.suspend(() => {
                           if (input.tool === "t3_thread_interrupt")
                             hooks?.onPeerStop?.(input.arguments);
+                          if (input.tool === "t3_thread_read")
+                            hooks?.peerReads?.push(decodePeerThreadRead(input.arguments));
                           return peer.call(input);
                         }),
                     });
@@ -1183,28 +1188,6 @@ const taskResult = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, ta
           : undefined,
       ),
     );
-
-const captureThreadReads = (nativeFetch: typeof globalThis.fetch) => {
-  const reads: Array<OrchestratorMcpThreadReadInput> = [];
-  const fetch: typeof globalThis.fetch = (input, init) => {
-    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
-    if (body?.startsWith("{")) {
-      const rpc: {
-        method?: string;
-        params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
-      } = JSON.parse(body);
-      if (
-        rpc.method === "tools/call" &&
-        rpc.params?.name === "t3_thread_read" &&
-        rpc.params.arguments !== undefined
-      ) {
-        reads.push(rpc.params.arguments);
-      }
-    }
-    return nativeFetch(input, init);
-  };
-  return { reads, fetch };
-};
 
 it.effect.each(["busy", "launch failed", "completed"] as const)(
   "Fleetix admission for a remote task: %s",
@@ -2367,9 +2350,9 @@ it.effect.each(["Working before the provider failed."])(
 it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"] as const)(
   "reads a failed task through full activity pages (%s)",
   (scenario) =>
-    Effect.gen(function* () {
-      const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
-      return yield* Effect.scoped(
+    Effect.suspend(() => {
+      const reads: Array<OrchestratorMcpThreadReadInput> = [];
+      return Effect.scoped(
         Effect.gen(function* () {
           const thread = yield* makeBoxThread;
           const b = yield* serveBox(thread);
@@ -2377,7 +2360,9 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
             ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
           >([]);
           const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-          const a = yield* makeLaptop(database, offers);
+          const a = yield* makeLaptop(database, offers, undefined, undefined, undefined, {
+            peerReads: reads,
+          });
           yield* linkTo(a.links, b, "full-access");
           yield* seedParent(a);
           const delegated = yield* delegateToBox(a);
@@ -2415,7 +2400,7 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
             });
             yield* Deferred.succeed(thread.releaseRead, undefined);
             expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "interrupted" });
-            yield* Deferred.await(thread.interruptedOnce);
+            yield* stoppedThere(a, delegated.taskId);
             expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
           } else {
             expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
@@ -2442,10 +2427,7 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
           expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: middle ? 1 : 20_000 });
           if (scenario !== "cancel-refill") expect(refills).toHaveLength(middle ? 3 : 2);
         }),
-      ).pipe(
-        Effect.provide(NodeHttpServer.layerTest),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-      );
+      ).pipe(Effect.provide(NodeHttpServer.layerTest));
     }),
 );
 
@@ -2461,9 +2443,9 @@ it.effect.each([
   "cancelled",
   "interrupted",
 ] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
-  Effect.gen(function* () {
-    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
-    return yield* Effect.scoped(
+  Effect.suspend(() => {
+    const reads: Array<OrchestratorMcpThreadReadInput> = [];
+    return Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;
         const b = yield* serveBox(thread);
@@ -2471,7 +2453,9 @@ it.effect.each([
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const a = yield* makeLaptop(database, offers);
+        const a = yield* makeLaptop(database, offers, undefined, undefined, undefined, {
+          peerReads: reads,
+        });
         yield* linkTo(a.links, b, "full-access");
         yield* seedParent(a);
         const result =
@@ -2532,7 +2516,7 @@ it.effect.each([
           });
           yield* Deferred.succeed(thread.releaseRead, undefined);
           expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "interrupted" });
-          yield* Deferred.await(thread.interruptedOnce);
+          yield* stoppedThere(a, delegated.taskId);
           expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
         } else {
           expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
@@ -2578,10 +2562,7 @@ it.effect.each([
         if (scenario === "long")
           expect(refills.map((read) => read.textOffset)).toEqual([20_000, 40_000, 60_000, 80_000]);
       }),
-    ).pipe(
-      Effect.provide(NodeHttpServer.layerTest),
-      Effect.provideService(FetchHttpClient.Fetch, fetch),
-    );
+    ).pipe(Effect.provide(NodeHttpServer.layerTest));
   }),
 );
 

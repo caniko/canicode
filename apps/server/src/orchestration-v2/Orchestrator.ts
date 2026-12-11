@@ -18434,10 +18434,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
-          // A superseded or duplicate Stop report must not retry a stale generation.
+          // A terminal observation superseded by Stop must not make the follower back off.
           (command.type === "delegated_task.remote.complete" &&
-            (command.stoppedThere === "stopped" ||
-              command.stoppedThere === "unreachable" ||
+            (command.stoppedThere !== undefined ||
               command.stopCount !== undefined ||
               command.stopRequest !== undefined)) ||
           (command.type === "delegated_task.remote.stop" && command.runId !== undefined) ||

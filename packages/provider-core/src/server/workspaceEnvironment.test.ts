@@ -496,9 +496,10 @@ describe("workspace environment probing", () => {
     },
   );
 
-  it.skipIf(nativePlatform === "win32")(
-    "rejects a graceful leader exit after timeout and kills its remaining group",
-    async () => {
+  it.skipIf(nativePlatform === "win32").each(["timeout", "nonzero exit"] as const)(
+    "rejects on %s and kills the remaining process group",
+    async (failure) => {
+      const earlyExit = failure === "nonzero exit";
       const server = NodeNet.createServer();
       const listening = NodeEvents.EventEmitter.once(server, "listening");
       server.listen(0, "127.0.0.1");
@@ -507,20 +508,22 @@ describe("workspace environment probing", () => {
       const descendant = `
         process.on("SIGTERM", () => {});
         require("node:net").connect(${address.port}, "127.0.0.1", function () {
-          this.write(String(process.pid));
+          this.write(String(process.pid), () => process.send("ready"));
         });
       `;
       const leader = `
         process.on("SIGTERM", () => process.exit(0));
-        require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], {
-          stdio: "ignore",
-        });
+        const descendant = require("node:child_process").spawn(
+          process.execPath, ["-e", ${JSON.stringify(descendant)}],
+          { stdio: ["ignore", "ignore", "ignore", "ipc"] }
+        );
+        if (${earlyExit}) descendant.once("message", () => process.exit(7));
       `;
       const connected = NodeEvents.EventEmitter.once(server, "connection");
       const result = runDirenvProcess(process.execPath, ["-e", leader], {
         cwd,
         env: process.env,
-        timeout: 1_000,
+        timeout: earlyExit ? 10_000 : 1_000,
         maxBuffer: 8_192,
       }).then(
         () => null,
@@ -529,10 +532,14 @@ describe("workspace environment probing", () => {
       let pid: number | undefined;
       try {
         const [socket] = (await connected) as [NodeNet.Socket];
-        const closed = NodeEvents.EventEmitter.once(socket, "close");
+        const closed = NodeEvents.EventEmitter.once(socket, "close", {
+          signal: AbortSignal.timeout(3_000),
+        });
         const [bytes] = (await NodeEvents.EventEmitter.once(socket, "data")) as [Buffer];
         pid = Number(bytes.toString());
-        expect(await result).toMatchObject({ message: "direnv timed out after 1000ms" });
+        expect(await result).toMatchObject(
+          earlyExit ? { code: 7 } : { message: "direnv timed out after 1000ms" },
+        );
         await closed;
         pid = undefined;
       } finally {
