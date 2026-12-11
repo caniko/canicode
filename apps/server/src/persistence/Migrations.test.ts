@@ -101,7 +101,7 @@ describe("Web Push migration id collisions", () => {
         VALUES ('https://push.example/a', 'session-1', 'p', 'a', '2026-10-01T00:00:00.000Z')
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), [[132, "DeletedThreadResources"]]);
+      assert.deepStrictEqual(yield* runMigrations(), migrationsAfter(131));
       assert.deepStrictEqual(yield* history, migrationManifest);
       assert.strictEqual((yield* sql`SELECT endpoint FROM web_push_subscriptions`).length, 1);
       assert.deepStrictEqual(yield* sql`SELECT thread_id FROM deleted_thread_worktrees`, []);
