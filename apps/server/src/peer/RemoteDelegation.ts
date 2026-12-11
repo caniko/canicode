@@ -32,6 +32,7 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
@@ -48,6 +49,7 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
+import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -82,7 +84,7 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 type StopOutcome =
   | { readonly kind: "thread" }
-  | { readonly kind: "run"; readonly queuedCancelled: boolean };
+  | { readonly kind: "run"; readonly queuedCancelled: boolean; readonly waitForWorkload: boolean };
 
 /** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
 const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
@@ -163,6 +165,19 @@ const peerThreadMissing = (error: OrchestratorMcpFailure) =>
 
 const peerRunMissing = (error: OrchestratorMcpFailure) =>
   error.code === "run_not_found" && isPeerToolFailure(error);
+
+const isMissingProjection = Schema.is(ProjectionStore.ProjectionStoreThreadNotFoundError);
+const localParentMissing = (
+  error:
+    | Orchestrator.OrchestratorV2Error
+    | OrchestratorMcpFailure
+    | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
+) =>
+  ((error._tag === "OrchestratorProjectionError" || error._tag === "OrchestratorDispatchError") &&
+    isMissingProjection(error.cause)) ||
+  (error._tag === "OrchestratorMcpFailure" &&
+    error.code === "thread_not_found" &&
+    !isPeerToolFailure(error));
 
 const hasWorkloadSettlement = (waited: OrchestratorMcpThreadWaitResult) =>
   waited.resultRun !== undefined && isTerminal(waited.resultRun.status);
@@ -1140,7 +1155,7 @@ const make = Effect.gen(function* () {
     remote: OrchestrationV2RemoteTaskChild,
     key: string,
     reason?: string,
-  ) =>
+  ): Effect.Effect<StopOutcome, OrchestratorMcpFailure> =>
     forwarding
       .interruptThread(scope, remote.environmentId, {
         threadId: remote.threadId,
@@ -1150,52 +1165,36 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.as({ kind: "thread" as const }));
 
-  /**
-   * Stops the task there. A follow-up whose run there is still queued shares the thread with
-   * other runs, so only that run is cancelled; anything else is stopped as `stopThere` does.
-   */
+  // Only an explicit workload Stop can affect runs other than the task's own run.
   const stopTaskThere = (
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
     key: string,
     reason?: string,
     options?: { readonly stopFollowUps?: boolean },
-  ) => {
+  ): Effect.Effect<StopOutcome, OrchestratorMcpFailure> => {
     const runId = remote.runId;
     if (runId === undefined || options?.stopFollowUps === true) {
       return stopThere(scope, remote, key, reason);
     }
-    const interruptRunOnly = () =>
-      forwarding
-        .interruptThread(scope, remote.environmentId, {
-          threadId: remote.threadId,
-          runId,
-          ...(reason === undefined ? {} : { reason }),
-          clientRequestId: `${key}:${remote.threadId}`,
-        })
-        .pipe(
-          Effect.map((result) => ({
-            kind: "run" as const,
-            queuedCancelled: result.runId === runId && result.queuedCancelled === true,
-          })),
-          Effect.catchIf(peerRunMissing, () =>
-            Effect.succeed({ kind: "run" as const, queuedCancelled: false }),
-          ),
-        );
     return forwarding
-      .readThread(scope, remote.environmentId, {
+      .interruptThread(scope, remote.environmentId, {
         threadId: remote.threadId,
-        limit: 1,
-        runLimit: 50,
+        runId,
+        ...(reason === undefined ? {} : { reason }),
+        clientRequestId: `${key}:${remote.threadId}`,
       })
       .pipe(
-        Effect.flatMap((read): Effect.Effect<StopOutcome, OrchestratorMcpFailure> => {
-          // A preflight read scopes the interrupt; it cannot prove the run never started.
-          const status = read.recentRuns.find((run) => run.runId === runId)?.status;
-          return status === undefined || status === "queued" || status === "cancelled"
-            ? interruptRunOnly()
-            : stopThere(scope, remote, key, reason);
-        }),
+        Effect.map((result) => ({
+          kind: "run" as const,
+          queuedCancelled: result.runId === runId && result.queuedCancelled === true,
+          waitForWorkload:
+            result.runId === runId &&
+            (result.status === "interrupt_requested" || result.status === "interrupted"),
+        })),
+        Effect.catchIf(peerRunMissing, () =>
+          Effect.succeed({ kind: "run" as const, queuedCancelled: false, waitForWorkload: false }),
+        ),
       );
   };
 
@@ -1203,12 +1202,12 @@ const make = Effect.gen(function* () {
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
     timeoutMs: number,
-    options?: { readonly queuedOnly?: boolean },
+    options?: { readonly queuedOnly?: boolean; readonly wholeThread?: boolean },
   ) {
     return yield* forwarding
       .waitForThread(scope, remote.environmentId, {
         threadId: remote.threadId,
-        ...(options?.queuedOnly === false || remote.runId === undefined
+        ...(options?.wholeThread === true || remote.runId === undefined
           ? {}
           : { runId: remote.runId }),
         timeoutMs,
@@ -1366,6 +1365,7 @@ const make = Effect.gen(function* () {
         Effect.tap(noDefect),
         Effect.repeat({ while: (step) => step === "continue" }),
         Effect.asVoid,
+        Effect.catchIf(localParentMissing, () => Effect.void),
         Effect.tapError(() => noDefect),
         Effect.tapDefect(() =>
           Effect.sync(() => {
@@ -1390,6 +1390,7 @@ const make = Effect.gen(function* () {
                 );
               }
             },
+            Effect.catchIf(localParentMissing, () => Effect.void),
             failOnDefect,
             Effect.retry(followRetry),
           ),
@@ -1406,21 +1407,23 @@ const make = Effect.gen(function* () {
   ) {
     const fleetix = Option.getOrUndefined(placement);
     if (fleetix === undefined || !(yield* fleetix.enabled)) return "done" as FollowStep;
-    if (!(yield* fleetix.releasePersistedClaim(claim, { confirmedStopped }))) {
+    const clearTask = Effect.gen(function* () {
+      yield* threads.dispatch({
+        type: "delegated_task.remote.claim-released",
+        commandId: CommandId.make(
+          `command:remote-claim-released:${taskId}:${yield* random.uuidV4()}`,
+        ),
+        parentThreadId,
+        taskId,
+        claimId: claim.id,
+      });
+    }).pipe(Effect.catchIf(localParentMissing, () => Effect.void));
+    if (!(yield* fleetix.releasePersistedClaim(claim, { confirmedStopped }, clearTask))) {
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
         message: "Fleetix claim release was not acknowledged.",
       });
     }
-    yield* threads.dispatch({
-      type: "delegated_task.remote.claim-released",
-      commandId: CommandId.make(
-        `command:remote-claim-released:${taskId}:${yield* random.uuidV4()}`,
-      ),
-      parentThreadId,
-      taskId,
-      claimId: claim.id,
-    });
     return "continue" as FollowStep;
   });
 
@@ -1464,12 +1467,16 @@ const make = Effect.gen(function* () {
         );
         let observed: "stopped" | "unreachable" =
           stopOutcome.kind === "refused" ? "unreachable" : "stopped";
-        if (claim !== undefined && stopOutcome.kind === "run") {
+        if (
+          claim !== undefined &&
+          stopOutcome.kind === "run" &&
+          (stopOutcome.queuedCancelled || !stopOutcome.waitForWorkload)
+        ) {
           observed = stopOutcome.queuedCancelled ? "stopped" : "unreachable";
         } else if (claim !== undefined) {
           // Even after a write-mode refusal, the read-only wait can prove the workload ended.
           const state = yield* confirmRemoteTerminal(scope, remote, FOLLOW_WAIT_MS, {
-            queuedOnly: false,
+            wholeThread: stopOutcome.kind !== "run",
           });
           if (state === "running") return "continue" as FollowStep;
           observed = state === "terminal" ? "stopped" : "unreachable";
@@ -1690,11 +1697,18 @@ const make = Effect.gen(function* () {
         outcome: StopOutcome,
       ): Effect.fn.Return<"stopped" | "unreachable" | undefined> {
         if (remote.fleetixClaim === undefined) return "stopped";
-        if (outcome.kind === "run") return outcome.queuedCancelled ? "stopped" : "unreachable";
+        if (outcome.kind === "run") {
+          if (outcome.queuedCancelled) return "stopped";
+          if (!outcome.waitForWorkload) return "unreachable";
+        }
         // An interrupt receipt is not terminal proof. Let an active follower keep renewing.
-        if (following.has(task.id)) return;
-        return yield* confirmRemoteTerminal(there, remote, 5_000, { queuedOnly: false }).pipe(
-          Effect.map((state) => (state === "terminal" ? ("stopped" as const) : undefined)),
+        if (task.result === null && following.has(task.id)) return;
+        return yield* confirmRemoteTerminal(there, remote, 5_000, {
+          wholeThread: outcome.kind === "thread",
+        }).pipe(
+          Effect.map((state) =>
+            state === "terminal" ? "stopped" : state === "unconfirmed" ? "unreachable" : undefined,
+          ),
           Effect.catch((error) =>
             Effect.succeed(peerThreadMissing(error) ? ("stopped" as const) : undefined),
           ),

@@ -271,10 +271,11 @@ export class FleetixPlacement extends Context.Service<
     readonly resumeClaim: (
       claim: FleetixActiveClaim,
     ) => Effect.Effect<Option.Option<FleetixClaimHandle>, never, Scope.Scope>;
-    readonly releasePersistedClaim: (
+    readonly releasePersistedClaim: <E = never>(
       claim: FleetixActiveClaim,
       options: { readonly confirmedStopped: boolean },
-    ) => Effect.Effect<boolean>;
+      clearTask?: Effect.Effect<void, E>,
+    ) => Effect.Effect<boolean, E>;
   }
 >()("t3/peer/FleetixPlacement") {}
 
@@ -417,28 +418,41 @@ const make = Effect.gen(function* () {
   const recovering = new Set<string>();
   const admissions = new Map<string, number>();
   const releasing = new Set<string>();
-  const releaseProgress = new Map<string, "attempted" | "acknowledged">();
+  const releaseProgress = new Map<string, "attempted" | "acknowledged" | "journal-cleared">();
   const releasedDuringGrant = new Set<string>();
   let pendingGrants = 0;
 
-  const releaseJournaledClaim = Effect.fn("FleetixPlacement.releaseJournaledClaim")(
-    function* (claim: FleetixActiveClaim, confirmedStopped: boolean) {
-      if (releaseProgress.get(claim.id) !== "acknowledged") {
-        releaseProgress.set(claim.id, "attempted");
-        if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
-        // A failed DELETE must not reopen admission or send another release to Hub.
-        releaseProgress.set(claim.id, "acknowledged");
-      }
-      yield* sql`DELETE FROM fleetix_claim_journal WHERE claim_id = ${claim.id}`;
-      // Hub may already have returned this ID to an overlapping admission.
-      if (pendingGrants > 0) releasedDuringGrant.add(claim.id);
-      releaseProgress.delete(claim.id);
-      return true;
-    },
-    Effect.catch((cause) =>
-      Effect.logWarning("fleetix-placement.release-journal-failed", cause).pipe(Effect.as(false)),
-    ),
-  );
+  const releaseJournaledClaim = Effect.fn("FleetixPlacement.releaseJournaledClaim")(function* <E>(
+    claim: FleetixActiveClaim,
+    confirmedStopped: boolean,
+    clearTask: Effect.Effect<void, E>,
+  ) {
+    const progress = releaseProgress.get(claim.id);
+    if (progress === undefined || progress === "attempted") {
+      releaseProgress.set(claim.id, "attempted");
+      if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
+      // Local write failures must not reopen admission or send a second release to Hub.
+      releaseProgress.set(claim.id, "acknowledged");
+    }
+    if (progress !== "journal-cleared") {
+      const deleted =
+        yield* sql`DELETE FROM fleetix_claim_journal WHERE claim_id = ${claim.id}`.pipe(
+          Effect.as(true),
+          Effect.catch((cause) =>
+            Effect.logWarning("fleetix-placement.release-journal-failed", cause).pipe(
+              Effect.as(false),
+            ),
+          ),
+        );
+      if (!deleted) return false;
+      releaseProgress.set(claim.id, "journal-cleared");
+    }
+    yield* clearTask;
+    // Hub may already have returned this ID to an overlapping admission.
+    if (pendingGrants > 0) releasedDuringGrant.add(claim.id);
+    releaseProgress.delete(claim.id);
+    return true;
+  });
 
   const ownedByTask = (parentThreadId: Statement.Fragment, claimId: Statement.Fragment) => sql`
     EXISTS (
@@ -455,17 +469,13 @@ const make = Effect.gen(function* () {
       return release.pipe(Effect.ensuring(Effect.sync(() => releasing.delete(id))));
     }).pipe(Effect.uninterruptible);
 
-  const recoverOrphan = (
-    claim: FleetixActiveClaim,
-    confirmedStopped: boolean,
-    delayFirst = false,
-  ) =>
+  const recoverOrphan = (id: string, attempt: Effect.Effect<boolean>, delayFirst = false) =>
     Effect.suspend(() => {
-      if (recovering.has(claim.id)) return Effect.void;
-      recovering.add(claim.id);
-      const release = releaseJournaledClaim(claim, confirmedStopped).pipe(
+      if (recovering.has(id)) return Effect.void;
+      recovering.add(id);
+      const release = attempt.pipe(
         Effect.repeat({ schedule: Schedule.spaced("5 seconds"), while: (ack) => !ack }),
-        Effect.tap(() => Effect.sync(() => recovering.delete(claim.id))),
+        Effect.tap(() => Effect.sync(() => recovering.delete(id))),
       );
       return forkParked(
         (delayFirst ? Effect.sleep("5 seconds").pipe(Effect.andThen(release)) : release).pipe(
@@ -483,7 +493,10 @@ const make = Effect.gen(function* () {
       WHERE NOT ${ownedByTask(sql`journal.parent_thread_id`, sql`journal.claim_id`)}
     `;
     for (const claim of pending) {
-      yield* recoverOrphan(claim, claim.confirmedStopped === 1);
+      yield* recoverOrphan(
+        claim.id,
+        releaseJournaledClaim(claim, claim.confirmedStopped === 1, Effect.void),
+      );
     }
   }
 
@@ -613,25 +626,32 @@ const make = Effect.gen(function* () {
     parentThreadId: string,
     confirmedStopped: boolean,
   ) =>
-    withClaimRelease(
-      claim.id,
-      Effect.gen(function* () {
+    Effect.suspend(() => {
+      const attempt = Effect.gen(function* () {
         const ownerThread = sql`COALESCE(
           (SELECT parent_thread_id FROM fleetix_claim_journal WHERE claim_id = ${claim.id}),
           ${parentThreadId}
         )`;
         const owned = yield* sql`SELECT 1 WHERE ${ownedByTask(ownerThread, sql`${claim.id}`)}`;
-        if (owned.length > 0) return false;
+        if (owned.length > 0) return true;
         if (confirmedStopped) {
           yield* sql`
             UPDATE fleetix_claim_journal SET confirmed_stopped = 1 WHERE claim_id = ${claim.id}
           `;
         }
-        const acknowledged = yield* releaseJournaledClaim(claim, confirmedStopped);
-        if (!acknowledged) yield* recoverOrphan(claim, confirmedStopped, true);
-        return acknowledged;
-      }),
-    ).pipe(Effect.ignore({ log: true }));
+        return yield* releaseJournaledClaim(claim, confirmedStopped, Effect.void);
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("fleetix-placement.orphan-check-failed", cause).pipe(Effect.as(false)),
+        ),
+      );
+      return withClaimRelease(
+        claim.id,
+        attempt.pipe(
+          Effect.tap((done) => (done ? Effect.void : recoverOrphan(claim.id, attempt, true))),
+        ),
+      ).pipe(Effect.asVoid);
+    });
 
   const endAdmission = (id: string) => {
     const remaining = (admissions.get(id) ?? 1) - 1;
@@ -754,14 +774,17 @@ const make = Effect.gen(function* () {
     return Option.some(state.handle);
   });
 
-  const releasePersistedClaim = Effect.fn("FleetixPlacement.releasePersistedClaim")(function* (
+  const releasePersistedClaim = Effect.fn("FleetixPlacement.releasePersistedClaim")(function* <
+    E = never,
+  >(
     claim: FleetixActiveClaim,
     options: { readonly confirmedStopped: boolean },
+    clearTask: Effect.Effect<void, E> = Effect.void,
   ) {
     if (!enabled) return false;
     return yield* withClaimRelease(
       claim.id,
-      releaseJournaledClaim(claim, options.confirmedStopped),
+      releaseJournaledClaim(claim, options.confirmedStopped, clearTask),
     );
   });
 
