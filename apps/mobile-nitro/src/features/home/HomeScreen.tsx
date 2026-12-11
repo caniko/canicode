@@ -88,7 +88,11 @@ import {
   withLaunchingThreads,
 } from "../../state/threadOutbox.ts";
 import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
-import { environmentProjects, environmentThreadShells, threadFamilies } from "../../state/threads.ts";
+import {
+  environmentProjects,
+  environmentThreadShells,
+  threadFamilies,
+} from "../../state/threads.ts";
 import { FilterMenuChip, MenuChips } from "../../ui/MenuChips.tsx";
 import {
   type FilterGroup,

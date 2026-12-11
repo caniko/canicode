@@ -19,8 +19,13 @@ import {
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
+import {
+  OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
+  OPERATOR_REQUEST_CREATE_ENDPOINT_ENV,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -178,6 +183,31 @@ const decodeFailureText = Schema.decodeUnknownOption(Schema.fromJsonString(Orche
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 export const printJson = (value: unknown) => Console.log(encodeJson(value));
 
+export const AdmittedLineWriter = Context.Reference<
+  (line: string, callback: (error?: Error | null) => void) => void
+>("t3/cli/thread/AdmittedLineWriter", {
+  defaultValue: () => (line, callback) => {
+    process.stdout.write(line, callback);
+  },
+});
+
+const writeAdmittedLine = Effect.fn("cli.thread.writeAdmittedLine")(function* (value: unknown) {
+  const write = yield* AdmittedLineWriter;
+  const line = encodeJson(value) + "\n";
+  yield* Effect.callback<void, ThreadToolFailedError>((resume) => {
+    write(line, (error) =>
+      resume(
+        error == null
+          ? Effect.void
+          : new ThreadToolFailedError({
+              tool: "stdout",
+              detail: `Could not write admission receipt: ${error.message}`,
+            }),
+      ),
+    );
+  });
+});
+
 const ToolResult = Schema.Struct({
   isError: Schema.optional(Schema.Boolean),
   structuredContent: Schema.optional(Schema.Unknown),
@@ -270,9 +300,11 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly baseDir: Option.Option<string>;
     readonly json: boolean;
     readonly clientLabel?: string;
+    readonly localOperator?: true;
+    readonly allowCreateOnlyBridge?: boolean;
     readonly admission?: Option.Option<string>;
   },
-  run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+  run: (tools: ThreadTools, providerScoped: boolean) => Effect.Effect<A, E, R>,
 ) {
   // Provider subprocesses already have a scoped client. Do not initialize owner auth there.
   const inherited = yield* Config.all({
@@ -284,6 +316,8 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     acpNode: Config.option(Config.String("T3_ACP_MCP_NODE")),
     acpEntrypoint: Config.option(Config.String("T3_ACP_MCP_ENTRYPOINT")),
     acpCall: Config.option(Config.String("T3_ACP_MCP_CALL")),
+    createEndpoint: Config.option(Config.String(OPERATOR_REQUEST_CREATE_ENDPOINT_ENV)),
+    createAuthorization: Config.option(Config.String(OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV)),
   });
   const pi = Option.isSome(inherited.piEndpoint) || Option.isSome(inherited.piToken);
   const acp =
@@ -292,16 +326,31 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     Option.isSome(inherited.acpNode) ||
     Option.isSome(inherited.acpEntrypoint) ||
     Option.isSome(inherited.acpCall);
-  if (pi || acp || Option.isSome(inherited.threadId)) {
+  const createBridge =
+    Option.isSome(inherited.createEndpoint) || Option.isSome(inherited.createAuthorization);
+  const fromProviderThread = Option.isSome(inherited.threadId);
+  if (pi || acp || createBridge || fromProviderThread) {
     if (flags.admission !== undefined && Option.isSome(flags.admission)) {
       return yield* new ThreadUsageError({
         detail: "Paperclip admission must be used outside a provider's scoped MCP session.",
       });
     }
-    const endpoint = Option.getOrUndefined(acp ? inherited.acpEndpoint : inherited.piEndpoint);
-    const authorization = acp
-      ? Option.getOrUndefined(inherited.acpAuthorization)
-      : Option.map(inherited.piToken, (token) => `Bearer ${token}`).pipe(Option.getOrUndefined);
+    const useCreateBridge =
+      flags.allowCreateOnlyBridge === true && fromProviderThread && !pi && !acp;
+    const endpoint = Option.getOrUndefined(
+      useCreateBridge
+        ? inherited.createEndpoint
+        : acp
+          ? inherited.acpEndpoint
+          : inherited.piEndpoint,
+    );
+    const authorization = Option.getOrUndefined(
+      useCreateBridge
+        ? inherited.createAuthorization
+        : acp
+          ? inherited.acpAuthorization
+          : Option.map(inherited.piToken, (token) => `Bearer ${token}`),
+    );
     const url = endpoint === undefined ? null : URL.parse(endpoint);
     if (
       (pi && acp) ||
@@ -323,7 +372,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       clientName: "t3-thread-cli",
     }).pipe(
       Effect.mapError((cause) => new ThreadServerUnreachableError({ origin: url.origin, cause })),
-      Effect.flatMap((session) => run(makeThreadTools(session, url.origin))),
+      Effect.flatMap((session) => run(makeThreadTools(session, url.origin), true)),
       Effect.scoped,
     );
   }
@@ -358,6 +407,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         // the project's default mode, never at this ceiling by default.
         access: "full-access",
         peerLink: false,
+        ...(flags.localOperator === true ? { localOperator: true } : {}),
         client: { deviceType: "bot" },
       }),
       (session) =>
@@ -383,7 +433,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
           : new ThreadServerUnreachableError({ origin, cause }),
       ),
     );
-    return yield* run(makeThreadTools(session, origin));
+    return yield* run(makeThreadTools(session, origin), false);
   }).pipe(
     Effect.scoped,
     Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
@@ -888,7 +938,7 @@ export const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
-    readonly admittedRunId?: RunId;
+    readonly admittedRunId?: RunId | null;
     readonly delivery?: OrchestratorMcpThreadSendResult["delivery"];
   },
 ) {
@@ -1184,6 +1234,14 @@ const threadStartCommand = Command.make("start", {
             },
             ThreadLaunchResult,
           );
+          if (flags.wait && flags.json && Option.isSome(flags.admission)) {
+            yield* writeAdmittedLine({
+              event: "admitted",
+              threadId: launched.threadId,
+              runId: launched.runId,
+              admittedRunId: launched.runId,
+            });
+          }
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);
             return yield* finishRun(tools, {
@@ -1226,15 +1284,23 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const { originalRunId, ...sent } = yield* tools.call(
+          const { originalRunId, originalRunIdPruned, ...sent } = yield* tools.call(
             "t3_thread_send",
             { threadId, message, mode: "queue", ...output },
             OrchestratorMcpThreadSendResult,
           );
           const receipt = Option.isSome(flags.admission)
-            ? { admittedRunId: originalRunId ?? sent.runId }
+            ? { admittedRunId: originalRunIdPruned ? null : (originalRunId ?? sent.runId) }
             : {};
           if (flags.wait) {
+            if (flags.json && Option.isSome(flags.admission)) {
+              yield* writeAdmittedLine({
+                event: "admitted",
+                threadId,
+                runId: sent.runId,
+                ...receipt,
+              });
+            }
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,

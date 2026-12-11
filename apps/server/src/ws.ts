@@ -16,6 +16,7 @@ import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
+import * as OperatorRequests from "./operatorRequests/OperatorRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
@@ -84,6 +85,7 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2PaperclipReadError,
   OrchestrationV2ThreadLaunchError,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
@@ -142,6 +144,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import * as Paperclip from "./orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -199,6 +202,7 @@ import {
 import {
   makeLiveBodyDeduper,
   projectDomainEventForWire,
+  projectOperatorRequestForWire,
   projectThreadProjectionForWire,
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
@@ -1709,6 +1713,7 @@ export const layerWsRpc = (
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
       const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+      const operatorRequests = yield* OperatorRequests.OperatorRequests;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -2381,6 +2386,12 @@ export const layerWsRpc = (
         return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
       });
 
+      const operatorRequestScope = {
+        allowThread: (threadId: ThreadId) =>
+          threadManagement
+            .getThreadShell(threadId)
+            .pipe(Effect.map((thread) => thread !== null && thread.deletedAt === null)),
+      };
       const handlers = ServerWsRpcGroup.of({
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
@@ -2589,6 +2600,29 @@ export const layerWsRpc = (
                       }),
                   ),
                 ),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionStatus]: () =>
+          Paperclip.getPaperclipAdmissionStatus().pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2PaperclipReadError({ operation: "admission status", cause }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionReceipt]: (input) =>
+          threadManagement.getPaperclipAdmissionReceipt(input).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2PaperclipReadError({ operation: "admission receipt", cause }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getPaperclipRunDrainState]: (input) =>
+          threadManagement.getPaperclipRunDrainState(input).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2PaperclipReadError({ operation: "run drain state", cause }),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
@@ -3461,6 +3495,24 @@ export const layerWsRpc = (
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
+        [WS_METHODS.operatorRequestsListPending]: (input) =>
+          operatorRequests.listPending(input, operatorRequestScope).pipe(
+            Effect.map(({ requests }) => ({
+              requests: requests.map(projectOperatorRequestForWire),
+            })),
+          ),
+        [WS_METHODS.operatorRequestsAnswer]: (input) =>
+          operatorRequests
+            .answer(input, operatorRequestScope)
+            .pipe(Effect.map(projectOperatorRequestForWire)),
+        [WS_METHODS.operatorRequestsCancel]: (input) =>
+          operatorRequests
+            .cancel(input, operatorRequestScope)
+            .pipe(Effect.map(projectOperatorRequestForWire)),
+        [WS_METHODS.operatorRequestsGetPreviewUrl]: (input) =>
+          operatorRequests.getPreviewUrl(input, operatorRequestScope),
+        [WS_METHODS.operatorRequestsLaunchDesktop]: (input) =>
+          operatorRequests.launchDesktop(input, operatorRequestScope),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({ patch, providerInstanceMutation }) {
@@ -3807,6 +3859,16 @@ export const layerWsRpc = (
                     cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
                       ? cause.message
                       : "Failed to mutate project.",
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsImport]: (input) =>
+          startup.enqueueCommand(projectService.importProjects(input.projects)).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationDispatchCommandError({
+                  message: "Failed to import projects.",
                   cause,
                 }),
             ),
@@ -4483,6 +4545,7 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const operatorRequests = yield* OperatorRequests.OperatorRequests;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -4592,6 +4655,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+              Layer.provide(Layer.succeed(OperatorRequests.OperatorRequests, operatorRequests)),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

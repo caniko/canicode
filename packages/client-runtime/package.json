@@ -283,6 +283,10 @@
       "types": "./src/state/attachmentUploads.ts",
       "default": "./src/state/attachmentUploads.ts"
     },
+    "./state/operator-requests": {
+      "types": "./src/state/operatorRequests.ts",
+      "default": "./src/state/operatorRequests.ts"
+    },
     "./text-paste": {
       "types": "./src/textPaste.ts",
       "default": "./src/textPaste.ts"

@@ -560,6 +560,11 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     const threadId = ThreadId.make("thread-claude-user-tools");
     const mcpSession: McpProviderSession.McpProviderSessionConfig = {
       ...mcpSessionFor(threadId),
+      operatorRequestCreate: {
+        runId: RunId.make("run:claude-stdio"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer create-only-token",
+      },
       tools: {
         servers: [
           {
@@ -615,7 +620,12 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           type: "stdio",
           command: "npx",
           args: ["-y", "@supabase/mcp-server-supabase"],
-          env: { SUPABASE_ACCESS_TOKEN: "token" },
+          env: {
+            SUPABASE_ACCESS_TOKEN: "token",
+            T3CODE_THREAD_ID: threadId,
+            CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "http://127.0.0.1:43123/mcp",
+            CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "Bearer create-only-token",
+          },
         },
         gmail,
         ...T3_MCP_SERVERS,
@@ -2970,12 +2980,14 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
   const openWith = (
     cli: ReturnType<typeof makeFakeClaudeCli>,
     native?: ProviderEventLoggers.EventNdjsonLogger,
+    nativeGrant?: McpProviderSession.OperatorRequestCreateBridge,
   ) =>
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
       return yield* runner.open({
         threadId: ThreadId.make("thread-claude-mcp-channel"),
         providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
+        ...(nativeGrant === undefined ? {} : { operatorRequestCreate: nativeGrant }),
         options: {
           ...ClaudeAdapterV2.makeClaudeQueryOptions({
             modelSelection: CLAUDE_TEST_MODEL_SELECTION,
@@ -2984,6 +2996,11 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
             resume: false,
             cwd: null,
             environment: { PATH: "/usr/bin" },
+            ...(nativeGrant === undefined
+              ? {}
+              : {
+                  settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: "--mcp-config ./mcp.json" },
+                }),
             mcpServers: { "t3-code": t3McpServer },
           }),
           pathToClaudeCodeExecutable: "/opt/claude/cli.js",
@@ -3017,6 +3034,27 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "--title");
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");
+    }),
+  );
+
+  it.effect("gives native --mcp-config subprocesses only the create grant", () =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli();
+      const grant = {
+        runId: RunId.make("run:native-mcp"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer native-create",
+      };
+      const session = yield* openWith(cli, undefined, grant);
+      yield* session.close;
+      assert.includeMembers(cli.spawns[0]!.args, ["--mcp-config", "./mcp.json"]);
+      assert.include(cli.spawns[0]!.env, {
+        T3CODE_THREAD_ID: "thread-claude-mcp-channel",
+        CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: grant.endpoint,
+        CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: grant.authorizationHeader,
+      });
+      assert.notInclude(JSON.stringify(cli.spawns[0]!.args), grant.authorizationHeader);
+      assert.notInclude(JSON.stringify(cli.spawns[0]!.env), "dummy-mcp-credential");
     }),
   );
 });
@@ -3489,6 +3527,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "provider_thread.updated" }>
         >();
       let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+      const openedGrants: Array<McpProviderSession.OperatorRequestCreateBridge | undefined> = [];
       const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
         instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
@@ -3517,6 +3556,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           open: (input) =>
             Effect.gen(function* () {
               openedOptions = input.options;
+              openedGrants.push(input.operatorRequestCreate);
               const processMessages =
                 options?.freshQueueOnReopen === true && processQueues.length > 0
                   ? yield* Queue.unbounded<SDKMessage>()
@@ -3702,6 +3742,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         planReceipts,
         providerThreadReceipts,
         getOpenedOptions: () => openedOptions,
+        openedGrants,
         terminalEvents,
         hasPendingBackgroundWork,
         until: changes.until,
@@ -14690,6 +14731,77 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "rebinds the running stdio grant instead of relaunching on a provider continuation",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        let activeGrant: McpProviderSession.OperatorRequestCreateBridge | undefined;
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env:claude-wake"),
+          threadId: harness.threadId,
+          providerSessionId: "mcp:claude-wake",
+          providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer regular-mcp",
+          browserToolsAvailable: false,
+          bindOperatorRequestCreate: (runId, liveGrant) =>
+            Effect.sync(() => {
+              if (liveGrant !== activeGrant) return undefined;
+              activeGrant = {
+                runId,
+                endpoint: "http://127.0.0.1:43123/mcp",
+                authorizationHeader: liveGrant?.authorizationHeader ?? "Bearer live-stdio",
+              };
+              return activeGrant;
+            }),
+        });
+        const now = yield* DateTime.now;
+        const initial = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-initial-stdio"),
+          text: "Run the build in the background.",
+          attachments: [],
+        });
+        yield* harness.runtime.startTurn(initial);
+        yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        const launchGrant = harness.openedGrants[0];
+        assert.equal(launchGrant?.runId, initial.runId);
+        yield* Queue.offer(harness.sdkMessages, wakeNotification);
+        yield* Queue.offer(harness.sdkMessages, wakeResult);
+        yield* harness.awaitContinuation(1);
+        const continuation = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-continuation-stdio"),
+          text: "Background task completed.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+          messageCreatedBy: "agent",
+          messageCreationSource: "provider",
+        });
+        yield* harness.runtime.startTurn(continuation);
+        yield* harness.awaitTerminal(2);
+        assert.lengthOf(harness.openedGrants, 1);
+        assert.deepEqual(activeGrant, { ...launchGrant, runId: continuation.runId });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   const makeSubagentAssistantFrames = (input: {

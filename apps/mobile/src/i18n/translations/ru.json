@@ -13358,6 +13358,42 @@
   "f2114d3e53c54952": "Начать задачу без проекта",
   "7299e21472c048ce": "Нет подходящих проектов",
   "d99c1065f27bc4be": "Попробуйте другое название проекта или путь рабочей области.",
+  "77953b9f73d1dbbf": [["label"], " (required)"],
+  "1576ca9943828f5c": "Yes",
+  "8d237c21512045de": "No",
+  "d1b3ebf20b684843": "Could not update the operator request.",
+  "9e3d1ecaa26c307f": [
+    [
+      "status",
+      "select",
+      {
+        "cancelled": "Cancelled",
+        "declined": "Declined",
+        "expired": "Expired",
+        "other": "",
+        "submitted": "Submitted"
+      }
+    ]
+  ],
+  "7c7cf298c92e27b2": [
+    [
+      "via",
+      "select",
+      {
+        "cli": "CLI",
+        "desktop": "Desktop",
+        "external": "External",
+        "inline": "Inline",
+        "other": "",
+        "preview": "Preview"
+      }
+    ]
+  ],
+  "80419fbac4ab7747": "Note (optional)",
+  "eb84517c95dccad2": "Submit",
+  "a9b11b52bd5ed41d": ["Enter a value for ", ["field"], "."],
+  "b3b64259d6648e1d": "Decline",
+  "3e643a517d9bc276": "Cancel request",
   "3554fbab5a8480ce": "Нужно подтверждение",
   "a5060e6a344b5097": "Процесс провайдера для этого запроса больше недоступен. Прервите или перезапустите выполнение, чтобы продолжить.",
   "72eea7fa7943b0d7": "Это подключение не может отвечать на запросы подтверждения.",

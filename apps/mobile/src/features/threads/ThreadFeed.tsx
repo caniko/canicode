@@ -47,6 +47,7 @@ import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestSha
 import { LinkRequestCard } from "./LinkRequestCard";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
+import { OperatorRequestCard } from "./OperatorRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import {
@@ -2300,6 +2301,20 @@ function renderFeedEntry(
         surfaceColor={props.screenColor}
       />
     );
+  }
+
+  if (entry.type === "activity-group" && entry.activities.length === 1) {
+    const row = entry.activities[0]?.projectedItem;
+    if (row?.item.type === "operator_request") {
+      return (
+        <OperatorRequestCard
+          key={JSON.stringify([props.environmentId, row.item.request.requestId])}
+          environmentId={props.environmentId}
+          request={row.item.request}
+          local={row.visibility === "local"}
+        />
+      );
+    }
   }
 
   if (entry.type === "activity-group" && isSecretRequestActivityGroup(entry)) {

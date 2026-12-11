@@ -50,6 +50,20 @@ import {
   unavailable,
 } from "./threadAccess.ts";
 
+export const isOperatorRequestTool = (name: string): boolean =>
+  name === "t3_operator_request" || name.startsWith("t3_operator_request_");
+
+export function allowsTool(scope: McpInvocationContext.McpInvocationScope, name: string): boolean {
+  switch (scope.toolPolicy) {
+    case "operator-request-create":
+      return name === "t3_operator_request";
+    case "wrapped":
+      return !isOperatorRequestTool(name);
+    default:
+      return true;
+  }
+}
+
 /** Private constructors only enforce types; the token also blocks runtime construction. */
 const builtHere: unique symbol = Symbol("t3/mcp/McpToolAccess/builtHere");
 
@@ -177,6 +191,53 @@ const historyReads = Semaphore.makeUnsafe(2);
 export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
+export const createsOperatorRequest = <P, A, E, R>(
+  handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) =>
+      McpInvocationContext.McpInvocationContext.pipe(
+        Effect.flatMap((scope) =>
+          scope.toolPolicy === "operator-request-create" ? writingCaller : orchestratingCaller,
+        ),
+        Effect.flatMap((caller) => handle(params, caller)),
+      ),
+    () => orchestratingCaller,
+  );
+
+export const decidesOperatorRequest = <P, A, E, R>(
+  handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
+) =>
+  createsOperatorRequest<P, A, E | OrchestratorMcpFailure, R>((params, caller) =>
+    caller.scope.thread !== undefined ||
+    caller.scope.client === undefined ||
+    caller.scope.client.linked === true
+      ? Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Deciding an operator request requires a writable operator credential.",
+          }),
+        )
+      : withDispatchModeLimit(caller, handle(params, caller)),
+  );
+
+const withDispatchModeLimit = Effect.fn("mcp.withDispatchModeLimit")(function* <A, E, R>(
+  caller: Caller,
+  effect: Effect.Effect<A, E, R>,
+) {
+  const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+  return yield* effect.pipe(
+    Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
+    Effect.catch((error) =>
+      Effect.flatMap(Ref.get(refused), (refusal) =>
+        Effect.fail<E | OrchestratorMcpFailure>(
+          refusal === undefined ? error : escalationDenied(refusal),
+        ),
+      ),
+    ),
+  );
+});
+
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
@@ -276,17 +337,7 @@ export const writesThreads = <P, A, E, R>(
           }
         }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-        return yield* handle(params).pipe(
-          Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
-          Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) =>
-              Effect.fail<E | OrchestratorMcpFailure>(
-                refusal === undefined ? error : escalationDenied(refusal),
-              ),
-            ),
-          ),
-        );
+        return yield* withDispatchModeLimit(caller, handle(params));
       }),
     () => writingCaller.pipe(Effect.tap(refusePaperclipWrite)),
   );

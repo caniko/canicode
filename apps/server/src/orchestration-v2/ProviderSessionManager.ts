@@ -59,6 +59,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  type McpProviderSessionConfig,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -264,6 +265,7 @@ export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
+    readonly operatorRequestRunId?: RunId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -791,10 +793,58 @@ export const layerWithOptions = (
                 mcpGateway.value.signInRequired(threadId, server),
             };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
+      const issueCreateBridge = Effect.fnUntraced(function* (
+        config: McpProviderSessionConfig,
+        runId: RunId,
+      ) {
+        const { config: grant } = yield* mcpSessionRegistry.issue({
+          threadId: config.threadId,
+          providerInstanceId: config.providerInstanceId,
+          operatorRequestCreateFor: { runId, providerSessionId: config.providerSessionId },
+        });
+        return { runId, endpoint: grant.endpoint, authorizationHeader: grant.authorizationHeader };
+      });
+      const withCreateBridge = Effect.fnUntraced(function* (
+        config: McpProviderSessionConfig,
+        driver: ProviderDriverKind,
+        runId: RunId | undefined,
+      ) {
+        if (driver === "claudeAgent") {
+          if (config.bindOperatorRequestCreate !== undefined) return config;
+          const bindOperatorRequestCreate: NonNullable<
+            McpProviderSessionConfig["bindOperatorRequestCreate"]
+          > = (runId, liveGrant) =>
+            mcpPrepareLock.withLock(
+              config.threadId,
+              Effect.gen(function* () {
+                const current = yield* mcpSessions.read(config.threadId);
+                if (current?.providerSessionId !== config.providerSessionId) return undefined;
+                if (liveGrant === undefined) return yield* issueCreateBridge(config, runId);
+                const rebound = yield* mcpSessionRegistry.rebindOperatorRequestCreate({
+                  rawToken: liveGrant.authorizationHeader.slice("Bearer ".length),
+                  providerSessionId: config.providerSessionId,
+                  previousRunId: liveGrant.runId,
+                  runId,
+                });
+                return rebound ? { ...liveGrant, runId } : undefined;
+              }).pipe(Effect.uninterruptible),
+            );
+          return { ...config, bindOperatorRequestCreate };
+        }
+        if (
+          driver !== "codex" ||
+          runId === undefined ||
+          config.operatorRequestCreate?.runId === runId
+        )
+          return config;
+        return { ...config, operatorRequestCreate: yield* issueCreateBridge(config, runId) };
+      });
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        driver: ProviderDriverKind,
+        operatorRequestRunId?: RunId,
       ): Effect.Effect<PreparedMcpCredential> =>
         options.configureMcp === false
           ? mcpSessions
@@ -859,7 +909,7 @@ export const layerWithOptions = (
                     // releases the reservation, as during resolution.
                     yield* Effect.gen(function* () {
                       yield* mcpSessions.set({
-                        ...existing,
+                        ...(yield* withCreateBridge(existing, driver, operatorRequestRunId)),
                         ...gatewaySignInRequiredFor(threadId),
                         tools: yield* routeThroughGateway(
                           threadId,
@@ -891,15 +941,19 @@ export const layerWithOptions = (
                     ),
                     Effect.uninterruptible,
                   );
+                // A cached bearer must never acquire authority over a different run.
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
+                  ...(operatorRequestRunId === undefined ? {} : { operatorRequestRunId }),
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(driver === "opencode" ? { toolPolicy: "wrapped" as const } : {}),
+                  ...(driver === "codex" ? { issueWrappedCredential: true } : {}),
                 });
                 yield* mcpSessions.set({
-                  ...credential.config,
+                  ...(yield* withCreateBridge(credential.config, driver, operatorRequestRunId)),
                   ...gatewaySignInRequiredFor(threadId),
                   tools: yield* routeThroughGateway(
                     threadId,
@@ -2327,6 +2381,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
+        readonly operatorRequestRunId?: RunId | undefined;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
@@ -2346,7 +2401,12 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const prepared = yield* prepareMcpSession(
+                input.threadId,
+                input.providerInstanceId,
+                attached.driver,
+                input.operatorRequestRunId,
+              );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -3079,8 +3139,24 @@ export const layerWithOptions = (
               providerSessionId,
               threadId: input.threadId,
               providerInstanceId: runtime.instanceId,
+              operatorRequestRunId: input.runId,
             }),
           ).pipe(
+            // Codex reloads stdio MCP servers when the run's create-only grant rotates.
+            Effect.andThen(
+              runtime.driver === "codex"
+                ? mcpPrepareLock.withLock(
+                    input.threadId,
+                    Effect.gen(function* () {
+                      const config = yield* mcpSessions.read(input.threadId);
+                      if (config === undefined || config.providerInstanceId !== runtime.instanceId)
+                        return;
+                      const next = yield* withCreateBridge(config, runtime.driver, input.runId);
+                      if (next !== config) yield* mcpSessions.set(next);
+                    }).pipe(Effect.uninterruptible),
+                  )
+                : Effect.void,
+            ),
             // Failed or stopped starts may omit turn.terminal; clear their turns so sessions can idle.
             Effect.andThen(
               holdThreadLoaded({
@@ -3902,6 +3978,7 @@ export const layerWithOptions = (
                   providerSessionId: input.providerSessionId,
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
+                  operatorRequestRunId: input.operatorRequestRunId,
                 });
                 return existing.exposedRuntime;
               }
@@ -3912,6 +3989,8 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                adapter.driver,
+                input.operatorRequestRunId,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;

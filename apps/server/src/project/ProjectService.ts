@@ -9,7 +9,11 @@ import {
   type ProjectUpdatePayload,
   type ProjectSnapshot,
   type ThreadId,
+  type ProjectImportItem,
+  type ProjectImportItemResult,
+  type ProjectImportResult,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -21,6 +25,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -188,6 +193,9 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    readonly importProjects: (
+      items: ReadonlyArray<ProjectImportItem>,
+    ) => Effect.Effect<ProjectImportResult, ProjectOperationError>;
   }
 >()("t3/project/ProjectService") {}
 
@@ -203,6 +211,7 @@ const FOLDER_SYNC_INTERVAL_MS = 30_000;
 const makeWithWriteLock = Effect.fnUntraced(function* (
   projectLocks: KeyedLock.KeyedLock<ProjectId>,
 ) {
+  const projectMutations = yield* Semaphore.make(1);
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
@@ -219,7 +228,6 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     Effect.provide(ProcessRunner.layer),
   );
   const scope = yield* Effect.scope;
-  const workspaceLocks = yield* KeyedLock.make<string>();
 
   const toProject = (
     row: ProjectStore.ProjectRow,
@@ -405,6 +413,26 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     });
   });
 
+  const workspaceKey = Effect.fnUntraced(function* (root: string) {
+    const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+    return normalizeProjectPathForComparison(realRoot);
+  });
+
+  const findWorkspaceOwner = Effect.fn("ProjectService.findWorkspaceOwner")(function* (
+    root: string,
+    includeDeleted = false,
+  ) {
+    if (!includeDeleted) {
+      const exact = yield* projects.findActiveByWorkspaceRoot(root);
+      if (Option.isSome(exact)) return exact;
+    }
+    const key = yield* workspaceKey(root);
+    for (const row of yield* projects.list({ includeDeleted })) {
+      if ((yield* workspaceKey(row.workspaceRoot)) === key) return Option.some(row);
+    }
+    return Option.none<ProjectStore.ProjectRow>();
+  });
+
   const commit = Effect.fn("ProjectService.commit")(function* (
     initial: ProjectCommand,
     // Decides the command from the row as it is under the project's lock; null commits nothing.
@@ -433,9 +461,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
         workspaceRoot === undefined
           ? undefined
           : Option.getOrUndefined(
-              yield* projects
-                .findActiveByWorkspaceRoot(workspaceRoot)
-                .pipe(Effect.mapError(dispatchError)),
+              yield* findWorkspaceOwner(workspaceRoot).pipe(Effect.mapError(dispatchError)),
             );
       const now = yield* DateTime.now;
       const eventId = yield* idAllocator.allocate
@@ -468,15 +494,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
       return { receipt };
     });
     const outcome = yield* projectLocks
-      .withLock(
-        projectId,
-        workspaceRoot === undefined
-          ? planAndCommit
-          : workspaceLocks.withLock(
-              normalizeProjectPathForComparison(workspaceRoot),
-              planAndCommit,
-            ),
-      )
+      .withLock(projectId, projectMutations.withPermits(1)(planAndCommit))
       .pipe(Effect.mapError(dispatchError));
     if (outcome === null) return;
     if ("refused" in outcome) return yield* Effect.failCause(outcome.refused);
@@ -546,24 +564,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     "ProjectService.getByWorkspaceRoot",
   )(function* (workspaceRoot, options) {
     const normalized = yield* normalizeWorkspaceRoot({ workspaceRoot });
-    const row = yield* (
-      options?.includeDeleted === true
-        ? projects
-            .list({ includeDeleted: true })
-            .pipe(
-              Effect.map((rows) =>
-                Option.fromUndefinedOr(
-                  rows.find((row) => row.workspaceRoot === normalized) ??
-                    rows.find(
-                      (row) =>
-                        normalizeProjectPathForComparison(row.workspaceRoot) ===
-                        normalizeProjectPathForComparison(normalized),
-                    ),
-                ),
-              ),
-            )
-        : projects.findActiveByWorkspaceRoot(normalized)
-    ).pipe(
+    const row = yield* findWorkspaceOwner(normalized, options?.includeDeleted).pipe(
       Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
     );
     return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
@@ -677,7 +678,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
         commandId: input.commandId,
         projectId: input.projectId,
         ...(input.title === undefined ? {} : { title: input.title }),
-        ...(workspaceRoot === previousRoot ? {} : { workspaceRoot }),
+        ...(input.workspaceRoot === undefined ? {} : { workspaceRoot }),
         ...(input.defaultModelSelection === undefined
           ? {}
           : { defaultModelSelection: input.defaultModelSelection }),
@@ -986,6 +987,150 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     },
   );
 
+  const importProjects: ProjectService["Service"]["importProjects"] = Effect.fn(
+    "ProjectService.importProjects",
+  )(function* (items) {
+    return yield* projectMutations.withPermits(1)(
+      Effect.gen(function* () {
+        const existingRows = yield* projects
+          .list({ includeDeleted: true })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
+            ),
+          );
+        const existingKeys = new Set<string>();
+        const projectIds = new Set<ProjectId>();
+        for (const row of existingRows) {
+          projectIds.add(row.projectId);
+          existingKeys.add(yield* workspaceKey(row.workspaceRoot));
+        }
+
+        const home = yield* HostProcess.HomeDirectory;
+        const pendingKeys = new Set<string>();
+        const pendingResults: Array<number> = [];
+        const batch: Array<
+          Parameters<EventSink.EventSinkV2["Service"]["commitProjectCommand"]>[0] & {
+            readonly workspaceRoot: string;
+          }
+        > = [];
+        const results: Array<ProjectImportItemResult> = [];
+        for (const item of items) {
+          const workspaceRoot = item.workspaceRoot.trim();
+          const record = (status: ProjectImportItemResult["status"], error?: string) =>
+            results.push({
+              workspaceRoot: item.workspaceRoot,
+              status,
+              ...(error === undefined ? {} : { error }),
+            });
+          if (workspaceRoot.length === 0) {
+            record("failed", "Workspace root must not be empty.");
+            continue;
+          }
+          const lexicalRoot = path.resolve(expandHomePath(workspaceRoot, home));
+          const realRoot = yield* fileSystem.realPath(lexicalRoot).pipe(Effect.option);
+          if (Option.isNone(realRoot)) {
+            record("failed", `Invalid workspace root: ${item.workspaceRoot}`);
+            continue;
+          }
+          const root = realRoot.value;
+          const stat = yield* fileSystem.stat(root).pipe(Effect.option);
+          if (Option.isNone(stat) || stat.value.type !== "Directory") {
+            record(
+              "failed",
+              `Workspace root does not exist or is not a directory: ${item.workspaceRoot}`,
+            );
+            continue;
+          }
+          const key = normalizeProjectPathForComparison(root);
+          if (existingKeys.has(key)) {
+            record("existing");
+            continue;
+          }
+          if (pendingKeys.has(key)) {
+            pendingResults.push(results.length);
+            record("existing");
+            continue;
+          }
+
+          const planned = yield* Effect.result(
+            Effect.gen(function* () {
+              const projectId = yield* idAllocator.allocate.project({ fixtureName: root });
+              yield* rejectWslSharePath(projectId, lexicalRoot);
+              yield* rejectWorktreeContainer(projectId, root);
+              if (projectIds.has(projectId)) {
+                return yield* new ProjectInvalidError({
+                  projectId,
+                  detail: "Project ID already exists.",
+                });
+              }
+              const commandId = yield* idAllocator.allocate.command({
+                fixtureName: root,
+                commandName: "project-import-create",
+              });
+              const now = yield* DateTime.now;
+              const command = {
+                type: "project.create",
+                commandId,
+                projectId,
+                workspaceRoot: root,
+                title: item.title.trim() || path.basename(root).trim() || "project",
+                trackedFolders: yield* normalizeTrackedFolders(projectId, root, []),
+              } as const;
+              const event = planProjectCommand({
+                command,
+                state: { project: undefined, workspaceOwner: undefined },
+                eventId: yield* idAllocator.allocate.event({ commandId }),
+                now,
+              });
+              if (Result.isFailure(event)) return yield* event.failure;
+              return {
+                commandId,
+                projectId,
+                commandType: command.type,
+                acceptedAt: now,
+                event: event.success,
+                workspaceRoot: root,
+              };
+            }),
+          );
+          if (Result.isFailure(planned)) {
+            record("failed", `Failed to plan project for ${item.workspaceRoot}`);
+            continue;
+          }
+          batch.push(planned.success);
+          projectIds.add(planned.success.projectId);
+          pendingKeys.add(key);
+          pendingResults.push(results.length);
+          record("created");
+        }
+
+        if (batch.length > 0) {
+          const committed = yield* eventSink.commitProjectBatch(batch).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Could not commit project import batch.", cause),
+            ),
+            Effect.isSuccess,
+          );
+          if (committed) {
+            yield* projectEnrichment.invalidate(batch.map(({ workspaceRoot }) => workspaceRoot));
+          } else {
+            for (const index of pendingResults) {
+              results[index] = {
+                ...results[index]!,
+                status: "failed",
+                error: "Could not commit project import batch.",
+              };
+            }
+          }
+        }
+        const counts = { created: 0, existing: 0, moved: 0, skipped: 0, failed: 0 };
+        for (const result of results) counts[result.status]++;
+        return { ...counts, results };
+      }),
+    );
+  });
+
   return ProjectService.of({
     create,
     bootstrap,
@@ -998,6 +1143,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     listPage,
     getShell,
     listShells,
+    importProjects,
   });
 });
 

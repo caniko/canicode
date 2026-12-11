@@ -555,7 +555,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-            environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
+            environment: {
+              ...options.environment,
+              T3CODE_THREAD_ID: input.threadId,
+              CANICODE_HOME: host.paths.baseDir,
+            },
             mcpSession,
             extensionPath,
             sessionPath,
@@ -5063,7 +5067,10 @@ export const PiAdapterV2Driver: ProviderAdapterDriver<PiSettings, PiAdapterV2Dri
       return yield* makePiAdapterV2({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: {
+          ...(yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment)),
+          CANICODE_HOME: (yield* ProviderHost.ProviderHost).paths.baseDir,
+        },
         continuationRequests,
       });
     },

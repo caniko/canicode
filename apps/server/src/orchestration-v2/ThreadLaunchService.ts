@@ -1754,7 +1754,7 @@ const make = Effect.gen(function* () {
           // A Paperclip launch sends only after reading back the committed admission.
           let accepted = claimed;
           if (!claimed.storedEvents.some((stored) => stored.event.type === "run.created")) {
-            const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
+            const messageCommandId = Paperclip.initialMessageCommandId(input.commandId);
             const messageReceipt = yield* readReceipt(input, messageCommandId);
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);
             accepted = yield* threads
@@ -1927,7 +1927,7 @@ const make = Effect.gen(function* () {
   const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
-    const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId);
+    const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId, input.runId);
     const { runs } = yield* threads
       .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
       .pipe(

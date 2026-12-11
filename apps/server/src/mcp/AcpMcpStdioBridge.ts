@@ -123,7 +123,7 @@ export const mcpToolSession = (
       yield* discardResponseBody(response);
       if (response.status === 403 && admission === "rejected") {
         return yield* new AcpMcpBridgeError({
-          message: "The M3 daemon rejected the Paperclip launch admission.",
+          message: "The Canicode daemon rejected the Paperclip launch admission.",
           paperclipAdmission: "rejected",
         });
       }
@@ -134,7 +134,7 @@ export const mcpToolSession = (
     if (checkAdmission && admission !== "v1") {
       yield* discardResponseBody(response);
       return yield* new AcpMcpBridgeError({
-        message: "The running M3 daemon does not enforce Paperclip launch admission.",
+        message: "The running Canicode daemon does not enforce Paperclip launch admission.",
         paperclipAdmission: "unsupported",
       });
     }

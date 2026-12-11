@@ -1,11 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Tests use real Git worktrees and filesystem metadata to exercise trust and cache boundaries.
-import { execFile, spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
-import { promisify } from "node:util";
-import { deflateSync } from "node:zlib";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+import * as NodeZlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -19,7 +19,7 @@ import {
   type WorkspaceEnvironmentDelta,
 } from "./workspaceEnvironment.ts";
 
-const run = promisify(execFile);
+const run = NodeUtil.promisify(NodeChildProcess.execFile);
 let root: string;
 let cwd: string;
 let rc: string;
@@ -27,16 +27,18 @@ const baselineGeneration = "host-1";
 
 beforeEach(async () => {
   vi.stubEnv("DIRENV_DIFF", undefined);
-  root = await realpath(await mkdtemp(join(tmpdir(), "workspace-env-")));
-  cwd = join(root, "workspace");
-  await mkdir(cwd);
-  rc = join(cwd, ".envrc");
-  await writeFile(rc, "strict_env\nexport WORKSPACE=ok\n");
+  root = await NodeFSP.realpath(
+    await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "workspace-env-")),
+  );
+  cwd = NodePath.join(root, "workspace");
+  await NodeFSP.mkdir(cwd);
+  rc = NodePath.join(cwd, ".envrc");
+  await NodeFSP.writeFile(rc, "strict_env\nexport WORKSPACE=ok\n");
 });
 
 afterEach(async () => {
   vi.unstubAllEnvs();
-  await rm(root, { force: true, recursive: true });
+  await NodeFSP.rm(root, { force: true, recursive: true });
 });
 
 function report(path: string | null, allowed: number) {
@@ -48,7 +50,7 @@ function report(path: string | null, allowed: number) {
 async function exported(path: string, delta: WorkspaceEnvironmentDelta = {}, files: string[] = []) {
   const watches = await Promise.all(
     [path, ...files].map(async (path) => {
-      const file = await stat(path).catch((error: NodeJS.ErrnoException) => {
+      const file = await NodeFSP.stat(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
       return { path, exists: Boolean(file), modtime: file ? Math.floor(file.mtimeMs / 1000) : 0 };
@@ -57,7 +59,7 @@ async function exported(path: string, delta: WorkspaceEnvironmentDelta = {}, fil
   return JSON.stringify({
     DIRENV_FILE: path,
     DIRENV_DIFF: "private-diff",
-    DIRENV_WATCHES: deflateSync(JSON.stringify(watches)).toString("base64url"),
+    DIRENV_WATCHES: NodeZlib.deflateSync(JSON.stringify(watches)).toString("base64url"),
     ...delta,
   });
 }
@@ -113,6 +115,8 @@ describe("workspace environment probing", () => {
       T3_ACP_MCP_ENTRYPOINT: "bridge",
       T3_ANTIGRAVITY_TRUSTED_POOL_PROXY_URL: "bridge",
       T3CODE_THREAD_ID: "bridge",
+      CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "bridge",
+      CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "bridge",
     };
     const exports: string[] = [];
     const resolver = makeWorkspaceEnvironmentResolver({
@@ -160,7 +164,7 @@ describe("workspace environment probing", () => {
   });
 
   it("uses only the host direnv trust config for both probes", async () => {
-    const config = join(root, "direnv-config");
+    const config = NodePath.join(root, "direnv-config");
     const resolver = makeWorkspaceEnvironmentResolver({
       hostEnvironment: { DIRENV_CONFIG: config },
       promotionActive: async () => false,
@@ -179,15 +183,15 @@ describe("workspace environment probing", () => {
   });
 
   it("accepts cold and renewed generated profiles but invalidates the cache on deletion", async () => {
-    const cache = join(cwd, ".direnv");
-    const profile = join(cache, "flake-profile-fixture.rc");
-    await mkdir(cache);
+    const cache = NodePath.join(cwd, ".direnv");
+    const profile = NodePath.join(cache, "flake-profile-fixture.rc");
+    await NodeFSP.mkdir(cache);
     let exports = 0;
     const resolver = makeWorkspaceEnvironmentResolver({
       promotionActive: async () => false,
       runDirenv: async ([command]) => {
         if (command === "status") return report(rc, 0);
-        await writeFile(profile, String(++exports));
+        await NodeFSP.writeFile(profile, String(++exports));
         return exported(rc, { WORKSPACE: String(exports) }, [profile]);
       },
     });
@@ -196,12 +200,12 @@ describe("workspace environment probing", () => {
       status: "ready",
       delta: { WORKSPACE: "1" },
     });
-    await writeFile(rc, "# reload\n");
+    await NodeFSP.writeFile(rc, "# reload\n");
     expect(await resolver.resolve(request)).toMatchObject({
       status: "ready",
       delta: { WORKSPACE: "2" },
     });
-    await rm(profile);
+    await NodeFSP.rm(profile);
     expect(await resolver.resolve(request)).toMatchObject({
       status: "ready",
       delta: { WORKSPACE: "3" },
@@ -209,11 +213,11 @@ describe("workspace environment probing", () => {
   });
 
   it("rejects manual reload exports with a stale present profile or a missing watched profile", async () => {
-    const cache = join(cwd, ".direnv");
-    const profile = join(cache, "flake-profile-fixture.rc");
-    await mkdir(cache);
-    await writeFile(profile, "stale");
-    await utimes(profile, 1_700_000_000, 1_700_000_000);
+    const cache = NodePath.join(cwd, ".direnv");
+    const profile = NodePath.join(cache, "flake-profile-fixture.rc");
+    await NodeFSP.mkdir(cache);
+    await NodeFSP.writeFile(profile, "stale");
+    await NodeFSP.utimes(profile, 1_700_000_000, 1_700_000_000);
     let watchProfile = false;
     const resolver = makeWorkspaceEnvironmentResolver({
       promotionActive: async () => false,
@@ -226,7 +230,7 @@ describe("workspace environment probing", () => {
       reason: expect.stringContaining("stale or missing nix-direnv profile"),
     };
     expect(await resolver.resolve(request)).toMatchObject(error);
-    await rm(profile);
+    await NodeFSP.rm(profile);
     watchProfile = true;
     expect(await resolver.resolve(request)).toMatchObject(error);
   });
@@ -291,10 +295,10 @@ describe("workspace environment probing", () => {
   });
 
   it("validates watched file size and revocation when mtime and the RC itself do not change", async () => {
-    const watched = join(cwd, "other-input");
-    await writeFile(watched, "a");
+    const watched = NodePath.join(cwd, "other-input");
+    await NodeFSP.writeFile(watched, "a");
     const mtime = 1_700_000_000;
-    await utimes(watched, mtime, mtime);
+    await NodeFSP.utimes(watched, mtime, mtime);
     let exports = 0;
     let allowed = 0;
     const resolver = makeWorkspaceEnvironmentResolver({
@@ -309,8 +313,8 @@ describe("workspace environment probing", () => {
       status: "ready",
       delta: { EXPORT: "1" },
     });
-    await writeFile(watched, "larger");
-    await utimes(watched, mtime, mtime);
+    await NodeFSP.writeFile(watched, "larger");
+    await NodeFSP.utimes(watched, mtime, mtime);
     expect(await resolver.resolve(request)).toMatchObject({
       status: "ready",
       delta: { EXPORT: "2" },
@@ -398,7 +402,7 @@ describe("workspace environment probing", () => {
         // Even if approval returns, this flight belongs to the revoked epoch.
         allowed = 0;
       } else if (transition === "promotion started") promoting = true;
-      else await writeFile(rc, "export CHANGED=a\n");
+      else await NodeFSP.writeFile(rc, "export CHANGED=a\n");
       suspended.resolve(stale);
       expect(await old).toMatchObject({ status: "error" });
     },
@@ -419,7 +423,10 @@ describe("workspace environment probing", () => {
 
   it("blocks the actual Git promotion marker without invoking export", async () => {
     await run("git", ["init", "-q"], { cwd });
-    await writeFile(join(cwd, ".git", "environment-promotion"), "recovery pending");
+    await NodeFSP.writeFile(
+      NodePath.join(cwd, ".git", "environment-promotion"),
+      "recovery pending",
+    );
     const runDirenv = vi.fn(async () => report(rc, 0));
     const result = await makeWorkspaceEnvironmentResolver({ runDirenv }).resolve({
       cwd,
@@ -429,18 +436,18 @@ describe("workspace environment probing", () => {
     expect(runDirenv).toHaveBeenCalledTimes(1);
   });
 
-  it.skipIf(spawnSync("flock", ["--version"]).status !== 0)(
+  it.skipIf(NodeChildProcess.spawnSync("flock", ["--version"]).status !== 0)(
     "blocks a cached environment on the held promotion flock, not on the persistent anchor",
     async () => {
       await run("git", ["init", "-q"], { cwd });
-      const lock = join(cwd, ".git", "environment-preparation.lock");
-      await writeFile(lock, "");
+      const lock = NodePath.join(cwd, ".git", "environment-preparation.lock");
+      await NodeFSP.writeFile(lock, "");
       const resolver = makeWorkspaceEnvironmentResolver({
         runDirenv: async ([command]) => (command === "status" ? report(rc, 0) : exported(rc)),
       });
       const request = { cwd, baselineGeneration };
       expect(await resolver.resolve(request)).toMatchObject({ status: "ready" });
-      const holder = spawn(
+      const holder = NodeChildProcess.spawn(
         "flock",
         [
           "--exclusive",
@@ -451,10 +458,10 @@ describe("workspace environment probing", () => {
         ],
         { stdio: ["pipe", "pipe", "ignore"] },
       );
-      const exited = once(holder, "exit");
+      const exited = NodeEvents.EventEmitter.once(holder, "exit");
       try {
         const acquired = await Promise.race([
-          once(holder.stdout, "data").then(() => true),
+          NodeEvents.EventEmitter.once(holder.stdout, "data").then(() => true),
           exited.then(() => false),
         ]);
         expect(acquired).toBe(true);
@@ -470,21 +477,21 @@ describe("workspace environment probing", () => {
     },
   );
 
-  it.skipIf(spawnSync("direnv", ["version"]).status !== 0)(
+  it.skipIf(NodeChildProcess.spawnSync("direnv", ["version"]).status !== 0)(
     "uses real direnv JSON and rejects a strict shell failure",
     async () => {
-      const config = join(root, "config");
-      const data = join(root, "data");
-      await mkdir(join(config, "direnv"), { recursive: true });
-      await writeFile(
-        join(config, "direnv", "direnv.toml"),
+      const config = NodePath.join(root, "config");
+      const data = NodePath.join(root, "data");
+      await NodeFSP.mkdir(NodePath.join(config, "direnv"), { recursive: true });
+      await NodeFSP.writeFile(
+        NodePath.join(config, "direnv", "direnv.toml"),
         `[whitelist]\nexact = [${JSON.stringify(rc)}]\n`,
       );
       const resolver = makeWorkspaceEnvironmentResolver({
         hostEnvironment: {
           ...buildCleanDirenvProbeBaseline(process.env),
           XDG_CONFIG_HOME: config,
-          DIRENV_CONFIG: join(config, "direnv"),
+          DIRENV_CONFIG: NodePath.join(config, "direnv"),
           XDG_DATA_HOME: data,
         },
       });
@@ -492,7 +499,7 @@ describe("workspace environment probing", () => {
         status: "ready",
         delta: { WORKSPACE: "ok" },
       });
-      await writeFile(rc, "strict_env\nexport WORKSPACE=partial\nfalse\n");
+      await NodeFSP.writeFile(rc, "strict_env\nexport WORKSPACE=partial\nfalse\n");
       expect(await resolver.resolve({ cwd, baselineGeneration })).toMatchObject({
         status: "error",
       });
@@ -529,10 +536,10 @@ async function borrowFixture(
   } = {},
 ) {
   const providerRoot = cwd;
-  const worktree = join(root, "worktree");
+  const worktree = NodePath.join(root, "worktree");
   await Promise.all(
     ["flake.nix", "flake.lock", "more.env", ...(options.watch ?? [])].map((file) =>
-      writeFile(join(providerRoot, file), file),
+      NodeFSP.writeFile(NodePath.join(providerRoot, file), file),
     ),
   );
   await run("git", ["init", "-q"], { cwd: providerRoot });
@@ -564,7 +571,7 @@ async function borrowFixture(
       if (cwd === "/" && command === "export" && options.unwind) {
         return options.unwind(env);
       }
-      const rcPath = join(cwd, ".envrc");
+      const rcPath = NodePath.join(cwd, ".envrc");
       if (command === "status") {
         if (cwd === worktree) await options.onWorktreeStatus?.();
         return report(rcPath, cwd === worktree ? worktreeTrust : providerTrust);
@@ -579,7 +586,7 @@ async function borrowFixture(
       return exported(
         rcPath,
         delta(providerRoot),
-        options.watch?.map((file) => join(cwd, file)),
+        options.watch?.map((file) => NodePath.join(cwd, file)),
       );
     },
   });
@@ -606,9 +613,9 @@ describe("verified worktree borrowing", () => {
   it("borrows only a matching provider and rebinds explicit roots", async () => {
     const { resolver, exports, request } = await borrowFixture((provider) => ({
       PROJECT_ROOT: provider,
-      NH_FLAKE: join(provider, "sub"),
+      NH_FLAKE: NodePath.join(provider, "sub"),
       PWD: provider,
-      PATH: `/nix/store/tools/bin${delimiter}/usr/bin`,
+      PATH: `/nix/store/tools/bin${NodePath.delimiter}/usr/bin`,
       NONINTERACTIVE: "0",
       BASH_ENV: "provider-hook",
       ENV: "provider-hook",
@@ -621,7 +628,7 @@ describe("verified worktree borrowing", () => {
       providerRoot: request.providerRoot,
       delta: {
         PROJECT_ROOT: request.cwd,
-        NH_FLAKE: join(request.cwd, "sub"),
+        NH_FLAKE: NodePath.join(request.cwd, "sub"),
         PWD: request.cwd,
         NONINTERACTIVE: "1",
       },
@@ -633,15 +640,15 @@ describe("verified worktree borrowing", () => {
 
   it.each(["flake.lock", "more.env"])("rejects mismatched %s before export", async (file) => {
     const { resolver, exports, request } = await borrowFixture();
-    await writeFile(join(request.cwd, file), "different");
+    await NodeFSP.writeFile(NodePath.join(request.cwd, file), "different");
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "error" });
     expect(exports).toEqual([]);
   });
 
   it("rejects files that change while probing, even if both copies end up matching", async () => {
     const { resolver, exports, request } = await borrowFixture(undefined, async (worktree) => {
-      await writeFile(join(worktree, "more.env"), "changed");
-      await writeFile(join(cwd, "more.env"), "changed");
+      await NodeFSP.writeFile(NodePath.join(worktree, "more.env"), "changed");
+      await NodeFSP.writeFile(NodePath.join(cwd, "more.env"), "changed");
     });
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "error" });
     expect(exports).toEqual([request.providerRoot]);
@@ -652,9 +659,12 @@ describe("verified worktree borrowing", () => {
     expect(
       await resolver.resolveWithVerifiedBorrow({ ...request, extraEnvInputs: ["../input"] }),
     ).toMatchObject({ status: "error" });
-    if (process.platform !== "win32") {
-      await rm(join(request.cwd, "more.env"));
-      await symlink(join(request.providerRoot, "more.env"), join(request.cwd, "more.env"));
+    if (NodePath.sep !== "\\") {
+      await NodeFSP.rm(NodePath.join(request.cwd, "more.env"));
+      await NodeFSP.symlink(
+        NodePath.join(request.providerRoot, "more.env"),
+        NodePath.join(request.cwd, "more.env"),
+      );
       expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "error" });
     }
     expect(exports).toEqual([]);
@@ -691,7 +701,7 @@ describe("verified worktree borrowing", () => {
 
   it("strips only the nix-direnv reload helper from borrowed PATH", async () => {
     const { resolver, request } = await borrowFixture((provider) => ({
-      PATH: [join(provider, ".direnv", "bin") + "/", "/host/bin"].join(delimiter),
+      PATH: [NodePath.join(provider, ".direnv", "bin") + "/", "/host/bin"].join(NodePath.delimiter),
     }));
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "ready",
@@ -705,17 +715,17 @@ describe("verified worktree borrowing", () => {
     let backlink = "";
     const { resolver, request, exports } = await borrowFixture(undefined, undefined, {
       onWorktreeStatus: async () => {
-        if (++statuses === 3) await writeFile(backlink, join(cwd, ".git") + "\n");
+        if (++statuses === 3) await NodeFSP.writeFile(backlink, NodePath.join(cwd, ".git") + "\n");
       },
     });
     const { stdout } = await run("git", ["rev-parse", "--path-format=absolute", "--git-dir"], {
       cwd: request.cwd,
     });
-    backlink = join(stdout.trimEnd(), "gitdir");
-    await writeFile(backlink, join(cwd, ".git") + "\n");
+    backlink = NodePath.join(stdout.trimEnd(), "gitdir");
+    await NodeFSP.writeFile(backlink, NodePath.join(cwd, ".git") + "\n");
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "error" });
     expect(exports).toEqual([]);
-    await writeFile(backlink, join(request.cwd, ".git") + "\n");
+    await NodeFSP.writeFile(backlink, NodePath.join(request.cwd, ".git") + "\n");
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "error" });
     expect(exports).toEqual([request.providerRoot]);
   });
@@ -724,7 +734,7 @@ describe("verified worktree borrowing", () => {
     const toolchain = "rust-toolchain.toml";
     const { resolver, request } = await borrowFixture(undefined, undefined, { watch: [toolchain] });
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "ready" });
-    await writeFile(join(request.cwd, toolchain), "different toolchain");
+    await NodeFSP.writeFile(NodePath.join(request.cwd, toolchain), "different toolchain");
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({ status: "error" });
   });
 
@@ -735,9 +745,9 @@ describe("verified worktree borrowing", () => {
       watch: [toolchain],
       onWorktreeStatus: async () => {
         if (++statuses === 2) {
-          const path = join(root, "worktree", toolchain);
-          await rm(path);
-          await writeFile(path, toolchain);
+          const path = NodePath.join(root, "worktree", toolchain);
+          await NodeFSP.rm(path);
+          await NodeFSP.writeFile(path, toolchain);
         }
       },
     });
@@ -748,12 +758,12 @@ describe("verified worktree borrowing", () => {
   });
 
   it("unwinds a loaded host shell before probing and rejects inherited provider-local paths", async () => {
-    const encodedDiff = deflateSync(
+    const encodedDiff = NodeZlib.deflateSync(
       JSON.stringify({
         p: { PATH: process.env.PATH ?? "" },
         n: {
-          PATH: `${cwd}/dev/bin${delimiter}${process.env.PATH}`,
-          VIRTUAL_ENV: join(cwd, "previous-venv"),
+          PATH: `${cwd}/dev/bin${NodePath.delimiter}${process.env.PATH}`,
+          VIRTUAL_ENV: NodePath.join(cwd, "previous-venv"),
         },
       }),
     ).toString("base64url");
@@ -761,9 +771,9 @@ describe("verified worktree borrowing", () => {
       hostEnvironment: {
         ...process.env,
         DIRENV_DIFF: encodedDiff,
-        PATH: `${cwd}/dev/bin${delimiter}${process.env.PATH}`,
-        VIRTUAL_ENV: join(cwd, "previous-venv"),
-        CONDA_PREFIX: join(cwd, "inherited-conda"),
+        PATH: `${cwd}/dev/bin${NodePath.delimiter}${process.env.PATH}`,
+        VIRTUAL_ENV: NodePath.join(cwd, "previous-venv"),
+        CONDA_PREFIX: NodePath.join(cwd, "inherited-conda"),
         T3_ACP_MCP_AUTHORIZATION: "private",
       },
       unwind: () => {
@@ -784,7 +794,7 @@ describe("verified worktree borrowing", () => {
     "refuses a provider-local mutable %s",
     async (name) => {
       const { resolver, request } = await borrowFixture((provider) => ({
-        [name]: join(provider, ".venv", "bin"),
+        [name]: NodePath.join(provider, ".venv", "bin"),
       }));
       expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
         status: "error",
@@ -795,7 +805,7 @@ describe("verified worktree borrowing", () => {
 
   it("refuses relative path entries that resolve inside the provider from the worktree", async () => {
     const { resolver, request } = await borrowFixture(() => ({
-      PATH: `../workspace/.venv/bin${delimiter}${process.env.PATH}`,
+      PATH: `../workspace/.venv/bin${NodePath.delimiter}${process.env.PATH}`,
     }));
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
@@ -805,11 +815,11 @@ describe("verified worktree borrowing", () => {
 
   it("canonicalizes symlink/.. entries against consumer cwd before collapsing ..", async () => {
     const { resolver, request } = await borrowFixture(() => ({
-      PATH: `provider-link/..${delimiter}${process.env.PATH}`,
+      PATH: `provider-link/..${NodePath.delimiter}${process.env.PATH}`,
     }));
-    const subdir = join(request.providerRoot, "sub");
-    await mkdir(subdir, { recursive: true });
-    await symlink(subdir, join(request.cwd, "provider-link"));
+    const subdir = NodePath.join(request.providerRoot, "sub");
+    await NodeFSP.mkdir(subdir, { recursive: true });
+    await NodeFSP.symlink(subdir, NodePath.join(request.cwd, "provider-link"));
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
       reason: expect.stringContaining("mutable"),
@@ -818,11 +828,11 @@ describe("verified worktree borrowing", () => {
 
   it("canonicalizes existing symlink ancestors even when the leaf directory does not yet exist", async () => {
     const { resolver, request } = await borrowFixture(() => ({
-      PATH: `${join(root, "worktree", "provider-link", "future-out", "bin")}${delimiter}${process.env.PATH}`,
+      PATH: `${NodePath.join(root, "worktree", "provider-link", "future-out", "bin")}${NodePath.delimiter}${process.env.PATH}`,
     }));
-    const subdir = join(request.providerRoot, "sub");
-    await mkdir(subdir, { recursive: true });
-    await symlink(subdir, join(request.cwd, "provider-link"));
+    const subdir = NodePath.join(request.providerRoot, "sub");
+    await NodeFSP.mkdir(subdir, { recursive: true });
+    await NodeFSP.symlink(subdir, NodePath.join(request.cwd, "provider-link"));
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
       reason: expect.stringContaining("mutable"),
@@ -831,11 +841,11 @@ describe("verified worktree borrowing", () => {
 
   it("fails closed on dangling symlinks in borrowed PATH", async () => {
     const { resolver, request } = await borrowFixture(() => ({
-      PATH: `${join(root, "worktree", "dangling-link", "bin")}${delimiter}${process.env.PATH}`,
+      PATH: `${NodePath.join(root, "worktree", "dangling-link", "bin")}${NodePath.delimiter}${process.env.PATH}`,
     }));
-    await symlink(
-      join(request.providerRoot, "not-yet-created"),
-      join(request.cwd, "dangling-link"),
+    await NodeFSP.symlink(
+      NodePath.join(request.providerRoot, "not-yet-created"),
+      NodePath.join(request.cwd, "dangling-link"),
     );
     expect(await resolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
@@ -847,11 +857,11 @@ describe("verified worktree borrowing", () => {
     const { resolver, request } = await borrowFixture(undefined, undefined, {
       watch: [],
     });
-    const optionalMissing = join(request.providerRoot, "devshell.toml");
+    const optionalMissing = NodePath.join(request.providerRoot, "devshell.toml");
     const customResolver = makeWorkspaceEnvironmentResolver({
       hostEnvironment: process.env,
       runDirenv: async ([command], { cwd: dir }) => {
-        const rcPath = join(dir, ".envrc");
+        const rcPath = NodePath.join(dir, ".envrc");
         if (command === "status") return report(rcPath, dir === request.cwd ? 1 : 0);
         return exported(rcPath, { WORKSPACE: "ok" }, [optionalMissing]);
       },
@@ -862,7 +872,7 @@ describe("verified worktree borrowing", () => {
       source: "borrowed-provider",
     });
     // Creating devshell.toml only in the worktree -> mismatch -> rejected.
-    await writeFile(join(request.cwd, "devshell.toml"), "name = 'drift'\n");
+    await NodeFSP.writeFile(NodePath.join(request.cwd, "devshell.toml"), "name = 'drift'\n");
     await customResolver.invalidate(request.cwd);
     expect(await customResolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
@@ -871,14 +881,14 @@ describe("verified worktree borrowing", () => {
   });
 
   it("accepts cold nix-profile-*.rc creation", async () => {
-    const profile = join(cwd, ".direnv", "nix-profile-abc123.rc");
-    await mkdir(join(cwd, ".direnv"), { recursive: true });
+    const profile = NodePath.join(cwd, ".direnv", "nix-profile-abc123.rc");
+    await NodeFSP.mkdir(NodePath.join(cwd, ".direnv"), { recursive: true });
     const resolver = makeWorkspaceEnvironmentResolver({
       hostEnvironment: process.env,
       promotionActive: async () => false,
       runDirenv: async ([command]) => {
         if (command === "status") return report(rc, 0);
-        await writeFile(profile, "export NIX_SHELL=1\n");
+        await NodeFSP.writeFile(profile, "export NIX_SHELL=1\n");
         return exported(rc, { NIX_SHELL: "1" }, [profile]);
       },
     });
@@ -890,20 +900,20 @@ describe("verified worktree borrowing", () => {
   });
 
   it("ignores renewed direnv approval receipts when checking profile freshness", async () => {
-    const dataHome = join(root, "xdg-data");
-    const allowDir = join(dataHome, "direnv", "allow");
-    const receipt = join(allowDir, "receipt-hash");
-    const profile = join(cwd, ".direnv", "flake-profile-abc123.rc");
-    await mkdir(allowDir, { recursive: true });
-    await mkdir(join(cwd, ".direnv"), { recursive: true });
-    await writeFile(profile, "export NIX_SHELL=1\n");
-    await writeFile(receipt, `${rc}\n`);
+    const dataHome = NodePath.join(root, "xdg-data");
+    const allowDir = NodePath.join(dataHome, "direnv", "allow");
+    const receipt = NodePath.join(allowDir, "receipt-hash");
+    const profile = NodePath.join(cwd, ".direnv", "flake-profile-abc123.rc");
+    await NodeFSP.mkdir(allowDir, { recursive: true });
+    await NodeFSP.mkdir(NodePath.join(cwd, ".direnv"), { recursive: true });
+    await NodeFSP.writeFile(profile, "export NIX_SHELL=1\n");
+    await NodeFSP.writeFile(receipt, `${rc}\n`);
     const base = 1_700_000_000;
-    await utimes(rc, base, base);
-    await utimes(profile, base + 2, base + 2);
-    await utimes(receipt, base + 4, base + 4);
+    await NodeFSP.utimes(rc, base, base);
+    await NodeFSP.utimes(profile, base + 2, base + 2);
+    await NodeFSP.utimes(receipt, base + 4, base + 4);
     const resolver = makeWorkspaceEnvironmentResolver({
-      hostEnvironment: { ...process.env, XDG_DATA_HOME: join(root, "host-data") },
+      hostEnvironment: { ...process.env, XDG_DATA_HOME: NodePath.join(root, "host-data") },
       promotionActive: async () => false,
       runDirenv: async ([command]) =>
         command === "status" ? report(rc, 0) : exported(rc, { NIX_SHELL: "1" }, [profile, receipt]),
@@ -923,23 +933,23 @@ describe("verified worktree borrowing", () => {
 
   it("compares non-generated watched files under .direnv during borrowing", async () => {
     const { request } = await borrowFixture();
-    await mkdir(join(request.providerRoot, ".direnv"), { recursive: true });
-    await writeFile(join(request.providerRoot, ".direnv", "local.env"), "FOO=1\n");
+    await NodeFSP.mkdir(NodePath.join(request.providerRoot, ".direnv"), { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(request.providerRoot, ".direnv", "local.env"), "FOO=1\n");
     const customResolver = makeWorkspaceEnvironmentResolver({
       hostEnvironment: process.env,
       runDirenv: async ([command], { cwd: dir }) => {
-        const rcPath = join(dir, ".envrc");
+        const rcPath = NodePath.join(dir, ".envrc");
         if (command === "status") return report(rcPath, dir === request.cwd ? 1 : 0);
         return exported(rcPath, { WORKSPACE: "ok" }, [
-          join(request.providerRoot, ".direnv", "local.env"),
+          NodePath.join(request.providerRoot, ".direnv", "local.env"),
         ]);
       },
     });
     expect(await customResolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "error",
     });
-    await mkdir(join(request.cwd, ".direnv"), { recursive: true });
-    await writeFile(join(request.cwd, ".direnv", "local.env"), "FOO=1\n");
+    await NodeFSP.mkdir(NodePath.join(request.cwd, ".direnv"), { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(request.cwd, ".direnv", "local.env"), "FOO=1\n");
     await customResolver.invalidate(request.cwd);
     expect(await customResolver.resolveWithVerifiedBorrow(request)).toMatchObject({
       status: "ready",
@@ -952,11 +962,11 @@ describe("verified worktree borrowing", () => {
       hostEnvironment: {
         ...process.env,
         PROJECT_ROOT: cwd,
-        GIT_INDEX_FILE: join(cwd, ".git", "index"),
-        PATH: `${delimiter}bin${delimiter}${process.env.PATH}`,
+        GIT_INDEX_FILE: NodePath.join(cwd, ".git", "index"),
+        PATH: `${NodePath.delimiter}bin${NodePath.delimiter}${process.env.PATH}`,
       },
     });
-    await mkdir(join(request.cwd, "bin"), { recursive: true });
+    await NodeFSP.mkdir(NodePath.join(request.cwd, "bin"), { recursive: true });
     const result = await resolver.resolveWithVerifiedBorrow({
       ...request,
       rootVars: ["PROJECT_ROOT"],
@@ -967,7 +977,7 @@ describe("verified worktree borrowing", () => {
       delta: {
         PROJECT_ROOT: request.cwd,
         GIT_INDEX_FILE: null,
-        PATH: `${request.cwd}${delimiter}${join(request.cwd, "bin")}${delimiter}${process.env.PATH}`,
+        PATH: `${request.cwd}${NodePath.delimiter}${NodePath.join(request.cwd, "bin")}${NodePath.delimiter}${process.env.PATH}`,
       },
     });
   });
@@ -976,22 +986,22 @@ describe("verified worktree borrowing", () => {
     const { resolver, request } = await borrowFixture(
       () => ({
         GIT_INDEX_FILE: null,
-        PATH: `tool-link${delimiter}${process.env.PATH}`,
+        PATH: `tool-link${NodePath.delimiter}${process.env.PATH}`,
       }),
       undefined,
       {
         hostEnvironment: {
           ...process.env,
-          GIT_INDEX_FILE: join(cwd, ".git", "index"),
+          GIT_INDEX_FILE: NodePath.join(cwd, ".git", "index"),
         },
       },
     );
-    const v1 = join(root, "tool-v1");
-    const v2 = join(root, "tool-v2");
-    await mkdir(v1, { recursive: true });
-    await mkdir(v2, { recursive: true });
-    const link = join(request.cwd, "tool-link");
-    await symlink(v1, link);
+    const v1 = NodePath.join(root, "tool-v1");
+    const v2 = NodePath.join(root, "tool-v2");
+    await NodeFSP.mkdir(v1, { recursive: true });
+    await NodeFSP.mkdir(v2, { recursive: true });
+    const link = NodePath.join(request.cwd, "tool-link");
+    await NodeFSP.symlink(v1, link);
     const first = await resolver.resolveWithVerifiedBorrow(request);
     expect(first).toMatchObject({
       status: "ready",
@@ -1001,13 +1011,13 @@ describe("verified worktree borrowing", () => {
     if (first.status === "ready") {
       const composed = composeWorkspaceConsumerEnv({
         kind: "provider",
-        baseEnv: { ...process.env, GIT_INDEX_FILE: join(cwd, ".git", "index") },
+        baseEnv: { ...process.env, GIT_INDEX_FILE: NodePath.join(cwd, ".git", "index") },
         delta: first.delta,
       });
       expect(composed.env.GIT_INDEX_FILE).toBeUndefined();
     }
-    await rm(link);
-    await symlink(v2, link);
+    await NodeFSP.rm(link);
+    await NodeFSP.symlink(v2, link);
     const second = await resolver.resolveWithVerifiedBorrow(request);
     expect(second.status).toBe("ready");
     if (first.status === "ready" && second.status === "ready") {
@@ -1023,17 +1033,17 @@ describe("verified worktree borrowing", () => {
       runDirenv: async ([command]) =>
         command === "status" ? report(rc, 0) : exported(rc, { COUNT: String(++calls) }),
     });
-    const sub = join(cwd, "sub");
-    await mkdir(sub, { recursive: true });
-    const other = join(root, "other");
-    await mkdir(other, { recursive: true });
-    await symlink(sub, join(other, "link"));
+    const sub = NodePath.join(cwd, "sub");
+    await NodeFSP.mkdir(sub, { recursive: true });
+    const other = NodePath.join(root, "other");
+    await NodeFSP.mkdir(other, { recursive: true });
+    await NodeFSP.symlink(sub, NodePath.join(other, "link"));
 
     expect(await resolver.resolve({ cwd, baselineGeneration })).toMatchObject({
       status: "ready",
       delta: { COUNT: "1" },
     });
-    await resolver.invalidate(`${join(other, "link")}/..`);
+    await resolver.invalidate(`${NodePath.join(other, "link")}/..`);
     expect(await resolver.resolve({ cwd, baselineGeneration })).toMatchObject({
       status: "ready",
       delta: { COUNT: "2" },
@@ -1144,5 +1154,45 @@ describe("workspace consumer composition", () => {
     expect(
       composeWorkspaceConsumerEnv({ kind: "pty", baseEnv, workspace, login: false }).env.BASH_ENV,
     ).toBeUndefined();
+  });
+
+  it("preserves authoritative CANICODE_HOME over baseEnv, workspace delta, and sessionEnv", () => {
+    const pollutedBase = { ...baseEnv, CANICODE_HOME: "/wrong/inherited" };
+    const pollutedWorkspace = {
+      ...workspace,
+      delta: { ...workspace.delta, CANICODE_HOME: "/wrong/workspace" },
+    };
+    const authoritative = "/authoritative/canicode-home";
+
+    expect(
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: pollutedBase,
+        delta: pollutedWorkspace.delta,
+        canicodeHome: authoritative,
+      }).env.CANICODE_HOME,
+    ).toBe(authoritative);
+
+    expect(
+      composeWorkspaceConsumerEnv({
+        kind: "acp-terminal",
+        baseEnv: pollutedBase,
+        delta: pollutedWorkspace.delta,
+        sessionEnv: { CANICODE_HOME: "/wrong/session" },
+        canicodeHome: authoritative,
+      }).env.CANICODE_HOME,
+    ).toBe(authoritative);
+
+    const mcp = composeWorkspaceConsumerEnv({
+      kind: "workspace-mcp",
+      isWindows: true,
+      baseEnv: { ...baseEnv, canicode_home: "/wrong/inherited" },
+      workspace: pollutedWorkspace,
+      credentialScope: "workspace-only",
+      credentialEnv: { CANICODE_HOME: "/wrong/cred" },
+      canicodeHome: authoritative,
+    });
+    expect(mcp.env.CANICODE_HOME).toBe(authoritative);
+    expect(mcp.env).not.toHaveProperty("canicode_home");
   });
 });

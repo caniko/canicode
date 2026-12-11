@@ -11537,6 +11537,42 @@
   "f2114d3e53c54952": "不使用项目开始任务",
   "7299e21472c048ce": "没有匹配的项目",
   "d99c1065f27bc4be": "请尝试其他项目名称或工作区路径。",
+  "77953b9f73d1dbbf": [["label"], " (required)"],
+  "1576ca9943828f5c": "Yes",
+  "8d237c21512045de": "No",
+  "d1b3ebf20b684843": "Could not update the operator request.",
+  "9e3d1ecaa26c307f": [
+    [
+      "status",
+      "select",
+      {
+        "cancelled": "Cancelled",
+        "declined": "Declined",
+        "expired": "Expired",
+        "other": "",
+        "submitted": "Submitted"
+      }
+    ]
+  ],
+  "7c7cf298c92e27b2": [
+    [
+      "via",
+      "select",
+      {
+        "cli": "CLI",
+        "desktop": "Desktop",
+        "external": "External",
+        "inline": "Inline",
+        "other": "",
+        "preview": "Preview"
+      }
+    ]
+  ],
+  "80419fbac4ab7747": "Note (optional)",
+  "eb84517c95dccad2": "Submit",
+  "a9b11b52bd5ed41d": ["Enter a value for ", ["field"], "."],
+  "b3b64259d6648e1d": "Decline",
+  "3e643a517d9bc276": "Cancel request",
   "3554fbab5a8480ce": "需要批准",
   "a5060e6a344b5097": "此请求的提供方进程已不可用。请中断或重新启动运行以继续。",
   "72eea7fa7943b0d7": "此连接无法响应批准请求。",

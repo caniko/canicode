@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
+import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
@@ -115,6 +116,38 @@ const withProjectService = <A, E>(
 
 const readProjects = (baseDir: string) =>
   withProjectService(baseDir, (projects) => projects.snapshot);
+
+it.effect("imports from stdin and rejects malformed entries as CLI failures", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-project-import-cli-" });
+    const workspaceRoot = yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-project-import-workspace-",
+    });
+    const item = { title: "Imported", workspaceRoot };
+    const args = ["project", "import", "--base-dir", baseDir, "--file"];
+    const file = NodePath.join(workspaceRoot, "projects.json");
+    yield* fs.writeFileString(NodePath.join(baseDir, ".product-identity"), "canicode\n");
+    yield* fs.writeFileString(file, JSON.stringify([item, { title: 42, workspaceRoot }]));
+    const error = yield* runCli([...args, file]).pipe(Effect.flip);
+    assert.equal(error.message, "Invalid project import entry at index 1.");
+    assert.deepEqual((yield* readProjects(baseDir)).projects, []);
+
+    yield* Command.runWith(cli, { version: "0.0.0" })([...args, "-"]).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerCliRuntime,
+          Stdio.layerTest({
+            stdin: Stream.succeed(new TextEncoder().encode(JSON.stringify([item]))),
+          }),
+        ),
+      ),
+    );
+    const imported = (yield* readProjects(baseDir)).projects[0];
+    assert.equal(imported?.title, item.title);
+    assert.equal(imported?.workspaceRoot, yield* fs.realPath(workspaceRoot));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect(
   "adds, renames, and removes projects, and tracks folders on add, through the V2 project CLI domain",

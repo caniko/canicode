@@ -2804,6 +2804,76 @@ it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persist
   }),
 );
 
+it.effect("refreshes the Codex stdio create grant between runs on one attached session", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const registry = yield* McpSessionRegistry.McpSessionRegistry;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:stdio");
+      const now = yield* DateTime.now;
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const original = yield* mcpSessions.read(threadId);
+      assert.isDefined(original);
+      const providerThread = makeProviderThread({
+        idAllocator,
+        threadId,
+        providerSessionId,
+        now,
+        nativeThreadId: "native-stdio",
+      });
+      let previousToken: string | undefined;
+      for (const ordinal of [1, 2]) {
+        const runId = idAllocator.derive.run({ threadId, ordinal });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal }),
+            text: "turn",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        const current = yield* mcpSessions.read(threadId);
+        assert.equal(current?.authorizationHeader, original?.authorizationHeader);
+        const token = current?.operatorRequestCreate?.authorizationHeader.slice("Bearer ".length);
+        assert.isDefined(token);
+        const scope = yield* registry.resolve(token!);
+        assert.equal(scope?.toolPolicy, "operator-request-create");
+        assert.equal(scope?.thread.threadId, threadId);
+        assert.equal(scope?.thread.operatorRequestRunId, runId);
+        if (previousToken !== undefined) assert.isUndefined(yield* registry.resolve(previousToken));
+        previousToken = token;
+      }
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 duplicate detach preserves replacement MCP credentials", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

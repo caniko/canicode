@@ -13,6 +13,18 @@ import {
   AgentToolsListInput,
 } from "./agentTools.ts";
 import {
+  OperatorRequestAnswerInput,
+  OperatorRequestAnswerResult,
+  OperatorRequestCancelInput,
+  OperatorRequestCancelResult,
+  OperatorRequestError,
+  OperatorRequestLaunchDesktopInput,
+  OperatorRequestLaunchDesktopResult,
+  OperatorRequestListPendingInput,
+  OperatorRequestListPendingResult,
+  OperatorRequestStatusInput,
+} from "./operatorRequest.ts";
+import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -349,6 +361,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2PaperclipReadError,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadHandoff,
@@ -555,7 +568,13 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
-import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  Project,
+  ProjectImportInput,
+  ProjectImportResult,
+  ProjectMutation,
+  ProjectMutationError,
+} from "./project.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -565,6 +584,7 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsMutate: "projects.mutate",
+  projectsImport: "projects.import",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
@@ -694,6 +714,11 @@ export const WS_METHODS = {
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
   serverGetSettings: "server.getSettings",
+  operatorRequestsAnswer: "operatorRequests.answer",
+  operatorRequestsListPending: "operatorRequests.listPending",
+  operatorRequestsLaunchDesktop: "operatorRequests.launchDesktop",
+  operatorRequestsCancel: "operatorRequests.cancel",
+  operatorRequestsGetPreviewUrl: "operatorRequests.getPreviewUrl",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
@@ -1195,6 +1220,36 @@ const WsPeerLinksPairClientRpc = Rpc.make(WS_METHODS.peerLinksPairClient, {
   payload: PeerLinkClientPairingInput,
   success: PeerLinkClientPairingResult,
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+const OperatorRequestRpcError = Schema.Union([OperatorRequestError, EnvironmentAuthorizationError]);
+export const WsOperatorRequestsAnswerRpc = Rpc.make(WS_METHODS.operatorRequestsAnswer, {
+  payload: OperatorRequestAnswerInput,
+  success: OperatorRequestAnswerResult,
+  error: OperatorRequestRpcError,
+});
+export const WsOperatorRequestsListPendingRpc = Rpc.make(WS_METHODS.operatorRequestsListPending, {
+  payload: OperatorRequestListPendingInput,
+  success: OperatorRequestListPendingResult,
+  error: OperatorRequestRpcError,
+});
+export const WsOperatorRequestsLaunchDesktopRpc = Rpc.make(
+  WS_METHODS.operatorRequestsLaunchDesktop,
+  {
+    payload: OperatorRequestLaunchDesktopInput,
+    success: OperatorRequestLaunchDesktopResult,
+    error: OperatorRequestRpcError,
+  },
+);
+export const WsOperatorRequestsCancelRpc = Rpc.make(WS_METHODS.operatorRequestsCancel, {
+  payload: OperatorRequestCancelInput,
+  success: OperatorRequestCancelResult,
+  error: OperatorRequestRpcError,
+});
+const WsOperatorRequestsGetPreviewUrlRpc = Rpc.make(WS_METHODS.operatorRequestsGetPreviewUrl, {
+  payload: OperatorRequestStatusInput,
+  success: Schema.NullOr(Schema.String),
+  error: OperatorRequestRpcError,
 });
 
 const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
@@ -2013,6 +2068,12 @@ const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   error: Schema.Union([ProjectMutationError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsImportRpc = Rpc.make(WS_METHODS.projectsImport, {
+  payload: ProjectImportInput,
+  success: ProjectImportResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectsEnsureScratchRpc = Rpc.make(WS_METHODS.projectsEnsureScratch, {
   payload: Schema.Struct({}),
   success: ProjectEnsureScratchResult,
@@ -2612,6 +2673,33 @@ const WsOrchestrationV2GetThreadProjectionRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetPaperclipAdmissionStatusRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionStatus,
+  {
+    payload: OrchestrationV2RpcSchemas.getPaperclipAdmissionStatus.input,
+    success: OrchestrationV2RpcSchemas.getPaperclipAdmissionStatus.output,
+    error: Schema.Union([OrchestrationV2PaperclipReadError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetPaperclipAdmissionReceiptRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getPaperclipAdmissionReceipt,
+  {
+    payload: OrchestrationV2RpcSchemas.getPaperclipAdmissionReceipt.input,
+    success: OrchestrationV2RpcSchemas.getPaperclipAdmissionReceipt.output,
+    error: Schema.Union([OrchestrationV2PaperclipReadError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetPaperclipRunDrainStateRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getPaperclipRunDrainState,
+  {
+    payload: OrchestrationV2RpcSchemas.getPaperclipRunDrainState.input,
+    success: OrchestrationV2RpcSchemas.getPaperclipRunDrainState.output,
+    error: Schema.Union([OrchestrationV2PaperclipReadError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2StopWorkflowRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.stopWorkflow, {
   payload: OrchestrationV2RpcSchemas.stopWorkflow.input,
   success: OrchestrationV2RpcSchemas.stopWorkflow.output,
@@ -2965,6 +3053,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksThreadItemRpc,
   WsPeerLinksPairClientRpc,
   WsPeerLinksPairLinkRpc,
+  WsOperatorRequestsAnswerRpc,
+  WsOperatorRequestsListPendingRpc,
+  WsOperatorRequestsLaunchDesktopRpc,
+  WsOperatorRequestsCancelRpc,
+  WsOperatorRequestsGetPreviewUrlRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,
@@ -3099,6 +3192,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
+  WsProjectsImportRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,
@@ -3198,6 +3292,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
+  WsOrchestrationV2GetPaperclipAdmissionStatusRpc,
+  WsOrchestrationV2GetPaperclipAdmissionReceiptRpc,
+  WsOrchestrationV2GetPaperclipRunDrainStateRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,

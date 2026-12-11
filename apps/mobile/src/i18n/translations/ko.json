@@ -11824,6 +11824,42 @@
   "f2114d3e53c54952": "프로젝트 없이 작업 시작",
   "7299e21472c048ce": "일치하는 프로젝트 없음",
   "d99c1065f27bc4be": "다른 프로젝트 이름이나 작업 영역 경로를 사용해 보세요.",
+  "77953b9f73d1dbbf": [["label"], " (required)"],
+  "1576ca9943828f5c": "Yes",
+  "8d237c21512045de": "No",
+  "d1b3ebf20b684843": "Could not update the operator request.",
+  "9e3d1ecaa26c307f": [
+    [
+      "status",
+      "select",
+      {
+        "cancelled": "Cancelled",
+        "declined": "Declined",
+        "expired": "Expired",
+        "other": "",
+        "submitted": "Submitted"
+      }
+    ]
+  ],
+  "7c7cf298c92e27b2": [
+    [
+      "via",
+      "select",
+      {
+        "cli": "CLI",
+        "desktop": "Desktop",
+        "external": "External",
+        "inline": "Inline",
+        "other": "",
+        "preview": "Preview"
+      }
+    ]
+  ],
+  "80419fbac4ab7747": "Note (optional)",
+  "eb84517c95dccad2": "Submit",
+  "a9b11b52bd5ed41d": ["Enter a value for ", ["field"], "."],
+  "b3b64259d6648e1d": "Decline",
+  "3e643a517d9bc276": "Cancel request",
   "3554fbab5a8480ce": "승인 필요",
   "a5060e6a344b5097": "이 요청의 제공자 프로세스를 더 이상 사용할 수 없습니다. 계속하려면 실행을 중단하거나 다시 시작하세요.",
   "72eea7fa7943b0d7": "이 연결로는 승인에 응답할 수 없습니다.",

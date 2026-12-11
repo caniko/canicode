@@ -3,6 +3,8 @@ import {
   CommandId,
   EnvironmentHttpCommonError,
   PROJECT_TRACKED_FOLDERS_MAX,
+  ProjectImportItem,
+  ProjectImportResult,
   type ProjectMutation,
   type ProjectSnapshot,
   ProjectId,
@@ -18,9 +20,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as References from "effect/References";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import * as CliError from "effect/cli/CliError";
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -608,7 +614,121 @@ const projectRenameCommand = Command.make("rename", {
   ),
 );
 
+const isProjectImportItem = Schema.is(ProjectImportItem);
+const decodeProjectImportJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeProjectImportResult = Schema.encodeEffect(Schema.fromJsonString(ProjectImportResult));
+
+const readProjectImportPayload = Effect.fn("readProjectImportPayload")(function* (file: string) {
+  const read: Effect.Effect<
+    string,
+    PlatformError.PlatformError,
+    Stdio.Stdio | FileSystem.FileSystem
+  > =
+    file === "-"
+      ? Stdio.Stdio.pipe(
+          Effect.flatMap((stdio) => stdio.stdin.pipe(Stream.decodeText(), Stream.mkString)),
+        )
+      : FileSystem.FileSystem.pipe(Effect.flatMap((fs) => fs.readFileString(file)));
+  const raw = yield* read.pipe(
+    Effect.mapError(
+      (cause) =>
+        new CliError.UserError({
+          cause,
+          userMessage: `Failed to read project import list from ${file === "-" ? "stdin" : file}.`,
+        }),
+    ),
+  );
+  const parsed = yield* decodeProjectImportJson(raw).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CliError.UserError({
+          cause,
+          userMessage: "Invalid JSON in project import list.",
+        }),
+    ),
+  );
+  if (!Array.isArray(parsed)) {
+    return yield* new CliError.UserError({
+      cause: null,
+      userMessage: "Project import payload must be a JSON array.",
+    });
+  }
+  const items: Array<ProjectImportItem> = [];
+  for (const [index, entry] of (parsed as ReadonlyArray<unknown>).entries()) {
+    if (!isProjectImportItem(entry)) {
+      return yield* new CliError.UserError({
+        cause: index,
+        userMessage: `Invalid project import entry at index ${index}.`,
+      });
+    }
+    items.push(entry);
+  }
+  return items;
+});
+
+const projectImportCommand = Command.make("import", {
+  ...projectLocationFlags,
+  file: Flag.String("file").pipe(
+    Flag.withDescription("Path to JSON file of projects to import, or '-' for stdin."),
+  ),
+}).pipe(
+  Command.withDescription("Import projects from a JSON array."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const projects = yield* readProjectImportPayload(flags.file);
+      const logLevel = yield* GlobalFlag.LogLevel;
+      const config = yield* resolveCliAuthConfig(flags, logLevel);
+      const minimumLogLevel = config.logLevel;
+
+      const result = yield* RunningServer.changeState({
+        scopes: AuthStandardClientScopes,
+        viaServer: (client) =>
+          client.projects
+            .import({ headers: {}, payload: { projects } })
+            .pipe(Effect.mapError(projectCommandErrorFromServerAnswer)),
+        locally: Effect.promise(() => import("../orchestration-v2/runtimeLayer.ts")).pipe(
+          Effect.flatMap(({ layerProjectService }) =>
+            Effect.gen(function* () {
+              const service = yield* ProjectService.ProjectService;
+              return yield* service.importProjects(projects);
+            }).pipe(
+              Effect.provide(
+                makeProjectCliRuntimeLayer(layerProjectService).pipe(
+                  Layer.provide(ServerConfig.layer(config)),
+                  Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(EnvironmentAuth.layerRuntime, WorkspacePaths.layer).pipe(
+            Layer.provideMerge(FetchHttpClient.layer),
+            Layer.provideMerge(ServerConfig.layer(config)),
+            Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
+          ),
+        ),
+      );
+
+      yield* Console.log(yield* encodeProjectImportResult(result));
+      if (result.failed > 0) {
+        return yield* new CliError.UserError({
+          cause: result.failed,
+          userMessage: `Failed to import ${result.failed} project(s).`,
+        });
+      }
+    }),
+  ),
+);
+
 export const projectCommand = Command.make("project").pipe(
   Command.withDescription("Manage projects."),
-  Command.withSubcommands([projectAddCommand, projectRemoveCommand, projectRenameCommand]),
+  Command.withSubcommands([
+    projectAddCommand,
+    projectImportCommand,
+    projectRemoveCommand,
+    projectRenameCommand,
+  ]),
 );

@@ -1,4 +1,4 @@
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, ThreadId, type RunId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -17,10 +17,17 @@ import { routineSpan } from "@t3tools/shared/observability";
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
+  readonly operatorRequestRunId?: RunId;
   /** False omits the preview capability wherever the token is honored. Defaults to full access. */
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly toolPolicy?: "wrapped";
+  readonly issueWrappedCredential?: boolean;
+  readonly operatorRequestCreateFor?: {
+    readonly runId: RunId;
+    readonly providerSessionId: string;
+  };
 }
 
 export interface McpIssuedCredential {
@@ -32,6 +39,12 @@ export interface McpSessionRegistryShape {
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
+  readonly rebindOperatorRequestCreate: (input: {
+    readonly rawToken: string;
+    readonly providerSessionId: string;
+    readonly previousRunId: RunId;
+    readonly runId: RunId;
+  }) => Effect.Effect<boolean>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -122,7 +135,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   const issue: McpSessionRegistryShape["issue"] = Effect.fn("McpSessionRegistry.issue")(
     function* (request) {
       const issuedAlive = yield* currentAliveMark;
-      const providerSessionId = yield* random.uuidV4();
+      const createFor = request.operatorRequestCreateFor;
+      const providerSessionId = createFor?.providerSessionId ?? (yield* random.uuidV4());
+      const runId = createFor?.runId ?? request.operatorRequestRunId;
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
@@ -133,21 +148,54 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
+          ...(runId === undefined ? {} : { operatorRequestRunId: runId }),
           subagent: request.subagent === true,
         },
         client: undefined,
-        capabilities: new Set<McpInvocationContext.McpCapability>([
-          "orchestration",
-          "worktree",
-          "pull-requests",
-          "issues",
-          ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-        ]),
+        capabilities: new Set<McpInvocationContext.McpCapability>(
+          createFor !== undefined
+            ? []
+            : [
+                "orchestration",
+                "worktree",
+                "pull-requests",
+                "issues",
+                ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
+              ],
+        ),
+        ...(createFor !== undefined
+          ? { toolPolicy: "operator-request-create" as const }
+          : request.toolPolicy === undefined
+            ? {}
+            : { toolPolicy: request.toolPolicy }),
         issuedAt: issuedAlive.wallMs,
       };
+      const wrappedToken =
+        createFor === undefined && request.issueWrappedCredential
+          ? yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie)
+          : undefined;
+      const wrappedHash = wrappedToken === undefined ? undefined : yield* hashToken(wrappedToken);
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(records);
+        if (createFor !== undefined) {
+          for (const [hash, record] of next) {
+            if (
+              record.scope.thread.providerSessionId === providerSessionId &&
+              record.scope.toolPolicy === "operator-request-create"
+            ) {
+              next.delete(hash);
+            }
+          }
+        }
         next.set(tokenHash, { tokenHash, scope, lastAlive: issuedAlive, expired: false });
+        if (wrappedHash !== undefined) {
+          next.set(wrappedHash, {
+            tokenHash: wrappedHash,
+            scope: { ...scope, toolPolicy: "wrapped" },
+            lastAlive: issuedAlive,
+            expired: false,
+          });
+        }
         return { records: next };
       });
       return {
@@ -158,6 +206,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerInstanceId: scope.thread.providerInstanceId,
           endpoint,
           authorizationHeader: `Bearer ${rawToken}`,
+          ...(wrappedToken === undefined
+            ? {}
+            : { wrappedAuthorizationHeader: `Bearer ${wrappedToken}` }),
           browserToolsAvailable: scope.capabilities.has("preview"),
           capabilities: scope.capabilities,
         },
@@ -208,6 +259,32 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   return McpSessionRegistry.of({
     issue,
     resolve,
+    rebindOperatorRequestCreate: Effect.fn("McpSessionRegistry.rebindOperatorRequestCreate")(
+      function* ({ rawToken, providerSessionId, previousRunId, runId }) {
+        const tokenHash = yield* hashToken(rawToken);
+        const alive = yield* currentAliveMark;
+        return yield* SynchronizedRef.modify(state, (current) => {
+          const record = current.records.get(tokenHash);
+          if (
+            record?.scope.toolPolicy !== "operator-request-create" ||
+            record.scope.thread.providerSessionId !== providerSessionId ||
+            record.scope.thread.operatorRequestRunId !== previousRunId
+          )
+            return [false, current];
+          const records = new Map(current.records);
+          records.set(tokenHash, {
+            ...record,
+            lastAlive: alive,
+            expired: false,
+            scope: {
+              ...record.scope,
+              thread: { ...record.scope.thread, operatorRequestRunId: runId },
+            },
+          });
+          return [true, { records }];
+        });
+      },
+    ),
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {

@@ -123,6 +123,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import { projectOperatorTurnItemForWire } from "../orchestration-v2/WireProjection.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -1270,6 +1271,10 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
         questions: item.questions,
       });
     }
+    case "operator_request":
+      return (
+        [item.request.reason, item.request.receipt?.summary].filter(Boolean).join("\n") || null
+      );
     case "file_change":
       return [
         item.fileName,
@@ -3122,8 +3127,6 @@ const make = Effect.gen(function* () {
           return yield* readAcceptedTask(scope, derive.delegatedTaskNode({ commandId }), input);
         }
       }
-      const isRetryOfAcceptedDelegation =
-        !scoped && (yield* threadManagement.hasReceipt(commandId));
       if (
         scoped &&
         (input.target?.providerInstanceId === undefined ||
@@ -3175,6 +3178,8 @@ const make = Effect.gen(function* () {
           "Delegated tasks require an active run owned by this MCP provider session.",
         );
       }
+      const isRetryOfAcceptedDelegation =
+        !scoped && (yield* threadManagement.hasReceipt(commandId));
       const providers = yield* loadProviders;
       const target = yield* resolveTargetRechecking({
         parent,
@@ -3899,6 +3904,13 @@ const make = Effect.gen(function* () {
       const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
+      const operatorRequestThreadId =
+        scope.client?.localOperator === true
+          ? undefined
+          : (scope.thread?.threadId ??
+            (scope.client?.linked === true && shell.linkOrigin?.sessionId === scope.client.sessionId
+              ? shell.id
+              : null));
       const timeline = yield* threadManagement
         .getTimelinePage(shell.id, {
           ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
@@ -3907,6 +3919,7 @@ const make = Effect.gen(function* () {
             : {}),
           limit,
           view,
+          ...(operatorRequestThreadId === undefined ? {} : { operatorRequestThreadId }),
           ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -3952,7 +3965,7 @@ const make = Effect.gen(function* () {
           note: THREAD_READ_TRUNCATED_NOTE,
         },
         timeline.items.map((row) => ({
-          row,
+          row: { ...row, item: projectOperatorTurnItemForWire(row.item) },
           maxChars,
           messagesByThreadId,
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
@@ -4066,26 +4079,21 @@ const make = Effect.gen(function* () {
       }
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(admission?.requestId ?? input.clientRequestId);
-      const commandScope =
+      const { messageId, commandId } =
         admission === undefined
-          ? scope
-          : {
-              ...scope,
-              requestNamespace: `m3-paperclip-launch-v1:${input.threadId}`,
-            };
-      const messageId = stableOperationMessageId({
-        scope: commandScope,
-        requestKey: key,
-        operation: "thread-send",
-      });
+          ? {
+              messageId: stableOperationMessageId({
+                scope,
+                requestKey: key,
+                operation: "thread-send",
+              }),
+              commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
+            }
+          : Paperclip.admissionSendIds(input.threadId, key);
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope: commandScope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -4121,6 +4129,7 @@ const make = Effect.gen(function* () {
         messageId,
         runId: result.run.id,
         ...(result.originalRunId === undefined ? {} : { originalRunId: result.originalRunId }),
+        ...(result.originalRunIdPruned === true ? { originalRunIdPruned: true as const } : {}),
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,

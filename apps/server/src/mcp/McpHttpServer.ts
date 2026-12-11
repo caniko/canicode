@@ -92,6 +92,8 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
+import { OperatorRequestToolkit } from "./toolkits/operatorRequest/tools.ts";
+import * as OperatorRequestHandlers from "./toolkits/operatorRequest/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -331,7 +333,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
-  const advertisesAdmission = (yield* Paperclip.admissionPublicKeyFile).length > 0;
+  const advertisesAdmission = yield* Paperclip.admissionPublicKeyFile().pipe(
+    Effect.match({ onSuccess: (path) => path !== undefined, onFailure: () => true }),
+  );
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -415,6 +419,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? undefined
         : yield* Paperclip.authenticateAdmission(admissionToken).pipe(
             Effect.provideService(ConfigProvider.ConfigProvider, configProvider),
+            Effect.catchTags({ InvalidAdmissionPublicKey: () => Effect.undefined }),
           );
     if (
       admissionToken !== undefined &&
@@ -1602,6 +1607,11 @@ export const layerWorkflowToolkit = toolkitRegistration(
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+export const layerOperatorRequestToolkit = toolkitRegistration(
+  OperatorRequestToolkit,
+  OperatorRequestHandlers.layer,
+);
+
 const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1661,6 +1671,16 @@ export const layerDeviceToolkit = Layer.mergeAll(
   layerDeviceScreenshotRegistration,
 );
 
+const layerCredentialToolVisibility = McpServer.visibility(
+  ({ method, target }) =>
+    Effect.gen(function* () {
+      if (method !== "tools/list" && method !== "tools/call") return true;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      return Option.isNone(scope) || McpToolAccess.allowsTool(scope.value, target);
+    }),
+  { global: true },
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1678,7 +1698,7 @@ export const layerInProcessMcpServer = McpServer.middleware<{
       }),
     ),
   { global: true },
-).pipe(Layer.provideMerge(McpServer.McpServer.layer));
+).pipe(Layer.merge(layerCredentialToolVisibility), Layer.provideMerge(McpServer.McpServer.layer));
 
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
@@ -1687,7 +1707,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
     allowSessionTermination: true,
-    registrations,
+    registrations: Layer.merge(registrations, layerCredentialToolVisibility),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
@@ -1696,6 +1716,7 @@ export const layerTools = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkflowToolkit,
+  layerOperatorRequestToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerFeedbackToolkit,
@@ -1740,9 +1761,19 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () =>
-            (tool.name !== "t3_workflow" || McpInvocationContext.hiddenFromThreads()) &&
-            isToolRegistrationEnabled(annotations),
+          isEnabled: () => {
+            const fiber = Fiber.getCurrent();
+            const scope = fiber
+              ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+              : undefined;
+            return (
+              (scope === undefined || McpToolAccess.allowsTool(scope, tool.name)) &&
+              (scope?.toolExposure !== "deferred-proxy" ||
+                !McpToolAccess.isOperatorRequestTool(tool.name)) &&
+              (tool.name !== "t3_workflow" || McpInvocationContext.hiddenFromThreads()) &&
+              isToolRegistrationEnabled(annotations)
+            );
+          },
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1801,7 +1832,12 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+        if (
+          !McpToolAccess.allowsTool(invocation, McpToolExposure.TOOL_CALL) ||
+          McpToolAccess.isOperatorRequestTool(name) ||
+          name === McpToolExposure.TOOL_CALL ||
+          name === McpToolExposure.TOOL_SEARCH
+        ) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );

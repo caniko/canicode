@@ -1,4 +1,5 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
+import { OperatorRequestRecord } from "./operatorRequest.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -2051,6 +2052,12 @@ const OrchestrationV2FeedbackRequestFields = {
   feedbackStatus: AgentFeedbackRequestStatus,
 } as const;
 
+const OrchestrationV2OperatorRequestFields = {
+  type: Schema.Literal("operator_request"),
+  // Includes the deadline and bounded metadata in both event and command payloads.
+  request: OperatorRequestRecord,
+} as const;
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2266,6 +2273,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2HandoffRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemBaseFields,
+    ...OrchestrationV2OperatorRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3182,6 +3193,10 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
+    ...OrchestrationV2OperatorRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("subagent"),
     subagentId: NodeId,
     origin: Schema.Literals(["provider_native", "app_owned"]),
@@ -3479,6 +3494,7 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.stop"),
     commandId: CommandId,
     threadId: ThreadId,
+    expectedRunId: Schema.optional(RunId),
     reason: Schema.optional(Schema.String),
     /**
      * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
@@ -4232,6 +4248,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    expectedRunId: Schema.optional(RunId),
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
     subagent: Schema.optional(
@@ -4329,6 +4346,21 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
+  Schema.Struct({
+    type: Schema.Literal("operator_request.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    request: OrchestrationV2OperatorRequestFields.request,
+    wakeOnly: Schema.optional(Schema.Literal(true)),
+    wake: Schema.optional(
+      Schema.Struct({
+        messageId: MessageId,
+        text: Schema.String,
+        notification: OrchestrationV2Notification,
+      }),
+    ),
+  }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 
@@ -4348,6 +4380,9 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getThreadProjection: "orchestration.getThreadProjection",
+  getPaperclipAdmissionStatus: "orchestration.getPaperclipAdmissionStatus",
+  getPaperclipAdmissionReceipt: "orchestration.getPaperclipAdmissionReceipt",
+  getPaperclipRunDrainState: "orchestration.getPaperclipRunDrainState",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
@@ -4447,6 +4482,72 @@ export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
 });
 export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;
+
+const PaperclipAdmissionStatus = Schema.Struct({
+  admissionRequired: Schema.Boolean,
+  publicKeyFingerprint: Schema.NullOr(Schema.String),
+});
+
+export const PaperclipAdmissionRequestId = Schema.String.check(
+  Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/),
+);
+export const PaperclipAdmissionThreadId = ThreadId.check(
+  Schema.makeFilter(
+    (id) => !/[\uD800-\uDFFF]/u.test(id) || "Expected a well-formed Unicode thread ID.",
+  ),
+);
+
+const PaperclipAdmissionReceiptInput = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("start"),
+    requestId: PaperclipAdmissionRequestId,
+    threadId: Schema.optional(PaperclipAdmissionThreadId),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("send"),
+    requestId: PaperclipAdmissionRequestId,
+    threadId: PaperclipAdmissionThreadId,
+  }),
+]);
+export type PaperclipAdmissionReceiptInput = typeof PaperclipAdmissionReceiptInput.Type;
+
+const PaperclipAdmissionReceipt = Schema.Struct({
+  found: Schema.Boolean,
+  threadId: Schema.NullOr(ThreadId),
+  admittedRunId: Schema.NullOr(RunId),
+});
+export type PaperclipAdmissionReceipt = typeof PaperclipAdmissionReceipt.Type;
+
+const PaperclipRunDrainStateInput = Schema.Struct({
+  threadId: ThreadId,
+  admittedRunId: RunId,
+});
+export type PaperclipRunDrainStateInput = typeof PaperclipRunDrainStateInput.Type;
+
+const PaperclipRunDrainState = Schema.Struct({
+  threadExists: Schema.Boolean,
+  projectId: Schema.NullOr(ProjectId),
+  worktreePath: Schema.NullOr(Schema.String),
+  admittedRunPresent: Schema.Boolean,
+  admittedRunStatus: Schema.NullOr(OrchestrationV2RunStatus),
+  admittedRunQueueHeld: Schema.Boolean,
+  drained: Schema.Boolean,
+  pendingBackgroundTaskCount: NonNegativeInt,
+  liveFamilyThreadCount: NonNegativeInt,
+});
+export type PaperclipRunDrainState = typeof PaperclipRunDrainState.Type;
+
+export class OrchestrationV2PaperclipReadError extends Schema.TaggedError<OrchestrationV2PaperclipReadError>()(
+  "OrchestrationV2PaperclipReadError",
+  {
+    operation: Schema.Literals(["admission status", "admission receipt", "run drain state"]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to read Paperclip ${this.operation}.`;
+  }
+}
 
 export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   afterSequence: Schema.optionalKey(NonNegativeInt),
@@ -5055,6 +5156,18 @@ export const OrchestrationV2RpcSchemas = {
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,
     output: OrchestrationV2ThreadProjection,
+  },
+  getPaperclipAdmissionStatus: {
+    input: Schema.Struct({}),
+    output: PaperclipAdmissionStatus,
+  },
+  getPaperclipAdmissionReceipt: {
+    input: PaperclipAdmissionReceiptInput,
+    output: PaperclipAdmissionReceipt,
+  },
+  getPaperclipRunDrainState: {
+    input: PaperclipRunDrainStateInput,
+    output: PaperclipRunDrainState,
   },
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,

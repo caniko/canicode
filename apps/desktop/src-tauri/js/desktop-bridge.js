@@ -73,6 +73,7 @@
 
   const webLinkEvents = readySubscription("canicode:web-link", "web_links_ready");
   const activationEvents = readySubscription("canicode:activation", "app_activation_ready");
+  const catalogReloadRegistrations = new Set();
   const readSetting = (setting) => invoke("read_setting", { setting });
   const writeSetting = (setting, value) => invoke("write_setting", { setting, value });
   const changeWindow = (action, value) => invoke("window_action", { action, value });
@@ -363,10 +364,15 @@
     getLocalEnvironmentBearerToken: command("get_local_bearer"),
     getClientSettings: () => readSetting("client"),
     setClientSettings: (settings) => writeSetting("client", settings),
-    getConnectionCatalog: () => readSetting("connections"),
-    async setConnectionCatalog(catalog, sshTunnelClaim) {
+    onConnectionCatalogChanged: (listener) =>
+      subscribe("canicode:reload-connections", listener, catalogReloadRegistrations),
+    async getConnectionCatalog() {
+      await Promise.all(catalogReloadRegistrations);
+      return readSetting("connections");
+    },
+    async setConnectionCatalog(catalog, sshTunnelClaim, expected) {
       if (sshTunnelClaim !== undefined) return false;
-      await writeSetting("connections", catalog);
+      await invoke("write_setting", { setting: "connections", value: catalog, expected });
       return true;
     },
     discoverSshHosts: noItems,
