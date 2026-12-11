@@ -490,6 +490,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
+  /** Pending runtime requests and live synchronous operator requests, without request details. */
   pendingRequestCount: NonNegativeInt,
   archived: Schema.Boolean,
   settled: Schema.Boolean,

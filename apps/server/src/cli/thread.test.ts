@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -1041,7 +1042,13 @@ it.effect("--wait stops when the thread waits for an answer instead of polling f
       t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
     });
 
-    assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), { type: "needs_input" });
+    const error = yield* finishRun(tools, {
+      threadId,
+      runId,
+      json: false,
+      followWakes: false,
+    }).pipe(Effect.flip);
+    assert.equal(error[Runtime.errorExitCode], 2);
   }),
 );
 

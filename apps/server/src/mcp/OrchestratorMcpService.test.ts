@@ -11,6 +11,7 @@ import {
   NodeId,
   NonNegativeInt,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  type OperatorRequestRecord,
   type OrchestratorMcpCapabilitiesResult,
   type Project,
   OrchestratorMcpTarget,
@@ -26,9 +27,11 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2TurnItem,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
@@ -4358,6 +4361,78 @@ describe("OrchestratorMcpService thread lookup", () => {
         ),
       ),
     );
+
+  it.effect("counts blocking operator cards without exposing them", () =>
+    Effect.gen(function* () {
+      const shell = liveThreadShell(bareId);
+      const sent = yield* Ref.make(0);
+      const now = yield* DateTime.now;
+      const turnItemId = TurnItemId.make("item:private-card");
+      const sync: OperatorRequestRecord = {
+        requestId: "private-card",
+        kind: "custom",
+        privilege: "user",
+        title: "Private card title",
+        reason: "Private card reason",
+        waitPolicy: { mode: "sync" },
+        status: "pending",
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+        expiresAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
+      };
+      let request = sync;
+      const card = (): OrchestrationV2TurnItem => ({
+        type: "operator_request",
+        request,
+        title: request.title,
+        id: turnItemId,
+        threadId: bareId,
+        runId: shell.activeRunId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: request.status === "submitted" ? "completed" : "waiting",
+        startedAt: now,
+        completedAt: request.status === "submitted" ? now : null,
+        updatedAt: now,
+      });
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const read = () => mcp.readThread(client, { threadId: bareId, limit: 1, runLimit: 1 });
+        const blocking = yield* read();
+        assert.equal(blocking.thread.pendingRequestCount, 1);
+        assert.notMatch(JSON.stringify(blocking), /private-card|Private card/);
+
+        request = { ...sync, waitPolicy: { mode: "async" } };
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "async");
+        request = { ...sync, demotedToAsync: true };
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "demoted");
+        request = { ...sync, status: "submitted" };
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "resolved");
+
+        request = sync;
+        yield* TestClock.adjust("1 second");
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "expired before cleanup");
+      }).pipe(
+        Effect.provide(
+          service([shell], sent, {
+            getProjectThreadRecords: (_input, fields) =>
+              Effect.succeed({
+                ...idleThreadProjection(shell),
+                turnItems: fields.some((field) => field === "turnItems") ? [card()] : [],
+              }),
+            getRunCount: () => Effect.succeed(1),
+            getTimelinePage: () =>
+              Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect.each(["ohmypi", "codex"] as const)(
     "only dispatches Paperclip continuations with a matching send admission and driver (%s)",
     (driver) =>

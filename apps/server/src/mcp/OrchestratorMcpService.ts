@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
+  isOperatorRequestDue,
   isProviderAvailable,
   MessageId,
   type ModelSelection,
@@ -1123,13 +1124,31 @@ function detailActiveRunId(
 
 function threadDetail(
   scope: McpInvocationScope,
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "runtimeRequests">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "runtimeRequests" | "turnItems"
+  >,
   runCount: number,
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
 ): OrchestratorMcpThreadDetail {
+  let pendingRequestCount = 0;
+  for (const request of projection.runtimeRequests) {
+    if (request.status === "pending") pendingRequestCount++;
+  }
+  for (const item of projection.turnItems) {
+    if (
+      item.type === "operator_request" &&
+      item.status === "waiting" &&
+      item.request.waitPolicy.mode === "sync" &&
+      !item.request.demotedToAsync &&
+      !isOperatorRequestDue(item.request, nowMs)
+    ) {
+      pendingRequestCount++;
+    }
+  }
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -1170,9 +1189,7 @@ function threadDetail(
       : { delegatedFrom: projection.thread.delegatedFrom }),
     runCount,
     itemCount,
-    pendingRequestCount: projection.runtimeRequests.filter(
-      (request) => request.status === "pending",
-    ).length,
+    pendingRequestCount,
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
@@ -1723,21 +1740,25 @@ const make = Effect.gen(function* () {
       shell.lineage.relationshipToParent === "subagent"
     ) {
       const target = yield* threadManagement
-        .getProjectThreadRecords(input, [
-          "runs",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-        ])
+        .getProjectThreadRecords(
+          input,
+          ["runs", "providerTurns", "runtimeRequests", "turnItems", "contextTransfers"],
+          {
+            turnItemTypes: ["operator_request"],
+            turnItemStatuses: ["waiting"],
+          },
+        )
         .pipe(Effect.mapError(threadManagementFailure));
       return { parent, target, shell, runCount: target.runs.length } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
-      threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
+      threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests", "turnItems"], {
         latestRunLimit: runLimit,
         runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         runtimeRequestStatuses: ["pending"],
+        turnItemTypes: ["operator_request"],
+        turnItemStatuses: ["waiting"],
       }),
       threadManagement.getRunCount(shell.id),
     ]).pipe(Effect.mapError(threadManagementFailure));
