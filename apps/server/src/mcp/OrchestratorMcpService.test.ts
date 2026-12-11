@@ -4365,9 +4365,35 @@ describe("OrchestratorMcpService thread lookup", () => {
 
   it.effect("counts blocking operator cards without exposing them", () =>
     Effect.gen(function* () {
-      const shell = liveThreadShell(bareId);
+      const runId = RunId.make("run:operator-wait");
+      const queuedRunId = RunId.make("run:queued-behind-operator-wait");
+      const shell = liveThreadShell(bareId, { activeRunId: runId });
       const sent = yield* Ref.make(0);
       const now = yield* DateTime.now;
+      const running: OrchestrationV2ThreadProjection["runs"][number] = {
+        id: runId,
+        threadId: bareId,
+        ordinal: 1,
+        providerInstanceId: shell.providerInstanceId,
+        modelSelection: shell.modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:operator-wait"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "running",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      const queued = {
+        ...running,
+        id: queuedRunId,
+        ordinal: 2,
+        status: "queued",
+        startedAt: null,
+      } as const;
       const turnItemId = TurnItemId.make("item:private-card");
       const sync: OperatorRequestRecord = {
         requestId: "private-card",
@@ -4382,13 +4408,14 @@ describe("OrchestratorMcpService thread lookup", () => {
         expiresAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
       };
       let request = sync;
+      let cardRunId: RunId | null = null;
       const card = (): Extract<OrchestrationV2TurnItem, { type: "operator_request" }> => ({
         type: "operator_request",
         request,
         title: request.title,
         id: request.turnItemId ?? turnItemId,
         threadId: bareId,
-        runId: shell.activeRunId,
+        runId: cardRunId,
         nodeId: null,
         providerThreadId: null,
         providerTurnId: null,
@@ -4403,12 +4430,25 @@ describe("OrchestratorMcpService thread lookup", () => {
       yield* Effect.gen(function* () {
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
         const read = () => mcp.readThread(client, { threadId: bareId, limit: 1, runLimit: 1 });
+        const wait = (id = runId) =>
+          mcp.waitForThread(client, { threadId: bareId, runId: id, timeoutMs: 15_000 });
         const blocking = yield* read();
         assert.equal(blocking.thread.pendingRequestCount, 1);
         assert.notMatch(JSON.stringify(blocking), /private-card|Private card/);
+        const runless = yield* wait();
+        assert.isTrue(runless.timedOut);
+        assert.notProperty(runless, "needsInput");
+        assert.notProperty(yield* wait(queuedRunId), "needsInput");
+
+        cardRunId = runId;
+        const bound = yield* wait();
+        assert.isTrue(bound.needsInput);
+        assert.notMatch(JSON.stringify(bound), /private-card|Private card/);
+        assert.isTrue((yield* wait(queuedRunId)).needsInput);
 
         request = { ...sync, waitPolicy: { mode: "async" } };
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "async");
+        assert.notProperty(yield* wait(), "needsInput", "async");
         const published = yield* Deferred.make<void>();
         const fs = yield* FileSystem.FileSystem;
         const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-request-" });
@@ -4461,15 +4501,23 @@ describe("OrchestratorMcpService thread lookup", () => {
         request = sync;
         yield* TestClock.adjust("1 second");
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "expired before cleanup");
+        assert.notProperty(yield* wait(), "needsInput", "expired before cleanup");
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
             service([shell], sent, {
+              waitForThread: ({ runId }) =>
+                Effect.succeed({
+                  threadId: bareId,
+                  run: runId === queuedRunId ? queued : running,
+                  timedOut: true,
+                }),
               getProjectThreadRecords: (_input, fields) =>
                 Effect.succeed({
                   ...idleThreadProjection(shell),
+                  runs: fields.some((field) => field === "runs") ? [running, queued] : [],
                   turnItems: fields.some((field) => field === "turnItems") ? [card()] : [],
                 }),
               getRunCount: () => Effect.succeed(1),

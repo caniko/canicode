@@ -1122,6 +1122,16 @@ function detailActiveRunId(
   );
 }
 
+function isBlockingOperatorCard(item: OrchestrationV2TurnItem, nowMs: number): boolean {
+  return (
+    item.type === "operator_request" &&
+    item.status === "waiting" &&
+    item.request.waitPolicy.mode === "sync" &&
+    !item.request.demotedToAsync &&
+    !isOperatorRequestDue(item.request, nowMs)
+  );
+}
+
 function threadDetail(
   scope: McpInvocationScope,
   projection: Pick<
@@ -1139,15 +1149,7 @@ function threadDetail(
     if (request.status === "pending") pendingRequestCount++;
   }
   for (const item of projection.turnItems) {
-    if (
-      item.type === "operator_request" &&
-      item.status === "waiting" &&
-      item.request.waitPolicy.mode === "sync" &&
-      !item.request.demotedToAsync &&
-      !isOperatorRequestDue(item.request, nowMs)
-    ) {
-      pendingRequestCount++;
-    }
+    if (isBlockingOperatorCard(item, nowMs)) pendingRequestCount++;
   }
   return {
     threadId: projection.thread.id,
@@ -1707,6 +1709,60 @@ const make = Effect.gen(function* () {
       return runs[0];
     },
   );
+
+  const runWaitNeedsInput = Effect.fn("OrchestratorMcpService.runWaitNeedsInput")(function* (
+    projectId: ProjectId,
+    waitedRun: OrchestrationV2Run,
+    followWakes: boolean,
+  ) {
+    const { threadId } = waitedRun;
+    const { runs, turnItems, runtimeRequests } = yield* threadManagement
+      .getProjectThreadRecords({ projectId, threadId }, ["runs", "turnItems", "runtimeRequests"], {
+        runStatuses: ["queued", ...ThreadManagementService.ACTIVE_RUN_STATUSES],
+        turnItemTypes: ["operator_request"],
+        turnItemStatuses: ["waiting"],
+        runtimeRequestStatuses: ["pending"],
+      })
+      .pipe(Effect.mapError(threadManagementFailure));
+    const current = runs.find((run) => run.id === waitedRun.id);
+    const following =
+      followWakes &&
+      current === undefined &&
+      ThreadManagementService.isTerminalRunStatus(waitedRun.status);
+    const blockingRuns = new Set<RunId>();
+    for (const run of runs) {
+      if (
+        ThreadManagementService.isActiveRun(run) &&
+        (run.id === current?.id ||
+          (current?.status === "queued" && run.ordinal < current.ordinal) ||
+          (following && run.ordinal > waitedRun.ordinal))
+      ) {
+        blockingRuns.add(run.id);
+      }
+    }
+    if (blockingRuns.size === 0) return false;
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (
+      turnItems.some(
+        (item) =>
+          item.runId !== null &&
+          blockingRuns.has(item.runId) &&
+          isBlockingOperatorCard(item, nowMs),
+      )
+    ) {
+      return true;
+    }
+    const nodeIds = runtimeRequests
+      .filter(
+        (request) => request.status === "pending" && request.responseCapability.type === "live",
+      )
+      .map((request) => request.nodeId);
+    if (nodeIds.length === 0) return false;
+    const { nodes } = yield* threadManagement
+      .getThreadRecords(threadId, ["nodes"], { nodeIds })
+      .pipe(Effect.mapError(threadManagementFailure));
+    return nodes.some((node) => node.runId !== null && blockingRuns.has(node.runId));
+  });
 
   const loadReadableThread = Effect.fn("OrchestratorMcpService.loadReadableThread")(function* (
     scope: McpInvocationScope,
@@ -4172,6 +4228,15 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const status = result.run === null ? "idle" : runOutcome(result.run);
+      const needsInput =
+        result.timedOut &&
+        input.runId !== undefined &&
+        result.run !== null &&
+        (yield* runWaitNeedsInput(
+          target.thread.projectId,
+          result.run,
+          input.untilDelegatedWorkSettled === true,
+        ));
       // A task's first run carries no task id; the child's untagged runs continue that task
       // until it has a result.
       const taskId =
@@ -4179,6 +4244,7 @@ const make = Effect.gen(function* () {
         (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
       const ownedTask =
         result.timedOut &&
+        !needsInput &&
         status !== "waiting" &&
         parent !== undefined &&
         taskId !== undefined &&
@@ -4207,6 +4273,7 @@ const make = Effect.gen(function* () {
         runId: result.run?.id ?? null,
         status,
         timedOut: result.timedOut,
+        ...(needsInput ? { needsInput: true } : {}),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}

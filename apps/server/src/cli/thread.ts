@@ -863,19 +863,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
     while (true) {
       const waited = yield* waitSlice(WAIT_SLICE_MS);
       if (!waited.timedOut) return ended(waited);
-      // A pending request on this run, or on an earlier run this one is queued
-      // behind, blocks it until someone answers.
-      const { thread } = yield* tools.call(
-        "t3_thread_read",
-        { threadId, limit: 1, runLimit: 1 },
-        OrchestratorMcpThreadReadResult,
-      );
-      if (thread.pendingRequestCount > 0) {
-        // The count is thread-wide: if this run ended since the slice, the
-        // request belongs to a later run.
-        const recheck = yield* waitSlice(1);
-        return recheck.timedOut ? ({ type: "needs_input" } satisfies WaitOutcome) : ended(recheck);
-      }
+      if (waited.needsInput) return { type: "needs_input" } satisfies WaitOutcome;
     }
   });
   const outcome = yield* ownRun;
@@ -917,13 +905,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       return settled;
     }
     workOutlivedRun = true;
-    const { thread } = yield* tools.call(
-      "t3_thread_read",
-      { threadId, limit: 1, runLimit: 1 },
-      OrchestratorMcpThreadReadResult,
-    );
-    // Earlier runs have ended, so the request is on a run this one's work woke.
-    if (thread.pendingRequestCount > 0) return { type: "needs_input" } satisfies WaitOutcome;
+    if (waited.needsInput) return { type: "needs_input" } satisfies WaitOutcome;
   }
 });
 

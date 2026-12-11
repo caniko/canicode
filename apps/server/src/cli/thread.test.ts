@@ -864,15 +864,16 @@ const scriptedTools = (script: Record<string, Array<unknown>>) => {
   return { tools: { call } satisfies ThreadTools, calls };
 };
 
-it.effect("--wait follows the sent run to its continuation's terminal status", () =>
+it.effect("--wait ignores a runless card and follows the sent run to its continuation", () =>
   Effect.gen(function* () {
     const continuation = RunId.make("run-2");
     const { tools, calls } = scriptedTools({
       t3_thread_wait: [
         { threadId, runId, status: "running", timedOut: true },
+        { threadId, runId, status: "running", timedOut: true },
         { threadId, runId: continuation, status: "failed", timedOut: false },
       ],
-      t3_thread_read: [{ thread: { pendingRequestCount: 0 } }],
+      t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
     });
 
     const outcome = yield* waitForRun(tools, threadId, runId);
@@ -881,6 +882,7 @@ it.effect("--wait follows the sent run to its continuation's terminal status", (
     assert.deepStrictEqual(
       calls.filter((entry) => entry.tool === "t3_thread_wait").map((entry) => entry.args),
       [
+        { threadId, runId, timeoutMs: 15_000 },
         { threadId, runId, timeoutMs: 15_000 },
         { threadId, runId, timeoutMs: 15_000 },
       ],
@@ -1012,13 +1014,7 @@ it.effect(
             resultRun: { runId: wakeRun, status: "completed" },
           },
         ],
-        t3_thread_read: [
-          ownOnly,
-          { thread: { pendingRequestCount: 0 } },
-          ownOnly,
-          ...withWake("running"),
-          ...withWake("completed"),
-        ],
+        t3_thread_read: [ownOnly, ownOnly, ...withWake("running"), ...withWake("completed")],
       });
 
       const fiber = yield* Effect.forkChild(waitForRun(tools, threadId, runId, true));
@@ -1032,14 +1028,10 @@ it.effect(
     }),
 );
 
-it.effect("--wait stops when the thread waits for an answer instead of polling forever", () =>
+it.effect("--wait exits 2 when the watched run is blocked on an answer", () =>
   Effect.gen(function* () {
     const { tools } = scriptedTools({
-      t3_thread_wait: [
-        { threadId, runId, status: "queued", timedOut: true },
-        { threadId, runId, status: "queued", timedOut: true },
-      ],
-      t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+      t3_thread_wait: [{ threadId, runId, status: "running", timedOut: true, needsInput: true }],
     });
 
     const error = yield* finishRun(tools, {
