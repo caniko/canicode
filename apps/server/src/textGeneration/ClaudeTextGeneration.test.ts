@@ -3,11 +3,17 @@ import { it } from "@effect/vitest";
 import { ClaudeSettings, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -130,6 +136,47 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
+  it.effect("releases the request permit before a timed-out CLI is reaped", () =>
+    Effect.gen(function* () {
+      const permit = yield* Semaphore.make(1);
+      const started = yield* Deferred.make<void>();
+      const reaping = yield* Deferred.make<void>();
+      const allowReap = yield* Deferred.make<void>();
+      const reaped = yield* Deferred.make<void>();
+      const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => Deferred.succeed(reaped, undefined));
+          const child = yield* nativeSpawner.spawn(command);
+          yield* Effect.addFinalizer(() =>
+            Deferred.succeed(reaping, undefined).pipe(Effect.andThen(Deferred.await(allowReap))),
+          );
+          yield* Deferred.succeed(started, undefined);
+          return ChildProcessSpawner.makeHandle({ ...child, exitCode: Effect.never });
+        }),
+      );
+      yield* withFakeClaudeEnv({ output: "" }, (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration
+            .generateReviewGuide({
+              ...reviewGuideInput,
+              cwd: process.cwd(),
+              projectCwd: process.cwd(),
+            })
+            .pipe(permit.withPermit, Effect.flip, Effect.forkChild);
+          yield* Deferred.await(started);
+          yield* TestClock.adjust("15 minutes");
+          yield* Deferred.await(reaping);
+          const next = yield* permit.withPermit(Effect.succeed(true)).pipe(Effect.forkChild);
+          yield* TestClock.adjust("1 millis");
+          expect(next.pollUnsafe()).toEqual(Exit.succeed(true));
+          expect((yield* Fiber.join(result)).detail).toBe("Claude CLI request timed out.");
+        }).pipe(Effect.ensuring(Deferred.succeed(allowReap, undefined))),
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      yield* Deferred.await(reaped);
+    }),
+  );
+
   it.effect("gives a review guide the user's settings without their pre-approved tools", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -30,6 +30,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -355,7 +356,12 @@ const makeFakePiWithResponses = Effect.fnUntraced(function* (
       case "switch_session": {
         const cancelled = vetoSwitch;
         vetoSwitch = false;
-        if (!cancelled) serviceTier = null;
+        if (!cancelled) {
+          if (typeof record["sessionPath"] === "string") {
+            sessionFile = record["sessionPath"];
+          }
+          serviceTier = null;
+        }
         return { ...base, data: { cancelled } };
       }
       case "get_entries":
@@ -5566,6 +5572,26 @@ describe("PiRpc early process exit", () => {
       getInputFd: () => Sink.drain,
       getOutputFd: () => Stream.empty,
     });
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "rejects a mismatched cwd identity before running Pi",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const expected = yield* fs.makeTempDirectoryScoped();
+        const entered = yield* fs.makeTempDirectoryScoped();
+        const stats = yield* fs.stat(expected);
+        const connection = yield* makePiRpcConnection({
+          command: "/bin/sh",
+          args: ["-c", "exit 0"],
+          cwd: entered,
+          env: {},
+          expectedCwdIdentity: `inode:${stats.dev}:${Option.getOrThrow(stats.ino)}`,
+        });
+        const error = yield* Queue.take(connection.events).pipe(Effect.flip);
+        assert.equal(error.detail, "pi process exited with code 125");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   it.effect("reports a nonzero exit code instead of an unexplained stdout close", () =>
     Effect.gen(function* () {

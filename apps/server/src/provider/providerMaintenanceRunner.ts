@@ -7,6 +7,7 @@ import {
   type ServerProviderUpdatedPayload,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -27,12 +28,14 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
+import { claudeUnwoundHomeDirectory } from "./Drivers/ClaudeHome.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   invalidateLatestProviderVersion,
   makeTargetedProviderUpdateAction,
   resolveLatestProviderUpdateAction,
   resolveLatestProviderVersion,
+  withWindowsExtendEnvFalseGuards,
   type ProviderMaintenanceCommandAction,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -111,7 +114,25 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
   }) {
     const collectCommandResult = Effect.fn("ProviderMaintenanceRunner.collectCommandResult")(
       function* () {
-        const env = input.env ? { env: input.env, extendEnv: input.extendEnv ?? true } : {};
+        const platform = yield* HostProcess.Platform;
+        const hostEnv = yield* HostProcess.Environment;
+        const fallbackHome = yield* HostProcess.HomeDirectory;
+        const effectiveExtendEnv = input.extendEnv ?? true;
+        const effectiveFallbackHome =
+          platform === "win32" && !effectiveExtendEnv && input.env !== undefined
+            ? claudeUnwoundHomeDirectory(hostEnv, input.env, fallbackHome, true)
+            : fallbackHome;
+        const env = input.env
+          ? {
+              env: withWindowsExtendEnvFalseGuards(
+                input.env,
+                effectiveFallbackHome,
+                platform,
+                effectiveExtendEnv,
+              ),
+              extendEnv: effectiveExtendEnv,
+            }
+          : {};
         // Windows batch shims require shell dispatch through resolveSpawnCommand.
         const resolved = yield* resolveSpawnCommand(input.command, input.args, env);
         const child = yield* input.spawner

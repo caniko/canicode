@@ -6,7 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import { SpawnExecutableResolution, anchorResolvedExecutablePath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 
 import {
@@ -91,6 +91,17 @@ describe("resolveClaudeSdkExecutablePath", () => {
         ).toBe(packageExe);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves the trusted server-cwd anchor when an explicit relative Windows shim cannot be unwrapped",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* resolveClaudeSdkExecutablePath(".\\local\\claude.cmd", {}).pipe(
+          withWindowsResolution({ resolvedCommand: undefined, existingFiles: [] }),
+        );
+        expect(result).toBe(anchorResolvedExecutablePath(".\\local\\claude.cmd", "win32"));
+      }),
   );
 });
 

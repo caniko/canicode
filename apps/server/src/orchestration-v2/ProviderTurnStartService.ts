@@ -1884,6 +1884,13 @@ export const layer: Layer.Layer<
               ["messages"],
               { messageIds: [sourceRun.userMessageId] },
             )).messages.find((message) => message.id === sourceRun.userMessageId);
+            const sourceCwd =
+              sourceProjection.thread.worktreePath ??
+              (yield* projects
+                .getById(sourceProjection.thread.projectId, { includeDeleted: true })
+                .pipe(
+                  Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot ?? null),
+                ));
             const forked = yield* Effect.result(
               session.forkThread({
                 sourceProviderThread,
@@ -1891,6 +1898,7 @@ export const layer: Layer.Layer<
                   (turn) =>
                     turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId),
                 ),
+                sourceCwd,
                 targetThreadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
@@ -1901,7 +1909,12 @@ export const layer: Layer.Layer<
               }),
             );
             if (forked._tag === "Success") return forked.success;
-            if (input.willRetry === true) return yield* forked.failure;
+            const isDeterministicForkRejection =
+              forked.failure._tag === "ProviderAdapterForkThreadError" &&
+              forked.failure.nonRetryable === true;
+            if (input.willRetry === true && !isDeterministicForkRejection) {
+              return yield* forked.failure;
+            }
             if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
             // Retries are spent (e.g. the source's native session is gone): start fresh with portable history.
             yield* Effect.logWarning("Starting a native fork in a fresh native session", {

@@ -333,68 +333,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               }
             : input.workspaceStrategy;
-        let validatedModelSelection = input.modelSelection;
-        if (!replaying && input.modelSelection !== undefined) {
-          const requestedSelection = input.modelSelection;
-          const { instanceId, model } = requestedSelection;
-          const registry = yield* ProviderRegistry.ProviderRegistry;
-          // The thread runs in this folder, whose own provider config can add models.
-          const cwd =
-            workspaceStrategy?.type === "existing_worktree"
-              ? workspaceStrategy.worktreePath
-              : project?.workspaceRoot;
-          const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
-            providers: ReadonlyArray<ServerProvider>,
-          ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
-            const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-              (candidate) => candidate.instanceId === instanceId,
-            );
-            // Checked with the same provider snapshot that validates the options below.
-            yield* refuseAgentModePick({
-              callerRuntimeMode: context.limits.runtimeMode,
-              picked: requestedSelection.options,
-              descriptors: providerOptionDescriptors(provider),
-              held:
-                caller?.modelSelection.instanceId === instanceId
-                  ? caller.modelSelection.options
-                  : undefined,
-            });
-            if (provider === undefined) return requestedSelection;
-            const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
-              provider,
-              model,
-              requestedSelection.options,
-            );
-            if (optionCatalogModel === undefined) {
-              yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
-            }
-            const options = yield* OrchestrationMcp.validateModelOptions(
-              provider,
-              model,
-              requestedSelection.options,
-              optionCatalogModel,
-            );
-            return options === undefined || options === requestedSelection.options
-              ? requestedSelection
-              : { ...requestedSelection, options };
-          });
-          const checked = validateSelection(yield* registry.getProviders);
-          validatedModelSelection = yield* cwd === undefined
-            ? checked
-            : checked.pipe(
-                Effect.catchIf(
-                  (error) => error.code === "model_unavailable",
-                  () =>
-                    Project.ProjectService.pipe(
-                      Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),
-                      Effect.flatMap((scanCwd) =>
-                        registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
-                      ),
-                      Effect.flatMap(validateSelection),
-                    ),
-                ),
-              );
-        }
         const projectSettings =
           replaying || project === undefined
             ? undefined
@@ -406,7 +344,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               );
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
-        // default, as the composer does.
+        // default, as the composer does. Resolve the effective strategy before model validation so
+        // implicit worktree launches also preserve machine models alongside parent workspace models.
         const requestedStrategy =
           workspaceStrategy === undefined &&
           caller === undefined &&
@@ -427,27 +366,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
               }
             : requestedStrategy;
-        // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-        if (!replaying && strategy?.type === "worktree")
-          yield* ThreadLaunch.ThreadLaunchService.pipe(
-            Effect.flatMap((launches) =>
-              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
-            ),
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
-                }),
-            ),
-          );
         // A caller outside a thread has nothing to inherit, so it starts with the
         // project's effective defaults, as the composer does. Its mode stays
         // within the ceiling it was approved with.
         const projectDefaults = caller === undefined ? projectSettings : undefined;
-        const modelSelection =
+        const candidateModelSelection =
           launchedModel ??
-          validatedModelSelection ??
+          input.modelSelection ??
           caller?.modelSelection ??
           (projectDefaults
             ? resolveNewThreadModelSelection({
@@ -462,6 +387,178 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               }).selection
             : null) ??
           undefined;
+        let validatedModelSelection = candidateModelSelection;
+        const isNewWorktree = strategy?.type === "worktree";
+        const isExplicitModelSelection = input.modelSelection !== undefined;
+        // R48 + R61: Validate explicit model selections AND inherited/project-default selections in
+        // existing workspaces against the workspace's fresh model inventory (skipping receipt replay).
+        if (
+          !replaying &&
+          candidateModelSelection !== undefined &&
+          (isExplicitModelSelection || !isNewWorktree)
+        ) {
+          const requestedSelection = candidateModelSelection;
+          const { instanceId, model } = requestedSelection;
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          // The thread runs in this folder, whose own provider config can add models.
+          const cwd =
+            strategy?.type === "existing_worktree" ? strategy.worktreePath : project?.workspaceRoot;
+          const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
+            providers: ReadonlyArray<ServerProvider>,
+          ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
+            const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd, {
+              preserveMachineModels: isNewWorktree,
+              failClosedUnverifiedWorkspace: !isNewWorktree,
+            }).find((candidate) => candidate.instanceId === instanceId);
+            const altWorkspaceModels =
+              provider === undefined
+                ? undefined
+                : OrchestrationMcp.alternateWorkspaceModelsOf(provider);
+            if (isExplicitModelSelection) {
+              // Checked with the same provider snapshot that validates the options below.
+              yield* refuseAgentModePick({
+                callerRuntimeMode: context.limits.runtimeMode,
+                picked: requestedSelection.options,
+                descriptors: [
+                  ...providerOptionDescriptors(provider),
+                  ...(altWorkspaceModels === undefined
+                    ? []
+                    : providerOptionDescriptors({ models: altWorkspaceModels })),
+                ],
+                held:
+                  caller?.modelSelection.instanceId === instanceId
+                    ? caller.modelSelection.options
+                    : undefined,
+              });
+            }
+            if (provider === undefined) return requestedSelection;
+            const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
+              provider,
+              model,
+              requestedSelection.options,
+            );
+            if (
+              optionCatalogModel === undefined &&
+              (isExplicitModelSelection ||
+                OrchestrationMcp.hasWorkspaceModelInventoryConstraint(provider))
+            ) {
+              yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+            }
+            if (!isExplicitModelSelection) {
+              if (!OrchestrationMcp.hasWorkspaceModelInventoryConstraint(provider)) {
+                return requestedSelection;
+              }
+              const filteredOptions = OrchestrationMcp.filterKnownModelOptions(
+                provider,
+                model,
+                requestedSelection.options,
+                optionCatalogModel,
+              );
+              if (
+                filteredOptions === undefined ||
+                filteredOptions === requestedSelection.options ||
+                (requestedSelection.options !== undefined &&
+                  filteredOptions.length === requestedSelection.options.length &&
+                  filteredOptions.every(
+                    (opt, idx) =>
+                      opt.id === requestedSelection.options![idx]?.id &&
+                      opt.value === requestedSelection.options![idx]?.value,
+                  ))
+              ) {
+                return requestedSelection;
+              }
+              return { ...requestedSelection, options: filteredOptions };
+            }
+            const options = yield* OrchestrationMcp.validateModelOptions(
+              provider,
+              model,
+              requestedSelection.options,
+              optionCatalogModel,
+            );
+            return options === undefined || options === requestedSelection.options
+              ? requestedSelection
+              : { ...requestedSelection, options };
+          });
+          // R48 + R63: Validate existing workspace rows through the registry's provenance/TTL
+          // freshness path before validating model selection, without dispatching discovery if
+          // workspace target canonicalization timed out on a stalled mount.
+          const providersForValidation =
+            cwd === undefined
+              ? yield* registry.getProviders
+              : yield* Project.ProjectService.pipe(
+                  Effect.flatMap((projects) => {
+                    const liveScanTarget = Project.getWorkspaceScanTarget(projects);
+                    const targetEffect =
+                      liveScanTarget !== undefined
+                        ? liveScanTarget(cwd)
+                        : projects.workspaceScanDirectory(cwd).pipe(
+                            Effect.map((scanCwd) => ({
+                              scanCwd,
+                              physicalScanCwd: undefined,
+                              timedOut: false,
+                            })),
+                          );
+                    return targetEffect.pipe(
+                      Effect.flatMap((target) =>
+                        target.timedOut
+                          ? registry.getProviders.pipe(
+                              Effect.map((currentProviders) =>
+                                currentProviders.map((provider) =>
+                                  provider.instanceId !== instanceId
+                                    ? provider
+                                    : ProviderRegistry.preserveProviderMeta(provider, {
+                                        ...provider,
+                                        workspaceSnapshots: [
+                                          ...(provider.workspaceSnapshots ?? []).filter(
+                                            (snapshot) => snapshot.cwd !== cwd,
+                                          ),
+                                          {
+                                            cwd,
+                                            checkedAt: provider.checkedAt,
+                                            slashCommands: [],
+                                            skills: [],
+                                            models: [],
+                                            modelsPending: true,
+                                          },
+                                        ],
+                                      }),
+                                ),
+                              ),
+                            )
+                          : registry.refreshWorkspaceSnapshot({
+                              instanceId,
+                              cwd,
+                              scanCwd: target.scanCwd,
+                              resolveScanCwd: () =>
+                                liveScanTarget !== undefined
+                                  ? liveScanTarget(cwd).pipe(
+                                      Effect.map((resolved) =>
+                                        resolved.timedOut ? null : resolved.scanCwd,
+                                      ),
+                                    )
+                                  : projects.workspaceScanDirectory(cwd),
+                            }),
+                      ),
+                    );
+                  }),
+                );
+          validatedModelSelection = yield* validateSelection(providersForValidation);
+        }
+        // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
+        if (!replaying && strategy?.type === "worktree")
+          yield* ThreadLaunch.ThreadLaunchService.pipe(
+            Effect.flatMap((launches) =>
+              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+            ),
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+                }),
+            ),
+          );
+        const modelSelection = validatedModelSelection;
         if (modelSelection === undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -593,12 +690,39 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const registry = yield* ProviderRegistry.ProviderRegistry;
         const { instanceId, options } = input.modelSelection;
         let providers = yield* registry.getProviders;
-        const workspaceSnapshot = providers
-          .find((candidate) => candidate.instanceId === instanceId)
-          ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-        if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
-          const scanCwd = yield* projects.workspaceScanDirectory(cwd);
-          providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
+        // R48: Route existing workspace rows through the registry's provenance/TTL freshness check
+        // so stale snapshots cannot bypass agent-mode or runtime-mode checks.
+        if (runtimeMode !== "full-access" && options?.length) {
+          const liveScanTarget = Project.getWorkspaceScanTarget(projects);
+          const target =
+            liveScanTarget !== undefined
+              ? yield* liveScanTarget(cwd)
+              : {
+                  scanCwd: yield* projects.workspaceScanDirectory(cwd),
+                  physicalScanCwd: undefined,
+                  timedOut: false,
+                };
+          if (target.timedOut) {
+            // R65: Fail closed when target canonicalization times out for a non-full-access caller
+            // passing provider options so neither stale cached descriptors nor missed workspace
+            // mode restrictions can bypass agent-mode authorization.
+            return yield* new OrchestratorMcpFailure({
+              code: "runtime_mode_escalation_denied",
+              message:
+                "Timed out verifying workspace option descriptors for this directory; cannot authorize provider options for a non-full-access caller.",
+            });
+          }
+          providers = yield* registry.refreshWorkspaceSnapshot({
+            instanceId,
+            cwd,
+            scanCwd: target.scanCwd,
+            resolveScanCwd: () =>
+              liveScanTarget !== undefined
+                ? liveScanTarget(cwd).pipe(
+                    Effect.map((resolved) => (resolved.timedOut ? null : resolved.scanCwd)),
+                  )
+                : projects.workspaceScanDirectory(cwd),
+          });
         }
         const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
           (candidate) => candidate.instanceId === instanceId,

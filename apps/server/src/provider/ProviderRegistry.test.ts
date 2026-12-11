@@ -929,6 +929,19 @@ it.layer(
         failedRefresh.workspaceSnapshots?.[1]?.optionDescriptors,
         optionDescriptors,
       );
+
+      // R62: Preserve explicit empty workspace model lists (`models: []`) even when the machine
+      // catalog is also `[]` so downstream validation treats the workspace as authoritatively empty.
+      const emptyMachineProvider: ServerProvider = { ...provider, models: [] };
+      const emptyWorkspace = ProviderRegistry.upsertProviderWorkspaceSnapshot(
+        emptyMachineProvider,
+        "/project",
+        {
+          ...scopedSnapshot,
+          workspaceModels: [],
+        },
+      );
+      assert.deepStrictEqual(emptyWorkspace.workspaceSnapshots?.[0]?.models, []);
     });
 
     it("preserves previously discovered provider models when a refresh returns none", () => {
@@ -2415,6 +2428,1390 @@ it.layer(
       }),
     );
 
+    it.effect(
+      "fences cached workspace rows by owning instance before syncLiveSources clears predecessor rows",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeWorkspaceRescanHarness;
+          const seedPending = yield* h.refresh("/workspace").pipe(Effect.forkChild);
+          const seedScan = yield* Queue.take(h.scans);
+          assert.equal(seedScan.cwd, "/workspace");
+          const predecessorOptionDescriptor = selectDescriptor("effort", "Effort", [
+            { id: "high", label: "High", isDefault: true },
+          ]);
+          const predecessorModel = {
+            slug: "predecessor-model",
+            name: "Predecessor Model",
+            isCustom: false,
+            capabilities: null,
+          } as const;
+          yield* Deferred.succeed(seedScan.result, {
+            ...(yield* h.first.instance.snapshot.getSnapshot),
+            slashCommands: [{ name: "predecessor-cmd" }],
+            skills: [{ name: "initial", path: "/workspace/initial/SKILL.md", enabled: true }],
+            optionDescriptors: [predecessorOptionDescriptor],
+            workspaceModels: [predecessorModel],
+          });
+          yield* Fiber.join(seedPending);
+          assert.deepEqual(yield* h.skillsOf("/workspace"), ["initial"]);
+
+          // Install a replacement instance in the registry without yet firing `changes`
+          // so `providersRef` still holds the predecessor's cached `/workspace` row.
+          const replacement = yield* h.makeInstance;
+          yield* Ref.set(h.instances, [replacement.instance]);
+
+          // Even when the replacement's first scan returns pending commands/models and omits
+          // optionDescriptors BEFORE source sync, it must not retain any predecessor fields.
+          const pending = yield* h.refresh("/workspace").pipe(Effect.forkChild);
+          const replacementScan = yield* Queue.take(h.scans);
+          assert.equal(replacementScan.cwd, "/workspace");
+          yield* Deferred.succeed(replacementScan.result, {
+            ...(yield* replacement.instance.snapshot.getSnapshot),
+            slashCommands: [],
+            slashCommandsPending: true,
+            workspaceModelsPending: true,
+            skills: [
+              { name: "replacement", path: "/workspace/replacement/SKILL.md", enabled: true },
+            ],
+          });
+          const result = yield* Fiber.join(pending);
+          const replacementRow = result[0]?.workspaceSnapshots?.find(
+            (snapshot) => snapshot.cwd === "/workspace",
+          );
+          assert.deepEqual(
+            replacementRow?.skills?.map((skill) => skill.name),
+            ["replacement"],
+          );
+          assert.deepEqual(replacementRow?.slashCommands, []);
+          assert.isTrue(replacementRow?.slashCommandsPending);
+          assert.isUndefined(replacementRow?.models);
+          assert.isTrue(replacementRow?.modelsPending);
+          assert.isUndefined(replacementRow?.optionDescriptors);
+
+          // Removing the instance before `syncLiveSources` runs must also strip its foreign row.
+          yield* Ref.set(h.instances, []);
+          const afterRemoval = yield* h.refresh("/workspace");
+          assert.isUndefined(
+            afterRemoval[0]?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === "/workspace"),
+          );
+        }),
+    );
+
+    it.effect(
+      "fences in-flight workspace scan joining and publication across an auth-basis transition",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const makeProvider = (profileId: string, checkedAt: string): ServerProvider => ({
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated", type: "chatgpt", profileId },
+            checkedAt,
+            version: "1.0.0",
+            models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+            slashCommands: [],
+            skills: [],
+          });
+          const initialProvider = makeProvider("profile-a", "2026-06-10T00:00:00.000Z");
+          const snapshotRef = yield* Ref.make<ServerProvider>(initialProvider);
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const scanQueue = yield* Queue.unbounded<Deferred.Deferred<ProviderWorkspaceSnapshot>>();
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "codex:auth-fence" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(snapshotRef),
+              refresh: Ref.get(snapshotRef),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            snapshotForCwd: () =>
+              Effect.gen(function* () {
+                const result = yield* Deferred.make<ProviderWorkspaceSnapshot>();
+                yield* Queue.offer(scanQueue, result);
+                return yield* Deferred.await(result);
+              }),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-auth-fence-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const emitAuthSwitch = Effect.fnUntraced(function* (
+              profileId: string,
+              checkedAt: string,
+            ) {
+              const next = makeProvider(profileId, checkedAt);
+              const observed = yield* awaitPersistedProvider(registry, checkedAt);
+              yield* Ref.set(snapshotRef, next);
+              yield* PubSub.publish(changes, next);
+              yield* Fiber.join(observed);
+              return next;
+            });
+
+            // 1. Start blocked scan S1 under profile-a, then transition to profile-b.
+            const scanAFiber = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId, cwd: "/workspace" })
+              .pipe(Effect.forkChild);
+            const scanADeferred = yield* Queue.take(scanQueue);
+            const profileB = yield* emitAuthSwitch("profile-b", "2026-06-10T00:01:00.000Z");
+
+            // 2. A profile-b request must NOT join profile-a's blocked scan; it launches S2.
+            const scanBFiber = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId, cwd: "/workspace" })
+              .pipe(Effect.forkChild);
+            const scanBDeferred = yield* Queue.take(scanQueue);
+
+            // 3. Completing S1 must NOT publish stale profile-a data into profile-b's cache.
+            yield* Deferred.succeed(scanADeferred, {
+              ...initialProvider,
+              skills: [{ name: "stale-profile-a", path: "/workspace/a", enabled: true }],
+            });
+            yield* Fiber.join(scanAFiber);
+            assert.isUndefined(
+              (yield* registry.getProviders)[0]?.workspaceSnapshots?.find(
+                (snapshot) => snapshot.cwd === "/workspace",
+              ),
+            );
+
+            // 4. Completing S2 publishes profile-b's fresh workspace row.
+            yield* Deferred.succeed(scanBDeferred, {
+              ...profileB,
+              skills: [{ name: "fresh-profile-b", path: "/workspace/b", enabled: true }],
+            });
+            const afterB = yield* Fiber.join(scanBFiber);
+            assert.deepEqual(
+              afterB[0]?.workspaceSnapshots
+                ?.find((snapshot) => snapshot.cwd === "/workspace")
+                ?.skills?.map((skill) => skill.name),
+              ["fresh-profile-b"],
+            );
+
+            // 5. Even without a concurrent C-era caller, a scan started under profile-b that
+            // completes after transitioning to profile-c must not repopulate profile-c's cache.
+            const scanB2Fiber = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId, cwd: "/workspace", fresh: true })
+              .pipe(Effect.forkChild);
+            const scanB2Deferred = yield* Queue.take(scanQueue);
+            yield* emitAuthSwitch("profile-c", "2026-06-10T00:02:00.000Z");
+            yield* Deferred.succeed(scanB2Deferred, {
+              ...profileB,
+              skills: [{ name: "stale-profile-b", path: "/workspace/b2", enabled: true }],
+            });
+            yield* Fiber.join(scanB2Fiber);
+            assert.isUndefined(
+              (yield* registry.getProviders)[0]?.workspaceSnapshots?.find(
+                (snapshot) => snapshot.cwd === "/workspace",
+              ),
+            );
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it.effect(
+      "checks cached row provenance per requested cwd when two absent worktrees share a fallback scanCwd",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("pi");
+          const instanceId = ProviderInstanceId.make("pi");
+          const baseProvider: ServerProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          };
+          const currentProvenance = yield* Ref.make("prov-v1");
+          const failNextScan = yield* Ref.make(false);
+          const sharedDriverLastState = new Map<string, string>();
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "pi:shared-fallback" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(baseProvider),
+              refresh: Effect.succeed(baseProvider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            isWorkspaceSnapshotStale: (scanCwd, options) =>
+              Ref.get(currentProvenance).pipe(
+                Effect.map((current) => {
+                  const recorded =
+                    options !== undefined
+                      ? options.publishedProvenanceKey
+                      : sharedDriverLastState.get(scanCwd);
+                  return recorded === undefined || recorded !== current;
+                }),
+              ),
+            snapshotForCwd: (scanCwd) =>
+              Effect.gen(function* () {
+                if (yield* Ref.get(failNextScan)) {
+                  return yield* new ProviderDriverError({
+                    driver,
+                    instanceId,
+                    detail: "transient scan error",
+                  });
+                }
+                const provenance = yield* Ref.get(currentProvenance);
+                return {
+                  ...baseProvider,
+                  skills: [{ name: provenance, path: `${scanCwd}/${provenance}`, enabled: true }],
+                  workspaceProvenanceKey: provenance,
+                  onPublish: () => {
+                    sharedDriverLastState.set(scanCwd, provenance);
+                  },
+                };
+              }),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-shared-fallback-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            // Seed /wt-1 falling back to /project at prov-v1.
+            yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/wt-1",
+              scanCwd: "/project",
+            });
+            // Advance /project provenance to prov-v2 and refresh /wt-2 (updating shared driver map).
+            yield* Ref.set(currentProvenance, "prov-v2");
+            yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/wt-2",
+              scanCwd: "/project",
+            });
+            assert.equal(sharedDriverLastState.get("/project"), "prov-v2");
+
+            // Now /wt-1's rescan fails: both the cache-hit check and tapError invalidation must
+            // compare against /wt-1's own prov-v1 provenance rather than /project's shared stamp,
+            // dropping /wt-1's stale row while keeping /wt-2's fresh prov-v2 row intact.
+            yield* Ref.set(failNextScan, true);
+            const afterFailedRescan = yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/wt-1",
+              scanCwd: "/project",
+            });
+            assert.isUndefined(
+              afterFailedRescan[0]?.workspaceSnapshots?.find((s) => s.cwd === "/wt-1"),
+            );
+            assert.deepEqual(
+              afterFailedRescan[0]?.workspaceSnapshots
+                ?.find((s) => s.cwd === "/wt-2")
+                ?.skills?.map((s) => s.name),
+              ["prov-v2"],
+            );
+            assert.isString(afterFailedRescan[0]?.workspaceRescannedAt);
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it.effect(
+      "preserves workspace models reported during a first scan when a concurrent same-auth machine update changes machine models",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("claudeAgent");
+          const instanceId = ProviderInstanceId.make("claude");
+          const modelA = {
+            slug: "claude-sonnet-4-6",
+            name: "Sonnet 4.6",
+            isCustom: false,
+            capabilities: null,
+          } as const;
+          const modelB = {
+            slug: "gateway/extra",
+            name: "Gateway Extra",
+            isCustom: false,
+            capabilities: null,
+          } as const;
+          const initialProvider: ServerProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated", type: "claudeai" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "2.1.100",
+            models: [modelA],
+            slashCommands: [],
+            skills: [],
+          };
+          const snapshotRef = yield* Ref.make<ServerProvider>(initialProvider);
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const scanQueue = yield* Queue.unbounded<Deferred.Deferred<ProviderWorkspaceSnapshot>>();
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "claude:model-race" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(snapshotRef),
+              refresh: Ref.get(snapshotRef),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            snapshotForCwd: () =>
+              Effect.gen(function* () {
+                const result = yield* Deferred.make<ProviderWorkspaceSnapshot>();
+                yield* Queue.offer(scanQueue, result);
+                return yield* Deferred.await(result);
+              }),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-model-compare-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            // First scan starts while machine catalog is [modelA].
+            const scanFiber = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId, cwd: "/workspace" })
+              .pipe(Effect.forkChild);
+            const scanDeferred = yield* Queue.take(scanQueue);
+
+            // Concurrent same-auth machine probe updates machine catalog to [modelA, modelB].
+            const updatedMachine: ServerProvider = {
+              ...initialProvider,
+              checkedAt: "2026-06-10T00:01:00.000Z",
+              models: [modelA, modelB],
+            };
+            const observed = yield* awaitPersistedProvider(registry, updatedMachine.checkedAt);
+            yield* Ref.set(snapshotRef, updatedMachine);
+            yield* PubSub.publish(changes, updatedMachine);
+            yield* Fiber.join(observed);
+
+            // Workspace scan finishes reporting [modelA] (which matched the old machine catalog).
+            // Because publication compares against the live machine list [modelA, modelB], the
+            // published row must retain models: [modelA] instead of omitting it.
+            yield* Deferred.succeed(scanDeferred, {
+              ...initialProvider,
+              workspaceModels: [modelA],
+            });
+            const published = yield* Fiber.join(scanFiber);
+            const row = published[0]?.workspaceSnapshots?.find((s) => s.cwd === "/workspace");
+            assert.deepStrictEqual(row?.models, [modelA]);
+
+            // A subsequent fresh scan reporting [modelA, modelB] compacts models to undefined.
+            const secondFiber = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId, cwd: "/workspace", fresh: true })
+              .pipe(Effect.forkChild);
+            const secondDeferred = yield* Queue.take(scanQueue);
+            yield* Deferred.succeed(secondDeferred, {
+              ...updatedMachine,
+              workspaceModels: [modelA, modelB],
+            });
+            const compacted = yield* Fiber.join(secondFiber);
+            assert.isUndefined(
+              compacted[0]?.workspaceSnapshots?.find((s) => s.cwd === "/workspace")?.models,
+            );
+
+            // R43 Finding 1: Now with an existing compacted row, start a repeat scan while a
+            // concurrent same-auth machine probe updates models to [modelA] (cloning the existing
+            // row with `modelsPending: true`). The repeat scan must still publish its discovered
+            // workspace list ([modelA, modelB]) instead of being rejected as a newer publication.
+            const repeatFiber = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId, cwd: "/workspace", fresh: true })
+              .pipe(Effect.forkChild);
+            const repeatDeferred = yield* Queue.take(scanQueue);
+            const thirdMachine: ServerProvider = {
+              ...initialProvider,
+              checkedAt: "2026-06-10T00:02:00.000Z",
+              models: [modelA],
+            };
+            const thirdObserved = yield* awaitPersistedProvider(registry, thirdMachine.checkedAt);
+            yield* Ref.set(snapshotRef, thirdMachine);
+            yield* PubSub.publish(changes, thirdMachine);
+            yield* Fiber.join(thirdObserved);
+            assert.isTrue(
+              (yield* registry.getProviders)[0]?.workspaceSnapshots?.find(
+                (s) => s.cwd === "/workspace",
+              )?.modelsPending,
+            );
+            yield* Deferred.succeed(repeatDeferred, {
+              ...updatedMachine,
+              workspaceModels: [modelA, modelB],
+            });
+            const afterRepeat = yield* Fiber.join(repeatFiber);
+            const repeatRow = afterRepeat[0]?.workspaceSnapshots?.find(
+              (s) => s.cwd === "/workspace",
+            );
+            assert.deepStrictEqual(repeatRow?.models, [modelA, modelB]);
+            assert.isUndefined(repeatRow?.modelsPending);
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it.effect(
+      "discards a parent-fallback workspace scan when resolveScanCwd switches to a recreated worktree mid-scan",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("pi");
+          const instanceId = ProviderInstanceId.make("pi");
+          const baseProvider: ServerProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          };
+          const currentScanDir = yield* Ref.make("/project");
+          const staleGateRef = yield* Ref.make<{
+            readonly entered: Deferred.Deferred<void>;
+            readonly release: Deferred.Deferred<boolean>;
+          } | null>(null);
+          const scanQueue =
+            yield* Queue.unbounded<
+              Deferred.Deferred<ProviderWorkspaceSnapshot, ProviderDriverError>
+            >();
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "pi:recreated-worktree" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(baseProvider),
+              refresh: Effect.succeed(baseProvider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            isWorkspaceSnapshotStale: (_scanCwd, options) =>
+              Effect.gen(function* () {
+                const gate = yield* Ref.get(staleGateRef);
+                if (gate !== null) {
+                  yield* Ref.set(staleGateRef, null);
+                  yield* Deferred.succeed(gate.entered, undefined);
+                  return yield* Deferred.await(gate.release);
+                }
+                return options?.publishedProvenanceKey !== "/project\0ready\0gen-1";
+              }),
+            snapshotForCwd: () =>
+              Effect.gen(function* () {
+                const result = yield* Deferred.make<
+                  ProviderWorkspaceSnapshot,
+                  ProviderDriverError
+                >();
+                yield* Queue.offer(scanQueue, result);
+                return yield* Deferred.await(result);
+              }),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-recreated-wt-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const scanFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-recreated",
+                scanCwd: "/project",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            const scanDeferred = yield* Queue.take(scanQueue);
+            // Worktree is recreated while the parent fallback probe is still running.
+            yield* Ref.set(currentScanDir, "/wt-recreated");
+            yield* Deferred.succeed(scanDeferred, {
+              ...baseProvider,
+              skills: [{ name: "parent-only", path: "/project/SKILL.md", enabled: true }],
+              workspaceProvenanceKey: "/project\0ready\0gen-1",
+            });
+            const result = yield* Fiber.join(scanFiber);
+            assert.isUndefined(
+              result[0]?.workspaceSnapshots?.find((s) => s.cwd === "/wt-recreated"),
+            );
+
+            // R44 Finding 3: With a prior cached fallback row, if the worktree is recreated during
+            // a repeat scan against the parent and that scan FAILS, `tapError` must revalidate
+            // `resolveScanCwd`, drop the stale fallback row, and advance `workspaceRescannedAt`.
+            yield* Ref.set(currentScanDir, "/project");
+            const seedFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-failing",
+                scanCwd: "/project",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            const seedDeferred = yield* Queue.take(scanQueue);
+            yield* Deferred.succeed(seedDeferred, {
+              ...baseProvider,
+              skills: [{ name: "parent-seed", path: "/project/SKILL.md", enabled: true }],
+              workspaceProvenanceKey: "/project\0ready\0gen-1",
+            });
+            const seeded = yield* Fiber.join(seedFiber);
+            assert.deepEqual(
+              seeded[0]?.workspaceSnapshots
+                ?.find((s) => s.cwd === "/wt-failing")
+                ?.skills?.map((s) => s.name),
+              ["parent-seed"],
+            );
+            const stampBeforeFail = seeded[0]?.workspaceRescannedAt;
+
+            const failingRepeatFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-failing",
+                scanCwd: "/project",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+                fresh: true,
+              })
+              .pipe(Effect.forkChild);
+            const failingDeferred = yield* Queue.take(scanQueue);
+            yield* Ref.set(currentScanDir, "/wt-failing");
+            yield* Deferred.fail(
+              failingDeferred,
+              new ProviderDriverError({ driver, instanceId, detail: "get_commands failed" }),
+            );
+            const afterFail = yield* Fiber.join(failingRepeatFiber);
+            assert.isUndefined(
+              afterFail[0]?.workspaceSnapshots?.find((s) => s.cwd === "/wt-failing"),
+            );
+            assert.isString(afterFail[0]?.workspaceRescannedAt);
+            assert.notEqual(afterFail[0]?.workspaceRescannedAt, stampBeforeFail);
+
+            // R45 Finding 3: If worktree recreation occurs DURING `isWorkspaceSnapshotStale`
+            // inside `tapError` (and `isWorkspaceSnapshotStale` returns `false`), `tapError` must
+            // re-check `resolveScanCwd` after the staleness check and drop the stale fallback row.
+            yield* Ref.set(currentScanDir, "/project");
+            const seedRaceFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-stale-race",
+                scanCwd: "/project",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              skills: [{ name: "parent-race-seed", path: "/project/SKILL.md", enabled: true }],
+              workspaceProvenanceKey: "/project\0ready\0gen-1",
+            });
+            const seededRace = yield* Fiber.join(seedRaceFiber);
+            const stampBeforeRace = seededRace[0]?.workspaceRescannedAt;
+
+            const staleEntered = yield* Deferred.make<void>();
+            const staleRelease = yield* Deferred.make<boolean>();
+            yield* Ref.set(staleGateRef, { entered: staleEntered, release: staleRelease });
+            const raceFailFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-stale-race",
+                scanCwd: "/project",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+                fresh: true,
+              })
+              .pipe(Effect.forkChild);
+            const raceScanDeferred = yield* Queue.take(scanQueue);
+            yield* Deferred.fail(
+              raceScanDeferred,
+              new ProviderDriverError({ driver, instanceId, detail: "transient scan error" }),
+            );
+            yield* Deferred.await(staleEntered);
+            // Recreate the worktree WHILE `isWorkspaceSnapshotStale` is in flight.
+            yield* Ref.set(currentScanDir, "/wt-stale-race");
+            yield* Deferred.succeed(staleRelease, false);
+            const afterRace = yield* Fiber.join(raceFailFiber);
+            assert.isUndefined(
+              afterRace[0]?.workspaceSnapshots?.find((s) => s.cwd === "/wt-stale-race"),
+            );
+            assert.isString(afterRace[0]?.workspaceRescannedAt);
+            assert.notEqual(afterRace[0]?.workspaceRescannedAt, stampBeforeRace);
+
+            // R45 Finding 2: A pending parent-fallback row must still record its producer scanCwd
+            // so a subsequent pending scan of the recreated worktree never retains parent commands.
+            yield* Ref.set(currentScanDir, "/project");
+            const pendingParentFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-pending-fallback",
+                scanCwd: "/project",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [{ name: "parent-cmd" }],
+              slashCommandsPending: false,
+              workspaceModelsPending: true,
+            });
+            const pendingParentResult = yield* Fiber.join(pendingParentFiber);
+            const pendingParentRow = pendingParentResult[0]?.workspaceSnapshots?.find(
+              (s) => s.cwd === "/wt-pending-fallback",
+            );
+            assert.deepEqual(
+              pendingParentRow?.slashCommands?.map((cmd) => cmd.name),
+              ["parent-cmd"],
+            );
+            assert.isTrue(pendingParentRow?.modelsPending);
+            const stampBeforePendingRecreate = pendingParentResult[0]?.workspaceRescannedAt;
+
+            yield* Ref.set(currentScanDir, "/wt-pending-fallback");
+            const recreatedPendingFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/wt-pending-fallback",
+                scanCwd: "/wt-pending-fallback",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [],
+              slashCommandsPending: true,
+              workspaceModelsPending: true,
+            });
+            const recreatedPendingResult = yield* Fiber.join(recreatedPendingFiber);
+            const recreatedPendingRow = recreatedPendingResult[0]?.workspaceSnapshots?.find(
+              (s) => s.cwd === "/wt-pending-fallback",
+            );
+            assert.deepEqual(recreatedPendingRow?.slashCommands ?? [], []);
+            assert.isString(recreatedPendingResult[0]?.workspaceRescannedAt);
+            assert.notEqual(
+              recreatedPendingResult[0]?.workspaceRescannedAt,
+              stampBeforePendingRecreate,
+            );
+
+            // R46: Missing provenance on a partial scan at the SAME CWD must NOT retain old
+            // capabilities from a previously verified provenance key.
+            yield* Ref.set(currentScanDir, "/ws-same-cwd");
+            const verifiedFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/ws-same-cwd",
+                scanCwd: "/ws-same-cwd",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [{ name: "old-env-cmd" }],
+              slashCommandsPending: false,
+              workspaceProvenanceKey: "/ws-same-cwd\0prov-a",
+            });
+            const verifiedResult = yield* Fiber.join(verifiedFiber);
+            const stampBeforeUnverified = verifiedResult[0]?.workspaceRescannedAt;
+            assert.deepEqual(
+              verifiedResult[0]?.workspaceSnapshots
+                ?.find((s) => s.cwd === "/ws-same-cwd")
+                ?.slashCommands?.map((cmd) => cmd.name),
+              ["old-env-cmd"],
+            );
+
+            const unverifiedPartialFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/ws-same-cwd",
+                scanCwd: "/ws-same-cwd",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+                fresh: true,
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [],
+              slashCommandsPending: true,
+              workspaceModelsPending: true,
+            });
+            const unverifiedPartialResult = yield* Fiber.join(unverifiedPartialFiber);
+            assert.deepEqual(
+              unverifiedPartialResult[0]?.workspaceSnapshots?.find((s) => s.cwd === "/ws-same-cwd")
+                ?.slashCommands ?? [],
+              [],
+            );
+            assert.notEqual(
+              unverifiedPartialResult[0]?.workspaceRescannedAt,
+              stampBeforeUnverified,
+            );
+
+            // R46 + R47: Ordinary refresh (WITHOUT `fresh: true`) triggered by staleness that
+            // changes catalog contents must advance `workspaceRescannedAt`.
+            const changedOrdinaryFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/ws-same-cwd",
+                scanCwd: "/ws-same-cwd",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [{ name: "new-ordinary-cmd" }],
+              slashCommandsPending: false,
+              workspaceProvenanceKey: "/ws-same-cwd\0prov-b",
+            });
+            const afterFirstOrdinary = yield* Fiber.join(changedOrdinaryFiber);
+            const stampBeforeSecondOrdinary = afterFirstOrdinary[0]?.workspaceRescannedAt;
+            // `isWorkspaceSnapshotStale` returns true for `/ws-same-cwd\0prov-b` (since only
+            // `/project\0ready\0gen-1` is fresh in this test fixture), so an ordinary refresh
+            // without `fresh: true` runs a new scan.
+            const secondOrdinaryFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/ws-same-cwd",
+                scanCwd: "/ws-same-cwd",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [{ name: "new-ordinary-cmd" }, { name: "added-cmd" }],
+              slashCommandsPending: false,
+              workspaceProvenanceKey: "/ws-same-cwd\0prov-b",
+            });
+            const afterSecondOrdinary = yield* Fiber.join(secondOrdinaryFiber);
+            assert.notEqual(
+              afterSecondOrdinary[0]?.workspaceRescannedAt,
+              stampBeforeSecondOrdinary,
+            );
+
+            // R47: For a provenance-tracked driver (`isWorkspaceSnapshotStale` defined), an
+            // invalid-settings result (missing provenance) after an earlier unverifiable row
+            // (also missing provenance) at the same cwd must publish empty commands.
+            yield* Ref.set(currentScanDir, "/ws-unverifiable-then-invalid");
+            const unverifiableFirstFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/ws-unverifiable-then-invalid",
+                scanCwd: "/ws-unverifiable-then-invalid",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [{ name: "unverifiable-old-cmd" }],
+              slashCommandsPending: false,
+              workspaceModelsPending: true,
+            });
+            const unverifiableFirst = yield* Fiber.join(unverifiableFirstFiber);
+            assert.deepEqual(
+              unverifiableFirst[0]?.workspaceSnapshots
+                ?.find((s) => s.cwd === "/ws-unverifiable-then-invalid")
+                ?.slashCommands?.map((cmd) => cmd.name),
+              ["unverifiable-old-cmd"],
+            );
+
+            const invalidSettingsSecondFiber = yield* registry
+              .refreshWorkspaceSnapshot({
+                instanceId,
+                cwd: "/ws-unverifiable-then-invalid",
+                scanCwd: "/ws-unverifiable-then-invalid",
+                resolveScanCwd: () => Ref.get(currentScanDir),
+              })
+              .pipe(Effect.forkChild);
+            yield* Deferred.succeed(yield* Queue.take(scanQueue), {
+              ...baseProvider,
+              slashCommands: [],
+              slashCommandsPending: true,
+              workspaceModels: [],
+              workspaceModelsPending: true,
+            });
+            const invalidSettingsSecond = yield* Fiber.join(invalidSettingsSecondFiber);
+            assert.deepEqual(
+              invalidSettingsSecond[0]?.workspaceSnapshots?.find(
+                (s) => s.cwd === "/ws-unverifiable-then-invalid",
+              )?.slashCommands ?? [],
+              [],
+            );
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it.effect(
+      "advances workspaceRescannedAt when a complete workspace row transitions to unverifiable pending with identical lists and unchanged machine basis",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("claudeAgent");
+          const instanceId = ProviderInstanceId.make("claude");
+          const baseProvider: ServerProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated", type: "claudeai" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "2.1.100",
+            models: [
+              {
+                slug: "claude-sonnet-4-6",
+                name: "Sonnet 4.6",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [{ name: "compact" }],
+            skills: [],
+          };
+          const unverifiable = yield* Ref.make(false);
+          const identicalSkills = [
+            { name: "review", path: "/workspace/review/SKILL.md", enabled: true },
+          ];
+          const identicalCommands = [{ name: "compact" }, { name: "plan" }];
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: {
+              driverKind: driver,
+              continuationKey: "claude:complete-to-pending",
+            },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(baseProvider),
+              refresh: Effect.succeed(baseProvider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            snapshotForCwd: () =>
+              Ref.get(unverifiable).pipe(
+                Effect.map((isUnverifiable) => ({
+                  ...baseProvider,
+                  skills: identicalSkills,
+                  slashCommands: identicalCommands,
+                  slashCommandsPending: false,
+                  workspaceModels: baseProvider.models,
+                  ...(isUnverifiable
+                    ? { workspaceModelsPending: true }
+                    : { workspaceProvenanceKey: "/workspace\0prov-1" }),
+                })),
+              ),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-complete-to-pending-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const complete = yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/workspace",
+            });
+            const completeRow = complete[0]?.workspaceSnapshots?.find(
+              (s) => s.cwd === "/workspace",
+            );
+            assert.isUndefined(completeRow?.modelsPending);
+            const stampAfterComplete = complete[0]?.workspaceRescannedAt;
+
+            // Transition to unverifiable pending with identical lists and unchanged machine basis.
+            yield* Ref.set(unverifiable, true);
+            const pending = yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/workspace",
+              fresh: true,
+            });
+            const pendingRow = pending[0]?.workspaceSnapshots?.find((s) => s.cwd === "/workspace");
+            assert.isTrue(pendingRow?.modelsPending);
+            assert.isString(pending[0]?.workspaceRescannedAt);
+            assert.notEqual(pending[0]?.workspaceRescannedAt, stampAfterComplete);
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it.effect(
+      "preserves a verified workspace model list that matched the old machine catalog when the machine catalog later changes",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("claudeAgent");
+          const instanceId = ProviderInstanceId.make("claude");
+          const sonnet = {
+            slug: "claude-sonnet-4-6",
+            name: "Sonnet 4.6",
+            isCustom: false,
+            capabilities: null,
+          } as const;
+          const opus = {
+            slug: "claude-opus-4-6",
+            name: "Opus 4.6",
+            isCustom: false,
+            capabilities: null,
+          } as const;
+          const initialMachine: ServerProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated", type: "claudeai" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "2.1.100",
+            models: [sonnet],
+            slashCommands: [{ name: "compact" }],
+            skills: [],
+          };
+          const expandedMachine: ServerProvider = {
+            ...initialMachine,
+            checkedAt: "2026-06-10T00:01:00.000Z",
+            models: [sonnet, opus],
+          };
+          const currentMachineRef = yield* Ref.make(initialMachine);
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: {
+              driverKind: driver,
+              continuationKey: "claude:verified-models-preserved",
+            },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(currentMachineRef),
+              refresh: Ref.set(currentMachineRef, expandedMachine).pipe(Effect.as(expandedMachine)),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            snapshotForCwd: () =>
+              Effect.succeed({
+                ...initialMachine,
+                slashCommandsPending: false,
+                workspaceModels: [sonnet],
+                workspaceProvenanceKey: "/workspace\0prov-1",
+              }),
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-preserve-verified-models-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const first = yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/workspace",
+            });
+            // Compacted against matching initial machine catalog `[sonnet]`.
+            assert.isUndefined(
+              first[0]?.workspaceSnapshots?.find((s) => s.cwd === "/workspace")?.models,
+            );
+            // Machine catalog expands to `[sonnet, opus]`: workspace row must materialize its
+            // verified `[sonnet]` list instead of leaking `opus` from the new machine catalog.
+            yield* registry.refreshInstance(instanceId);
+            const afterMachineChange = yield* registry.getProviders;
+            const row = afterMachineChange[0]?.workspaceSnapshots?.find(
+              (s) => s.cwd === "/workspace",
+            );
+            assert.isTrue(row?.modelsPending);
+            assert.deepEqual(
+              row?.models?.map((m) => m.slug),
+              ["claude-sonnet-4-6"],
+            );
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it.effect(
+      "does not join an in-flight workspace scan disqualified by an explicit cross-provider invalidation",
+      () =>
+        Effect.gen(function* () {
+          const driverA = ProviderDriverKind.make("claudeAgent");
+          const instanceIdA = ProviderInstanceId.make("claude");
+          const driverB = ProviderDriverKind.make("pi");
+          const instanceIdB = ProviderInstanceId.make("pi");
+          const makeBaseProvider = (
+            instanceId: ProviderInstanceId,
+            driver: ProviderDriverKind,
+          ): ServerProvider => ({
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          });
+          const providerA = makeBaseProvider(instanceIdA, driverA);
+          const providerB = makeBaseProvider(instanceIdB, driverB);
+          const scanAQueue = yield* Queue.unbounded<Deferred.Deferred<ProviderWorkspaceSnapshot>>();
+          const makeTestInstance = (
+            provider: ServerProvider,
+            snapshotForCwd: (cwd: string) => Effect.Effect<ProviderWorkspaceSnapshot>,
+          ): ProviderInstance => ({
+            instanceId: provider.instanceId,
+            driverKind: provider.driver,
+            continuationIdentity: {
+              driverKind: provider.driver,
+              continuationKey: `${provider.driver}:${provider.instanceId}`,
+            },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: provider.driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(provider),
+              refresh: Effect.succeed(provider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            snapshotForCwd,
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          });
+          const instanceA = makeTestInstance(providerA, () =>
+            Effect.gen(function* () {
+              const result = yield* Deferred.make<ProviderWorkspaceSnapshot>();
+              yield* Queue.offer(scanAQueue, result);
+              return yield* Deferred.await(result);
+            }),
+          );
+          const instanceB = makeTestInstance(providerB, () =>
+            Effect.succeed({
+              ...providerB,
+              skills: [{ name: "pi-fresh", path: "/workspace/pi-fresh/SKILL.md", enabled: true }],
+            }),
+          );
+          const allInstances = [instanceA, instanceB];
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) =>
+                    Effect.succeed(allInstances.find((entry) => entry.instanceId === id)),
+                  listInstances: Effect.succeed(allInstances),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-invalidation-epoch-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const staleScan = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId: instanceIdA, cwd: "/workspace" })
+              .pipe(Effect.forkChild);
+            const firstDeferred = yield* Queue.take(scanAQueue);
+
+            // Explicit fresh refresh on provider B bumps provider A's invalidation epoch for /workspace.
+            yield* registry.refreshWorkspaceSnapshot({
+              instanceId: instanceIdB,
+              cwd: "/workspace",
+              fresh: true,
+            });
+
+            // A post-invalidation non-fresh request on provider A must NOT join `staleScan`;
+            // it must launch a fresh second scan.
+            const postInvalidationScan = yield* registry
+              .refreshWorkspaceSnapshot({ instanceId: instanceIdA, cwd: "/workspace" })
+              .pipe(Effect.forkChild);
+            const secondDeferred = yield* Queue.take(scanAQueue);
+
+            yield* Deferred.succeed(firstDeferred, {
+              ...providerA,
+              skills: [{ name: "stale-pre-invalidation", path: "/workspace/stale", enabled: true }],
+            });
+            yield* Fiber.join(staleScan);
+            // The disqualified scan must not publish its stale result.
+            assert.isUndefined(
+              (yield* registry.getProviders)
+                .find((p) => p.instanceId === instanceIdA)
+                ?.workspaceSnapshots?.find((s) => s.cwd === "/workspace"),
+            );
+
+            yield* Deferred.succeed(secondDeferred, {
+              ...providerA,
+              skills: [
+                { name: "fresh-post-invalidation", path: "/workspace/fresh", enabled: true },
+              ],
+            });
+            const finalProviders = yield* Fiber.join(postInvalidationScan);
+            assert.deepEqual(
+              finalProviders
+                .find((p) => p.instanceId === instanceIdA)
+                ?.workspaceSnapshots?.find((s) => s.cwd === "/workspace")
+                ?.skills?.map((skill) => skill.name),
+              ["fresh-post-invalidation"],
+            );
+          }).pipe(Effect.provide(services));
+        }),
+    );
+
+    it("advances workspaceRescannedAt and drops cached workspace snapshots on non-Claude profile switches without churning on label-only ticks or repeated signed-out Claude probes", () => {
+      const codexBase: ServerProvider = {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated", type: "chatgpt", profileId: "profile-a", label: "Work" },
+        checkedAt: "2026-06-10T00:00:00.000Z",
+        version: "1.0.0",
+        models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+        slashCommands: [],
+        skills: [],
+        workspaceSnapshots: [
+          {
+            cwd: "/workspace",
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            slashCommands: [],
+            skills: [{ name: "a-skill", path: "/workspace/a", enabled: true }],
+          },
+        ],
+      };
+
+      const { workspaceSnapshots: _ws, ...codexMachine } = codexBase;
+
+      // Label-only update on the same profile keeps workspace snapshots and does not advance stamp.
+      const labelTick = ProviderRegistry.mergeProviderSnapshot(codexBase, {
+        ...codexMachine,
+        auth: { ...codexBase.auth, label: "Work (Pro)" },
+        checkedAt: "2026-06-10T00:01:00.000Z",
+      });
+      assert.isUndefined(labelTick.workspaceRescannedAt);
+      assert.strictEqual(labelTick.workspaceSnapshots?.length, 1);
+
+      // Switching profileId A -> B with equal models advances workspaceRescannedAt and drops cache.
+      const profileB = ProviderRegistry.mergeProviderSnapshot(labelTick, {
+        ...codexMachine,
+        auth: { ...codexBase.auth, profileId: "profile-b" },
+        checkedAt: "2026-06-10T00:02:00.000Z",
+      });
+      assert.strictEqual(profileB.workspaceRescannedAt, "2026-06-10T00:02:00.000Z");
+      assert.isUndefined(profileB.workspaceSnapshots);
+
+      // Switching back B -> A advances workspaceRescannedAt monotonically even with an equal timestamp.
+      const profileAAgain = ProviderRegistry.mergeProviderSnapshot(profileB, {
+        ...codexMachine,
+        auth: { ...codexBase.auth, profileId: "profile-a" },
+        checkedAt: "2026-06-10T00:02:00.000Z",
+      });
+      assert.strictEqual(profileAAgain.workspaceRescannedAt, "2026-06-10T00:02:00.001Z");
+
+      // Consecutive signed-out Claude probes must not advance workspaceRescannedAt, while clearing models.
+      const claudeSignedOut: ServerProvider = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "error",
+        enabled: true,
+        installed: true,
+        auth: { status: "unauthenticated" },
+        checkedAt: "2026-06-10T00:00:00.000Z",
+        version: "1.0.0",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      };
+      const claudeSignedOutAgain = ProviderRegistry.mergeProviderSnapshot(claudeSignedOut, {
+        ...claudeSignedOut,
+        checkedAt: "2026-06-10T00:05:00.000Z",
+      });
+      assert.isUndefined(claudeSignedOutAgain.workspaceRescannedAt);
+      assert.deepEqual(claudeSignedOutAgain.models, []);
+    });
+
     it.effect("scans scanCwd and keys the workspace snapshot by cwd", () =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
@@ -2978,14 +4375,18 @@ it.layer(
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
 
-          assert.deepStrictEqual(yield* registry.getProviders, [
-            withBundledCompatibility(cachedProvider),
-          ]);
-          assert.deepStrictEqual(yield* registry.refresh(codexDriver), [
-            withBundledCompatibility(cachedProvider),
-          ]);
+          const initialProviders = yield* registry.getProviders;
+          const epoch = initialProviders[0]?.workspaceBasisEpoch;
+          assert.isDefined(epoch);
+          const expectedCached: ServerProvider = {
+            ...withBundledCompatibility(cachedProvider),
+            workspaceBasisEpoch: epoch,
+            workspaceBasisRevision: 1,
+          };
+          assert.deepStrictEqual(initialProviders, [expectedCached]);
+          assert.deepStrictEqual(yield* registry.refresh(codexDriver), [expectedCached]);
           assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
-            withBundledCompatibility(cachedProvider),
+            expectedCached,
           ]);
         }).pipe(Effect.provide(runtimeServices));
       }),

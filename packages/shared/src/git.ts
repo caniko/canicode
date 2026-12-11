@@ -254,24 +254,63 @@ function* gitConfigLines(configText: string) {
   if (pending.length > 0 && !quoted) yield pending;
 }
 
+function decodeGitConfigEscape(char: string): string {
+  switch (char) {
+    case "n":
+      return "\n";
+    case "t":
+      return "\t";
+    case "b":
+      return "\b";
+    default:
+      return char;
+  }
+}
+
 function parseGitConfigValue(raw: string): string {
+  // R63: Match Git's `config.c` value parser: strip unquoted leading/trailing ASCII whitespace
+  // while preserving whitespace inside double quotes and decoding `\n`, `\t`, `\b`, `\"`, `\\`.
+  let index = 0;
+  while (index < raw.length && GIT_WHITESPACE.has(raw[index]!)) index += 1;
   let out = "";
+  let pendingSpace = "";
   let quoted = false;
-  for (let index = 0; index < raw.length; index += 1) {
+  for (; index < raw.length; index += 1) {
     const char = raw[index]!;
-    if (char === "\\" && index + 1 < raw.length) {
-      out += raw[index + 1];
-      index += 1;
+    if (!quoted) {
+      if (char === "#" || char === ";") break;
+      if (GIT_WHITESPACE.has(char)) {
+        pendingSpace += char;
+        continue;
+      }
+      if (pendingSpace.length > 0) {
+        out += pendingSpace;
+        pendingSpace = "";
+      }
+      if (char === '"') {
+        quoted = true;
+        continue;
+      }
+      if (char === "\\" && index + 1 < raw.length) {
+        out += decodeGitConfigEscape(raw[index + 1]!);
+        index += 1;
+        continue;
+      }
+      out += char;
       continue;
     }
     if (char === '"') {
-      quoted = !quoted;
+      quoted = false;
       continue;
     }
-    if (!quoted && (char === "#" || char === ";")) break;
+    if (char === "\\" && index + 1 < raw.length) {
+      out += decodeGitConfigEscape(raw[index + 1]!);
+      index += 1;
+      continue;
+    }
     out += char;
   }
-  return trimGitWhitespace(out);
+  return out;
 }
 
 // Git trims only ASCII whitespace; String#trim would also drop U+2028/U+2029 from a value.
@@ -306,7 +345,7 @@ export function isBareGitConfig(configText: string): boolean {
   for (const rawLine of gitConfigLines(configText)) {
     let line = rawLine.trim();
     // Git accepts the first setting on the section header's own line.
-    const header = /^\[\s*([^\]]*?)\s*\](.*)$/.exec(line);
+    const header = /^\[\s*([^\]]*?)\s*\](.*)$/s.exec(line);
     if (header !== null) {
       inCore = header[1]!.toLowerCase() === "core";
       line = header[2]!.trim();
@@ -318,6 +357,45 @@ export function isBareGitConfig(configText: string): boolean {
     bare = isTrueGitConfigValue(value);
   }
   return bare;
+}
+
+export function parseCoreWorktreeFromGitConfig(configText: string): string | null {
+  let inCore = false;
+  let worktree: string | null = null;
+  for (const rawLine of gitConfigLines(configText)) {
+    let line = trimGitWhitespace(rawLine);
+    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = /^\[\s*([^\]]*?)\s*\](.*)$/s.exec(line);
+    if (header !== null) {
+      inCore = header[1]!.toLowerCase() === "core";
+      line = trimGitWhitespace(header[2]!);
+    }
+    if (!inCore) continue;
+    const match = /^worktree[ \t]*=[ \t]*(.*)$/is.exec(line);
+    if (match === null) continue;
+    const parsed = parseGitConfigValue(match[1] ?? "");
+    worktree = parsed.length > 0 ? parsed : null;
+  }
+  return worktree;
+}
+
+export function hasWorktreeConfigExtension(configText: string): boolean {
+  let inExtensions = false;
+  let enabled = false;
+  for (const rawLine of gitConfigLines(configText)) {
+    let line = trimGitWhitespace(rawLine);
+    const header = /^\[\s*([^\]]*?)\s*\](.*)$/s.exec(line);
+    if (header !== null) {
+      inExtensions = header[1]!.toLowerCase() === "extensions";
+      line = trimGitWhitespace(header[2]!);
+    }
+    if (!inExtensions) continue;
+    const match = /^worktreeconfig\s*(?:=(.*)|[#;].*)?$/i.exec(line);
+    if (match === null) continue;
+    const value = match[1] === undefined ? "true" : parseGitConfigValue(match[1]).toLowerCase();
+    enabled = isTrueGitConfigValue(value);
+  }
+  return enabled;
 }
 
 export function parseOriginUrlFromGitConfig(configText: string): string | null {

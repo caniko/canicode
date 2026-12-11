@@ -78,6 +78,8 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolvePhysicalDirectoryPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -85,8 +87,10 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -448,18 +452,107 @@ function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   }
 }
 
+/**
+ * Marks provider views whose workspace snapshot authoritatively reported an empty model catalog
+ * (`models: []`, not pending) so validation rejects explicit models instead of treating `[]` as
+ * an unknown/unrestricted catalog.
+ */
+const authoritativeEmptyWorkspaceModels = new WeakSet<ServerProvider>();
+
+/**
+ * Marks provider views whose existing-workspace model inventory was resolved (or failed closed),
+ * so inherited and default selections are also checked against the workspace's advertised models.
+ */
+const workspaceModelConstraintProviders = new WeakSet<ServerProvider>();
+
+export const hasWorkspaceModelInventoryConstraint = (provider: ServerProvider): boolean =>
+  authoritativeEmptyWorkspaceModels.has(provider) ||
+  workspaceModelConstraintProviders.has(provider);
+
+/**
+ * Stores the parent workspace's model catalog alongside a merged new-worktree provider view so
+ * option validation can accept a complete requested option set valid on EITHER the machine catalog
+ * OR the workspace catalog without discarding shared-slug workspace descriptors or mixing options
+ * across incompatible backends.
+ */
+const alternateNewWorktreeWorkspaceModels = new WeakMap<
+  ServerProvider,
+  ReadonlyArray<ServerProviderModel>
+>();
+
+export const alternateWorkspaceModelsOf = (
+  provider: ServerProvider,
+): ReadonlyArray<ServerProviderModel> | undefined =>
+  alternateNewWorktreeWorkspaceModels.get(provider);
+
 /** A folder's own provider config can add models that only its workspace snapshot lists. */
 export const withWorkspaceModels = (
   providers: ReadonlyArray<ServerProvider>,
   cwd: string | undefined,
+  options?: {
+    readonly preserveMachineModels?: boolean;
+    readonly failClosedUnverifiedWorkspace?: boolean;
+  },
 ): ReadonlyArray<ServerProvider> =>
   cwd === undefined
     ? providers
     : providers.map((provider) => {
-        const models = provider.workspaceSnapshots?.find(
+        const workspaceSnapshot = provider.workspaceSnapshots?.find(
           (snapshot) => snapshot.cwd === cwd,
-        )?.models;
-        return models === undefined ? provider : { ...provider, models };
+        );
+        // R60: When validating an existing workspace (not a brand-new worktree or UI browse),
+        // fail closed on pending or missing Claude workspace model inventories instead of silently
+        // falling back to the machine catalog.
+        if (
+          options?.failClosedUnverifiedWorkspace === true &&
+          options?.preserveMachineModels !== true
+        ) {
+          const pendingWorkspaceModels = workspaceSnapshot?.modelsPending === true;
+          const missingClaudeWorkspaceRow =
+            workspaceSnapshot === undefined &&
+            provider.driver === "claudeAgent" &&
+            provider.workspaceBasisRevision !== undefined;
+          if (pendingWorkspaceModels || missingClaudeWorkspaceRow) {
+            const unverified = { ...provider, models: [] as ReadonlyArray<ServerProviderModel> };
+            authoritativeEmptyWorkspaceModels.add(unverified);
+            workspaceModelConstraintProviders.add(unverified);
+            return unverified;
+          }
+        }
+        const workspaceModels = workspaceSnapshot?.models;
+        if (workspaceModels === undefined) {
+          // R63: Only treat a compacted `models: undefined` workspace row as an authoritative
+          // model inventory constraint for drivers that actually scan workspace models (Claude),
+          // never for command-only workspace rows (such as Pi, whose live adapter discovers
+          // workspace-extension models at turn time).
+          if (
+            options?.failClosedUnverifiedWorkspace === true &&
+            options?.preserveMachineModels !== true &&
+            workspaceSnapshot !== undefined &&
+            provider.driver === "claudeAgent"
+          ) {
+            const constrained = { ...provider };
+            workspaceModelConstraintProviders.add(constrained);
+            return constrained;
+          }
+          return provider;
+        }
+        if (options?.preserveMachineModels !== true) {
+          const replaced = { ...provider, models: workspaceModels };
+          workspaceModelConstraintProviders.add(replaced);
+          if (workspaceModels.length === 0 && workspaceSnapshot?.modelsPending !== true) {
+            authoritativeEmptyWorkspaceModels.add(replaced);
+          }
+          return replaced;
+        }
+        const seen = new Set(provider.models.map((model) => model.slug));
+        const extraWorkspaceModels = workspaceModels.filter((model) => !seen.has(model.slug));
+        const merged =
+          extraWorkspaceModels.length === 0
+            ? { ...provider }
+            : { ...provider, models: [...provider.models, ...extraWorkspaceModels] };
+        alternateNewWorktreeWorkspaceModels.set(merged, workspaceModels);
+        return merged;
       });
 
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
@@ -497,9 +590,12 @@ export const modelCatalogSwitchedByOptions = (
   );
 };
 
-/** A provider that lists no models accepts any slug. */
+/** A provider that lists no models accepts any slug, unless its workspace explicitly reported an empty inventory. */
 export const requireAdvertisedModel = (provider: ServerProvider, model: string) => {
-  if (provider.models.length === 0 || advertisedModel(provider, model) !== undefined) {
+  if (
+    (provider.models.length === 0 && !authoritativeEmptyWorkspaceModels.has(provider)) ||
+    advertisedModel(provider, model) !== undefined
+  ) {
     return Effect.void;
   }
   const updateRequired = provider.updateRequiredModels?.find(
@@ -510,7 +606,9 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
     failure(
       "model_unavailable",
       updateRequired === undefined
-        ? `Model ${model} is not advertised by provider ${provider.instanceId}. ${advertisedModelsHint(provider.models, model)}`
+        ? provider.models.length === 0
+          ? `Model ${model} is not advertised by provider ${provider.instanceId}. No models are available for this workspace.`
+          : `Model ${model} is not advertised by provider ${provider.instanceId}. ${advertisedModelsHint(provider.models, model)}`
         : `Model ${model} needs provider ${provider.instanceId} at ${withV(updateRequired.minVersion)} or newer, but the detected CLI is ${detectedVersion === null ? "an unknown version" : withV(detectedVersion)}. Ask the user to update it or point the provider's binary path at a newer install.`,
     ),
   );
@@ -543,13 +641,21 @@ function providerConstraints(
   return constraints;
 }
 
-/** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
+/** Older persisted selections or providers without descriptors can still hold options or values a model does not declare. */
 function knownOptions(
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   if (options === undefined || descriptors === undefined) return options;
-  return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
+  return options.filter((option) => {
+    const descriptor = descriptors.find((candidate) => candidate.id === option.id);
+    if (descriptor === undefined) return false;
+    if (descriptor.type === "boolean") return typeof option.value === "boolean";
+    if (descriptor.type === "select") {
+      return descriptor.options.some((choice) => choice.id === option.value);
+    }
+    return true;
+  });
 }
 
 /** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
@@ -587,25 +693,86 @@ function invalidOptionSelections(
   return problems;
 }
 
+const validateModelOptionsWithDescriptors = (
+  provider: ServerProvider,
+  model: string,
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
+): Effect.Effect<
+  {
+    readonly options: ReadonlyArray<ProviderOptionSelection> | undefined;
+    readonly descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined;
+  },
+  OrchestratorMcpFailure
+> => {
+  const validateAgainst = (candidateModel: ServerProviderModel | undefined) => {
+    const descriptors = candidateModel?.capabilities?.optionDescriptors;
+    const normalized = withLegacyUltracodeEffort(descriptors, options);
+    if (normalized === undefined) {
+      return { ok: true as const, normalized: undefined, descriptors };
+    }
+    const invalid = invalidOptionSelections(normalized, descriptors);
+    return invalid.length === 0
+      ? { ok: true as const, normalized, descriptors }
+      : { ok: false as const, invalid, descriptors };
+  };
+  const primary = validateAgainst(descriptorModel);
+  if (primary.ok) {
+    return Effect.succeed({ options: primary.normalized, descriptors: primary.descriptors });
+  }
+  // R59 + R60: On new-worktree launches, validate the complete requested option set against the
+  // parent workspace model copy too (never mixing descriptors across incompatible backends) and
+  // return the matched candidate's descriptors so inherited options cannot mix across catalogs.
+  const altModels = alternateNewWorktreeWorkspaceModels.get(provider);
+  if (altModels !== undefined) {
+    const altProvider = { ...provider, models: altModels };
+    const altModel =
+      advertisedModel(altProvider, model) ??
+      modelCatalogSwitchedByOptions(altProvider, model, options);
+    if (altModel !== undefined) {
+      const alternate = validateAgainst(altModel);
+      if (alternate.ok) {
+        return Effect.succeed({
+          options: alternate.normalized,
+          descriptors: alternate.descriptors,
+        });
+      }
+    }
+  }
+  return Effect.fail(
+    failure(
+      "invalid_request",
+      `Model ${model} on provider ${provider.instanceId} rejected options: ${primary.invalid.join(" ")}`,
+    ),
+  );
+};
+
 /** Validate and normalize requested options against the model's advertised option descriptors. */
 export const validateModelOptions = (
   provider: ServerProvider,
   model: string,
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
   descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
-): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> => {
+): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> =>
+  validateModelOptionsWithDescriptors(provider, model, options, descriptorModel).pipe(
+    Effect.map((validated) => validated.options),
+  );
+
+/**
+ * Normalize and prune inherited/default options against the destination model's advertised
+ * option descriptors so workspace-unsupported options (e.g. `1m` on a `200k`-only workspace)
+ * are never forwarded into a launch that would reject them at turn start (R62).
+ */
+export const filterKnownModelOptions = (
+  provider: ServerProvider,
+  model: string,
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
+): ReadonlyArray<ProviderOptionSelection> | undefined => {
+  if (options === undefined) return undefined;
   const descriptors = descriptorModel?.capabilities?.optionDescriptors;
-  const normalized = withLegacyUltracodeEffort(descriptors, options);
-  if (normalized === undefined) return Effect.undefined;
-  const invalid = invalidOptionSelections(normalized, descriptors);
-  return invalid.length > 0
-    ? Effect.fail(
-        failure(
-          "invalid_request",
-          `Model ${model} on provider ${provider.instanceId} rejected options: ${invalid.join(" ")}`,
-        ),
-      )
-    : Effect.succeed(normalized);
+  if (descriptors === undefined) return options;
+  return knownOptions(withLegacyUltracodeEffort(descriptors, options), descriptors);
 };
 
 function taskStatusForRun(
@@ -1469,6 +1636,37 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOption = yield* Effect.serviceOption(Path.Path);
+  const platformOption = yield* Effect.serviceOption(HostProcess.Platform);
+  const isWindows = Option.getOrElse(platformOption, () => "linux") === "win32";
+  // R62: Use single-pass deadline-bounded `workspaceScanTarget` when available so
+  // canonicalization runs once under one 1 s budget instead of two passes.
+  const liveScanTarget = ProjectService.getWorkspaceScanTarget(projects);
+  const resolveScanTarget = (targetCwd: string) =>
+    liveScanTarget !== undefined
+      ? liveScanTarget(targetCwd)
+      : projects.workspaceScanDirectory(targetCwd).pipe(
+          Effect.flatMap((scanCwd) =>
+            Option.isSome(fileSystemOption) && Option.isSome(pathOption)
+              ? resolvePhysicalDirectoryPath(scanCwd, isWindows).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystemOption.value),
+                  Effect.provideService(Path.Path, pathOption.value),
+                  Effect.map((physicalScanCwd) => ({
+                    scanCwd,
+                    physicalScanCwd,
+                    timedOut: false,
+                  })),
+                )
+              : Effect.succeed({ scanCwd, physicalScanCwd: undefined, timedOut: false }),
+          ),
+          Effect.timeoutOption("1000 millis"),
+          Effect.map((maybe) =>
+            Option.isSome(maybe)
+              ? maybe.value
+              : { scanCwd: targetCwd, physicalScanCwd: undefined, timedOut: true },
+          ),
+        );
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1756,14 +1954,67 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
-  const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
-    projects
-      .workspaceScanDirectory(cwd)
-      .pipe(
-        Effect.flatMap((scanCwd) =>
-          providerRegistry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
-        ),
-      );
+  const scanWorkspace = (
+    instanceId: ServerProvider["instanceId"],
+    cwd: string,
+    pinnedScanCwd?: string,
+    options?: { readonly failClosedOnUnverified?: boolean },
+  ) =>
+    (pinnedScanCwd === undefined
+      ? resolveScanTarget(cwd)
+      : Effect.succeed({
+          scanCwd: pinnedScanCwd,
+          physicalScanCwd: pinnedScanCwd,
+          timedOut: false,
+        })
+    ).pipe(
+      Effect.flatMap((target) =>
+        target.timedOut
+          ? // R65: Never return a cached workspace row on target canonicalization timeout; strip
+            // `cwd` (or insert a fail-closed pending empty row when validating existing workspaces).
+            loadProviders.pipe(
+              Effect.map((currentProviders) =>
+                currentProviders.map((provider) => {
+                  if (provider.instanceId !== instanceId) return provider;
+                  const withoutCwd = (provider.workspaceSnapshots ?? []).filter(
+                    (snapshot) => snapshot.cwd !== cwd,
+                  );
+                  return options?.failClosedOnUnverified === true
+                    ? ProviderRegistry.preserveProviderMeta(provider, {
+                        ...provider,
+                        workspaceSnapshots: [
+                          ...withoutCwd,
+                          {
+                            cwd,
+                            checkedAt: provider.checkedAt,
+                            slashCommands: [],
+                            skills: [],
+                            models: [],
+                            modelsPending: true,
+                          },
+                        ],
+                      })
+                    : ProviderRegistry.preserveProviderMeta(provider, {
+                        ...provider,
+                        workspaceSnapshots: withoutCwd,
+                      });
+                }),
+              ),
+            )
+          : providerRegistry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd,
+              scanCwd: target.physicalScanCwd ?? target.scanCwd,
+              // R54 + R65: Re-resolve the physical target at commit time (returning `null` on timeout).
+              resolveScanCwd: () =>
+                resolveScanTarget(cwd).pipe(
+                  Effect.map((resolved) =>
+                    resolved.timedOut ? null : (resolved.physicalScanCwd ?? resolved.scanCwd),
+                  ),
+                ),
+            }),
+      ),
+    );
 
   const loadOrchestrationCapableInstanceIds = () =>
     providerAdapters.list().pipe(Effect.map((instanceIds) => new Set(instanceIds)));
@@ -1782,36 +2033,319 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
-  const resolveTargetRechecking = (
-    input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
-  ) => {
-    const instanceId =
-      input.target?.providerInstanceId ??
-      (input.target?.driverKind === undefined
-        ? input.parent.thread.modelSelection.instanceId
-        : undefined);
-    const resolved = resolveTarget({
-      ...input,
-      providers: withWorkspaceModels(input.providers, input.cwd),
-    });
-    if (instanceId === undefined) return resolved;
-    return resolved.pipe(
-      Effect.catchIf(
-        (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
-        () =>
-          (input.cwd === undefined
-            ? providerRegistry.refreshInstance(instanceId)
-            : providerRegistry
-                .refreshInstance(instanceId)
-                .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
-          ).pipe(
-            Effect.flatMap((providers) =>
-              resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }),
+  const scanWorkspaces = Effect.fnUntraced(function* (
+    baseProviders: ReadonlyArray<ServerProvider>,
+    instanceIds: ReadonlyArray<ServerProvider["instanceId"]>,
+    cwd: string,
+    options?: {
+      readonly failClosedOnUnverified?: boolean;
+      readonly matchProvider?: (provider: ServerProvider) => boolean;
+    },
+  ) {
+    if (instanceIds.length === 0 && options?.matchProvider === undefined) return baseProviders;
+    // R49 + R50 + R59: Consume each scan's ownership-filtered row instead of discarding scan
+    // results and reloading raw `getProviders`, preserve current provider membership (including
+    // providers added/enabled mid-scan), and distinguish unverified workspace inventories from
+    // machine fallbacks when validating existing workspaces.
+    const scannedByInstance = new Map<ServerProvider["instanceId"], ServerProvider | undefined>();
+    const isScannedStaleAgainstLatest = (
+      latest: ServerProvider,
+      scanned: ServerProvider | undefined,
+    ): boolean => {
+      if (scanned === undefined) return true;
+      if (
+        latest.workspaceBasisEpoch !== undefined &&
+        latest.workspaceBasisEpoch !== scanned.workspaceBasisEpoch
+      ) {
+        return true;
+      }
+      if (latest.workspaceBasisRevision !== undefined) {
+        return (
+          scanned.workspaceBasisRevision === undefined ||
+          latest.workspaceBasisRevision > scanned.workspaceBasisRevision
+        );
+      }
+      return (
+        latest.workspaceRescannedAt !== scanned.workspaceRescannedAt ||
+        latest.enabled !== scanned.enabled ||
+        JSON.stringify(latest.auth) !== JSON.stringify(scanned.auth)
+      );
+    };
+    const runBatch = (targets: ReadonlyArray<ServerProvider["instanceId"]>, scanCwd: string) =>
+      Effect.forEach(
+        targets,
+        (targetInstanceId) =>
+          scanWorkspace(targetInstanceId, cwd, scanCwd).pipe(
+            Effect.tap((providers) =>
+              Effect.sync(() => {
+                scannedByInstance.set(
+                  targetInstanceId,
+                  providers.find((candidate) => candidate.instanceId === targetInstanceId),
+                );
+              }),
             ),
           ),
-      ),
+        { concurrency: "unbounded", discard: true },
+      );
+    let activeScanTarget = yield* resolveScanTarget(cwd);
+    const allTargetIds = [...instanceIds];
+    if (options?.matchProvider !== undefined) {
+      const freshBeforeScan = yield* loadProviders;
+      for (const provider of freshBeforeScan) {
+        if (
+          provider.enabled &&
+          options.matchProvider(provider) &&
+          !allTargetIds.includes(provider.instanceId)
+        ) {
+          allTargetIds.push(provider.instanceId);
+        }
+      }
+    }
+    if (allTargetIds.length === 0) return yield* loadProviders;
+    // R63: If target canonicalization timed out on a stalled mount, do not dispatch provider
+    // discovery; fail closed with pending/unverified workspace rows when required.
+    if (activeScanTarget.timedOut) {
+      const currentProviders = yield* loadProviders;
+      const targetSet = new Set(allTargetIds);
+      return currentProviders.map((provider) => {
+        if (!targetSet.has(provider.instanceId)) return provider;
+        const withoutCwd = (provider.workspaceSnapshots ?? []).filter(
+          (snapshot) => snapshot.cwd !== cwd,
+        );
+        return options?.failClosedOnUnverified === true
+          ? ProviderRegistry.preserveProviderMeta(provider, {
+              ...provider,
+              workspaceSnapshots: [
+                ...withoutCwd,
+                {
+                  cwd,
+                  checkedAt: provider.checkedAt,
+                  slashCommands: [],
+                  skills: [],
+                  models: [],
+                  modelsPending: true,
+                },
+              ],
+            })
+          : ProviderRegistry.preserveProviderMeta(provider, {
+              ...provider,
+              workspaceSnapshots: withoutCwd,
+            });
+      });
+    }
+    yield* runBatch(allTargetIds, activeScanTarget.physicalScanCwd ?? activeScanTarget.scanCwd);
+    // R58: Read live provider revisions AFTER the awaited cwd lookup so a publication during cwd
+    // resolution cannot slip past the freshness comparison.
+    const latestScanTarget = yield* resolveScanTarget(cwd);
+    let finalProviders = yield* loadProviders;
+    const scanCwdChanged =
+      !latestScanTarget.timedOut &&
+      (latestScanTarget.scanCwd !== activeScanTarget.scanCwd ||
+        latestScanTarget.physicalScanCwd !== activeScanTarget.physicalScanCwd);
+    if (scanCwdChanged) {
+      activeScanTarget = latestScanTarget;
+    }
+    const latestByInstance = new Map(
+      finalProviders.map((provider) => [provider.instanceId, provider] as const),
     );
-  };
+    const markTargetUnverified = (
+      targetInstanceId: ServerProvider["instanceId"],
+      latest: ServerProvider,
+    ) => {
+      if (options?.failClosedOnUnverified === true) {
+        const unverifiedEmptyRow = {
+          cwd,
+          checkedAt: latest.checkedAt,
+          models: [] as ReadonlyArray<ServerProviderModel>,
+          slashCommands: [],
+          skills: [],
+        };
+        scannedByInstance.set(
+          targetInstanceId,
+          ProviderRegistry.preserveProviderMeta(latest, {
+            ...latest,
+            workspaceSnapshots: [
+              ...(latest.workspaceSnapshots ?? []).filter((snapshot) => snapshot.cwd !== cwd),
+              unverifiedEmptyRow,
+            ],
+          }),
+        );
+      } else {
+        const { workspaceSnapshots: _workspaceSnapshots, ...machineOnly } = latest;
+        scannedByInstance.set(
+          targetInstanceId,
+          ProviderRegistry.preserveProviderMeta(latest, machineOnly),
+        );
+      }
+    };
+    const staleTargets: Array<ServerProvider["instanceId"]> = [];
+    if (latestScanTarget.timedOut) {
+      // R64: A timeout during post-scan validation leaves the workspace unverified; never return
+      // the earlier scanned provider row when revision/account/cwd could have shifted.
+      for (const targetInstanceId of allTargetIds) {
+        const latest = latestByInstance.get(targetInstanceId);
+        if (latest === undefined) {
+          scannedByInstance.set(targetInstanceId, undefined);
+        } else {
+          markTargetUnverified(targetInstanceId, latest);
+        }
+      }
+    } else {
+      for (const targetInstanceId of allTargetIds) {
+        const latest = latestByInstance.get(targetInstanceId);
+        const scanned = scannedByInstance.get(targetInstanceId);
+        if (latest === undefined) {
+          scannedByInstance.set(targetInstanceId, undefined);
+        } else if (scanCwdChanged || isScannedStaleAgainstLatest(latest, scanned)) {
+          staleTargets.push(targetInstanceId);
+        }
+      }
+      if (options?.matchProvider !== undefined) {
+        for (const latest of finalProviders) {
+          if (
+            latest.enabled &&
+            options.matchProvider(latest) &&
+            !allTargetIds.includes(latest.instanceId)
+          ) {
+            allTargetIds.push(latest.instanceId);
+            staleTargets.push(latest.instanceId);
+          }
+        }
+      }
+    }
+    if (staleTargets.length > 0) {
+      yield* runBatch(staleTargets, activeScanTarget.physicalScanCwd ?? activeScanTarget.scanCwd);
+      const finalScanTarget = yield* resolveScanTarget(cwd);
+      finalProviders = yield* loadProviders;
+      const scanCwdShiftedAgain =
+        finalScanTarget.timedOut ||
+        finalScanTarget.scanCwd !== activeScanTarget.scanCwd ||
+        finalScanTarget.physicalScanCwd !== activeScanTarget.physicalScanCwd;
+      const finalByInstance = new Map(
+        finalProviders.map((provider) => [provider.instanceId, provider] as const),
+      );
+      // R51 + R52 + R53 + R59 + R60 + R64: Validate EVERY target against the final publication AND
+      // final scanCwd + physical directory (including timeout) without trusting unfiltered raw
+      // `latest.workspaceSnapshots` rows from `loadProviders`.
+      for (const targetInstanceId of allTargetIds) {
+        const latest = finalByInstance.get(targetInstanceId);
+        const scanned = scannedByInstance.get(targetInstanceId);
+        if (latest === undefined) {
+          scannedByInstance.set(targetInstanceId, undefined);
+        } else if (scanCwdShiftedAgain || isScannedStaleAgainstLatest(latest, scanned)) {
+          markTargetUnverified(targetInstanceId, latest);
+        }
+      }
+    }
+    return finalProviders.flatMap((provider) => {
+      if (!scannedByInstance.has(provider.instanceId)) {
+        // R61: Providers first observed after the final retry were never verified against `cwd`;
+        // fail closed for matching targets under existing-workspace validation or strip raw rows.
+        const isMatchingEnabled =
+          provider.enabled &&
+          (options?.matchProvider === undefined ? false : options.matchProvider(provider));
+        if (isMatchingEnabled && options?.failClosedOnUnverified === true) {
+          const unverifiedEmptyRow = {
+            cwd,
+            checkedAt: provider.checkedAt,
+            models: [] as ReadonlyArray<ServerProviderModel>,
+            slashCommands: [],
+            skills: [],
+          };
+          return [
+            ProviderRegistry.preserveProviderMeta(provider, {
+              ...provider,
+              workspaceSnapshots: [
+                ...(provider.workspaceSnapshots ?? []).filter((snapshot) => snapshot.cwd !== cwd),
+                unverifiedEmptyRow,
+              ],
+            }),
+          ];
+        }
+        if (provider.workspaceSnapshots !== undefined) {
+          const { workspaceSnapshots: _workspaceSnapshots, ...machineOnly } = provider;
+          return [ProviderRegistry.preserveProviderMeta(provider, machineOnly)];
+        }
+        return [provider];
+      }
+      const scanned = scannedByInstance.get(provider.instanceId);
+      return scanned === undefined ? [] : [scanned];
+    });
+  });
+
+  const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")(
+    function* (
+      input: Parameters<typeof resolveTarget>[0] & {
+        readonly cwd: string | undefined;
+        readonly preserveMachineModels?: boolean;
+      },
+    ) {
+      const instanceId =
+        input.target?.providerInstanceId ??
+        (input.target?.driverKind === undefined
+          ? input.parent.thread.modelSelection.instanceId
+          : undefined);
+      let providers = input.providers;
+      const failClosedOnUnverified = input.preserveMachineModels !== true;
+      // R48 + R51 + R59 + R60: Validate existing workspace rows through the registry's
+      // provenance/TTL freshness path AND final-publication basis check before target selection so
+      // models removed by settings, direnv, failed probes, or concurrent replacement cannot pass.
+      // Receipt replays (`skipProjectEnablementFilter`) start no new work and skip live rescans.
+      if (input.cwd !== undefined && input.skipProjectEnablementFilter !== true) {
+        if (instanceId !== undefined) {
+          providers = yield* scanWorkspaces(providers, [instanceId], input.cwd, {
+            failClosedOnUnverified,
+          });
+        } else if (input.target?.driverKind !== undefined) {
+          const requestedDriverKind = input.target.driverKind;
+          const matchingEnabled = providers.filter(
+            (provider) => provider.enabled && provider.driver === requestedDriverKind,
+          );
+          providers = yield* scanWorkspaces(
+            providers,
+            matchingEnabled.map((provider) => provider.instanceId),
+            input.cwd,
+            {
+              failClosedOnUnverified,
+              matchProvider: (provider) => provider.driver === requestedDriverKind,
+            },
+          );
+        }
+      }
+      const workspaceModelOptions = {
+        ...(input.preserveMachineModels === true ? { preserveMachineModels: true } : {}),
+        ...(failClosedOnUnverified ? { failClosedUnverifiedWorkspace: true } : {}),
+      };
+      const resolved = resolveTarget({
+        ...input,
+        providers: withWorkspaceModels(providers, input.cwd, workspaceModelOptions),
+      });
+      if (instanceId === undefined) return yield* resolved;
+      return yield* resolved.pipe(
+        Effect.catchIf(
+          (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
+          () =>
+            (input.cwd === undefined
+              ? providerRegistry.refreshInstance(instanceId)
+              : providerRegistry
+                  .refreshInstance(instanceId)
+                  .pipe(
+                    Effect.andThen(
+                      scanWorkspace(instanceId, input.cwd, undefined, { failClosedOnUnverified }),
+                    ),
+                  )
+            ).pipe(
+              Effect.flatMap((refreshed) =>
+                resolveTarget({
+                  ...input,
+                  providers: withWorkspaceModels(refreshed, input.cwd, workspaceModelOptions),
+                }),
+              ),
+            ),
+        ),
+      );
+    },
+  );
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
@@ -1916,22 +2450,34 @@ const make = Effect.gen(function* () {
       requestedModel === undefined
         ? undefined
         : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
-    if (requestedModel !== undefined && optionCatalogModel === undefined) {
+    if (
+      optionCatalogModel === undefined &&
+      (requestedModel !== undefined || hasWorkspaceModelInventoryConstraint(provider))
+    ) {
       yield* requireAdvertisedModel(provider, model);
     }
     const advertised = advertisedModel(provider, model);
-    const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
-    const requestedOptions = yield* validateModelOptions(
+    const altModels = alternateNewWorktreeWorkspaceModels.get(provider);
+    const altModel =
+      altModels === undefined
+        ? undefined
+        : advertisedModel({ ...provider, models: altModels }, model);
+    const validatedOptions = yield* validateModelOptionsWithDescriptors(
       provider,
       model,
       input.target?.options,
       optionCatalogModel,
     );
+    const requestedOptions = validatedOptions.options;
+    const matchedDescriptors = validatedOptions.descriptors;
     if (input.skipAgentModeRefusal !== true) {
       yield* refuseAgentModePick({
         callerRuntimeMode: input.parent.thread.runtimeMode,
         picked: requestedOptions,
-        descriptors: descriptors ?? [],
+        descriptors: [
+          ...(matchedDescriptors ?? []),
+          ...(altModel?.capabilities?.optionDescriptors ?? []),
+        ],
         held:
           instanceId === input.parent.thread.modelSelection.instanceId
             ? input.parent.thread.modelSelection.options
@@ -1943,10 +2489,36 @@ const make = Effect.gen(function* () {
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
+    // R60: Filter inherited options against the EXACT single candidate descriptor set that
+    // validated `requestedOptions` (or the alternate copy when no explicit options were passed and
+    // it preserves the parent's full option set) so final selections never mix incompatible options.
+    let inheritanceDescriptors = matchedDescriptors;
+    if (
+      inheritsOptions &&
+      requestedOptions === undefined &&
+      altModel?.capabilities?.optionDescriptors !== undefined &&
+      inheritedSelection.options !== undefined &&
+      inheritedSelection.options.length > 0
+    ) {
+      const altDescriptors = altModel.capabilities.optionDescriptors;
+      const primaryNormalized = withLegacyUltracodeEffort(
+        matchedDescriptors,
+        inheritedSelection.options,
+      );
+      const altNormalized = withLegacyUltracodeEffort(altDescriptors, inheritedSelection.options);
+      if (
+        primaryNormalized !== undefined &&
+        altNormalized !== undefined &&
+        invalidOptionSelections(primaryNormalized, matchedDescriptors).length > 0 &&
+        invalidOptionSelections(altNormalized, altDescriptors).length === 0
+      ) {
+        inheritanceDescriptors = altDescriptors;
+      }
+    }
     let options = inheritsOptions
       ? knownOptions(
-          withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
-          descriptors,
+          withLegacyUltracodeEffort(inheritanceDescriptors, inheritedSelection.options),
+          inheritanceDescriptors,
         )
       : undefined;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
@@ -2954,24 +3526,20 @@ const make = Effect.gen(function* () {
       const { parent, limits } = yield* loadCaller(scope, []);
       const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
       const machineProviders = yield* loadProviders;
-      const unscanned =
-        cwd === undefined
-          ? []
-          : machineProviders.filter(
-              (provider) =>
-                provider.enabled &&
-                !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
-            );
-      if (cwd !== undefined && unscanned.length > 0) {
-        yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
-          concurrency: "unbounded",
-          discard: true,
-        });
-      }
-      const providers = withWorkspaceModels(
-        unscanned.length > 0 ? yield* loadProviders : machineProviders,
-        cwd,
-      );
+      // R48 + R49: Check all enabled providers through the registry's provenance/TTL freshness path
+      // and consume the ownership-filtered rows directly instead of reloading raw `getProviders`.
+      const enabledProviders =
+        cwd === undefined ? [] : machineProviders.filter((provider) => provider.enabled);
+      const validatedProviders =
+        cwd !== undefined
+          ? yield* scanWorkspaces(
+              machineProviders,
+              enabledProviders.map((provider) => provider.instanceId),
+              cwd,
+              { matchProvider: () => true },
+            )
+          : machineProviders;
+      const providers = withWorkspaceModels(validatedProviders, cwd);
       const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
@@ -3106,23 +3674,28 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
-      const runtimeMode = yield* resolveRuntimeMode(
-        parent.thread.runtimeMode,
-        input.runtimeMode,
-        target,
-      );
-      const interactionMode = yield* resolveInteractionMode(
-        parent.thread.interactionMode,
-        input.interactionMode,
-      );
+      // R57: Replaying an accepted delegation returns the stored receipt without re-validating
+      // against a potentially evicted workspace catalog; new worktree delegations preserve machine
+      // models alongside workspace models because untracked parent `.envrc` files do not exist in
+      // the freshly provisioned child worktree.
+      const target = isRetryOfAcceptedDelegation
+        ? {
+            modelSelection: parent.thread.modelSelection,
+            supportedRuntimeModes: undefined,
+          }
+        : yield* resolveTargetRechecking({
+            parent,
+            target: input.target,
+            providers,
+            cwd: yield* parentWorkspaceCwd(parent),
+            preserveMachineModels: input.isolation === "worktree",
+          });
+      const runtimeMode = isRetryOfAcceptedDelegation
+        ? parent.thread.runtimeMode
+        : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode, target);
+      const interactionMode = isRetryOfAcceptedDelegation
+        ? parent.thread.interactionMode
+        : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (
         input.isolation === "worktree" &&
@@ -3528,20 +4101,26 @@ const make = Effect.gen(function* () {
                     .getThreadShell(threadId)
                     .pipe(Effect.mapError(threadManagementFailure))
                 : null;
-              const target = yield* resolveTargetRechecking({
-                parent,
-                target:
-                  committedThread === null
-                    ? request.target
-                    : {
-                        ...request.target,
-                        providerInstanceId: committedThread.modelSelection.instanceId,
-                      },
-                providers,
-                cwd,
-                skipProjectEnablementFilter: isRetryOfAcceptedCreation,
-                skipAgentModeRefusal: isRetryOfAcceptedCreation,
-              });
+              const target =
+                isRetryOfAcceptedCreation && committedThread !== null
+                  ? {
+                      modelSelection: committedThread.modelSelection,
+                      supportedRuntimeModes: undefined,
+                    }
+                  : yield* resolveTargetRechecking({
+                      parent,
+                      target:
+                        committedThread === null
+                          ? request.target
+                          : {
+                              ...request.target,
+                              providerInstanceId: committedThread.modelSelection.instanceId,
+                            },
+                      providers,
+                      cwd,
+                      skipProjectEnablementFilter: isRetryOfAcceptedCreation,
+                      skipAgentModeRefusal: isRetryOfAcceptedCreation,
+                    });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,
                 request.runtimeMode,

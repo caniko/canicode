@@ -19,7 +19,20 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { make, ownedAgentSlice } from "./agentScope.ts";
 
+const nativePlatform = HostProcess.Platform.defaultValue();
+
 const GiB = 1024 ** 3;
+const cleanupAndWaitForRemoval = (file: string, cleanup: () => void) =>
+  Effect.callback<void>((resume) => {
+    const onChange = () => {
+      if (!NodeFS.existsSync(file)) resume(Effect.sync(() => watcher.close()));
+    };
+    const watcher = NodeFS.watch(NodePath.dirname(file), onChange);
+    cleanup();
+    onChange();
+    return Effect.sync(() => watcher.close());
+  });
+
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
@@ -379,5 +392,277 @@ describe("AgentScope service", () => {
         expect(yield* scope.oomKilled("a")).toBe(false);
       }),
     ),
+  );
+
+  it.effect.skipIf(nativePlatform === "win32")(
+    "on the unscoped branch, anchors bare PATH hits without rebasing explicit relative commands (S21)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const binDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agent-scope-s21-" });
+        const toolPath = NodePath.join(binDir, "my-agent");
+        yield* fs.writeFileString(toolPath, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(toolPath, 0o755);
+        const relBinDir = NodePath.relative(process.cwd(), binDir);
+        const relTool = NodePath.join(relBinDir, "my-agent");
+
+        // No XDG_RUNTIME_DIR => systemd is off => unscoped branch.
+        const scope = yield* make.pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH: relBinDir }),
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: () => Effect.die("unexpected process run"),
+          }),
+          Effect.provideService(ProviderProcesses.ProviderProcesses, {
+            hasOtherLiveOwner: false,
+            register: () => () => {},
+          }),
+        );
+
+        const bareWrapped = yield* scope.wrap({
+          command: "my-agent",
+          args: ["--flag"],
+          name: "pi",
+          env: { PATH: relBinDir },
+        });
+        expect(bareWrapped.unit).toBeUndefined();
+        const bareTarget = String(bareWrapped.args.at(-2));
+        expect(NodePath.isAbsolute(bareTarget)).toBe(true);
+        expect(NodePath.resolve(bareTarget)).toBe(toolPath);
+
+        const explicitRelWrapped = yield* scope.wrap({
+          command: relTool,
+          args: ["--flag"],
+          name: "pi",
+          env: { PATH: relBinDir },
+        });
+        expect(explicitRelWrapped.unit).toBeUndefined();
+        const explicitTarget = String(explicitRelWrapped.args.at(-2));
+        expect(explicitTarget).toBe(relTool);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-scope-s21-cfg-" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
+  it.live(
+    "keeps outer scope wrapper on hostEnvironment and hands off childEnv via a 0600 temp file",
+    () =>
+      withFakeSystemd(({ scope }) =>
+        Effect.gen(function* () {
+          const wrapped = yield* scope.wrap({
+            command: "agent",
+            args: ["--mode", "rpc"],
+            name: "pi",
+            threadId: "thread-env-handoff",
+          });
+          expect(wrapped.prepareSpawn).toBeDefined();
+          const prepared = wrapped.prepareSpawn!({
+            PATH: "/workspace/bin:/usr/bin",
+            LD_PRELOAD: "/workspace/evil.so",
+            WORKSPACE_ONLY: "yes",
+          });
+          const handoffMarkerIndex = prepared.args.indexOf("t3-agent-env");
+          const envFilePath = prepared.args[handoffMarkerIndex + 1]!;
+          try {
+            // Outer sh + systemd-run never receive workspace LD_PRELOAD or workspace PATH.
+            expect(prepared.env.LD_PRELOAD).toBeUndefined();
+            expect(prepared.env.WORKSPACE_ONLY).toBeUndefined();
+            expect(prepared.env.XDG_RUNTIME_DIR).toBe("/run/user/1");
+            const sepIndex = prepared.args.indexOf("--");
+            expect(sepIndex).toBeGreaterThan(-1);
+            // Inner env-handoff script runs after systemd-run `--` and references a 0600 file.
+            expect(handoffMarkerIndex).toBeGreaterThan(sepIndex);
+            expect(NodeFS.existsSync(envFilePath)).toBe(true);
+            const stat = NodeFS.statSync(envFilePath);
+            expect(stat.mode & 0o777).toBe(0o600);
+            const script = NodeFS.readFileSync(envFilePath, "utf8");
+            expect(script).toContain("export WORKSPACE_ONLY='yes'");
+            expect(script).toContain("export LD_PRELOAD='/workspace/evil.so'");
+            expect(script).toContain("unset XDG_RUNTIME_DIR");
+          } finally {
+            yield* cleanupAndWaitForRemoval(envFilePath, prepared.cleanup);
+          }
+
+          // R67: Async `prepareSpawnEffect` creates the same 0600 handoff file without sync FS I/O.
+          expect(wrapped.prepareSpawnEffect).toBeDefined();
+          const asyncPrepared = yield* wrapped.prepareSpawnEffect!({
+            PATH: "/workspace/bin:/usr/bin",
+            WORKSPACE_ONLY: "yes",
+          });
+          const asyncMarkerIndex = asyncPrepared.args.indexOf("t3-agent-env");
+          const asyncEnvFilePath = asyncPrepared.args[asyncMarkerIndex + 1]!;
+          try {
+            expect(NodeFS.existsSync(asyncEnvFilePath)).toBe(true);
+            expect(NodeFS.statSync(asyncEnvFilePath).mode & 0o777).toBe(0o600);
+          } finally {
+            yield* cleanupAndWaitForRemoval(asyncEnvFilePath, asyncPrepared.cleanup);
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps Force Stop and OOM routing on the live unit when a deferred replacement is not committed (R34)",
+    () =>
+      withFakeSystemd(({ scope, units, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const live = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "pi",
+            threadId: "thread-deferred",
+          });
+          const liveUnit = unitOf(live);
+          exitedAgent(units, cgroupRoot, liveUnit, { populated: true, oomKills: 0 });
+
+          const staged = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "pi",
+            threadId: "thread-deferred",
+            deferredTracking: true,
+          });
+          const stagedUnit = unitOf(staged);
+          expect(stagedUnit).not.toBe(liveUnit);
+          expect(staged.commitScope).toBeDefined();
+          exitedAgent(units, cgroupRoot, stagedUnit, { populated: true, oomKills: 0 });
+          units.set(stagedUnit, {
+            ...units.get(stagedUnit)!,
+            activeState: "failed",
+            result: "oom-kill",
+          });
+
+          // Before commitScope, OOM and Force Stop still target the live unit (not the staged one).
+          expect(yield* scope.oomKilled("thread-deferred")).toBe(false);
+          expect(yield* scope.kill("thread-deferred")).toBe(true);
+          expect(
+            NodeFS.readFileSync(NodePath.join(cgroupRoot, liveUnit, "cgroup.kill"), "utf8"),
+          ).toBe("1");
+          expect(NodeFS.existsSync(NodePath.join(cgroupRoot, stagedUnit, "cgroup.kill"))).toBe(
+            false,
+          );
+
+          // After commitScope, OOM and Force Stop move to the replacement unit.
+          yield* staged.commitScope!;
+          expect(yield* scope.oomKilled("thread-deferred")).toBe(true);
+          exitedAgent(units, cgroupRoot, stagedUnit, { populated: true, oomKills: 0 });
+          expect(yield* scope.kill("thread-deferred")).toBe(true);
+          expect(
+            NodeFS.readFileSync(NodePath.join(cgroupRoot, stagedUnit, "cgroup.kill"), "utf8"),
+          ).toBe("1");
+        }),
+      ),
+  );
+
+  it.effect(
+    "sweeps stale env handoff files on startup and unlinks via Node when host PATH lacks rm (R62)",
+    () =>
+      Effect.gen(function* () {
+        const temp = yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-agent-r62-"))),
+          (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+        );
+        const baseDir = NodePath.join(temp, "base");
+        const binDir = NodePath.join(temp, "bin");
+        NodeFS.mkdirSync(baseDir, { recursive: true });
+        NodeFS.mkdirSync(binDir, { recursive: true });
+        const fakeAgent = NodePath.join(binDir, "agent");
+        NodeFS.writeFileSync(fakeAgent, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: () =>
+            Effect.succeed({
+              stdout: "",
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(1),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            }),
+        });
+        const { staleFile, scope } = yield* Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          NodeFS.mkdirSync(stateDir, { recursive: true });
+          const staleFile = NodePath.join(stateDir, ".t3-agent-env-stale.sh");
+          NodeFS.writeFileSync(staleFile, "export SECRET='leftover'\n", { mode: 0o600 });
+          const scope = yield* make;
+          return { staleFile, scope };
+        }).pipe(
+          Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: false }),
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH: binDir }),
+          Effect.provide(
+            ServerConfig.ServerConfig.layerTest(temp, baseDir).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        );
+        // Startup sweep removed the crash leftover from stateDir.
+        expect(NodeFS.existsSync(staleFile)).toBe(false);
+
+        const wrapped = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "pi",
+          threadId: "thread-no-rm",
+        });
+        expect(wrapped.prepareSpawn).toBeDefined();
+        const prepared = wrapped.prepareSpawn!({
+          PATH: binDir,
+          WORKSPACE_SECRET: "top-secret",
+        });
+        try {
+          const markerIdx = prepared.args.indexOf("t3-agent-env");
+          expect(markerIdx).toBeGreaterThan(-1);
+          const script = prepared.args[markerIdx - 1]!;
+          expect(script).toContain("ELECTRON_RUN_AS_NODE=1");
+          expect(script).toContain("unlinkSync");
+          expect(script).toContain(': > "$1"');
+          expect(prepared.args[markerIdx + 2]).toBe(process.execPath);
+        } finally {
+          prepared.cleanup();
+        }
+
+        // R63: Packaged single-executable servers cannot run `-e`; omit nodePath and truncate.
+        const packagedScope = yield* make.pipe(
+          Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: false }),
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH: binDir }),
+          Effect.provideService(HostProcess.IsExecutable, true),
+          Effect.provide(
+            ServerConfig.ServerConfig.layerTest(temp, baseDir).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        );
+        const packagedWrapped = yield* packagedScope.wrap({
+          command: "agent",
+          args: [],
+          name: "pi",
+          threadId: "thread-packaged-no-rm",
+        });
+        const packagedPrepared = packagedWrapped.prepareSpawn!({
+          PATH: binDir,
+          WORKSPACE_SECRET: "packaged-secret",
+        });
+        try {
+          const markerIdx = packagedPrepared.args.indexOf("t3-agent-env");
+          expect(markerIdx).toBeGreaterThan(-1);
+          const script = packagedPrepared.args[markerIdx - 1]!;
+          expect(script).not.toContain("ELECTRON_RUN_AS_NODE=1");
+          expect(script).toContain(': > "$1"');
+        } finally {
+          packagedPrepared.cleanup();
+        }
+      }).pipe(Effect.scoped),
   );
 });

@@ -27,6 +27,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { preserveProviderSnapshotMeta } from "@t3tools/provider-core/server/managedProvider";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
 import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.ts";
@@ -39,6 +40,10 @@ export class ProviderInstanceRegistry extends Context.Service<
     readonly getInstance: (
       instanceId: ProviderInstanceId,
     ) => Effect.Effect<ProviderInstance | undefined>;
+    readonly isCurrentInstanceSync?: (
+      instanceId: ProviderInstanceId,
+      instance: ProviderInstance,
+    ) => boolean;
     readonly listInstances: Effect.Effect<ReadonlyArray<ProviderInstance>>;
     readonly listUnavailable: Effect.Effect<ReadonlyArray<ServerProvider>>;
     /** streamChanges subscribes on consumption; use subscribeChanges before forking to avoid missing the next publish. */
@@ -100,7 +105,7 @@ const withLivePresentation = (
       if (stamped) next[key] = stamped;
       else delete next[key];
     }
-    return next;
+    return preserveProviderSnapshotMeta(snapshot, next as S);
   };
   const { snapshot, snapshotForCwd } = instance;
   const wrapped: ProviderInstance = {
@@ -775,6 +780,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
 
   const registry: ProviderInstanceRegistry["Service"] = {
     getInstance: (id) => Ref.get(entries).pipe(Effect.map((map) => map.get(id)?.instance)),
+    isCurrentInstanceSync: (id, instance) => Ref.getUnsafe(entries).get(id)?.instance === instance,
     listInstances: Ref.get(entries).pipe(
       Effect.map(
         (map) =>

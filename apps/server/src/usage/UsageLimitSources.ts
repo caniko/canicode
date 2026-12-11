@@ -12,7 +12,7 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { hubRoutes } from "@t3tools/shared/usageLimits";
+import { hubRoutes, sameUsageLimitCommandCoverage } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -127,6 +127,22 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
     : "Could not read the management key from its secret provider.";
 }
 
+const usageLimitCommandCoverageRevisionBySnapshot = new WeakMap<
+  ReadonlyArray<UsageLimitSourceSnapshot>,
+  number
+>();
+
+/**
+ * Returns the publication-order `/usage-limits` command coverage revision stamped when this
+ * snapshot was published by `UsageLimitSources` (R62). Returns `undefined` for synthetic arrays
+ * created outside `UsageLimitSources.make` (such as mocked test layers).
+ */
+export function getUsageLimitCommandCoverageRevision(
+  sources: ReadonlyArray<UsageLimitSourceSnapshot>,
+): number | undefined {
+  return usageLimitCommandCoverageRevisionBySnapshot.get(sources);
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* makeCliproxyApi;
@@ -140,7 +156,10 @@ export const make = Effect.gen(function* () {
     const resolved = yield* resolveSettingsSecrets(secrets, UsageLimitSourceConfig, config);
     return settingsSecretLiteral(resolved.managementKey);
   });
-  const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
+  let coverageRevision = 0;
+  const initialSources: ReadonlyArray<UsageLimitSourceSnapshot> = [];
+  usageLimitCommandCoverageRevisionBySnapshot.set(initialSources, coverageRevision);
+  const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>(initialSources);
   const changes = yield* Effect.acquireRelease(
     PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>(),
     PubSub.shutdown,
@@ -213,10 +232,17 @@ export const make = Effect.gen(function* () {
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
     next: ReadonlyArray<UsageLimitSourceSnapshot>,
   ) {
-    const changed = yield* Ref.modify(stateRef, (previous) =>
-      Equal.equals(previous, next) ? [false, previous] : [true, next],
-    );
-    if (changed) yield* PubSub.publish(changes, next);
+    const published = yield* Ref.modify(stateRef, (previous) => {
+      if (Equal.equals(previous, next)) return [null, previous] as const;
+      if (!sameUsageLimitCommandCoverage(previous, next)) {
+        coverageRevision += 1;
+      }
+      // Clone to a fresh array reference so each publication carries an immutable coverage revision.
+      const snapshot: ReadonlyArray<UsageLimitSourceSnapshot> = [...next];
+      usageLimitCommandCoverageRevisionBySnapshot.set(snapshot, coverageRevision);
+      return [snapshot, snapshot] as const;
+    });
+    if (published !== null) yield* PubSub.publish(changes, published);
   });
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.

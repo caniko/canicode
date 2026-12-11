@@ -393,6 +393,8 @@ export class ProviderAdapterForkThreadError extends Schema.TaggedError<ProviderA
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     cause: Schema.optional(Schema.Defect()),
+    /** Deterministic rejection (e.g. incompatible profile) that should fall back without retries. */
+    nonRetryable: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -693,6 +695,7 @@ export interface ProviderAdapterV2RollbackThreadInput {
 export interface ProviderAdapterV2ForkThreadInput {
   readonly sourceProviderThread: OrchestrationV2ProviderThread;
   readonly sourceProviderTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  readonly sourceCwd?: string | null;
   readonly providerTurnId?: ProviderTurnId;
   /** The message that started the run `providerTurnId` belongs to. */
   readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;

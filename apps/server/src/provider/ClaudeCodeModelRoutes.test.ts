@@ -1,17 +1,42 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { type ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
-import { makeClaudeCodeModelRoutes } from "./ClaudeCodeModelRoutes.ts";
+import {
+  makeClaudeCodeModelRoutes,
+  NO_CLAUDE_MODEL_SETTINGS_KEY,
+  resolveClaudeModelSettingsKey,
+} from "./ClaudeCodeModelRoutes.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogApiModelId,
 } from "./ClaudeModelCatalog.ts";
 
 describe("Claude Code model routes", () => {
+  it.live("does not fingerprint a settings source rejected by the SDK schema", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const settingsDir = path.join(cwd, ".claude");
+      yield* fs.makeDirectory(settingsDir);
+      const settings = path.join(settingsDir, "settings.json");
+      yield* fs.writeFileString(settings, '{"model":42}');
+      assert.isUndefined(yield* resolveClaudeModelSettingsKey(["project"], cwd));
+      yield* fs.writeFileString(settings, "{}");
+      assert.strictEqual(
+        yield* resolveClaudeModelSettingsKey(["project"], cwd),
+        NO_CLAUDE_MODEL_SETTINGS_KEY,
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "a turn that starts before the first probe settles waits and then gets its routes",
     () =>

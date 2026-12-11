@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -1902,4 +1903,708 @@ describe("parseAgentSessionTranscript", () => {
         : { title: thread.title, texts: thread.messages.map((message) => message.text) },
     ).toEqual(expected);
   });
+
+  it.effect(
+    "scans Claude and Pi transcripts from unwound host profiles, honors Windows USERPROFILE for Pi session dirs, and keeps inherited CLAUDE_CONFIG_DIR tilde literal (S157, S176, S179)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scanner-s157-" });
+          const cleanHome = path.join(root, "clean-home");
+          const wrongPosixHome = path.join(root, "wrong-posix-home");
+          const dirtyHome = path.join(root, "dirty-home");
+          const cleanProject = path.join(root, "repo-clean");
+          const piProject = path.join(root, "repo-pi");
+          const tildeLiteralProject = path.join(root, "repo-tilde-literal");
+          yield* fs.makeDirectory(cleanProject, { recursive: true });
+          yield* fs.makeDirectory(piProject, { recursive: true });
+          yield* fs.makeDirectory(tildeLiteralProject, { recursive: true });
+
+          // Put Claude transcript under the unwound cleanHome/.claude and an empty dir under dirtyHome.
+          const claudeProjectDir = path.join(cleanHome, ".claude", "projects", "repo-clean");
+          yield* fs.makeDirectory(claudeProjectDir, { recursive: true });
+          yield* fs.makeDirectory(path.join(dirtyHome, ".claude", "projects"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(claudeProjectDir, "session-clean.jsonl"),
+            [
+              JSON.stringify({ type: "user", cwd: cleanProject, message: { content: "hello" } }),
+              JSON.stringify({
+                type: "assistant",
+                cwd: cleanProject,
+                message: { content: [{ type: "text", text: "hi" }] },
+              }),
+            ].join("\n"),
+          );
+
+          // S179: Give HOME (`wrongPosixHome`) and USERPROFILE (`cleanHome`) distinct directories
+          // so omitting `isWindows` on `resolvePiSessionsDir` fails this test.
+          const piCustomSessions = path.join(cleanHome, "pi-sessions", "repo-pi");
+          yield* fs.makeDirectory(piCustomSessions, { recursive: true });
+          yield* fs.makeDirectory(path.join(wrongPosixHome, "pi-sessions"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(piCustomSessions, "session-pi.jsonl"),
+            [
+              JSON.stringify({
+                type: "session",
+                id: "pi-s157",
+                timestamp: "2026-09-01T00:00:00.000Z",
+                cwd: piProject,
+              }),
+              JSON.stringify({
+                type: "message",
+                message: { role: "user", content: [{ type: "text", text: "from pi" }] },
+              }),
+              JSON.stringify({
+                type: "message",
+                message: { role: "assistant", content: [{ type: "text", text: "answered" }] },
+              }),
+            ].join("\n"),
+          );
+
+          const direnvDiff = NodeZlib.deflateSync(
+            JSON.stringify({
+              p: { HOME: wrongPosixHome, USERPROFILE: cleanHome },
+              n: {
+                HOME: dirtyHome,
+                USERPROFILE: dirtyHome,
+                CLAUDE_CONFIG_DIR: path.join(dirtyHome, ".claude-dirty"),
+                PI_CODING_AGENT_DIR: path.join(dirtyHome, ".pi-dirty"),
+              },
+            }),
+          ).toString("base64url");
+
+          const scannerLayer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude"),
+            codexHomePath: path.join(root, "empty-codex"),
+            configBaseDir: path.join(root, "t3-config"),
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+              [ProviderInstanceId.make("pi")]: {
+                driver: ProviderDriverKind.make("pi"),
+                enabled: true,
+                environment: [
+                  { name: "HOME", value: wrongPosixHome, sensitive: false },
+                  { name: "USERPROFILE", value: cleanHome, sensitive: false },
+                  { name: "PI_CODING_AGENT_SESSION_DIR", value: "~/pi-sessions", sensitive: false },
+                ],
+                config: {},
+              },
+            },
+          });
+
+          const scanned = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) => scanner.scan,
+          ).pipe(
+            Effect.provide(scannerLayer),
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(HostProcess.HomeDirectory, dirtyHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: dirtyHome,
+              USERPROFILE: dirtyHome,
+              CLAUDE_CONFIG_DIR: path.join(dirtyHome, ".claude-dirty"),
+              PI_CODING_AGENT_DIR: path.join(dirtyHome, ".pi-dirty"),
+              DIRENV_DIFF: direnvDiff,
+            }),
+          );
+
+          const candidatePaths = scanned.candidates.map((candidate) => candidate.path);
+          const cleanProjectReal = yield* fs.realPath(cleanProject);
+          const piProjectReal = yield* fs.realPath(piProject);
+          expect(candidatePaths).toContain(cleanProjectReal);
+          expect(candidatePaths).toContain(piProjectReal);
+
+          // S176 + S188: Inherited `CLAUDE_CONFIG_DIR: "~/tilde-only"` must NOT be tilde-expanded
+          // against HOME (matching ClaudeHome.resolveClaudeHomePath), AND recentThreads must find
+          // the real transcript stored under the literal workspace-relative `~/tilde-only` dir
+          // (matching ClaudeAdapterV2 transcript lookup).
+          const nowMs = Date.parse("2026-09-02T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const expandedTildeDir = path.join(cleanHome, "tilde-only", "projects", "repo-tilde");
+          yield* fs.makeDirectory(expandedTildeDir, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(expandedTildeDir, "session-tilde-wrong.jsonl"),
+            [
+              JSON.stringify({
+                type: "user",
+                sessionId: "session-tilde-wrong",
+                cwd: tildeLiteralProject,
+                timestamp: "2026-09-02T11:00:00.000Z",
+                message: { content: "should not expand inherited tilde" },
+              }),
+              JSON.stringify({
+                type: "assistant",
+                sessionId: "session-tilde-wrong",
+                cwd: tildeLiteralProject,
+                timestamp: "2026-09-02T11:01:00.000Z",
+                message: { content: [{ type: "text", text: "ok" }] },
+              }),
+            ].join("\n"),
+          );
+          const literalWorkspaceTildeDir = path.join(
+            tildeLiteralProject,
+            "~",
+            "tilde-only",
+            "projects",
+            "repo-tilde",
+          );
+          yield* fs.makeDirectory(literalWorkspaceTildeDir, { recursive: true });
+          const literalTranscriptPath = path.join(
+            literalWorkspaceTildeDir,
+            "session-tilde-real.jsonl",
+          );
+          yield* fs.writeFileString(
+            literalTranscriptPath,
+            [
+              JSON.stringify({
+                type: "user",
+                sessionId: "session-tilde-real",
+                cwd: tildeLiteralProject,
+                timestamp: "2026-09-02T11:30:00.000Z",
+                message: { content: "real literal tilde transcript" },
+              }),
+              JSON.stringify({
+                type: "assistant",
+                sessionId: "session-tilde-real",
+                cwd: tildeLiteralProject,
+                timestamp: "2026-09-02T11:31:00.000Z",
+                message: { content: [{ type: "text", text: "found" }] },
+              }),
+            ].join("\n"),
+          );
+          const literalMtimeSeconds = (nowMs - 60_000) / 1000;
+          yield* fs.utimes(literalTranscriptPath, literalMtimeSeconds, literalMtimeSeconds);
+          const s176Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-2"),
+            codexHomePath: path.join(root, "empty-codex-2"),
+            configBaseDir: path.join(root, "t3-config-2"),
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+            },
+          });
+          const [s176Scanned, s188Threads] = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) =>
+              Effect.all([
+                scanner.scan,
+                scanner.recentThreads(tildeLiteralProject, []).pipe(
+                  Stream.runCollect,
+                  Effect.map((items) =>
+                    items.flatMap((item) =>
+                      item._tag === "Importable" ? [item.thread.providerSessionId] : [],
+                    ),
+                  ),
+                ),
+              ]),
+          ).pipe(
+            Effect.provide(s176Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: "~/tilde-only",
+            }),
+          );
+          const tildeLiteralProjectReal = yield* fs.realPath(tildeLiteralProject);
+          expect(s176Scanned.candidates.map((candidate) => candidate.path)).not.toContain(
+            tildeLiteralProjectReal,
+          );
+          expect(s188Threads).toEqual(["session-tilde-real"]);
+
+          // S203: Windows root-relative (`\claude-config`) and drive-relative (`D:claude-config`)
+          // CLAUDE_CONFIG_DIR values are cwd-dependent and anchor against each workspace root
+          // (drive letter or UNC share), while fully anchored paths return undefined.
+          expect(
+            AgentSessionScanner.resolveWorkspaceRelativeClaudeConfigDir(
+              "\\claude-config",
+              "D:\\workspace\\repo",
+              true,
+              (base, target) => `${base}/${target}`,
+            ),
+          ).toBe("D:\\claude-config");
+          expect(
+            AgentSessionScanner.resolveWorkspaceRelativeClaudeConfigDir(
+              "\\claude-config",
+              "\\\\fileserver\\share\\repo",
+              true,
+              (base, target) => `${base}/${target}`,
+            ),
+          ).toBe("\\\\fileserver\\share\\claude-config");
+          expect(
+            AgentSessionScanner.resolveWorkspaceRelativeClaudeConfigDir(
+              "D:claude-config",
+              "D:\\workspace\\repo",
+              true,
+              (base, target) => `${base}/${target}`,
+            ),
+          ).toBe("D:\\workspace\\repo\\claude-config");
+          expect(
+            AgentSessionScanner.resolveWorkspaceRelativeClaudeConfigDir(
+              "C:\\abs-claude",
+              "D:\\workspace\\repo",
+              true,
+              (base, target) => `${base}/${target}`,
+            ),
+          ).toBeUndefined();
+          expect(
+            AgentSessionScanner.resolveWorkspaceRelativeClaudeConfigDir(
+              "\\\\fileserver\\share\\abs-claude",
+              "D:\\workspace\\repo",
+              true,
+              (base, target) => `${base}/${target}`,
+            ),
+          ).toBeUndefined();
+
+          // S211: Importing a main checkout with a relative `CLAUDE_CONFIG_DIR` also discovers
+          // transcripts under linked worktrees' relative config directories.
+          const s211MainRepo = path.join(root, "s211-main");
+          const s211Worktree = path.join(root, "s211-wt");
+          const s211WorktreeGitDir = path.join(s211MainRepo, ".git", "worktrees", "wt1");
+          yield* fs.makeDirectory(s211WorktreeGitDir, { recursive: true });
+          yield* fs.makeDirectory(s211Worktree, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(s211MainRepo, ".git", "config"),
+            "[core]\n\tbare = false\n",
+          );
+          yield* fs.writeFileString(
+            path.join(s211MainRepo, ".git", "HEAD"),
+            "ref: refs/heads/main\n",
+          );
+          yield* fs.writeFileString(
+            path.join(s211Worktree, ".git"),
+            `gitdir: ${s211WorktreeGitDir}\n`,
+          );
+          yield* fs.writeFileString(
+            path.join(s211WorktreeGitDir, "gitdir"),
+            `${path.join(s211Worktree, ".git")}\n`,
+          );
+          yield* fs.writeFileString(path.join(s211WorktreeGitDir, "commondir"), "../..\n");
+          yield* fs.writeFileString(
+            path.join(s211WorktreeGitDir, "HEAD"),
+            "ref: refs/heads/feat/wt1\n",
+          );
+          const s211WtTranscriptDir = path.join(
+            s211Worktree,
+            ".claude-profile",
+            "projects",
+            "wt-proj",
+          );
+          yield* fs.makeDirectory(s211WtTranscriptDir, { recursive: true });
+          const s211WtTranscriptPath = path.join(s211WtTranscriptDir, "session-s211-wt.jsonl");
+          yield* fs.writeFileString(
+            s211WtTranscriptPath,
+            [
+              JSON.stringify({
+                type: "user",
+                sessionId: "session-s211-wt",
+                cwd: s211Worktree,
+                timestamp: "2026-09-02T11:40:00.000Z",
+                message: { content: "worktree relative config transcript" },
+              }),
+              JSON.stringify({
+                type: "assistant",
+                sessionId: "session-s211-wt",
+                cwd: s211Worktree,
+                timestamp: "2026-09-02T11:41:00.000Z",
+                message: { content: [{ type: "text", text: "imported from worktree" }] },
+              }),
+            ].join("\n"),
+          );
+          yield* fs.utimes(s211WtTranscriptPath, literalMtimeSeconds, literalMtimeSeconds);
+          const s211Threads = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) =>
+              scanner.recentThreads(s211MainRepo, []).pipe(
+                Stream.runCollect,
+                Effect.map((items) =>
+                  items.flatMap((item) =>
+                    item._tag === "Importable" ? [item.thread.providerSessionId] : [],
+                  ),
+                ),
+              ),
+          ).pipe(
+            Effect.provide(s176Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: ".claude-profile",
+            }),
+          );
+          expect(s211Threads).toEqual(["session-s211-wt"]);
+
+          // S219: Onboarding `scan` also discovers linked-worktree-only relative Claude history
+          // when the main checkout is a known project root.
+          const s219Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-s219"),
+            codexHomePath: path.join(root, "empty-codex-s219"),
+            configBaseDir: path.join(root, "t3-config-s219"),
+            importedWorkspaceRoots: [s211MainRepo],
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+            },
+          });
+          const s219Scan = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) => scanner.scan,
+          ).pipe(
+            Effect.provide(s219Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: ".claude-profile",
+            }),
+          );
+          expect(
+            s219Scan.candidates.some(
+              (candidate) =>
+                candidate.path === s211MainRepo &&
+                candidate.sources.includes("claudeAgent") &&
+                candidate.threadCount >= 1,
+            ),
+          ).toBe(true);
+
+          // S228: Deduplicate physical profile roots across global and workspace-relative passes
+          // so two Claude instances pointing at the same physical profile never duplicate-import.
+          const s228Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-s228"),
+            codexHomePath: path.join(root, "empty-codex-s228"),
+            configBaseDir: path.join(root, "t3-config-s228"),
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: path.join(s211Worktree, ".claude-profile") },
+              },
+              [ProviderInstanceId.make("claudeAgentRel")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+            },
+          });
+          const s228Threads = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) =>
+              scanner.recentThreads(s211MainRepo, []).pipe(
+                Stream.runCollect,
+                Effect.map((items) =>
+                  items.flatMap((item) =>
+                    item._tag === "Importable"
+                      ? [`${item.thread.providerInstanceId}:${item.thread.providerSessionId}`]
+                      : [],
+                  ),
+                ),
+              ),
+          ).pipe(
+            Effect.provide(s228Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: ".claude-profile",
+            }),
+          );
+          expect(s228Threads).toEqual(["claudeAgent:session-s211-wt"]);
+
+          // S273: When only a linked worktree is known, relative-profile discovery also includes
+          // the main checkout so transcripts under `<mainRepo>/.claude-profile` are discovered.
+          const s273MainRepo = path.join(root, "s273-main");
+          const s273Worktree = path.join(root, "s273-wt");
+          yield* fs.makeDirectory(path.join(s273MainRepo, ".git", "worktrees", "wt1"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            path.join(s273MainRepo, ".git", "config"),
+            "[core]\n\tbare = false\n",
+          );
+          yield* fs.writeFileString(
+            path.join(s273MainRepo, ".git", "worktrees", "wt1", "commondir"),
+            "../..\n",
+          );
+          yield* fs.writeFileString(
+            path.join(s273MainRepo, ".git", "worktrees", "wt1", "gitdir"),
+            `${path.join(s273Worktree, ".git")}\n`,
+          );
+          yield* fs.makeDirectory(s273Worktree, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(s273Worktree, ".git"),
+            `gitdir: ${path.join(s273MainRepo, ".git", "worktrees", "wt1")}\n`,
+          );
+          const s273MainTranscriptDir = path.join(
+            s273MainRepo,
+            ".claude-profile",
+            "projects",
+            "s273-main-slug",
+          );
+          yield* fs.makeDirectory(s273MainTranscriptDir, { recursive: true });
+          const s273MainTranscriptPath = path.join(
+            s273MainTranscriptDir,
+            "session-s273-main.jsonl",
+          );
+          yield* fs.writeFileString(
+            s273MainTranscriptPath,
+            [
+              JSON.stringify({
+                type: "user",
+                cwd: s273MainRepo,
+                sessionId: "session-s273-main",
+                timestamp: "2026-09-02T11:40:00.000Z",
+                message: { content: "main checkout relative transcript" },
+              }),
+              JSON.stringify({
+                type: "assistant",
+                cwd: s273MainRepo,
+                sessionId: "session-s273-main",
+                timestamp: "2026-09-02T11:41:00.000Z",
+                message: { content: [{ type: "text", text: "main checkout response" }] },
+              }),
+            ].join("\n"),
+          );
+          yield* fs.utimes(s273MainTranscriptPath, literalMtimeSeconds, literalMtimeSeconds);
+          const s273Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-s273"),
+            codexHomePath: path.join(root, "empty-codex-s273"),
+            configBaseDir: path.join(root, "t3-config-s273"),
+            importedWorkspaceRoots: [s273Worktree],
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+            },
+          });
+          const scanS273 = Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) => scanner.scan,
+          ).pipe(
+            Effect.provide(s273Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: ".claude-profile",
+            }),
+          );
+          const s273Scan = yield* scanS273;
+          expect(
+            s273Scan.candidates.some(
+              (candidate) =>
+                candidate.path === s273MainRepo &&
+                candidate.sources.includes("claudeAgent") &&
+                candidate.threadCount >= 1,
+            ),
+          ).toBe(true);
+          expect(s273Scan.truncated).toBeUndefined();
+          const s273Commondir = path.join(s273MainRepo, ".git", "worktrees", "wt1", "commondir");
+          yield* fs.remove(s273Commondir);
+          yield* fs.makeDirectory(s273Commondir);
+          const incompleteS273 = yield* scanS273;
+          expect(incompleteS273.truncated).toBe(true);
+          expect(
+            incompleteS273.candidates.some((candidate) => candidate.path === s273MainRepo),
+          ).toBe(false);
+          yield* fs.remove(s273Commondir);
+          yield* fs.writeFileString(s273Commondir, "../..\n");
+          const workingTreeGitfile = path.join(s273Worktree, ".git");
+          for (const operation of ["realPath", "stat"] as const) {
+            const entered = yield* Deferred.make<void>();
+            const stalled = Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never));
+            const stalledFs = {
+              ...fs,
+              realPath: (target: string) =>
+                operation === "realPath" && target === s273Worktree ? stalled : fs.realPath(target),
+              stat: (target: string) =>
+                operation === "stat" && target === workingTreeGitfile ? stalled : fs.stat(target),
+            };
+            const scanning = yield* scanS273.pipe(
+              Effect.provideService(FileSystem.FileSystem, stalledFs),
+              Effect.forkChild,
+            );
+            yield* Deferred.await(entered);
+            yield* TestClock.adjust("2 seconds");
+            expect((yield* Fiber.join(scanning)).truncated, operation).toBe(true);
+          }
+
+          const extraWorktree = path.join(root, "s273-extra-wt");
+          const extraMetadata = path.join(s273MainRepo, ".git", "worktrees", "extra");
+          const extraGitdir = path.join(extraMetadata, "gitdir");
+          const extraBacklink = path.join(extraWorktree, ".git");
+          yield* fs.makeDirectory(extraGitdir, { recursive: true });
+          expect((yield* scanS273).truncated).toBe(true);
+          yield* fs.remove(extraGitdir);
+          yield* fs.writeFileString(extraGitdir, `${extraBacklink}\n`);
+          yield* fs.makeDirectory(extraBacklink, { recursive: true });
+          expect((yield* scanS273).truncated).toBe(true);
+
+          // S272: Truncation in the workspace-relative Claude pass (e.g. >64 linked worktrees)
+          // propagates into `scan.truncated`.
+          const s272Repo = path.join(root, "s272-many-wt");
+          yield* fs.makeDirectory(path.join(s272Repo, ".git", "worktrees"), { recursive: true });
+          for (let index = 0; index < 65; index += 1) {
+            const wtMeta = path.join(s272Repo, ".git", "worktrees", `wt-${index}`);
+            yield* fs.makeDirectory(wtMeta, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(wtMeta, "gitdir"),
+              `${path.join(root, `s272-wt-${index}`, ".git")}\n`,
+            );
+          }
+          const s272Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-s272"),
+            codexHomePath: path.join(root, "empty-codex-s272"),
+            configBaseDir: path.join(root, "t3-config-s272"),
+            importedWorkspaceRoots: [s272Repo],
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+            },
+          });
+          const s272Scan = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) => scanner.scan,
+          ).pipe(
+            Effect.provide(s272Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: ".claude-profile",
+            }),
+          );
+          expect(s272Scan.truncated).toBe(true);
+
+          // S281: Multiple known worktrees of the same Git repo deduplicate by common gitdir
+          // and must not double-charge the 64-entry linked-worktree budget.
+          const s281Repo = path.join(root, "s281-dedup-repo");
+          yield* fs.makeDirectory(path.join(s281Repo, ".git", "worktrees"), { recursive: true });
+          const s281Wt0 = path.join(root, "s281-wt-0");
+          yield* fs.makeDirectory(s281Wt0, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(s281Wt0, ".git"),
+            `gitdir: ${path.join(s281Repo, ".git", "worktrees", "wt-0")}\n`,
+          );
+          for (let index = 0; index < 40; index += 1) {
+            const wtMeta = path.join(s281Repo, ".git", "worktrees", `wt-${index}`);
+            yield* fs.makeDirectory(wtMeta, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(wtMeta, "gitdir"),
+              `${path.join(root, `s281-wt-${index}`, ".git")}\n`,
+            );
+          }
+          const s281Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-s281"),
+            codexHomePath: path.join(root, "empty-codex-s281"),
+            configBaseDir: path.join(root, "t3-config-s281"),
+            importedWorkspaceRoots: [s281Repo, s281Wt0],
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+              },
+            },
+          });
+          const s281Scan = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) => scanner.scan,
+          ).pipe(
+            Effect.provide(s281Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, {
+              HOME: cleanHome,
+              CLAUDE_CONFIG_DIR: ".claude-profile",
+            }),
+          );
+          expect(s281Scan.truncated).toBeUndefined();
+
+          // S299: Pi session discovery honors explicit `--session-dir` launchArgs alongside
+          // the default Pi sessions directory.
+          const s299Workspace = path.join(root, "s299-workspace");
+          const s299CustomSessionDir = path.join(root, "s299-pi-sessions");
+          const s299DefaultAgentDir = path.join(root, "s299-pi-agent");
+          yield* fs.makeDirectory(s299Workspace, { recursive: true });
+          yield* fs.makeDirectory(s299CustomSessionDir, { recursive: true });
+          yield* fs.makeDirectory(path.join(s299DefaultAgentDir, "sessions"), { recursive: true });
+          const s299SessionFile = path.join(s299CustomSessionDir, "2026-09-02_s299.jsonl");
+          yield* fs.writeFileString(
+            s299SessionFile,
+            [
+              JSON.stringify({
+                type: "session",
+                version: 3,
+                id: "pi-s299-session",
+                cwd: s299Workspace,
+              }),
+              JSON.stringify({
+                type: "message",
+                id: "m1",
+                parentId: null,
+                timestamp: "2026-09-02T11:50:00.000Z",
+                message: { role: "user", content: "session-dir prompt" },
+              }),
+              JSON.stringify({
+                type: "message",
+                id: "m2",
+                parentId: "m1",
+                timestamp: "2026-09-02T11:51:00.000Z",
+                message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+              }),
+            ].join("\n"),
+          );
+          yield* fs.utimes(s299SessionFile, literalMtimeSeconds, literalMtimeSeconds);
+          const s299Layer = layerScannerTest({
+            claudeHomePath: path.join(root, "unused-claude-s299"),
+            codexHomePath: path.join(root, "empty-codex-s299"),
+            configBaseDir: path.join(root, "t3-config-s299"),
+            providerInstances: {
+              [ProviderInstanceId.make("pi")]: {
+                driver: ProviderDriverKind.make("pi"),
+                enabled: true,
+                config: { launchArgs: `--session-dir ${s299CustomSessionDir}` },
+                environment: [
+                  { name: "PI_CODING_AGENT_DIR", value: s299DefaultAgentDir, sensitive: false },
+                ],
+              },
+            },
+          });
+          const s299Scan = yield* Effect.flatMap(
+            AgentSessionScanner.AgentSessionScanner,
+            (scanner) => scanner.scan,
+          ).pipe(
+            Effect.provide(s299Layer),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+            Effect.provideService(HostProcess.Environment, { HOME: cleanHome }),
+          );
+          expect(
+            s299Scan.candidates.some(
+              (candidate) =>
+                candidate.path === s299Workspace &&
+                candidate.sources.includes("pi") &&
+                candidate.threadCount >= 1,
+            ),
+          ).toBe(true);
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
 });

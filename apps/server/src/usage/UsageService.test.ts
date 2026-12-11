@@ -42,6 +42,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as CodexUsageHistory from "./CodexUsageHistory.ts";
@@ -58,6 +59,7 @@ import { MuseUsageHome } from "@t3tools/provider-muse/server";
 import { SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:os", { spy: true });
 vi.mock("../../../../packages/provider-muse/src/server/sdk.ts", async (importOriginal) => {
   const original = await importOriginal<typeof MuseSdk>();
   return {
@@ -211,12 +213,18 @@ const grantUsageAccess = (
     ? settings
     : {
         ...settings,
-        providerInstances: Object.fromEntries(
-          Object.entries(settings.providerInstances).map(([id, instance]) => [
-            id,
-            { enabled: true, usageAccess: "allowed", ...instance },
-          ]),
-        ),
+        providerInstances: {
+          [ProviderInstanceId.make("ohmypi")]: {
+            driver: ProviderDriverKind.make("ohmypi"),
+            enabled: false,
+          },
+          ...Object.fromEntries(
+            Object.entries(settings.providerInstances).map(([id, instance]) => [
+              id,
+              { enabled: true, usageAccess: "allowed", ...instance },
+            ]),
+          ),
+        },
       };
 
 // Usage never reads an unconfigured default instance, so cases that read one add it explicitly.
@@ -3047,5 +3055,682 @@ describe("UsageService", () => {
           "Pi usage must remain present when sharing a directory with Claude",
         );
       }),
+  );
+
+  it.effect(
+    "unwinds host DIRENV_DIFF profile selectors while preserving explicit instance overrides (S13)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        const direnvClaude = NodePath.join(home, "direnv-claude");
+        const direnvPi = NodePath.join(home, "direnv-pi");
+        const explicitPi = NodePath.join(home, "explicit-pi");
+        const unwoundClaudeProjects = NodePath.join(home, ".claude", "projects", "p1");
+        const explicitPiSessions = NodePath.join(explicitPi, "sessions");
+        const direnvClaudeProjects = NodePath.join(direnvClaude, "projects", "p1");
+        const direnvPiSessions = NodePath.join(direnvPi, "sessions");
+
+        yield* Effect.promise(async () => {
+          for (const dir of [
+            unwoundClaudeProjects,
+            explicitPiSessions,
+            direnvClaudeProjects,
+            direnvPiSessions,
+          ]) {
+            await NodeFSP.mkdir(dir, { recursive: true });
+          }
+          const claudeEntry = (outputTokens: number) =>
+            `${encodeUnknownJsonString({
+              type: "assistant",
+              timestamp: "2026-08-01T10:00:00Z",
+              requestId: `req-${outputTokens}`,
+              sessionId: `sess-${outputTokens}`,
+              message: {
+                id: `msg-${outputTokens}`,
+                model: "claude-fable-5",
+                usage: { input_tokens: 1, output_tokens: outputTokens },
+              },
+            })}\n`;
+          const piEntry = (outputTokens: number) =>
+            [
+              { type: "session", id: `pi-${outputTokens}` },
+              {
+                type: "message",
+                id: `pi-msg-${outputTokens}`,
+                timestamp: "2026-08-01T10:00:00Z",
+                message: {
+                  role: "assistant",
+                  provider: "anthropic",
+                  model: "claude-fable-5",
+                  usage: { input: 1, output: outputTokens },
+                },
+              },
+            ]
+              .map((line) => encodeUnknownJsonString(line))
+              .join("\n") + "\n";
+
+          // Expected unwound Claude + explicit-instance Pi transcripts: 7 + 13 = 20 output tokens.
+          await NodeFSP.writeFile(NodePath.join(unwoundClaudeProjects, "a.jsonl"), claudeEntry(7));
+          await NodeFSP.writeFile(NodePath.join(explicitPiSessions, "a.jsonl"), piEntry(13));
+          // Stale host-direnv profiles must NOT be scanned (1000 + 2000 would fail the assertion).
+          await NodeFSP.writeFile(
+            NodePath.join(direnvClaudeProjects, "b.jsonl"),
+            claudeEntry(1000),
+          );
+          await NodeFSP.writeFile(NodePath.join(direnvPiSessions, "b.jsonl"), piEntry(2000));
+        });
+
+        const diff = NodeZlib.deflateSync(
+          Buffer.from(
+            JSON.stringify({
+              p: {},
+              n: {
+                CLAUDE_CONFIG_DIR: direnvClaude,
+                PI_CODING_AGENT_DIR: direnvPi,
+              },
+            }),
+            "utf8",
+          ),
+        ).toString("base64url");
+
+        const base = withDefaultInstances({ providerInstances: {} }, "claudeAgent", "pi");
+        const settings = {
+          ...base,
+          providerInstances: {
+            ...base.providerInstances,
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+            [ProviderInstanceId.make("pi")]: {
+              driver: ProviderDriverKind.make("pi"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+              environment: [{ name: "PI_CODING_AGENT_DIR", value: explicitPi, sensitive: false }],
+            },
+          },
+        };
+
+        const service = yield* UsageService.make.pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-direnv-unwind",
+              home,
+              settings,
+              environment: {
+                HOME: home,
+                CLAUDE_CONFIG_DIR: direnvClaude,
+                PI_CODING_AGENT_DIR: direnvPi,
+                DIRENV_DIFF: diff,
+              },
+            }),
+          ),
+        );
+
+        const summary = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(summary), 20);
+      }),
+  );
+
+  it.effect(
+    "uses unwound HOME for Claude usage (S18) while keeping unmigrated Codex usage on raw host CODEX_HOME (S23)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home: root } = yield* setup;
+        const rawHostHome = NodePath.join(root, "raw-direnv-home");
+        const restoredHome = NodePath.join(root, "restored-home");
+        const direnvCodexHome = NodePath.join(root, "direnv-codex");
+        const restoredClaudeProjects = NodePath.join(restoredHome, ".claude", "projects", "p1");
+        const rawClaudeProjects = NodePath.join(rawHostHome, ".claude", "projects", "p1");
+        const direnvCodexSessions = NodePath.join(direnvCodexHome, "sessions", "2026", "08", "02");
+        const fallbackCodexSessions = NodePath.join(
+          rawHostHome,
+          ".codex",
+          "sessions",
+          "2026",
+          "08",
+          "02",
+        );
+
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(restoredClaudeProjects, { recursive: true });
+          await NodeFSP.mkdir(rawClaudeProjects, { recursive: true });
+          await NodeFSP.mkdir(direnvCodexSessions, { recursive: true });
+          await NodeFSP.mkdir(fallbackCodexSessions, { recursive: true });
+
+          const claudeEntry = (outputTokens: number) =>
+            `${encodeUnknownJsonString({
+              type: "assistant",
+              timestamp: "2026-08-02T10:00:00.000Z",
+              requestId: `req-${outputTokens}`,
+              sessionId: `sess-${outputTokens}`,
+              message: {
+                id: `msg-${outputTokens}`,
+                model: "claude-sonnet-4-6",
+                usage: {
+                  input_tokens: 1,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                  output_tokens: outputTokens,
+                },
+              },
+            })}\n`;
+          const codexEntry = (outputTokens: number) =>
+            [
+              {
+                timestamp: "2026-08-02T10:00:00.000Z",
+                type: "session_meta",
+                payload: { id: `codex-${outputTokens}` },
+              },
+              {
+                timestamp: "2026-08-02T10:00:01.000Z",
+                type: "turn_context",
+                payload: { model: "gpt-5.4" },
+              },
+              {
+                timestamp: "2026-08-02T10:00:02.000Z",
+                type: "event_msg",
+                payload: {
+                  type: "token_count",
+                  info: {
+                    last_token_usage: {
+                      input_tokens: 1,
+                      cached_input_tokens: 0,
+                      output_tokens: outputTokens,
+                      reasoning_output_tokens: 0,
+                    },
+                  },
+                },
+              },
+            ]
+              .map((line) => encodeUnknownJsonString(line))
+              .join("\n") + "\n";
+
+          // Expected: restored Claude (11) + raw-host Codex (19) = 30.
+          await NodeFSP.writeFile(
+            NodePath.join(restoredClaudeProjects, "a.jsonl"),
+            claudeEntry(11),
+          );
+          await NodeFSP.writeFile(NodePath.join(rawClaudeProjects, "b.jsonl"), claudeEntry(1000));
+          await NodeFSP.writeFile(
+            NodePath.join(direnvCodexSessions, "rollout-a.jsonl"),
+            codexEntry(19),
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(fallbackCodexSessions, "rollout-b.jsonl"),
+            codexEntry(2000),
+          );
+        });
+
+        const diff = NodeZlib.deflateSync(
+          Buffer.from(
+            JSON.stringify({
+              p: { HOME: restoredHome },
+              n: { HOME: rawHostHome, CODEX_HOME: direnvCodexHome },
+            }),
+            "utf8",
+          ),
+        ).toString("base64url");
+
+        const base = withDefaultInstances({ providerInstances: {} }, "claudeAgent", "codex");
+        const settings = {
+          ...base,
+          providerInstances: {
+            ...base.providerInstances,
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+            [ProviderInstanceId.make("codex")]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+          },
+        };
+
+        const service = yield* UsageService.make.pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-s18-s23",
+              home: rawHostHome,
+              settings,
+              environment: {
+                HOME: rawHostHome,
+                CODEX_HOME: direnvCodexHome,
+                DIRENV_DIFF: diff,
+              },
+            }),
+          ),
+        );
+
+        const summary = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(summary), 30);
+      }),
+  );
+
+  it.effect(
+    "expands Claude homePath against OS-account home when instance clears HOME (S113/S119)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home: root } = yield* setup;
+        const customHostHome = NodePath.join(root, "custom-host-home");
+        const isolatedOsHome = NodePath.join(root, "os-account-home");
+        const realUserInfo = NodeOS.userInfo();
+        using _userInfo = vi
+          .spyOn(NodeOS, "userInfo")
+          .mockReturnValue({ ...realUserInfo, homedir: isolatedOsHome });
+        const decoyProjects = NodePath.join(customHostHome, ".claude-work", "projects", "p1");
+        const osAccountProjects = NodePath.join(isolatedOsHome, ".claude-work", "projects", "p1");
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(decoyProjects, { recursive: true });
+          await NodeFSP.mkdir(osAccountProjects, { recursive: true });
+          const entry = (id: string, outputTokens: number) =>
+            `${encodeUnknownJsonString({
+              type: "assistant",
+              timestamp: "2026-08-02T10:00:00.000Z",
+              requestId: `req-${id}`,
+              sessionId: `sess-${id}`,
+              message: {
+                id: `msg-${id}`,
+                model: "claude-sonnet-4-6",
+                usage: {
+                  input_tokens: 1,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                  output_tokens: outputTokens,
+                },
+              },
+            })}\n`;
+          await NodeFSP.writeFile(NodePath.join(decoyProjects, "decoy.jsonl"), entry("decoy", 999));
+          await NodeFSP.writeFile(
+            NodePath.join(osAccountProjects, "real.jsonl"),
+            entry("real", 17),
+          );
+        });
+
+        const allowedId = ProviderInstanceId.make("claude-work-allowed");
+        const unaskedId = ProviderInstanceId.make("claude-work-unasked");
+        const base = withDefaultInstances({ providerInstances: {} }, "claudeAgent");
+        const settings = {
+          ...base,
+          providerInstances: {
+            ...base.providerInstances,
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: false,
+            },
+            [allowedId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+              config: { homePath: "~/.claude-work" },
+              environment: [{ name: "HOME", value: "", sensitive: false }],
+            },
+            [unaskedId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              config: { homePath: "~/.claude-work" },
+              environment: [{ name: "HOME", value: "", sensitive: false }],
+            },
+          },
+        };
+
+        const { summary } = yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          const current = yield* settingsService.getSettings;
+          // layerService grants every initial instance; withdraw usageAccess on unaskedId so
+          // accessRequests reports the resolved transcript path.
+          yield* settingsService.updateSettings({
+            providerInstances: {
+              ...current.providerInstances,
+              [unaskedId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "~/.claude-work" },
+                environment: [{ name: "HOME", value: "", sensitive: false }],
+              },
+            },
+          });
+          const service = yield* UsageService.make;
+          return { summary: yield* service.readSummary(WINDOW) };
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-s113",
+              home: customHostHome,
+              settings,
+              environment: { HOME: customHostHome },
+            }),
+          ),
+        );
+
+        // Reads only the isolated OS-account home (17), ignoring the decoy in customHostHome (999).
+        assert.strictEqual(totalOutputTokens(summary), 17);
+        const unaskedRequest = summary.accessRequests?.find((req) => req.instanceId === unaskedId);
+        assert.isDefined(unaskedRequest);
+        assert.deepStrictEqual(unaskedRequest.paths, [
+          NodePath.resolve(isolatedOsHome, ".claude-work", "projects"),
+        ]);
+      }),
+  );
+
+  it.effect(
+    "includes project-relative CLAUDE_CONFIG_DIR in both consent paths and spend aggregation (S287)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home: root } = yield* setup;
+        const cleanHome = NodePath.join(root, "clean-home");
+        const projectRoot = NodePath.join(root, "ws-s287");
+        const projectTranscriptDir = NodePath.join(
+          projectRoot,
+          ".claude-profile",
+          "projects",
+          "p-s287",
+        );
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(cleanHome, { recursive: true });
+          await NodeFSP.mkdir(projectTranscriptDir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(projectTranscriptDir, "session-s287.jsonl"),
+            `${encodeUnknownJsonString({
+              type: "assistant",
+              timestamp: "2026-08-02T10:00:00.000Z",
+              requestId: "req-s287",
+              sessionId: "sess-s287",
+              message: {
+                id: "msg-s287",
+                model: "claude-sonnet-4-6",
+                usage: {
+                  input_tokens: 1,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                  output_tokens: 23,
+                },
+              },
+            })}\n`,
+          );
+        });
+
+        const allowedId = ProviderInstanceId.make("claude-s287-allowed");
+        const unaskedId = ProviderInstanceId.make("claude-s287-unasked");
+        const base = withDefaultInstances({ providerInstances: {} }, "claudeAgent");
+        const settings = {
+          ...base,
+          providerInstances: {
+            ...base.providerInstances,
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: false,
+            },
+            [allowedId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+              config: { homePath: "" },
+              environment: [
+                { name: "CLAUDE_CONFIG_DIR", value: ".claude-profile", sensitive: false },
+              ],
+            },
+            [unaskedId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              config: { homePath: "" },
+              environment: [
+                { name: "CLAUDE_CONFIG_DIR", value: ".claude-profile", sensitive: false },
+              ],
+            },
+          },
+        };
+
+        let listedRoot = projectRoot;
+        const fakeProjectStore = {
+          list: () => Effect.succeed([{ workspaceRoot: listedRoot } as ProjectStore.ProjectRow]),
+        } as unknown as Context.Service.Shape<typeof ProjectStore.ProjectStoreV2>;
+
+        const summary = yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          const current = yield* settingsService.getSettings;
+          yield* settingsService.updateSettings({
+            providerInstances: {
+              ...current.providerInstances,
+              [unaskedId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+                environment: [
+                  { name: "CLAUDE_CONFIG_DIR", value: ".claude-profile", sensitive: false },
+                ],
+              },
+            },
+          });
+          const service = yield* UsageService.make;
+          return yield* service.readSummary(WINDOW);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-s287",
+              home: cleanHome,
+              settings,
+              environment: { HOME: cleanHome },
+            }),
+          ),
+          Effect.provideService(ProjectStore.ProjectStoreV2, fakeProjectStore),
+        );
+
+        assert.strictEqual(totalOutputTokens(summary), 23);
+        const unaskedRequest = summary.accessRequests?.find((req) => req.instanceId === unaskedId);
+        assert.isDefined(unaskedRequest);
+        assert.isTrue(
+          unaskedRequest.paths.includes(
+            NodePath.resolve(projectRoot, ".claude-profile", "projects"),
+          ),
+        );
+
+        // S305: Linked Git worktrees of the project are visited by both consent prompts and
+        // spend aggregation when CLAUDE_CONFIG_DIR is relative.
+        const worktreeRoot = NodePath.join(root, "ws-s287-wt1");
+        const worktreeTranscriptDir = NodePath.join(
+          worktreeRoot,
+          ".claude-profile",
+          "projects",
+          "p-s305",
+        );
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(NodePath.join(projectRoot, ".git", "worktrees", "wt1"), {
+            recursive: true,
+          });
+          const worktreeMetaDir = NodePath.join(projectRoot, ".git", "worktrees", "wt1");
+          await NodeFSP.mkdir(worktreeMetaDir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(worktreeMetaDir, "gitdir"),
+            `${NodePath.join(worktreeRoot, ".git")}\n`,
+          );
+          await NodeFSP.writeFile(NodePath.join(worktreeMetaDir, "commondir"), "../..\n");
+          await NodeFSP.writeFile(
+            NodePath.join(projectRoot, ".git", "config"),
+            "[core]\n\tbare = false\n",
+          );
+          await NodeFSP.mkdir(worktreeTranscriptDir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(worktreeRoot, ".git"),
+            `gitdir: ${worktreeMetaDir}\n`,
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(worktreeTranscriptDir, "session-s305.jsonl"),
+            `${encodeUnknownJsonString({
+              type: "assistant",
+              timestamp: "2026-08-02T11:00:00.000Z",
+              requestId: "req-s305",
+              sessionId: "sess-s305",
+              message: {
+                id: "msg-s305",
+                model: "claude-sonnet-4-6",
+                usage: {
+                  input_tokens: 1,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                  output_tokens: 19,
+                },
+              },
+            })}\n`,
+          );
+        });
+        listedRoot = worktreeRoot;
+        const summaryWithWorktree = yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          const current = yield* settingsService.getSettings;
+          yield* settingsService.updateSettings({
+            providerInstances: {
+              ...current.providerInstances,
+              [unaskedId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { homePath: "" },
+                environment: [
+                  { name: "CLAUDE_CONFIG_DIR", value: ".claude-profile", sensitive: false },
+                ],
+              },
+            },
+          });
+          const service = yield* UsageService.make;
+          const complete = yield* service.readSummary(WINDOW);
+          const fs = yield* FileSystem.FileSystem;
+          const commonGit = yield* fs.realPath(NodePath.join(projectRoot, ".git"));
+          let commonPathReads = 0;
+          const noPhysicalBacklink = yield* Effect.gen(function* () {
+            const fresh = yield* UsageService.make;
+            return yield* fresh.readSummary(WINDOW);
+          }).pipe(
+            Effect.scoped,
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              realPath: (target) =>
+                target === commonGit && ++commonPathReads === 4
+                  ? fs.realPath(NodePath.join(projectRoot, "missing-backlink"))
+                  : fs.realPath(target),
+            }),
+          );
+          assert.strictEqual(totalOutputTokens(noPhysicalBacklink), 19);
+          assert.isTrue(
+            noPhysicalBacklink.sources.some(
+              (source) => source.fingerprint.provider === "claude" && source.status === "partial",
+            ),
+          );
+          const commondir = NodePath.join(projectRoot, ".git", "worktrees", "wt1", "commondir");
+          yield* Effect.promise(async () => {
+            await NodeFSP.unlink(commondir);
+            await NodeFSP.mkdir(commondir);
+          });
+          const incomplete = yield* service.readSummary(WINDOW);
+          return { complete, incomplete };
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-s305",
+              home: cleanHome,
+              settings,
+              environment: { HOME: cleanHome },
+            }),
+          ),
+          Effect.provideService(ProjectStore.ProjectStoreV2, fakeProjectStore),
+        );
+        assert.strictEqual(totalOutputTokens(summaryWithWorktree.complete), 42);
+        assert.strictEqual(totalOutputTokens(summaryWithWorktree.incomplete), 42);
+        assert.isTrue(
+          summaryWithWorktree.incomplete.sources.some(
+            (source) => source.fingerprint.provider === "claude" && source.status === "partial",
+          ),
+        );
+        const unaskedWithWorktree = summaryWithWorktree.complete.accessRequests?.find(
+          (req) => req.instanceId === unaskedId,
+        );
+        assert.isDefined(unaskedWithWorktree);
+        assert.isTrue(
+          unaskedWithWorktree.paths.includes(
+            NodePath.resolve(worktreeRoot, ".claude-profile", "projects"),
+          ),
+        );
+      }),
+  );
+
+  it.effect("discards a delayed project listing even after its generation fence is evicted", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+      const { home } = yield* setup;
+      const project = NodePath.join(home, "removed-project");
+      const transcriptDir = NodePath.join(project, ".claude-profile", "projects", "test");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(transcriptDir, { recursive: true });
+        await NodeFSP.writeFile(NodePath.join(transcriptDir, "session.jsonl"), claudeLine(1, 23));
+      });
+
+      const instanceId = ProviderInstanceId.make("old-claude");
+      const instance: ProviderInstanceConfig = {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        usageAccess: "allowed",
+        config: { homePath: "" },
+        environment: [{ name: "CLAUDE_CONFIG_DIR", value: ".claude-profile", sensitive: false }],
+      };
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let projects: ReadonlyArray<ProjectStore.ProjectRow> | undefined;
+      const projectStore = {
+        list: () =>
+          Effect.suspend(() => {
+            if (projects !== undefined) return Effect.succeed(projects);
+            projects = [];
+            return Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as([{ workspaceRoot: project } as ProjectStore.ProjectRow]),
+            );
+          }),
+      } as unknown as Context.Service.Shape<typeof ProjectStore.ProjectStoreV2>;
+
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const delayed = yield* service.readSummary(WINDOW).pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+        assert.strictEqual(
+          totalOutputTokens(yield* service.readSummary({ ...WINDOW, maxStaleMs: 1 })),
+          0,
+        );
+
+        projects = [{ workspaceRoot: home } as ProjectStore.ProjectRow];
+        yield* settingsService.updateSettings({
+          providerInstances: Object.fromEntries(
+            Array.from({ length: 129 }, (_, index) => [
+              ProviderInstanceId.make(`claude-${index}`),
+              instance,
+            ]),
+          ),
+        });
+        yield* service.readSummary(WINDOW);
+        yield* Deferred.succeed(release, undefined);
+        assert.strictEqual(totalOutputTokens(yield* Fiber.join(delayed)), 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-project-list-fence",
+            home,
+            settings: { providerInstances: { [instanceId]: instance } },
+            environment: { HOME: home },
+          }),
+        ),
+        Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
+      );
+    }),
   );
 });

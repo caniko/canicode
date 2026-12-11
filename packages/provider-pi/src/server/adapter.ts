@@ -30,6 +30,7 @@ import {
 import { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -49,8 +50,25 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import {
+  canonicalWindowsCachePath,
+  type PhysicalDirectorySnapshot,
+  resolvePhysicalDirectorySnapshot,
+  samePhysicalDirectorySnapshot,
+} from "@t3tools/shared/shell";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  providerInstanceEnvironmentOverrides,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  WorkspaceEnvironmentService,
+  composeWorkspaceConsumerEnv,
+  redactWorkspaceEnvironmentDiagnostic,
+  workspaceBaselineFingerprint,
+  type WorkspaceEnvironmentDelta,
+  type WorkspaceEnvironmentResolution,
+} from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -68,11 +86,12 @@ import {
   findReportedPiModel,
   makePiRpcConnection,
   resolvePiModelSlug,
+  resolvePiSpawnTarget,
   piRecordField as recordField,
   piRecordNumber as recordNumber,
   piRecordString as recordString,
+  PiRpcError,
   type PiRpcConnection,
-  type PiRpcError,
   type PiRpcRecord,
 } from "./rpc.ts";
 import {
@@ -82,6 +101,7 @@ import {
 } from "./mcpInjection.ts";
 import { PI_FILE_CHANGE_TOOLS, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
+import { applyPiPinnedProfile, resolvePiPinnedProfile } from "./usage.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
 const PI_DRIVER_KIND = PI_PROVIDER;
@@ -202,6 +222,8 @@ export interface PiAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly settings: PiSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly hostEnvironment?: NodeJS.ProcessEnv | undefined;
+  readonly instanceEnv?: NodeJS.ProcessEnv | undefined;
   readonly continuationRequests?: {
     readonly offer: (
       request: ProviderContinuationRequests.ProviderContinuationRequest,
@@ -412,6 +434,7 @@ interface PendingPiPrompt {
   readonly nativeRequestId: string;
   readonly method: "select" | "confirm" | "input" | "editor";
   readonly questionId: string;
+  readonly targetConnection?: PiRpcConnection;
   readonly approvalKey: string;
   readonly expiresAt: number | null;
   expirationFiber: Fiber.Fiber<void> | null;
@@ -445,6 +468,7 @@ const PI_COMPACTING_PROMPT_REJECTION = "Cannot submit a prompt while compaction 
 interface PiPromptSend {
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly kind: "turn_start" | "steer";
+  readonly isProviderContinuation?: boolean;
   readonly record: PiRpcRecord;
   readonly messageId?: MessageId;
 }
@@ -475,6 +499,71 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const hostPlatform = yield* HostProcess.Platform;
+  const isWindows = hostPlatform === "win32";
+  const workspaceEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkspaceEnvironmentService),
+  );
+  const liveHostEnvironment = options.hostEnvironment ?? options.environment;
+  const buildLookupEnv = (): NodeJS.ProcessEnv =>
+    composeWorkspaceConsumerEnv({
+      kind: "provider",
+      baseEnv: liveHostEnvironment,
+      isWindows,
+      delta: {},
+      ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
+    }).env;
+  const pinnedProfile = resolvePiPinnedProfile(buildLookupEnv(), path, {
+    platform: hostPlatform,
+  });
+  // Resolve symlinks physically component-by-component before folding `..` AND capture POSIX
+  // `dev:ino` identity so same-path rename-and-replace directory swaps are detected alongside
+  // symlink retargets.
+  const resolvePhysicalWorkspaceSnapshot = (targetCwd: string) =>
+    resolvePhysicalDirectorySnapshot(targetCwd, isWindows).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.timeoutOption("5 seconds"),
+      Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : undefined)),
+    );
+  const resolveWorkspaceDelta = Effect.fnUntraced(function* (resolvedCwd: string | undefined) {
+    if (workspaceEnvironment === undefined || resolvedCwd === undefined) {
+      return {} as WorkspaceEnvironmentDelta;
+    }
+    const baselineGeneration = workspaceBaselineFingerprint(liveHostEnvironment, isWindows);
+    const resolution = yield* Effect.suspend(() =>
+      workspaceEnvironment.resolve({ cwd: resolvedCwd, baselineGeneration }),
+    ).pipe(
+      Effect.timeoutOption("160 seconds"),
+      Effect.map((maybe): WorkspaceEnvironmentResolution =>
+        Option.isSome(maybe)
+          ? maybe.value
+          : {
+              status: "error",
+              cwd: resolvedCwd,
+              baselineGeneration,
+              reason: "Workspace environment probe timed out",
+            },
+      ),
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterrupts(cause),
+        () =>
+          Effect.succeed<WorkspaceEnvironmentResolution>({
+            status: "error",
+            cwd: resolvedCwd,
+            baselineGeneration,
+            reason: "Workspace environment probe failed",
+          }),
+      ),
+    );
+    if (resolution.status === "ready") {
+      return resolution.delta;
+    }
+    yield* (resolution.status === "absent" ? Effect.logDebug : Effect.logWarning)(
+      redactWorkspaceEnvironmentDiagnostic(resolution),
+    );
+    return {} as WorkspaceEnvironmentDelta;
+  });
   const { continuationRequests } = options;
 
   const protocolError = (detail: string, payload?: unknown) =>
@@ -499,7 +588,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (input.runtimePolicy.interactionMode === "plan")
         return yield* protocolError("Pi does not support dedicated Plan mode");
       const scope = yield* Effect.scope;
-      const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
+      const workspaceCwd = input.runtimePolicy.cwd ?? undefined;
+      const cwd = workspaceCwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
@@ -521,8 +611,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      // S313 + S341 + S363 + S371 + R67: Normalize redundant Windows verbatim prefixes when
+      // matching saved session headers, and share one resolved physical snapshot (path + POSIX
+      // dev:ino identity) between header checks, spawns, and live-workspace revalidation so both
+      // symlink retargets and same-path rename-and-replace directory swaps are detected.
+      const resolveSessionPhysicalSnapshot =
+        workspaceCwd === undefined
+          ? Effect.undefined
+          : resolvePhysicalWorkspaceSnapshot(workspaceCwd);
+      const normalizeSessionCwdForCompare = (value: string): string =>
+        isWindows ? canonicalWindowsCachePath(value) : value;
       // A workspace handoff restarts Pi in a new cwd, but the session header still names the old one.
-      const sessionHeaderNamesCwd = Effect.fnUntraced(function* (sessionFile: string) {
+      const sessionHeaderNamesCwd = Effect.fnUntraced(function* (
+        sessionFile: string,
+        resolvedPhysicalCwd?: { readonly value: string | undefined },
+      ) {
         const header = yield* fileSystem.stream(sessionFile).pipe(
           Stream.decodeText(),
           Stream.splitLines,
@@ -532,47 +635,175 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         );
         if (header === undefined) return true;
         const sessionCwd = recordString(Option.getOrUndefined(decodeSessionLine(header)), "cwd");
-        if (sessionCwd === undefined || sessionCwd === cwd) return true;
-        const realCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
-        return sessionCwd === realCwd;
+        if (sessionCwd === undefined) return true;
+        const normalizedSessionCwd = normalizeSessionCwdForCompare(sessionCwd);
+        // S341 + R43 + R44: Honor an already-resolved `{ value: undefined }` without triggering a
+        // second lookup, and validate strictly against the resolved physical cwd (falling back to
+        // raw `cwd` only when physical resolution returned undefined) so both warm retargets and
+        // cold reopens after a real-directory-to-symlink replacement fork into the new target.
+        const physicalCwd =
+          resolvedPhysicalCwd !== undefined
+            ? (resolvedPhysicalCwd.value ?? cwd)
+            : ((yield* resolveSessionPhysicalSnapshot)?.physical ?? cwd);
+        return normalizedSessionCwd === normalizeSessionCwdForCompare(physicalCwd);
       });
+      // S341: Resolve the initial physical snapshot ONCE and share it between the header check and
+      // initial spawn so a symlink or directory replacement in between cannot skip the handoff fork.
+      const initialPhysicalSnapshot = yield* resolveSessionPhysicalSnapshot;
+      const initialPhysicalCwdBox = { value: initialPhysicalSnapshot?.physical } as const;
+      const initialPhysicalSnapshotBox = { value: initialPhysicalSnapshot } as const;
       // Spawning on a session from another cwd would skip the handoff fork in registerThread.
       const initialSessionPath =
         input.initialNativeThreadId !== undefined &&
-        (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
+        (yield* sessionHeaderNamesCwd(input.initialNativeThreadId, initialPhysicalCwdBox))
           ? input.initialNativeThreadId
           : undefined;
-      const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
+      const prepareConnectionLaunch = Effect.fnUntraced(function* (
+        sessionPath: string | undefined,
+        physicalCwd: string | undefined,
+        workspaceDelta: WorkspaceEnvironmentDelta,
+        deferredTracking = false,
+      ) {
+        const lookupEnv = buildLookupEnv();
+        const childBaseEnv = composeWorkspaceConsumerEnv({
+          kind: "provider",
+          baseEnv: liveHostEnvironment,
+          isWindows,
+          delta: workspaceDelta,
+          ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
+          // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+          bridgeEnv: { T3CODE_THREAD_ID: input.threadId },
+        }).env;
+        applyPiPinnedProfile(childBaseEnv, pinnedProfile, isWindows);
+        const launch = buildPiRpcLaunch({
+          launchArgs: resolvedLaunchArgs.args,
+          environment: childBaseEnv,
+          mcpSession,
+          extensionPath,
+          sessionPath,
+          runtimeMode: input.runtimePolicy.runtimeMode,
+          platform: hostPlatform,
+        });
+        const effectiveSpawnCwd = physicalCwd ?? cwd;
+        // Resolve bare Pi and any `#!/usr/bin/env node` / Windows npm Node shim strictly against
+        // host `lookupEnv` before wrapping in AgentScope so systemd/sh wrappers also execute the pinned binary.
+        const pinnedTarget = yield* resolvePiSpawnTarget({
+          command: options.settings.binaryPath || "pi",
+          args: launch.args,
+          lookupEnv,
+          env: launch.env,
+          cwd: effectiveSpawnCwd,
+          untrustedCwd: workspaceCwd !== undefined,
+        });
+        const scopedLaunch = yield* agentScope.wrap({
+          command: pinnedTarget.command,
+          args: [...pinnedTarget.args],
+          name: "pi",
+          threadId: input.threadId,
+          env: lookupEnv,
+          ...(deferredTracking ? { deferredTracking: true } : {}),
+        });
+        return {
+          lookupEnv,
+          effectiveSpawnCwd,
+          scopedLaunch,
+          childSpawnEnv: pinnedTarget.env ?? launch.env,
+        };
+      });
+      const startConnection = Effect.fnUntraced(function* (
+        sessionPath?: string,
+        resolvedPhysicalSnapshot?: { readonly value: PhysicalDirectorySnapshot | undefined },
+        prePreparedLaunch?: Effect.Success<ReturnType<typeof prepareConnectionLaunch>>,
+      ) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
         return yield* Effect.gen(function* () {
-          const launch = buildPiRpcLaunch({
-            launchArgs: resolvedLaunchArgs.args,
-            // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-            environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
-            mcpSession,
-            extensionPath,
-            sessionPath,
-            runtimeMode: input.runtimePolicy.runtimeMode,
-          });
-          const scopedLaunch = yield* agentScope.wrap({
-            command: options.settings.binaryPath || "pi",
-            args: launch.args,
-            name: "pi",
-            threadId: input.threadId,
-            env: launch.env,
-          });
-          // Finalizers run in reverse order: reap detached work after terminating Pi.
+          const physicalSnapshot =
+            resolvedPhysicalSnapshot !== undefined
+              ? resolvedPhysicalSnapshot.value
+              : yield* resolveSessionPhysicalSnapshot;
+          const physicalCwd = physicalSnapshot?.physical;
+          if (workspaceCwd !== undefined && physicalCwd === undefined) {
+            return yield* protocolError(
+              `Workspace directory "${workspaceCwd}" could not be physically resolved`,
+            );
+          }
+          const prepared =
+            prePreparedLaunch !== undefined
+              ? prePreparedLaunch
+              : yield* Effect.gen(function* () {
+                  // Under a managed runtime ceiling, the administrator owns the whole launch environment;
+                  // never resolve or merge workspace direnv deltas (S139).
+                  const workspaceDelta =
+                    input.runtimePolicy.maxRuntimeMode !== undefined
+                      ? ({} as WorkspaceEnvironmentDelta)
+                      : yield* resolveWorkspaceDelta(physicalCwd);
+                  return yield* prepareConnectionLaunch(sessionPath, physicalCwd, workspaceDelta);
+                });
+          const { lookupEnv, effectiveSpawnCwd, scopedLaunch, childSpawnEnv } = prepared;
+          // Register deferred-scope rollback before `prepareSpawnEffect` so a handoff failure
+          // also discards the uncommitted candidate unit.
+          if (scopedLaunch.discardScope !== undefined) {
+            yield* Effect.addFinalizer(() => scopedLaunch.discardScope!);
+          }
+          const preparedScopeSpawn =
+            scopedLaunch.prepareSpawnEffect !== undefined
+              ? yield* Effect.acquireRelease(
+                  scopedLaunch
+                    .prepareSpawnEffect(childSpawnEnv)
+                    .pipe(
+                      Effect.mapError((error) =>
+                        protocolError(`Failed to prepare Pi agent env handoff: ${error.message}`),
+                      ),
+                    ),
+                  (prepared) => Effect.sync(prepared.cleanup),
+                )
+              : scopedLaunch.prepareSpawn === undefined
+                ? undefined
+                : yield* Effect.acquireRelease(
+                    Effect.sync(() => scopedLaunch.prepareSpawn!(childSpawnEnv)),
+                    (prepared) => Effect.sync(prepared.cleanup),
+                  );
+          // Finalizers run in reverse order: terminate Pi, stop active scope, then reap uncommitted
+          // deferred candidate units (including failed units) on rollback without touching committed scopes.
           const scopeUnit = scopedLaunch.unit;
           const stopScope =
             scopeUnit === undefined
               ? Effect.void
               : yield* Effect.cached(agentScope.stop(scopeUnit));
           yield* Effect.addFinalizer(() => stopScope);
+          // R68: Re-verify full physical snapshot (path + POSIX dev:ino) immediately before
+          // `spawner.spawn` inside `makePiRpcConnection` (after direnv, env-handoff, and
+          // executable preflight) so a same-path rename-and-replace or symlink retarget never
+          // launches a child in the replacement directory with the previous directory's env.
+          const verifyPreSpawnWorkspace =
+            workspaceCwd === undefined
+              ? undefined
+              : Effect.gen(function* () {
+                  const preSpawnSnapshot = yield* resolveSessionPhysicalSnapshot;
+                  if (
+                    preSpawnSnapshot === undefined ||
+                    physicalSnapshot === undefined ||
+                    !samePhysicalDirectorySnapshot(preSpawnSnapshot, physicalSnapshot)
+                  ) {
+                    return yield* new PiRpcError({
+                      operation: "spawn",
+                      detail:
+                        "Workspace directory retargeted immediately before spawning Pi; aborting stale launch",
+                    });
+                  }
+                });
           const connection = yield* makePiRpcConnection({
-            command: scopedLaunch.command,
-            args: scopedLaunch.args,
-            cwd,
-            env: launch.env,
+            command: preparedScopeSpawn?.command ?? scopedLaunch.command,
+            args: preparedScopeSpawn?.args ?? scopedLaunch.args,
+            cwd: effectiveSpawnCwd,
+            env: preparedScopeSpawn?.env ?? childSpawnEnv,
+            lookupEnv,
+            ...(verifyPreSpawnWorkspace === undefined
+              ? {}
+              : {
+                  beforeSpawn: verifyPreSpawnWorkspace,
+                  expectedCwdIdentity: physicalSnapshot?.identity,
+                }),
           });
           // Its tools carry T3CODE_THREAD_ID, so port discovery must scan while Pi runs.
           const trackAgent = host.trackAgent;
@@ -588,7 +819,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               Effect.forkIn(connectionScope),
             );
           }
-          return { connection, scope: connectionScope };
+          return {
+            connection,
+            scope: connectionScope,
+            physicalCwd,
+            physicalSnapshot,
+            commitScope: scopedLaunch.commitScope ?? Effect.void,
+          };
         }).pipe(
           Effect.provideService(Scope.Scope, connectionScope),
           Effect.onExit((exit) =>
@@ -596,7 +833,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           ),
         );
       });
-      let started = yield* startConnection(initialSessionPath).pipe(
+      let started = yield* startConnection(initialSessionPath, initialPhysicalSnapshotBox).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.mapError(
           (cause) =>
@@ -607,7 +844,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }),
         ),
       );
+      const matchesStartedPhysicalWorkspace = (
+        snapshot: PhysicalDirectorySnapshot | undefined,
+      ): boolean =>
+        snapshot !== undefined &&
+        started.physicalSnapshot !== undefined &&
+        samePhysicalDirectorySnapshot(snapshot, started.physicalSnapshot);
       let connection: PiRpcConnection = started.connection;
+      let connectionReplacing: Deferred.Deferred<void> | null = null;
       const initialActivationDone = yield* Deferred.make<void>();
       let initialActivationPending = initialSessionPath !== undefined;
       let initialRequestStarted = false;
@@ -632,8 +876,29 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const pendingPrompts = new Map<string, PendingPiPrompt>();
       // Custom answers waiting for their ask_user_question follow-up input, keyed by title prefix.
       // FIFO per prefix: the extension asks each follow-up right after its own select is answered.
-      const customAnswerFollowUps = new Map<string, string[]>();
-      const sessionApprovals = new Set<string>();
+      // R48: Scope remembered approvals and queued custom-answer follow-ups per transport so a
+      // staged replacement candidate cannot consume approvals or answers from the old workspace.
+      const customAnswerFollowUpsByConnection = new WeakMap<
+        PiRpcConnection,
+        Map<string, string[]>
+      >();
+      const sessionApprovalsByConnection = new WeakMap<PiRpcConnection, Set<string>>();
+      const followUpsForConnection = (target: PiRpcConnection) => {
+        let store = customAnswerFollowUpsByConnection.get(target);
+        if (store === undefined) {
+          store = new Map<string, string[]>();
+          customAnswerFollowUpsByConnection.set(target, store);
+        }
+        return store;
+      };
+      const approvalsForConnection = (target: PiRpcConnection) => {
+        let store = sessionApprovalsByConnection.get(target);
+        if (store === undefined) {
+          store = new Set<string>();
+          sessionApprovalsByConnection.set(target, store);
+        }
+        return store;
+      };
       // Async pi-subagents runs launched in this session, by async id, until they settle.
       const piAsyncRuns = new Map<
         string,
@@ -722,28 +987,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // after it; they precede every prompt held since.
       let rejectedHeldCount = 0;
 
-      const sendPrompt = Effect.fnUntraced(function* (prompt: PiPromptSend) {
-        if (nativeCompacting) {
-          heldPrompts.push(prompt);
-          return;
-        }
-        const id = `t3-prompt-${nextPromptId++}`;
-        yield* connection.send({ ...prompt.record, id });
-        pendingPromptResponsesDrained ??= yield* Deferred.make<
-          void,
-          ProviderAdapter.ProviderAdapterProtocolError
-        >();
-        pendingPromptResponses.push({ ...prompt, id });
-      });
-      // A just-released prompt has not started its run yet, so a settle probe
-      // racing it would see Pi idle. Its ack re-arms the probe instead.
-      let releasedPromptTurnId: OrchestrationV2ProviderTurn["id"] | null = null;
-
-      const compactRpcRecord = (command: PiCompactCommand): PiRpcRecord =>
-        command.customInstructions === undefined
-          ? { type: "compact" }
-          : { type: "compact", customInstructions: command.customInstructions };
-
       const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
 
@@ -760,6 +1003,49 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           messageId,
           status,
         });
+
+      const sendPromptIf = Effect.fnUntraced(function* (
+        prompt: PiPromptSend,
+        canSend: () => boolean,
+      ) {
+        if (!canSend()) return false;
+        if (nativeCompacting) {
+          heldPrompts.push(prompt);
+          if (
+            prompt.kind === "steer" &&
+            prompt.messageId !== undefined &&
+            threadState?.activeTurn?.providerTurn.id === prompt.providerTurnId
+          ) {
+            yield* emitSteerStatus(threadState.activeTurn, prompt.messageId, "pending");
+          }
+          return true;
+        }
+        const id = `t3-prompt-${nextPromptId++}`;
+        const record = { ...prompt.record, id };
+        const sent =
+          connection.sendIf !== undefined
+            ? yield* connection.sendIf(canSend, record)
+            : canSend()
+              ? yield* connection.send(record).pipe(Effect.as(true))
+              : false;
+        if (!sent) return false;
+        pendingPromptResponsesDrained ??= yield* Deferred.make<
+          void,
+          ProviderAdapter.ProviderAdapterProtocolError
+        >();
+        pendingPromptResponses.push({ ...prompt, id });
+        return true;
+      });
+      const sendPrompt = (prompt: PiPromptSend) =>
+        sendPromptIf(prompt, () => true).pipe(Effect.asVoid);
+      // A just-released prompt has not started its run yet, so a settle probe
+      // racing it would see Pi idle. Its ack re-arms the probe instead.
+      let releasedPromptTurnId: OrchestrationV2ProviderTurn["id"] | null = null;
+
+      const compactRpcRecord = (command: PiCompactCommand): PiRpcRecord =>
+        command.customInstructions === undefined
+          ? { type: "compact" }
+          : { type: "compact", customInstructions: command.customInstructions };
 
       const updateProviderSession =
         /* Provider events include streaming deltas; avoid a span for each update. */
@@ -1725,7 +2011,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         resolvedAt: DateTime.Utc,
       ) {
         if (pending.expirationFiber !== null) yield* Fiber.interrupt(pending.expirationFiber);
-        yield* connection
+        yield* (pending.targetConnection ?? connection)
           .send({
             type: "extension_ui_response",
             id: pending.nativeRequestId,
@@ -1762,10 +2048,28 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
 
       const cancelPendingPrompts = Effect.fn("PiAdapter.cancelPendingPrompts")(function* (
         resolvedAt: DateTime.Utc,
+        onlyConnection?: PiRpcConnection,
       ) {
+        if (onlyConnection !== undefined) {
+          const matching: Array<PendingPiPrompt> = [];
+          for (const [key, prompt] of pendingPrompts) {
+            if (prompt.targetConnection === onlyConnection) {
+              pendingPrompts.delete(key);
+              matching.push(prompt);
+            }
+          }
+          customAnswerFollowUpsByConnection.delete(onlyConnection);
+          yield* Effect.forEach(matching, (prompt) => cancelPrompt(prompt, resolvedAt), {
+            discard: true,
+          });
+          return;
+        }
         const pending = Array.from(pendingPrompts.values());
         pendingPrompts.clear();
-        customAnswerFollowUps.clear();
+        customAnswerFollowUpsByConnection.delete(connection);
+        for (const prompt of pending) {
+          customAnswerFollowUpsByConnection.delete(prompt.targetConnection ?? connection);
+        }
         yield* Effect.forEach(pending, (prompt) => cancelPrompt(prompt, resolvedAt), {
           discard: true,
         });
@@ -1826,7 +2130,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         );
       });
 
-      const handleExtensionUiRequest = Effect.fnUntraced(function* (event: PiRpcRecord) {
+      const handleExtensionUiRequest = Effect.fnUntraced(function* (
+        event: PiRpcRecord,
+        targetConnection: PiRpcConnection = connection,
+      ) {
         const method = recordString(event, "method");
         const nativeRequestId = recordString(event, "id");
         if (method === undefined) return;
@@ -1863,23 +2170,34 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           method === "input" && event["placeholder"] === ""
             ? (recordString(event, "title") ?? "")
             : "";
-        const followUpPrefix = Array.from(customAnswerFollowUps.keys())
-          .filter((prefix) => inputTitle.startsWith(prefix))
-          .reduce<string | undefined>(
-            (longest, prefix) => (prefix.length > (longest?.length ?? -1) ? prefix : longest),
-            undefined,
-          );
-        if (followUpPrefix !== undefined) {
-          const queued = customAnswerFollowUps.get(followUpPrefix) ?? [];
+        const connectionFollowUps = customAnswerFollowUpsByConnection.get(targetConnection);
+        const followUpPrefix =
+          connectionFollowUps === undefined
+            ? undefined
+            : Array.from(connectionFollowUps.keys())
+                .filter((prefix) => inputTitle.startsWith(prefix))
+                .reduce<string | undefined>(
+                  (longest, prefix) => (prefix.length > (longest?.length ?? -1) ? prefix : longest),
+                  undefined,
+                );
+        if (followUpPrefix !== undefined && connectionFollowUps !== undefined) {
+          const queued = connectionFollowUps.get(followUpPrefix) ?? [];
           const value = queued.shift() ?? "";
-          if (queued.length === 0) customAnswerFollowUps.delete(followUpPrefix);
-          yield* connection.send({ type: "extension_ui_response", id: nativeRequestId, value });
+          if (queued.length === 0) connectionFollowUps.delete(followUpPrefix);
+          yield* targetConnection.send({
+            type: "extension_ui_response",
+            id: nativeRequestId,
+            value,
+          });
           return;
         }
         const approvalTitle = recordString(event, "title") ?? "";
         const approvalKey = `${approvalTitle.length}:${approvalTitle}${recordString(event, "message") ?? ""}`;
-        if (method === "confirm" && sessionApprovals.has(approvalKey)) {
-          yield* connection.send({
+        if (
+          method === "confirm" &&
+          sessionApprovalsByConnection.get(targetConnection)?.has(approvalKey) === true
+        ) {
+          yield* targetConnection.send({
             type: "extension_ui_response",
             id: nativeRequestId,
             confirmed: true,
@@ -1973,6 +2291,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           nativeRequestId,
           method,
           questionId: nativeRequestId,
+          targetConnection,
           approvalKey,
           expiresAt,
           expirationFiber: null,
@@ -2118,6 +2437,27 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         for (const messageId of turn.unreadSteers.splice(0)) {
           yield* emitSteerStatus(turn, messageId, interrupted ? "cancelled" : "completed");
         }
+        // R53: Cancel steers still held for compaction (and unacknowledged steers on Stop/failure)
+        // so dropped steers never remain marked completed.
+        for (let i = heldPrompts.length - 1; i >= 0; i -= 1) {
+          const held = heldPrompts[i]!;
+          if (held.providerTurnId !== turn.providerTurn.id) continue;
+          heldPrompts.splice(i, 1);
+          if (held.kind === "steer" && held.messageId !== undefined) {
+            yield* emitSteerStatus(turn, held.messageId, "cancelled");
+          }
+        }
+        if (interrupted || turn.failure !== null) {
+          for (const pending of pendingPromptResponses) {
+            if (
+              pending.providerTurnId === turn.providerTurn.id &&
+              pending.kind === "steer" &&
+              pending.messageId !== undefined
+            ) {
+              yield* emitSteerStatus(turn, pending.messageId, "cancelled");
+            }
+          }
+        }
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
@@ -2262,12 +2602,23 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         );
       };
 
+      // R52: Track when the replacement commit loop is draining buffered events under
+      // `sessionEventPermit` so event handlers fork `connection.terminate` instead of awaiting
+      // its 1s OS termination grace inline past `commitDeadlineAt`.
+      let replacementCommitInProgress = false;
+      const terminateConnectionForEvent = () => {
+        const targetConnection = connection;
+        return replacementCommitInProgress
+          ? Effect.forkIn(targetConnection.terminate, scope).pipe(Effect.asVoid)
+          : targetConnection.terminate;
+      };
+
       const stopPendingWake = Effect.fnUntraced(function* (wake: PiWake) {
         if (pendingWake !== wake || threadState !== wake.state || closed) return;
         pendingWake = null;
         stopRequested = true;
         yield* cancelPendingPrompts(yield* DateTime.now);
-        yield* connection.terminate;
+        yield* terminateConnectionForEvent();
       });
 
       const handleSessionEvent = Effect.fnUntraced(function* (event: PiRpcRecord) {
@@ -2346,7 +2697,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (turn === null) {
               unsolicitedActivityDetected = true;
               yield* updateProviderSession("error", PI_UNSOLICITED_ACTIVITY_ERROR);
-              yield* connection.terminate;
+              yield* terminateConnectionForEvent();
               return;
             }
             turn.sawAgentActivity = true;
@@ -2732,6 +3083,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (event["success"] !== false) return;
             if (command === "steer" || pendingPrompt?.kind === "steer") {
               // A rejected steer refuses only that message; its target turn keeps running.
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "cancelled");
+              }
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });
@@ -2820,7 +3174,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 return;
               }
               stopRequested = true;
-              yield* connection.terminate;
+              yield* terminateConnectionForEvent();
               return;
             }
             if (
@@ -2840,122 +3194,231 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
       });
 
-      yield* Effect.gen(function* () {
-        while (true) {
-          const activeConnection = connection;
-          const event = yield* Queue.take(activeConnection.events).pipe(
-            Effect.catchTags({
-              // Untraced: this runs inside the per-event pump loop.
-              PiRpcError: Effect.fnUntraced(function* (error: PiRpcError) {
-                // Let activation replace the failed startup before publishing its transport error.
-                if (initialActivationPending) yield* Deferred.await(initialActivationDone);
-                if (activeConnection !== connection) return undefined;
-                return yield* error;
-              }),
-            }),
-          );
-          if (event === undefined || activeConnection !== connection) continue;
-          yield* sessionEventPermit.withPermits(1)(
-            Effect.gen(function* () {
-              // Tracked here rather than in handleSessionEvent, which also
-              // replays buffered wake events after they were observed.
-              if (event["type"] === "compaction_start") nativeCompacting = true;
-              if (event["type"] === "compaction_end") {
-                nativeCompacting = false;
-                // Send before the handler can probe settlement, so Pi sees the
-                // prompt first. Prompts whose turn ended or is stopping are dropped.
-                rejectedHeldCount = 0;
-                for (const held of heldPrompts.splice(0)) {
-                  const turn = threadState?.activeTurn;
+      let inFlightPumpEvent: {
+        readonly connection: PiRpcConnection;
+        readonly event: PiRpcRecord;
+      } | null = null;
+      const processPumpEvent = Effect.fnUntraced(function* (event: PiRpcRecord) {
+        // Tracked here rather than in handleSessionEvent, which also
+        // replays buffered wake events after they were observed.
+        if (event["type"] === "compaction_start") nativeCompacting = true;
+        if (event["type"] === "compaction_end") {
+          nativeCompacting = false;
+          // Send before the handler can probe settlement, so Pi sees the
+          // prompt first. Prompts whose turn ended or is stopping are dropped.
+          rejectedHeldCount = 0;
+          // R54: Drain one held prompt at a time instead of splicing the whole batch up front, and
+          // cancel the popped steer on typed send error/interruption so neither the failing steer
+          // nor the unsent tail can vanish from `finalizeTurn`.
+          while (heldPrompts.length > 0) {
+            const held = heldPrompts.shift()!;
+            const state = threadState;
+            const turn = state?.activeTurn;
+            if (
+              turn?.providerTurn.id !== held.providerTurnId ||
+              turn.interrupted ||
+              stopRequested
+            ) {
+              if (
+                turn?.providerTurn.id === held.providerTurnId &&
+                held.kind === "steer" &&
+                held.messageId !== undefined
+              ) {
+                yield* emitSteerStatus(turn, held.messageId, "cancelled");
+              }
+              continue;
+            }
+            yield* Effect.gen(function* () {
+              const isContinuation = held.isProviderContinuation === true;
+              // R49 + R50 + R51 + R53: Classify held input by its own origin (so a user steer held
+              // during a provider-started turn still checks cwd), revalidate physical cwd with a
+              // bounded lookup so stalled FS cannot hold the permit across Stop, and cancel dropped steers.
+              if (!isContinuation && workspaceCwd !== undefined) {
+                const maybeReleasePhysicalSnapshot = yield* resolveSessionPhysicalSnapshot.pipe(
+                  Effect.timeoutOption("1000 millis"),
+                );
+                const releasePhysicalSnapshot = Option.isSome(maybeReleasePhysicalSnapshot)
+                  ? maybeReleasePhysicalSnapshot.value
+                  : undefined;
+                if (threadState?.activeTurn !== turn || turn.interrupted || stopRequested) {
                   if (
-                    turn?.providerTurn.id !== held.providerTurnId ||
-                    turn.interrupted ||
-                    stopRequested
-                  )
-                    continue;
-                  yield* sendPrompt(held);
-                  releasedPromptTurnId = held.providerTurnId;
+                    threadState?.activeTurn === turn &&
+                    held.kind === "steer" &&
+                    held.messageId !== undefined
+                  ) {
+                    yield* emitSteerStatus(turn, held.messageId, "cancelled");
+                  }
+                  return;
+                }
+                if (!matchesStartedPhysicalWorkspace(releasePhysicalSnapshot)) {
+                  if (held.kind === "turn_start") {
+                    const failure = makeProviderFailure({
+                      message:
+                        "Workspace directory retargeted while prompt was held for compaction.",
+                      class: "provider_error",
+                    });
+                    if (turn.adoptedWake) {
+                      turn.rejectedPromptFailure = failure;
+                      turn.settleWhenIdle = true;
+                      yield* scheduleSettleProbe(turn, true);
+                    } else {
+                      turn.failure = failure;
+                      if (threadState !== null) yield* finalizeTurn(threadState);
+                    }
+                  } else if (held.kind === "steer" && held.messageId !== undefined) {
+                    yield* emitSteerStatus(turn, held.messageId, "cancelled");
+                  }
+                  return;
                 }
               }
-              yield* handleSessionEvent(event).pipe(
-                Effect.ensuring(Effect.sync(() => (releasedPromptTurnId = null))),
+              const released = yield* sendPromptIf(
+                held,
+                () => threadState?.activeTurn === turn && !turn.interrupted && !stopRequested,
               );
+              if (released) {
+                releasedPromptTurnId = held.providerTurnId;
+              } else if (
+                held.kind === "steer" &&
+                held.messageId !== undefined &&
+                threadState?.activeTurn === turn
+              ) {
+                yield* emitSteerStatus(turn, held.messageId, "cancelled");
+              }
+            }).pipe(
+              Effect.onExit((exit) =>
+                exit._tag === "Failure" &&
+                held.kind === "steer" &&
+                held.messageId !== undefined &&
+                threadState?.activeTurn === turn
+                  ? emitSteerStatus(turn, held.messageId, "cancelled")
+                  : Effect.void,
+              ),
+            );
+          }
+        }
+        yield* handleSessionEvent(event).pipe(
+          Effect.ensuring(Effect.sync(() => (releasedPromptTurnId = null))),
+        );
+      });
+
+      const retirePumpUnderPermit = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>) {
+        runtimeRetired = true;
+        const state = threadState;
+        // Pi ending while nothing is in flight is an idle exit, not a failure.
+        const idle =
+          state !== null &&
+          state.activeTurn === null &&
+          pendingWake === null &&
+          piAsyncRuns.size === 0 &&
+          pendingPrompts.size === 0 &&
+          !nativeCompacting &&
+          !registrationInProgress &&
+          rollbackBarrier === null &&
+          extensionStatusReset === null &&
+          pendingPromptResponsesDrained === null;
+        closed = true;
+        if (pendingPromptResponsesDrained !== null)
+          yield* Deferred.fail(
+            pendingPromptResponsesDrained,
+            protocolError("Pi transport closed while awaiting prompt acknowledgment"),
+          );
+        if (extensionStatusReset !== null)
+          yield* Deferred.fail(
+            extensionStatusReset.ready,
+            protocolError("Pi transport closed during status reset"),
+          );
+        if (rollbackBarrier !== null)
+          yield* Deferred.fail(
+            rollbackBarrier,
+            protocolError("Pi transport closed during rollback"),
+          );
+        pendingWake = null;
+        const interrupted = state?.activeTurn?.interrupted === true;
+        if (state?.activeTurn != null) {
+          state.activeTurn.failure = interrupted
+            ? null
+            : makeProviderFailure({
+                cause,
+                message: "Pi process exited unexpectedly.",
+                class: "transport_error",
+              });
+          yield* finalizeTurn(state, false);
+        } else {
+          yield* cancelPendingPrompts(yield* DateTime.now);
+        }
+        if (unsolicitedActivityDetected) {
+          yield* updateProviderSession("error", PI_UNSOLICITED_ACTIVITY_ERROR);
+          yield* Queue.end(events);
+        } else if (stopRequested || idle) {
+          yield* updateProviderSession("stopped", null);
+          yield* Queue.end(events);
+        } else {
+          yield* updateProviderSession(
+            "error",
+            interrupted ? "Pi process was stopped." : "Pi process exited unexpectedly.",
+          );
+          yield* Queue.fail(
+            events,
+            new ProviderAdapter.ProviderAdapterEventStreamError({
+              driver: PI_PROVIDER,
+              providerSessionId: input.providerSessionId,
+              cause,
             }),
           );
         }
-      }).pipe(
-        Effect.catchCause((cause) =>
-          sessionEventPermit.withPermits(1)(
-            Effect.gen(function* () {
-              runtimeRetired = true;
-              const state = threadState;
-              // Pi ending while nothing is in flight is an idle exit, not a failure.
-              const idle =
-                state !== null &&
-                state.activeTurn === null &&
-                pendingWake === null &&
-                piAsyncRuns.size === 0 &&
-                pendingPrompts.size === 0 &&
-                !nativeCompacting &&
-                !registrationInProgress &&
-                rollbackBarrier === null &&
-                extensionStatusReset === null &&
-                pendingPromptResponsesDrained === null;
-              closed = true;
-              if (pendingPromptResponsesDrained !== null)
-                yield* Deferred.fail(
-                  pendingPromptResponsesDrained,
-                  protocolError("Pi transport closed while awaiting prompt acknowledgment"),
-                );
-              if (extensionStatusReset !== null)
-                yield* Deferred.fail(
-                  extensionStatusReset.ready,
-                  protocolError("Pi transport closed during status reset"),
-                );
-              if (rollbackBarrier !== null)
-                yield* Deferred.fail(
-                  rollbackBarrier,
-                  protocolError("Pi transport closed during rollback"),
-                );
-              pendingWake = null;
-              const interrupted = state?.activeTurn?.interrupted === true;
-              if (state?.activeTurn != null) {
-                state.activeTurn.failure = interrupted
-                  ? null
-                  : makeProviderFailure({
-                      cause,
-                      message: "Pi process exited unexpectedly.",
-                      class: "transport_error",
-                    });
-                yield* finalizeTurn(state, false);
-              } else {
-                yield* cancelPendingPrompts(yield* DateTime.now);
-              }
-              if (unsolicitedActivityDetected) {
-                yield* updateProviderSession("error", PI_UNSOLICITED_ACTIVITY_ERROR);
-                yield* Queue.end(events);
-              } else if (stopRequested || idle) {
-                yield* updateProviderSession("stopped", null);
-                yield* Queue.end(events);
-              } else {
-                yield* updateProviderSession(
-                  "error",
-                  interrupted ? "Pi process was stopped." : "Pi process exited unexpectedly.",
-                );
-                yield* Queue.fail(
-                  events,
-                  new ProviderAdapter.ProviderAdapterEventStreamError({
-                    driver: PI_PROVIDER,
-                    providerSessionId: input.providerSessionId,
-                    cause,
-                  }),
-                );
-              }
-            }),
-          ),
-        ),
-        Effect.forkIn(scope),
-      );
+      });
+
+      yield* Effect.gen(function* () {
+        while (true) {
+          const activeConnection = connection;
+          // R38: Keep the stale-connection continue vs. retire decision inside the loop under a
+          // SINGLE `sessionEventPermit` acquisition so a replacement committing between check and
+          // retirement can never lose the event pump or retire the replacement.
+          const shouldStop = yield* Effect.gen(function* () {
+            const event = yield* Queue.take(activeConnection.events).pipe(
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  // Let startup recovery or physical-cwd restart replace the transport before failing.
+                  if (initialActivationPending) yield* Deferred.await(initialActivationDone);
+                  if (connectionReplacing !== null) yield* Deferred.await(connectionReplacing);
+                  if (activeConnection !== connection) return undefined;
+                  return yield* error;
+                }),
+              ),
+            );
+            if (event === undefined || activeConnection !== connection) return false;
+            inFlightPumpEvent = { connection: activeConnection, event };
+            yield* sessionEventPermit.withPermits(1)(
+              Effect.gen(function* () {
+                const currentInFlight = inFlightPumpEvent;
+                if (
+                  currentInFlight === null ||
+                  currentInFlight.connection !== activeConnection ||
+                  currentInFlight.event !== event
+                ) {
+                  // Already drained by coordinated child replacement while waiting for the permit.
+                  return;
+                }
+                inFlightPumpEvent = null;
+                if (activeConnection !== connection) return;
+                yield* processPumpEvent(event);
+              }),
+            );
+            return false;
+          }).pipe(
+            Effect.catchCause((cause) =>
+              sessionEventPermit.withPermits(1)(
+                Effect.gen(function* () {
+                  if (activeConnection !== connection) return false;
+                  yield* retirePumpUnderPermit(cause);
+                  return true;
+                }),
+              ),
+            ),
+          );
+          if (shouldStop) return;
+        }
+      }).pipe(Effect.forkIn(scope));
 
       const discoverModels = Effect.fnUntraced(function* () {
         const modelsData = yield* request({ type: "get_available_models" }).pipe(
@@ -2974,23 +3437,34 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         sourceFile: string,
         boundary: PiForkBoundary,
         providerThreadCreatedAt: DateTime.Utc,
+        resolvedPhysicalCwd?: { readonly value: string | undefined },
       ) {
+        const lookupEnv = buildLookupEnv();
+        const forkBaseEnv = { ...lookupEnv };
+        applyPiPinnedProfile(forkBaseEnv, pinnedProfile, isWindows);
         const forkLaunch = buildPiRpcLaunch({
           launchArgs: resolvedLaunchArgs.args,
-          environment: options.environment,
+          environment: forkBaseEnv,
           mcpSession: undefined,
           extensionPath: undefined,
           shortLived: true,
           disableExtensions: true,
           disableTools: true,
+          platform: hostPlatform,
         });
+        const forkCwd =
+          resolvedPhysicalCwd !== undefined
+            ? (resolvedPhysicalCwd.value ?? cwd)
+            : ((yield* resolveSessionPhysicalSnapshot)?.physical ?? cwd);
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const forkConnection = yield* makePiRpcConnection({
               command: options.settings.binaryPath || "pi",
               args: [...forkLaunch.args, "--fork", sourceFile],
-              cwd,
+              cwd: forkCwd,
               env: forkLaunch.env,
+              lookupEnv,
+              untrustedCwd: workspaceCwd !== undefined,
             });
             yield* Stream.fromQueue(forkConnection.events).pipe(
               Stream.runDrain,
@@ -3132,9 +3606,431 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const sessionFileInCwd = Effect.fnUntraced(function* (
         sessionFile: string,
         providerThreadCreatedAt: DateTime.Utc,
+        resolvedPhysicalCwd?: { readonly value: string | undefined },
       ) {
-        if (yield* sessionHeaderNamesCwd(sessionFile)) return sessionFile;
-        return yield* forkSessionIntoCwd(sessionFile, { type: "nothing" }, providerThreadCreatedAt);
+        if (yield* sessionHeaderNamesCwd(sessionFile, resolvedPhysicalCwd)) {
+          return sessionFile;
+        }
+        return yield* forkSessionIntoCwd(
+          sessionFile,
+          { type: "nothing" },
+          providerThreadCreatedAt,
+          resolvedPhysicalCwd,
+        );
+      });
+
+      // S371: If a workspace symlink retargeted after the Pi child started, prepare and verify the
+      // replacement child + session switch BEFORE retiring the live child, then coordinate retirement
+      // under `sessionEventPermit` so newly arriving native wakes, background work, or compaction are
+      // never killed.
+      const restartConnectionForPhysicalCwd = Effect.fnUntraced(function* (
+        state: PiThreadState | null,
+        nextPhysicalSnapshot: PhysicalDirectorySnapshot | undefined,
+        resumeTarget?: {
+          readonly nativeId: string;
+          readonly createdAt: DateTime.Utc;
+        },
+      ) {
+        if (workspaceCwd === undefined) return { restarted: false as const };
+        if (nextPhysicalSnapshot === undefined) {
+          return yield* protocolError(
+            `Workspace directory "${workspaceCwd}" could not be physically resolved`,
+          );
+        }
+        if (matchesStartedPhysicalWorkspace(nextPhysicalSnapshot)) {
+          return { restarted: false as const };
+        }
+        const nextPhysicalCwd = nextPhysicalSnapshot.physical;
+        yield* sessionEventPermit.withPermits(1)(
+          Effect.gen(function* () {
+            if (
+              rollbackBarrier !== null ||
+              threadState?.activeTurn != null ||
+              piAsyncRuns.size > 0 ||
+              pendingWake !== null ||
+              nativeCompacting ||
+              heldPrompts.length > 0
+            ) {
+              return yield* protocolError(
+                "Cannot restart Pi in a retargeted workspace while a rollback, turn, native background work, or compaction is still running",
+              );
+            }
+          }),
+        );
+        const liveNativeId = state?.providerThread.nativeThreadRef?.nativeId;
+        const targetSessionFile =
+          resumeTarget !== undefined
+            ? yield* sessionFileInCwd(resumeTarget.nativeId, resumeTarget.createdAt, {
+                value: nextPhysicalCwd,
+              })
+            : state === null || liveNativeId == null
+              ? undefined
+              : yield* sessionFileInCwd(liveNativeId, state.providerThread.createdAt, {
+                  value: nextPhysicalCwd,
+                });
+        // R39 + R51: Keep slow workspace direnv resolution AND executable filesystem preflight
+        // interruptible BEFORE entering `acquireUseRelease` so cancellation never waits or spawns.
+        const preResolvedWorkspaceDelta =
+          input.runtimePolicy.maxRuntimeMode !== undefined
+            ? ({} as WorkspaceEnvironmentDelta)
+            : yield* resolveWorkspaceDelta(nextPhysicalCwd);
+        const prePreparedLaunch = yield* prepareConnectionLaunch(
+          undefined,
+          nextPhysicalCwd,
+          preResolvedWorkspaceDelta,
+          true,
+        );
+        let committed = false;
+        const stagedCandidateEvents: Array<PiRpcRecord> = [];
+        // R38: Register rollback cleanup atomically with candidate acquisition (`acquireUseRelease`)
+        // so cancellation immediately after `startConnection` can never leak an uncommitted child.
+        return yield* Effect.acquireUseRelease(
+          startConnection(undefined, { value: nextPhysicalSnapshot }, prePreparedLaunch).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          ),
+          (nextStarted) =>
+            Effect.gen(function* () {
+              let replacementExited = false;
+              yield* nextStarted.connection.exited.pipe(
+                Effect.match({
+                  onFailure: () => {
+                    replacementExited = true;
+                  },
+                  onSuccess: () => {
+                    replacementExited = true;
+                  },
+                }),
+                Effect.forkIn(nextStarted.scope),
+              );
+              const requestOnReplacement = (record: PiRpcRecord, timeoutMs?: number) =>
+                nextStarted.connection
+                  .request(record, timeoutMs)
+                  .pipe(
+                    Effect.mapError((cause) =>
+                      protocolError(
+                        `Pi replacement request ${String(record["type"])} failed`,
+                        cause,
+                      ),
+                    ),
+                  );
+              if (targetSessionFile !== undefined) {
+                // R36: Pump interactive extension UI requests on the candidate while `switch_session`
+                // is in flight so confirmation/select hooks can be answered before commit.
+                const candidateUiPump = yield* Effect.gen(function* () {
+                  while (true) {
+                    const candidateEvent = yield* Queue.take(nextStarted.connection.events);
+                    const isInteractiveUi =
+                      candidateEvent["type"] === "extension_ui_request" &&
+                      ["select", "confirm", "input", "editor"].includes(
+                        String(candidateEvent["method"]),
+                      );
+                    if (isInteractiveUi) {
+                      yield* sessionEventPermit.withPermits(1)(
+                        handleExtensionUiRequest(candidateEvent, nextStarted.connection),
+                      );
+                    } else {
+                      stagedCandidateEvents.push(candidateEvent);
+                    }
+                  }
+                }).pipe(Effect.ignore, Effect.forkIn(nextStarted.scope));
+                const switchEffect = requestOnReplacement(
+                  { type: "switch_session", sessionPath: targetSessionFile },
+                  PI_SESSION_TIMEOUT_MS,
+                ).pipe(Effect.ensuring(Fiber.interrupt(candidateUiPump)));
+                const switched = yield* resumeTarget !== undefined
+                  ? reportingResume(switchEffect)
+                  : switchEffect;
+                if (recordField(switched, "cancelled") === true) {
+                  return yield* protocolError("A Pi extension cancelled the session switch");
+                }
+                if (stagedCandidateEvents.some((event) => event["type"] === "agent_start")) {
+                  return yield* protocolError(
+                    "Pi replacement emitted unsolicited agent_start during session switch; aborting stale replacement",
+                  );
+                }
+              }
+              const refreshedState = yield* requestOnReplacement({ type: "get_state" });
+              const actualSessionFile = recordString(refreshedState, "sessionFile");
+              if (actualSessionFile === undefined) {
+                return yield* protocolError(
+                  "get_state returned no persisted sessionFile",
+                  refreshedState,
+                );
+              }
+              if (
+                targetSessionFile !== undefined &&
+                path.resolve(nextPhysicalCwd, actualSessionFile) !==
+                  path.resolve(nextPhysicalCwd, targetSessionFile)
+              ) {
+                return yield* protocolError(
+                  `Pi switched to unexpected session file "${actualSessionFile}" instead of "${targetSessionFile}"`,
+                );
+              }
+              // R34 + R35: Do not swallow transport/timeout failures on `get_available_models`: only an
+              // RPC-level rejection from a live Pi child (operation === "get_available_models") falls
+              // back to null; transport death preserves the live child instead of committing a dead one.
+              const modelsOutcome = yield* nextStarted.connection
+                .request({ type: "get_available_models" })
+                .pipe(Effect.result);
+              let nextDiscoveredModels: ReadonlyArray<unknown> | null = null;
+              if (modelsOutcome._tag === "Failure") {
+                const failure = modelsOutcome.failure;
+                if (
+                  failure._tag === "PiRpcTimeoutError" ||
+                  failure.operation !== "get_available_models" ||
+                  replacementExited ||
+                  !nextStarted.connection.isTransportHealthy()
+                ) {
+                  return yield* protocolError(
+                    "Pi replacement transport failed during get_available_models",
+                    failure,
+                  );
+                }
+              } else {
+                const models = recordField(modelsOutcome.success, "models");
+                nextDiscoveredModels = Array.isArray(models) ? models : null;
+              }
+              // Let any immediate stdout EOF or exit event queued right behind the
+              // `get_available_models` response propagate to `isTransportHealthy()` before commit.
+              yield* Effect.yieldNow;
+              // R48 + R67: Re-resolve the workspace snapshot (physical path + POSIX dev:ino) after
+              // all async preparation (direnv, child startup, interactive switch_session, model
+              // discovery) so an A -> B -> C retarget or same-path directory replacement retires
+              // the stale candidate instead of committing it.
+              const postPreparePhysicalSnapshot = yield* resolveSessionPhysicalSnapshot;
+              if (
+                postPreparePhysicalSnapshot === undefined ||
+                !samePhysicalDirectorySnapshot(postPreparePhysicalSnapshot, nextPhysicalSnapshot)
+              ) {
+                return yield* protocolError(
+                  "Workspace directory retargeted during Pi replacement preparation; aborting stale replacement",
+                );
+              }
+              let previousScopeToClose: Scope.Closeable | null = null;
+              return yield* sessionEventPermit
+                .withPermits(1)(
+                  // Arm retirement before draining; interruption must not lose events or leak a scope.
+                  Effect.uninterruptibleMask((restore) =>
+                    Effect.suspend(() => {
+                      const previousStarted = started;
+                      const previousConnection = connection;
+                      const replacing = Deferred.makeUnsafe<void>();
+                      return Effect.gen(function* () {
+                        // Bound the drain and cwd verification together. Publish and seal the old
+                        // event queue in the same synchronous step.
+                        const commitDeadlineAt = (yield* Clock.currentTimeMillis) + 1_000;
+                        let commitPhysicalVerified = false;
+                        replacementCommitInProgress = true;
+                        while (true) {
+                          if (replacementExited || !nextStarted.connection.isTransportHealthy()) {
+                            return yield* protocolError(
+                              "Pi replacement transport failed before commit",
+                            );
+                          }
+                          if (unsolicitedActivityDetected) {
+                            return yield* protocolError(PI_UNSOLICITED_ACTIVITY_ERROR);
+                          }
+                          if (closed || stopRequested) {
+                            return yield* protocolError(
+                              "Cannot start a Pi turn after session closure",
+                            );
+                          }
+                          const remainingCommitMs =
+                            commitDeadlineAt - (yield* Clock.currentTimeMillis);
+                          if (remainingCommitMs <= 0) {
+                            return yield* protocolError(
+                              "Pi replacement commit timed out before handoff; aborting stale replacement",
+                            );
+                          }
+                          if (
+                            inFlightPumpEvent !== null &&
+                            inFlightPumpEvent.connection === previousConnection
+                          ) {
+                            const pending = inFlightPumpEvent.event;
+                            inFlightPumpEvent = null;
+                            commitPhysicalVerified = false;
+                            yield* processPumpEvent(pending);
+                            continue;
+                          }
+                          const nextBuffered = Queue.takeUnsafe(previousConnection.events);
+                          if (nextBuffered !== undefined && Exit.isSuccess(nextBuffered)) {
+                            commitPhysicalVerified = false;
+                            yield* processPumpEvent(nextBuffered.value);
+                            continue;
+                          }
+                          if (!commitPhysicalVerified) {
+                            const commitPhysicalSnapshot = yield* restore(
+                              resolveSessionPhysicalSnapshot.pipe(
+                                Effect.timeoutOption(`${remainingCommitMs} millis`),
+                                Effect.map((maybe) =>
+                                  Option.isSome(maybe) ? maybe.value : undefined,
+                                ),
+                              ),
+                            );
+                            if (
+                              commitPhysicalSnapshot === undefined ||
+                              !samePhysicalDirectorySnapshot(
+                                commitPhysicalSnapshot,
+                                nextPhysicalSnapshot,
+                              )
+                            ) {
+                              return yield* protocolError(
+                                "Workspace directory retargeted before Pi replacement commit; aborting stale replacement",
+                              );
+                            }
+                            commitPhysicalVerified = true;
+                            continue;
+                          }
+                          // Zero Effect yields from here through publishing replacement state + sealing old queue.
+                          if (replacementExited || !nextStarted.connection.isTransportHealthy()) {
+                            return yield* protocolError(
+                              "Pi replacement transport failed before commit",
+                            );
+                          }
+                          if (unsolicitedActivityDetected) {
+                            return yield* protocolError(PI_UNSOLICITED_ACTIVITY_ERROR);
+                          }
+                          if (closed || stopRequested) {
+                            return yield* protocolError(
+                              "Cannot start a Pi turn after session closure",
+                            );
+                          }
+                          if (
+                            rollbackBarrier !== null ||
+                            threadState?.activeTurn != null ||
+                            piAsyncRuns.size > 0 ||
+                            pendingWake !== null ||
+                            nativeCompacting ||
+                            heldPrompts.length > 0
+                          ) {
+                            return yield* protocolError(
+                              "Cannot restart Pi in a retargeted workspace while a rollback, turn, native background work, or compaction is still running",
+                            );
+                          }
+                          // R53: Inspect any already-queued candidate events BEFORE sealing the old
+                          // connection so an unsolicited candidate `agent_start` aborts the
+                          // replacement cleanly without killing the healthy previous process.
+                          while (true) {
+                            const queuedCandidate = Queue.takeUnsafe(nextStarted.connection.events);
+                            if (queuedCandidate === undefined || !Exit.isSuccess(queuedCandidate)) {
+                              break;
+                            }
+                            stagedCandidateEvents.push(queuedCandidate.value);
+                          }
+                          if (
+                            stagedCandidateEvents.some((event) => event["type"] === "agent_start")
+                          ) {
+                            return yield* protocolError(
+                              "Pi replacement emitted unsolicited agent_start before commit; aborting stale replacement",
+                            );
+                          }
+                          // R36: Publish handoff state BEFORE calling `Queue.failCauseUnsafe` because
+                          // Effect resumes a blocked taker inline; the pump must already see the new
+                          // connection and replacement barrier rather than entering the fatal handler.
+                          connectionReplacing = replacing;
+                          started = nextStarted;
+                          connection = nextStarted.connection;
+                          committed = true;
+                          previousScopeToClose = previousStarted.scope;
+                          initialActivationPending = false;
+                          replacementCommitInProgress = false;
+                          Queue.failCauseUnsafe(
+                            previousConnection.events,
+                            Cause.fail(
+                              new PiRpcError({
+                                operation: "read",
+                                detail: "Pi workspace symlink retargeted",
+                              }),
+                            ),
+                          );
+                          break;
+                        }
+                        yield* Deferred.succeed(initialActivationDone, undefined);
+                        yield* nextStarted.commitScope;
+                        yield* cancelPendingPrompts(yield* DateTime.now);
+                        if (resumeTarget !== undefined) {
+                          lastNativeThreadId = resumeTarget.nativeId;
+                          threadState = null;
+                        }
+                        appliedModel = null;
+                        appliedThinking = null;
+                        appliedSessionName = null;
+                        baselineModel = null;
+                        baselineThinking = null;
+                        // R36: Refresh the full context-window table from the replacement workspace's
+                        // discovered models instead of retaining stale limits from the old workspace.
+                        modelContextWindows.clear();
+                        if (nextDiscoveredModels !== null) {
+                          for (const model of nextDiscoveredModels)
+                            rememberModelContextWindow(model);
+                        }
+                        contextWindow = rememberModelContextWindow(
+                          recordField(refreshedState, "model"),
+                        );
+                        discoveredModels = nextDiscoveredModels;
+                        const stateModel = recordField(refreshedState, "model");
+                        const provider = recordString(stateModel, "provider");
+                        const modelId = recordString(stateModel, "id");
+                        if (provider !== undefined && modelId !== undefined) {
+                          baselineModel = { provider, modelId };
+                        }
+                        const thinkingLevel = recordString(refreshedState, "thinkingLevel");
+                        if (thinkingLevel !== undefined) {
+                          baselineThinking = thinkingLevel;
+                          if (state === null) {
+                            appliedThinking = thinkingLevel;
+                          }
+                        }
+                        if (state !== null && actualSessionFile !== liveNativeId) {
+                          // S371: Adopt through `adoptLiveSessionFile` so `liveNativeId` is recorded in
+                          // `supersededSessionFiles` and the current turn's ownership check accepts it.
+                          adoptLiveSessionFile(state, { sessionFile: actualSessionFile });
+                          yield* updateProviderThread(state, {
+                            nativeThreadRef: state.providerThread.nativeThreadRef,
+                          });
+                        }
+                        for (const bufferedCandidate of stagedCandidateEvents) {
+                          yield* processPumpEvent(bufferedCandidate);
+                        }
+                        return { restarted: true as const, stateData: refreshedState };
+                      }).pipe(
+                        Effect.ensuring(
+                          Effect.suspend(() => {
+                            replacementCommitInProgress = false;
+                            if (!committed) return Effect.void;
+                            if (connectionReplacing === replacing) {
+                              connectionReplacing = null;
+                            }
+                            return Deferred.succeed(replacing, undefined).pipe(Effect.asVoid);
+                          }),
+                        ),
+                      );
+                    }),
+                  ),
+                )
+                .pipe(
+                  // R53: Close the retired process scope AFTER releasing `sessionEventPermit` so
+                  // OS termination grace never holds the event permit outside the commit deadline.
+                  Effect.ensuring(
+                    Effect.suspend(() =>
+                      previousScopeToClose !== null
+                        ? Scope.close(previousScopeToClose, Exit.void)
+                        : Effect.void,
+                    ),
+                  ),
+                );
+            }),
+          (nextStarted) =>
+            committed
+              ? Effect.void
+              : sessionEventPermit
+                  .withPermits(1)(
+                    DateTime.now.pipe(
+                      Effect.flatMap((now) => cancelPendingPrompts(now, nextStarted.connection)),
+                    ),
+                  )
+                  .pipe(Effect.ignore, Effect.andThen(Scope.close(nextStarted.scope, Exit.void))),
+        );
       });
 
       const registerThread = Effect.fnUntraced(
@@ -3164,20 +4060,39 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
           const existing = threadInput.existingProviderThread;
           const resumeId = existing?.nativeThreadRef?.nativeId;
-          const needsNewSession = resumeId == null && registrationAttempted;
+          const currentPhysicalSnapshot = yield* resolveSessionPhysicalSnapshot;
+          const retargetOutcome = yield* restartConnectionForPhysicalCwd(
+            null,
+            currentPhysicalSnapshot,
+            resumeId != null && existing !== undefined
+              ? { nativeId: resumeId, createdAt: existing.createdAt }
+              : undefined,
+          );
+          const restartedForRetarget = retargetOutcome.restarted;
+          const needsNewSession =
+            resumeId == null && registrationAttempted && !restartedForRetarget;
           registrationAttempted = true;
           // This probe replaces switch_session as a resume's first request, so it keeps the lifecycle deadline.
           // It also recovers a failed spawn session before lifecycleRequest offers to its dead queue.
-          let stateData =
-            resumeId != null || initialActivationPending
+          let stateData = restartedForRetarget
+            ? retargetOutcome.stateData
+            : resumeId != null || initialActivationPending
               ? yield* request({ type: "get_state" }, PI_SESSION_TIMEOUT_MS)
               : undefined;
           const liveSessionFile = recordString(stateData, "sessionFile");
+          // R62: `request({ type: "get_state" })` may have triggered `recoverSpawnSession`,
+          // respawning the child in a newly resolved physical directory. Always validate/fork
+          // and compare transcripts against the live connection's physical cwd rather than the
+          // stale pre-recovery snapshot.
+          const activePhysicalCwd = started.physicalCwd ?? currentPhysicalSnapshot?.physical;
           // Switching replaces the session and reloads extensions, so keep an already attached file.
           const alreadyOnResumeFile =
-            resumeId != null &&
-            liveSessionFile !== undefined &&
-            path.resolve(cwd, liveSessionFile) === path.resolve(cwd, resumeId);
+            restartedForRetarget ||
+            (resumeId != null &&
+              liveSessionFile !== undefined &&
+              path.resolve(activePhysicalCwd ?? cwd, liveSessionFile) ===
+                path.resolve(activePhysicalCwd ?? cwd, resumeId));
+          let expectedSwitchedSessionPath: string | undefined;
           if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
             if (pendingWake !== null) {
               return yield* protocolError(
@@ -3193,12 +4108,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             baselineModel = null;
             baselineThinking = null;
             contextWindow = null;
-            const result =
+            const switchedSessionPath =
               resumeId != null && existing !== undefined
+                ? yield* sessionFileInCwd(resumeId, existing.createdAt, {
+                    value: activePhysicalCwd,
+                  })
+                : undefined;
+            expectedSwitchedSessionPath = switchedSessionPath;
+            const result =
+              switchedSessionPath !== undefined
                 ? yield* reportingResume(
                     lifecycleRequest({
                       type: "switch_session",
-                      sessionPath: yield* sessionFileInCwd(resumeId, existing.createdAt),
+                      sessionPath: switchedSessionPath,
                     }),
                   )
                 : yield* lifecycleRequest({ type: "new_session" });
@@ -3208,6 +4130,23 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             stateData = undefined;
           }
           stateData ??= yield* request({ type: "get_state" });
+          // switch_session accepts a file path, not Pi's display session UUID.
+          const nativeId = recordString(stateData, "sessionFile");
+          if (nativeId === undefined) {
+            return yield* protocolError("get_state returned no persisted sessionFile", stateData);
+          }
+          if (
+            expectedSwitchedSessionPath !== undefined &&
+            path.resolve(activePhysicalCwd ?? cwd, nativeId) !==
+              path.resolve(activePhysicalCwd ?? cwd, expectedSwitchedSessionPath)
+          ) {
+            return yield* protocolError(
+              `Pi switched to unexpected session file "${nativeId}" instead of "${expectedSwitchedSessionPath}"`,
+            );
+          }
+          if (needsNewSession && nativeId === lastNativeThreadId) {
+            return yield* protocolError("Pi did not create a distinct session file");
+          }
           if (discoveredModels === null) yield* discoverModels();
           contextWindow = rememberModelContextWindow(recordField(stateData, "model"));
           // Capture each baseline before applying selections so our own choices cannot become Pi defaults.
@@ -3222,14 +4161,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           if (baselineThinking === null && appliedThinking === null) {
             baselineThinking = recordString(stateData, "thinkingLevel") ?? null;
             appliedThinking = baselineThinking;
-          }
-          // switch_session accepts a file path, not Pi's display session UUID.
-          const nativeId = recordString(stateData, "sessionFile");
-          if (nativeId === undefined) {
-            return yield* protocolError("get_state returned no persisted sessionFile", stateData);
-          }
-          if (needsNewSession && nativeId === lastNativeThreadId) {
-            return yield* protocolError("Pi did not create a distinct session file");
           }
           lastNativeThreadId = nativeId;
           const createdAt = yield* DateTime.now;
@@ -3526,6 +4457,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const continuation =
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
+            // S371 + R67: On a fresh (non-continuation) turn, detect workspace symlink retargets
+            // AND same-path rename-and-replace directory swaps on warm Pi sessions (blocking
+            // replacement while native background work is active), prepare and verify the
+            // replacement child + session switch, and swap atomically with the event pump.
+            if (!continuation && workspaceCwd !== undefined) {
+              const turnPhysicalSnapshot = yield* resolveSessionPhysicalSnapshot;
+              yield* restartConnectionForPhysicalCwd(state, turnPhysicalSnapshot);
+            }
             if (!continuation) yield* applySelection(turnInput.modelSelection);
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({
@@ -3547,6 +4486,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               !continuation && compactCommand === null
                 ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
+            // R48 + R67: Verify the workspace path and POSIX inode still match this live
+            // transport's physical snapshot immediately before dispatching a fresh user turn;
+            // provider continuations stay pinned.
+            if (!continuation && workspaceCwd !== undefined) {
+              const dispatchPhysicalSnapshot = yield* resolveSessionPhysicalSnapshot;
+              if (!matchesStartedPhysicalWorkspace(dispatchPhysicalSnapshot)) {
+                return yield* protocolError(
+                  "Workspace directory retargeted during Pi turn preparation; aborting stale prompt dispatch",
+                );
+              }
+            }
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
             const providerTurn: OrchestrationV2ProviderTurn = {
@@ -3611,6 +4561,33 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   return yield* protocolError("Pi turn ownership changed before it could start");
                 }
                 if (pendingPromptResponsesDrained !== null) return pendingPromptResponsesDrained;
+                // R49 + R67: Revalidate physical workspace snapshot (path + POSIX dev:ino) AFTER
+                // permit acquisition and any ACK wait, bounded at 1s so stalled FS never blocks
+                // Stop across the permit, right before installing `activeTurn` and dispatching.
+                if (!continuation && workspaceCwd !== undefined) {
+                  const maybeCommitDispatchSnapshot = yield* resolveSessionPhysicalSnapshot.pipe(
+                    Effect.timeoutOption("1000 millis"),
+                  );
+                  if (
+                    threadState !== state ||
+                    registrationInProgress ||
+                    state.activeTurn !== null ||
+                    closed ||
+                    stopRequested ||
+                    rollbackBarrier !== null ||
+                    !isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)
+                  ) {
+                    return yield* protocolError("Pi turn ownership changed before it could start");
+                  }
+                  if (
+                    Option.isNone(maybeCommitDispatchSnapshot) ||
+                    !matchesStartedPhysicalWorkspace(maybeCommitDispatchSnapshot.value)
+                  ) {
+                    return yield* protocolError(
+                      "Workspace directory retargeted before Pi prompt dispatch; aborting stale turn",
+                    );
+                  }
+                }
                 const wake = pendingWake?.state === state ? pendingWake : null;
                 if (wake !== null && wake.state.providerThread.appThreadId !== turnInput.threadId) {
                   return yield* protocolError("Pi native wake belongs to a different app thread");
@@ -3632,6 +4609,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   yield* sendPrompt({
                     providerTurnId: providerTurn.id,
                     kind: "turn_start",
+                    isProviderContinuation: continuation,
                     record: {
                       type: "prompt",
                       message: payload.message,
@@ -3701,8 +4679,27 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         steerTurn: Effect.fn("PiAdapter.steerTurn")(
           function* (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
             const turn = threadState?.activeTurn ?? null;
-            if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
+            if (
+              turn === null ||
+              turn.providerTurn.id !== steerInput.providerTurnId ||
+              turn.interrupted ||
+              stopRequested ||
+              closed
+            ) {
               return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+            }
+            if (workspaceCwd !== undefined) {
+              const maybeSteerPhysicalSnapshot = yield* resolveSessionPhysicalSnapshot.pipe(
+                Effect.timeoutOption("1000 millis"),
+              );
+              if (
+                Option.isNone(maybeSteerPhysicalSnapshot) ||
+                !matchesStartedPhysicalWorkspace(maybeSteerPhysicalSnapshot.value)
+              ) {
+                return yield* protocolError(
+                  "Workspace directory retargeted; refusing to steer Pi turn in stale workspace",
+                );
+              }
             }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
@@ -3716,28 +4713,73 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             // /compact uses its RPC, which aborts the agent first.
             yield* sessionEventPermit.withPermits(1)(
               Effect.gen(function* () {
-                if (threadState?.activeTurn !== turn) {
+                const canSteer = () =>
+                  threadState?.activeTurn === turn &&
+                  !turn.interrupted &&
+                  !stopRequested &&
+                  !closed;
+                if (!canSteer()) {
                   return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
                 }
+                if (workspaceCwd !== undefined) {
+                  // R53 + R67: Bound the physical-snapshot check under `sessionEventPermit` so a
+                  // stalled FS cannot block forced Stop indefinitely.
+                  const maybeLivePhysicalSnapshot = yield* resolveSessionPhysicalSnapshot.pipe(
+                    Effect.timeoutOption("1000 millis"),
+                  );
+                  if (!canSteer()) {
+                    return yield* protocolError(
+                      `Pi turn ${steerInput.providerTurnId} is not active`,
+                    );
+                  }
+                  if (
+                    Option.isNone(maybeLivePhysicalSnapshot) ||
+                    !matchesStartedPhysicalWorkspace(maybeLivePhysicalSnapshot.value)
+                  ) {
+                    return yield* protocolError(
+                      "Workspace directory retargeted; refusing to steer Pi turn in stale workspace",
+                    );
+                  }
+                }
                 if (compactCommand !== null) {
+                  const record = compactRpcRecord(compactCommand);
+                  const sent =
+                    connection.sendIf !== undefined
+                      ? yield* connection.sendIf(canSteer, record)
+                      : canSteer()
+                        ? yield* connection.send(record).pipe(Effect.as(true))
+                        : false;
+                  if (!sent) {
+                    return yield* protocolError(
+                      `Pi turn ${steerInput.providerTurnId} is not active`,
+                    );
+                  }
                   turn.manualCompactInFlight = true;
-                  yield* connection.send(compactRpcRecord(compactCommand));
                   pendingCompactResponses.push({
                     providerTurnId: turn.providerTurn.id,
                     kind: "steer",
                   });
                 } else if (payload !== null) {
-                  yield* sendPrompt({
-                    providerTurnId: turn.providerTurn.id,
-                    kind: "steer",
-                    messageId: steerInput.message.messageId,
-                    record: {
-                      type: "prompt",
-                      message: payload.message,
-                      streamingBehavior: "steer",
-                      ...(payload.images.length === 0 ? {} : { images: payload.images }),
+                  const sent = yield* sendPromptIf(
+                    {
+                      providerTurnId: turn.providerTurn.id,
+                      kind: "steer",
+                      isProviderContinuation: false,
+                      messageId: steerInput.message.messageId,
+                      record: {
+                        type: "prompt",
+                        message: payload.message,
+                        streamingBehavior: "steer",
+                        ...(payload.images.length === 0 ? {} : { images: payload.images }),
+                      },
                     },
-                  });
+                    canSteer,
+                  );
+                  if (!sent) {
+                    return yield* protocolError(
+                      `Pi turn ${steerInput.providerTurnId} is not active`,
+                    );
+                  }
                 }
                 turn.settleProbeGeneration += 1;
               }),
@@ -3838,6 +4880,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 `Pi extension request ${requestInput.requestId} has expired`,
               );
             }
+            const responseConnection = pending.targetConnection ?? connection;
             let response = piUiResponse(pending, requestInput.decision, requestInput.answers);
             const route = pending.customAnswerRoute;
             if (
@@ -3846,13 +4889,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               response["value"].trim().length > 0 &&
               !route.optionLines.includes(response["value"])
             ) {
-              customAnswerFollowUps.set(route.followUpTitlePrefix, [
-                ...(customAnswerFollowUps.get(route.followUpTitlePrefix) ?? []),
+              const connectionFollowUps = followUpsForConnection(responseConnection);
+              connectionFollowUps.set(route.followUpTitlePrefix, [
+                ...(connectionFollowUps.get(route.followUpTitlePrefix) ?? []),
                 response["value"],
               ]);
               response = { value: route.sentinel };
             }
-            yield* connection.send({
+            yield* responseConnection.send({
               type: "extension_ui_response",
               id: pending.nativeRequestId,
               ...response,
@@ -3860,7 +4904,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             pendingPrompts.delete(String(requestInput.requestId));
             if (pending.expirationFiber !== null) yield* Fiber.interrupt(pending.expirationFiber);
             if (pending.method === "confirm" && requestInput.decision === "acceptForSession") {
-              sessionApprovals.add(pending.approvalKey);
+              approvalsForConnection(responseConnection).add(pending.approvalKey);
             }
             const resolvedAt = yield* DateTime.now;
             pending.runtimeRequest = {
@@ -4949,11 +5993,23 @@ export const PiAdapterV2Driver: ProviderAdapterDriver<PiSettings, PiAdapterV2Dri
   create: Effect.fn("PiAdapterV2Driver.create")(
     function* (input: ProviderAdapterDriverCreateInput<PiSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;
+      const platform = yield* HostProcess.Platform;
       const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const mergedEnvironment = yield* mergeProviderInstanceEnvironment(
+        input.environment,
+        hostEnvironment,
+      );
+      const instanceEnv = providerInstanceEnvironmentOverrides(
+        input.environment,
+        mergedEnvironment,
+        platform,
+      );
       return yield* makePiAdapterV2({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: mergedEnvironment,
+        hostEnvironment,
+        ...(instanceEnv === undefined ? {} : { instanceEnv }),
         continuationRequests,
       });
     },
