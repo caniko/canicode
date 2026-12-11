@@ -22,6 +22,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { make, type OperatorRequestDesktopRuntime } from "./OperatorRequests.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreReadError } from "../orchestration-v2/ProjectionStore.ts";
 
 const threadId = ThreadId.make("thread:test-operator-request");
 const input = { title: "Approve a test operation", kind: "custom", privilege: "user" } as const;
@@ -42,6 +43,7 @@ function fixture(
     Effect.void,
   afterExternalLookup: (externalId: string) => Effect.Effect<void> = () => Effect.void,
   afterCommit: (command: Command) => Effect.Effect<void> = () => Effect.void,
+  beforeProjectionRead: () => Effect.Effect<void, ProjectionStoreReadError> = () => Effect.void,
 ) {
   return Effect.gen(function* () {
     const created = yield* Deferred.make<void>();
@@ -64,6 +66,7 @@ function fixture(
                   (lookup.includePendingFallbackWakes === true && fallbackWakePending === true)),
             ),
           ).pipe(
+            (read) => beforeProjectionRead().pipe(Effect.andThen(read)),
             Effect.tap(() =>
               lookup.externalId === undefined
                 ? Effect.void
@@ -258,10 +261,23 @@ describe("OperatorRequests", () => {
   );
 
   it.effect.each([undefined, false, true])(
-    "handles explicit wake %s with a sync waiter",
+    "handles explicit wake %s with a sync waiter even if reads fail after acknowledgement",
     (wakeThread) =>
       Effect.gen(function* () {
-        const { service, commands, created } = yield* fixture();
+        let acknowledged = false;
+        const { service, commands, created } = yield* fixture(
+          {},
+          undefined,
+          undefined,
+          (command) =>
+            Effect.sync(() => {
+              if (command.wakeOnly === true && command.wake === undefined) acknowledged = true;
+            }),
+          () =>
+            Effect.suspend(() =>
+              acknowledged ? Effect.fail(new ProjectionStoreReadError({ threadId })) : Effect.void,
+            ),
+        );
         const waiting = yield* service
           .create({
             ...input,
@@ -278,6 +294,11 @@ describe("OperatorRequests", () => {
         });
         expect(yield* Fiber.join(waiting)).toEqual(answered);
         expect(answered.receipt?.status).toBe("submitted");
+        if (wakeThread === undefined) {
+          expect(
+            yield* Effect.flip(service.status({ requestId: answered.requestId, threadId })),
+          ).toMatchObject({ reason: "storage_failed" });
+        }
         expect(
           commands.map(({ wake, wakeOnly, fallbackWakePending }) => [
             wake !== undefined,

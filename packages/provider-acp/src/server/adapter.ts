@@ -12282,10 +12282,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const activated = mcpChanged
                 ? yield* startReplacementAcpRuntime(
                     turnInput.threadId,
-                    (candidate) =>
-                      alreadyActive && candidate.sessionId === requestedSessionId
-                        ? commitReplacementProcess(turnInput.threadId, candidate)
-                        : commitNewSession(turnInput.threadId, candidate),
+                    Effect.fnUntraced(function* (candidate) {
+                      if (!alreadyActive || candidate.sessionId !== requestedSessionId) {
+                        return yield* commitNewSession(turnInput.threadId, candidate);
+                      }
+                      yield* commitReplacementProcess(turnInput.threadId, candidate);
+                      if (candidate.startupReplaysHistory === true) {
+                        yield* Ref.set(snapshot, emptySnapshotState());
+                      }
+                    }),
                     requestedSessionId,
                   )
                 : yield* activateSession(requestedSessionId, turnInput.threadId);

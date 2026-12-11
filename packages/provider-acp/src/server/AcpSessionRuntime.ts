@@ -1125,6 +1125,7 @@ export interface AcpSessionRuntimeStartResult {
     | EffectAcpSchema.NewSessionResponse
     | EffectAcpSchema.ResumeSessionResponse;
   readonly modelConfigId: string | undefined;
+  readonly startupReplaysHistory?: true;
 }
 
 export interface AcpSessionActivationOptions {
@@ -2544,6 +2545,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         | EffectAcpSchema.LoadSessionResponse
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse;
+      let startupReplaysHistory: true | undefined;
       const additionalDirectories = sessionSetupFields(initializeResult);
       if (options.resumeSessionId) {
         sessionId = options.resumeSessionId;
@@ -2558,6 +2560,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             mcpServers: yield* resolveSessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.LoadSessionRequest;
           sessionSetupResult = yield* runLoadSessionWithReplayIdle(loadPayload, initializeResult);
+          startupReplaysHistory = true;
         } else if (initializeResult.agentCapabilities?.sessionCapabilities?.resume != null) {
           const resumePayload = {
             sessionId,
@@ -2591,7 +2594,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         sessionSetupResult = created;
       }
 
-      return { sessionId, sessionSetupResult };
+      return {
+        sessionId,
+        sessionSetupResult,
+        ...(startupReplaysHistory === true ? { startupReplaysHistory } : {}),
+      };
     });
 
     if (options.authenticateEagerly === true) {
@@ -2606,21 +2613,21 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         acp.agent.authenticate(authenticatePayload),
       );
     }
-    const { sessionId, sessionSetupResult } = yield* setupSession.pipe(
+    const setup = yield* setupSession.pipe(
       Effect.catchIf(
         (error) =>
           !(!isAcpAuthenticationRequired(error) || options.authenticateOnAuthRequired === false),
         (error) => authenticateAfterRequired(error).pipe(Effect.andThen(setupSession)),
       ),
     );
+    const { sessionSetupResult } = setup;
 
     yield* Ref.set(modeStateRef, parseSessionModeState(sessionSetupResult));
     yield* SubscriptionRef.set(configOptionsRef, sessionConfigOptionsFromSetup(sessionSetupResult));
 
     const nextState = {
-      sessionId,
+      ...setup,
       initializeResult,
-      sessionSetupResult,
       modelConfigId: extractModelConfigId(sessionSetupResult),
     } satisfies AcpStartedState;
     return nextState;
