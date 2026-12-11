@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { latestActiveRun } from "../orchestration-v2/ThreadManagementService.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
   resolveTarget,
@@ -62,6 +63,7 @@ export class PullRequestWatchService extends Context.Service<
       readonly target: PullRequestTarget;
       readonly watching: boolean;
       readonly until?: PullRequestWatchUntil | undefined;
+      readonly attributeToRun?: boolean;
     }) => Effect.Effect<
       ResolvedTarget & {
         readonly watching: boolean;
@@ -111,6 +113,7 @@ const make = Effect.gen(function* () {
     readonly target: PullRequestTarget;
     readonly watching: boolean;
     readonly until?: PullRequestWatchUntil | undefined;
+    readonly attributeToRun?: boolean;
   }) {
     const { watching } = input;
     const call = ++lastCall;
@@ -128,6 +131,13 @@ const make = Effect.gen(function* () {
       }),
     );
     const thread = yield* requireThread(input.threadId);
+    const ownerRunId =
+      watching && input.attributeToRun === true
+        ? yield* engine.getThreadRecords(thread.id, ["runs"]).pipe(
+            Effect.map((records) => latestActiveRun(records)?.id),
+            Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })),
+          )
+        : undefined;
     const project = yield* pullRequests
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
@@ -206,6 +216,7 @@ const make = Effect.gen(function* () {
         repository: target.repository,
         number: target.number,
         watching,
+        ...(ownerRunId === undefined ? {} : { ownerRunId }),
         ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
         ...(watching && input.until !== undefined && { until: input.until }),
         ...(watching && { expectedEndedWatch }),

@@ -4052,6 +4052,14 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
       const key = yield* requestKey(input.clientRequestId);
+      const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+      const refusalFailure = (refusal: DispatchModeRefusal) =>
+        failure(
+          refusal.mode === "runtime"
+            ? "runtime_mode_escalation_denied"
+            : "interaction_mode_escalation_denied",
+          `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
+        );
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
@@ -4069,7 +4077,6 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
@@ -4090,16 +4097,7 @@ const make = Effect.gen(function* () {
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>
-              refusal === undefined
-                ? stopFailed(error)
-                : Effect.fail(
-                    failure(
-                      refusal.mode === "runtime"
-                        ? "runtime_mode_escalation_denied"
-                        : "interaction_mode_escalation_denied",
-                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
-                    ),
-                  ),
+              refusal === undefined ? stopFailed(error) : Effect.fail(refusalFailure(refusal)),
             ),
           ),
         );
@@ -4120,26 +4118,41 @@ const make = Effect.gen(function* () {
           status: interrupted === undefined ? "no_active_run" : "interrupt_requested",
         } satisfies OrchestratorMcpThreadInterruptResult;
       }
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-interrupt" });
+      const reason = agentStopReason(input.reason);
       const result = yield* threadManagement
         .interruptThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-interrupt",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
-          reason: agentStopReason(input.reason),
+          reason,
         })
         .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+          Effect.tap(() =>
+            input.runId === undefined
+              ? Effect.void
+              : threadManagement.stopDelegatedTasks({
+                  threadId: input.threadId,
+                  runId: input.runId,
+                  commandId,
+                  reason,
+                }),
+          ),
+          Effect.provideService(DispatchModeLimit, { ...limits, refused }),
+          Effect.catch((error) =>
+            Effect.flatMap(Ref.get(refused), (refusal) =>
+              Effect.fail(
+                refusal !== undefined
+                  ? refusalFailure(refusal)
+                  : isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
+              ),
+            ),
           ),
         );
       if (result.type === "no_active_run") {

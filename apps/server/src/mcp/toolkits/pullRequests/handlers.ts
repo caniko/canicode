@@ -472,7 +472,13 @@ const make = Effect.gen(function* () {
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
     return yield* watches
-      .setWatching({ threadId, target: input, watching, until: input.until })
+      .setWatching({
+        threadId,
+        target: input,
+        watching,
+        until: input.until,
+        attributeToRun: scope.thread?.threadId === threadId,
+      })
       .pipe(
         Effect.map((result) =>
           result.state !== undefined

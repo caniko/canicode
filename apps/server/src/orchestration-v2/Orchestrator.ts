@@ -4773,8 +4773,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const { runs } = yield* projectionStore
         .getThreadRecords(command.threadId, ["runs"])
         .pipe(mapDispatchError(command));
-      const latest = latestExecutedRun(runs);
-      if (latest !== null && (yield* stopReachedRun(command, command.threadId, latest.id))) {
+      const ownerRunId = command.ownerRunId ?? latestExecutedRun(runs)?.id;
+      if (
+        ownerRunId !== undefined &&
+        (yield* stopReachedRun(command, command.threadId, ownerRunId))
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -5826,6 +5829,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : linked;
           const existing = links.find(visible);
           if (existing === undefined) return thread;
+          if (
+            command.type === "thread.pull-request.watch" &&
+            command.expectedWatchRunId !== undefined &&
+            existing.watch?.ownerRunId !== command.expectedWatchRunId
+          ) {
+            return thread;
+          }
           const watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
@@ -5836,6 +5846,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : withUntil(
                     existing.watch ?? {
                       startedAt,
+                      ...(command.ownerRunId === undefined
+                        ? {}
+                        : { ownerRunId: command.ownerRunId }),
                       headSha: null,
                       failedChecks: [],
                       passed: false,
@@ -11604,7 +11617,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Delegated task ${command.taskId} is not a finished remote task of thread ${command.parentThreadId}.`,
       });
     }
-    yield* writeRemoteStopOwed(events, command, task, remoteStopOwed(task.remoteChild));
+    const remote = task.remoteChild;
+    if (
+      command.runId !== undefined &&
+      remote.stoppedThere === false &&
+      remote.stopRunId === undefined &&
+      remote.stopUnavailable !== true
+    ) {
+      return;
+    }
+    yield* writeRemoteStopOwed(events, command, task, remoteStopOwed(remote, command.runId));
   });
 
   const writeRemoteStopOwed = Effect.fn("orchestrationV2.dispatch.remoteStopOwed")(function* (
@@ -17737,7 +17759,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.stop" ||
           // A proof bound to an older Stop must let the follower move to the newer one.
           (command.type === "delegated_task.remote.complete" &&
-            (command.stoppedThere === "stopped" || command.stoppedThere === "unreachable")) ||
+            (command.stoppedThere === "stopped" ||
+              command.stoppedThere === "unreachable" ||
+              (command.status === "interrupted" && command.stopRequest?.runId !== undefined))) ||
+          (command.type === "delegated_task.remote.stop" && command.runId !== undefined) ||
           command.type === "subagent.stop" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||

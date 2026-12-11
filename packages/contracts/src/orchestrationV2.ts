@@ -3721,6 +3721,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     ...ThreadPullRequestKey.fields,
     watching: Schema.Boolean,
+    ownerRunId: Schema.optional(RunId),
+    expectedWatchRunId: Schema.optional(RunId),
     /** With `watching`, sets how long the watch holds its thread; absent keeps the current one. */
     until: Schema.optional(PullRequestWatchUntil),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
@@ -4210,6 +4212,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+    runId: Schema.optional(RunId),
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

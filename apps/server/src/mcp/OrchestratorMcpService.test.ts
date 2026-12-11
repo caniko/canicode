@@ -5,6 +5,7 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  EventId,
   GitCommandError,
   isLiveSubagentShell,
   MessageId,
@@ -77,6 +78,7 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -4296,8 +4298,10 @@ describe("OrchestratorMcpService thread stop", () => {
     issuedAt: 1,
   };
 
-  // A provider whose turns run until they are interrupted.
-  const liveAdapter = (cwd: string): ProviderAdapter.ProviderAdapterV2["Service"] => ({
+  const liveAdapter = (
+    cwd: string,
+    finishFirstRun: Deferred.Deferred<Effect.Effect<void>>,
+  ): ProviderAdapter.ProviderAdapterV2["Service"] => ({
     instanceId,
     driver,
     getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
@@ -4306,6 +4310,7 @@ describe("OrchestratorMcpService thread stop", () => {
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const runOrdinals = new Map<ProviderTurnId, number>();
         return {
           instanceId,
           driver,
@@ -4343,23 +4348,48 @@ describe("OrchestratorMcpService thread stop", () => {
             }),
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
           startTurn: (turn) =>
-            Queue.offer(events, {
-              type: "provider_turn.updated",
-              driver,
-              providerTurn: {
+            Effect.gen(function* () {
+              const providerTurn = {
                 id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
                 providerThreadId: turn.providerThread.id,
                 nodeId: turn.rootNodeId,
                 runAttemptId: turn.attemptId,
                 nativeTurnRef: null,
                 ordinal: turn.providerTurnOrdinal,
-                status: "running",
+                status: "running" as const,
                 startedAt: now,
                 completedAt: null,
-              },
-            }).pipe(Effect.asVoid),
+              };
+              runOrdinals.set(providerTurn.id, turn.runOrdinal);
+              yield* Queue.offer(events, { type: "provider_turn.updated", driver, providerTurn });
+              if (turn.providerThread.appThreadId === threadId) {
+                yield* Deferred.succeed(
+                  finishFirstRun,
+                  Queue.offer(events, {
+                    type: "turn.terminal",
+                    driver,
+                    providerThreadId: providerTurn.providerThreadId,
+                    providerTurnId: providerTurn.id,
+                    runOrdinal: turn.runOrdinal,
+                    status: "completed",
+                    failure: null,
+                    threadDisposition: "reusable",
+                  }).pipe(Effect.asVoid),
+                );
+              }
+            }),
           steerTurn: () => Effect.die("unused"),
-          interruptTurn: () => Effect.void,
+          interruptTurn: ({ providerThread, providerTurnId }) =>
+            Queue.offer(events, {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: providerThread.id,
+              providerTurnId,
+              runOrdinal: runOrdinals.get(providerTurnId)!,
+              status: "interrupted",
+              failure: null,
+              threadDisposition: "reusable",
+            }).pipe(Effect.asVoid),
           respondToRuntimeRequest: () => Effect.die("unused"),
           readThreadSnapshot: () => Effect.die("unused"),
           rollbackThread: () => Effect.die("unused"),
@@ -4370,14 +4400,18 @@ describe("OrchestratorMcpService thread stop", () => {
 
   it.effect.each([
     {
-      name: "a running turn with a queued message",
-      queued: true,
-      stop: { reason: "Make room", message: "Stopped by an agent: Make room" },
+      name: "stops a running turn with a queued message and its delegate",
+      scoped: false,
     },
-  ])("t3_thread_interrupt stop reports the run it interrupted on $name", ({ queued, stop }) =>
+    {
+      name: "stops run A's delegate and watch while newer run B keeps running",
+      scoped: true,
+    },
+  ])("t3_thread_interrupt $name", ({ scoped }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-thread-stop");
-      const layerAdapters = ProviderAdapterRegistry.layerSingle(liveAdapter(cwd));
+      const finishFirstRun = yield* Deferred.make<Effect.Effect<void>>();
+      const layerAdapters = ProviderAdapterRegistry.layerSingle(liveAdapter(cwd, finishFirstRun));
       const layerDatabase = SqlitePersistence.layerMemory;
       const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
         { name: "mcp-thread-stop" },
@@ -4391,6 +4425,12 @@ describe("OrchestratorMcpService thread stop", () => {
       );
       const layerTest = layerOrchestratorService.pipe(
         Layer.provideMerge(layerThreads),
+        Layer.provideMerge(
+          ProjectionStore.layer.pipe(
+            Layer.provide(NodeCrypto.layerDigest),
+            Layer.provide(layerDatabase),
+          ),
+        ),
         Layer.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -4446,10 +4486,10 @@ describe("OrchestratorMcpService thread stop", () => {
         yield* send("work", "start_immediately");
         yield* worker.drain();
         yield* Fiber.join(running);
-        if (queued) yield* send("later", "queue_after_active");
+        if (!scoped) yield* send("later", "queue_after_active");
         const before = yield* orchestrator.getThreadProjection(threadId);
         const runningRun = before.runs.find((run) => run.status === "running")!;
-        assert.equal(before.runs.filter((run) => run.status === "queued").length, queued ? 1 : 0);
+        let laterRunId: RunId | undefined;
         // A task the thread delegated, running when the thread is stopped.
         const childRunning = yield* orchestrator.streamDomainEvents.pipe(
           Stream.filter(
@@ -4481,16 +4521,59 @@ describe("OrchestratorMcpService thread stop", () => {
         const childThreadId = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!
           .childThreadId!;
 
+        if (scoped) {
+          const watch = (number: number, ownerRunId: RunId) =>
+            orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`watch:${number}`),
+              threadId,
+              host: "github.com",
+              repository: "pingdotgg/t3code",
+              number,
+              watching: true,
+              ownerRunId,
+              link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
+            });
+          yield* watch(1, runningRun.id);
+          const firstCompleted = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === runningRun.id &&
+                event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(finishFirstRun).pipe(Effect.flatten);
+          yield* Fiber.join(firstCompleted);
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          yield* send("later", "queue_after_active");
+          const queued = yield* orchestrator.getThreadProjection(threadId);
+          const later = queued.runs.find((run) => run.id !== runningRun.id)!;
+          laterRunId = later.id;
+          const now = yield* DateTime.now;
+          yield* projections.apply({
+            id: EventId.make("event:later-started"),
+            type: "run.updated",
+            threadId,
+            runId: later.id,
+            occurredAt: now,
+            payload: { ...later, status: "running", startedAt: now },
+          });
+          yield* watch(2, laterRunId);
+        }
         const stopped = yield* service.interruptThread(client, {
           threadId,
-          stop: true,
+          ...(scoped ? { runId: runningRun.id } : { stop: true }),
           clientRequestId: "stop",
-          ...(stop.reason === undefined ? {} : { reason: stop.reason }),
+          reason: "Make room",
         });
         assert.deepEqual(stopped, {
           threadId,
           runId: runningRun.id,
-          status: "interrupt_requested",
+          status: scoped ? "completed" : "interrupt_requested",
         });
         // An agent's Stop must not read as the user's, on its thread or a task it delegated.
         const interruptMessages = (id: ThreadId) =>
@@ -4503,8 +4586,32 @@ describe("OrchestratorMcpService thread stop", () => {
                 ),
               ),
             );
-        assert.deepEqual(yield* interruptMessages(threadId), [stop.message]);
-        assert.deepEqual(yield* interruptMessages(childThreadId), [stop.message]);
+        const reason = "Stopped by an agent: Make room";
+        assert.deepEqual(yield* interruptMessages(threadId), scoped ? [] : [reason]);
+        assert.deepEqual(yield* interruptMessages(childThreadId), [reason]);
+        if (scoped) {
+          const childInterrupted = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.threadId === childThreadId &&
+                event.type === "run.updated" &&
+                event.payload.status === "interrupted",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* worker.drain().pipe(Effect.forkScoped);
+          yield* Fiber.join(childInterrupted);
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.runs.find((run) => run.id === laterRunId)?.status, "running");
+          assert.deepEqual(
+            after.thread.pullRequests
+              ?.filter((link) => link.watch !== undefined)
+              .map((link) => link.number),
+            [2],
+          );
+        }
       }).pipe(Effect.provide(layerTest));
     }),
   );

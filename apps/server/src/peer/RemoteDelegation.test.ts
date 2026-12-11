@@ -600,7 +600,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
             Effect.as({ sequence: 0, storedEvents: [] } as never),
           )
         : Effect.die(`The box does not expect ${command.type}`),
-    stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
+    stopDelegatedTasks: (input) =>
+      input.runId === undefined ? recordStop(input.commandId, "delegated-tasks") : Effect.void,
     sendToThread: (input) =>
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
         Effect.as(
@@ -640,9 +641,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
       ),
     stopDelegatedTasks: (input) =>
       there(mocked.stopDelegatedTasks(input), (real) =>
-        recordStop(input.commandId, "delegated-tasks").pipe(
-          Effect.andThen(real.stopDelegatedTasks(input)),
-        ),
+        mocked.stopDelegatedTasks(input).pipe(Effect.andThen(real.stopDelegatedTasks(input))),
       ),
     sendToThread: (input) => there(mocked.sendToThread(input), (real) => real.sendToThread(input)),
   });
@@ -2627,35 +2626,42 @@ it.effect("cancel ends the task here even when the link is gone", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("stopping the parent stops its task there", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const thread = yield* makeBoxThread;
-      const b = yield* serveBox(thread);
-      const offers = yield* SubscriptionRef.make<
-        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-      >([]);
-      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-      const a = yield* makeLaptop(database, offers);
-      yield* linkTo(a.links, b, "full-access");
-      yield* seedParent(a);
+it.effect.each([false, true])(
+  "stopping the parent stops its task there (run-scoped: %s)",
+  (scoped) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
 
-      const delegated = yield* delegateToBox(a);
-      // What the delegated-tasks.stop effect runs once the parent's Stop commits.
-      yield* a.threads.stopDelegatedTasks({
-        threadId: parentThreadId,
-        commandId: CommandId.make("command:stop:laptop-parent"),
-        reason: "User stopped",
-      });
-      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
-        status: "interrupted",
-        result: "Stopped with its parent: User stopped",
-      });
-      // The follower sees it ended here and stops it there.
-      yield* Deferred.await(thread.interruptedOnce);
-      expect(yield* Ref.get(thread.interrupted)).toBe(1);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        const delegated = yield* delegateToBox(a);
+        // What the delegated-tasks.stop effect runs once the parent's Stop commits.
+        yield* a.threads.stopDelegatedTasks({
+          threadId: parentThreadId,
+          ...(scoped ? { runId: parentRunId } : {}),
+          commandId: CommandId.make("command:stop:laptop-parent"),
+          reason: "User stopped",
+        });
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+          status: "interrupted",
+          result: "Stopped with its parent: User stopped",
+        });
+        // The follower sees it ended here and stops it there.
+        yield* Deferred.await(thread.interruptedOnce);
+        expect(yield* Ref.get(thread.interrupted)).toBe(1);
+        if (scoped) {
+          yield* stoppedThere(a, delegated.taskId);
+          expect(yield* Ref.get(thread.stops)).toEqual(["interrupt"]);
+        }
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("the parent's Stop queues stopping a task that runs only there", () =>
