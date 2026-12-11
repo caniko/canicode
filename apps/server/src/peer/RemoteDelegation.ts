@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -1596,7 +1597,9 @@ const make = Effect.gen(function* () {
             taskId,
             "failed",
             reason,
-            peerThreadMissing(error) || peerRunMissing(error) ? "stopped" : "unreachable",
+            peerThreadMissing(error) || (claim === undefined && peerRunMissing(error))
+              ? "stopped"
+              : "unreachable",
             remote.stopCount,
           ).pipe(Effect.retry(followRetry));
           return "continue" as FollowStep;
@@ -1631,20 +1634,28 @@ const make = Effect.gen(function* () {
       const run = Effect.gen(function* () {
         const owner = yield* Scope.Scope;
         const fleetix = Option.getOrUndefined(placement);
-        let attempted = false;
-        let stop = managed?.close(Exit.void) ?? Effect.void;
+        let closeRenewal = managed === undefined ? undefined : () => managed.close(Exit.void);
+        let managedHandle = managed?.handle;
+        const stop = Effect.suspend(() => {
+          const close = closeRenewal;
+          closeRenewal = undefined;
+          managedHandle = undefined;
+          return close?.() ?? Effect.void;
+        });
         const start = Effect.fnUntraced(function* (claim: FleetixPlacement.FleetixActiveClaim) {
-          if (attempted) return;
-          attempted = true;
-          if (managed?.handle !== undefined) {
-            yield* managed.handle.markRunning();
-          } else if (fleetix !== undefined && (yield* fleetix.enabled)) {
+          if (closeRenewal !== undefined) {
+            const handle = managedHandle;
+            managedHandle = undefined;
+            if (handle !== undefined) yield* handle.markRunning();
+            return;
+          }
+          if (fleetix !== undefined && (yield* fleetix.enabled)) {
             const claimScope = yield* Scope.fork(owner);
-            stop = Scope.close(claimScope, Exit.void);
+            closeRenewal = () => Scope.close(claimScope, Exit.void);
             yield* fleetix.resumeClaim(claim).pipe(Scope.provide(claimScope));
           }
         });
-        yield* follow(parentThreadId, taskId, { start, stop: Effect.suspend(() => stop) }).pipe(
+        yield* follow(parentThreadId, taskId, { start, stop }).pipe(
           // Checked and released in one step, so a request between them is never lost.
           Effect.repeat({
             while: () => {
@@ -1694,6 +1705,18 @@ const make = Effect.gen(function* () {
           Effect.catch((error) => Effect.succeed(peerThreadMissing(error))),
         );
       });
+      const persistProof = <E>(record: Effect.Effect<void, E>) =>
+        record.pipe(
+          Effect.retry(followRetry),
+          Effect.tap(() =>
+            remote.fleetixClaim === undefined
+              ? Effect.void
+              : followOne(task.threadId, task.id).pipe(Effect.forkIn(followers), Effect.asVoid),
+          ),
+          // Keep the captured proof even if the caller disconnects during write backoff.
+          Effect.forkIn(followers, { startImmediately: true }),
+          Effect.flatMap(Fiber.join),
+        );
 
       if (task.result !== null) {
         // Best effort: the result stands whether or not the stop gets there.
@@ -1712,21 +1735,19 @@ const make = Effect.gen(function* () {
               : confirmStop(stopStatus, queuedOnly),
           ),
           Effect.catchIf(peerThreadMissing, () => Effect.succeed(true)),
-          Effect.tap(
-            Effect.fnUntraced(function* (confirmed) {
-              if (!confirmed) return;
-              yield* complete(
-                task.threadId,
-                task.id,
-                terminalStatus(task.status),
-                task.result!,
-                "stopped",
-                remote.stopCount,
-              );
-              if (remote.fleetixClaim !== undefined) {
-                yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
-              }
-            }),
+          Effect.tap((confirmed) =>
+            confirmed
+              ? persistProof(
+                  complete(
+                    task.threadId,
+                    task.id,
+                    terminalStatus(task.status),
+                    task.result!,
+                    "stopped",
+                    remote.stopCount,
+                  ),
+                )
+              : Effect.void,
           ),
           Effect.ignoreCause({ log: true }),
         );
@@ -1749,7 +1770,7 @@ const make = Effect.gen(function* () {
         : peerThreadMissing(stopResult.error);
       const unstopped = !stopResult.ok && !confirmedStop ? stopResult.error.message : undefined;
       const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
-      yield* complete(
+      const record = complete(
         task.threadId,
         task.id,
         "cancelled",
@@ -1758,7 +1779,8 @@ const make = Effect.gen(function* () {
           : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
         confirmedStop ? "stopped" : undefined,
         remote.stopCount,
-      ).pipe(
+      );
+      yield* (confirmedStop ? persistProof(record) : record).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("remote-delegation.cancel-record-failed", { taskId: task.id, cause }),
         ),
@@ -1770,9 +1792,6 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      if (confirmedStop && remote.fleetixClaim !== undefined) {
-        yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
-      }
       return {
         taskId: task.id,
         status: "cancel_requested",

@@ -234,6 +234,8 @@ const fixture = (
     readonly grant?: ProcessRunner.ProcessRunOutput;
     readonly statusData?: unknown;
     readonly firstReleaseResult?: ProcessRunner.ProcessRunOutput;
+    readonly beforeClaimReply?: Effect.Effect<void>;
+    readonly beforeReleaseReply?: Effect.Effect<void>;
     readonly heartbeatResult?:
       | ProcessRunner.ProcessRunOutput
       | ((attempt: number) => ProcessRunner.ProcessRunOutput);
@@ -258,6 +260,7 @@ const fixture = (
                     case "status":
                       return output(options?.statusData ?? snapshot);
                     case "claim":
+                      yield* options?.beforeClaimReply ?? Effect.void;
                       return options?.grant ?? output(claim);
                     case "heartbeat": {
                       heartbeats += 1;
@@ -269,6 +272,7 @@ const fixture = (
                       return reply ?? output(claim);
                     }
                     case "release":
+                      yield* options?.beforeReleaseReply ?? Effect.void;
                       return (
                         (++releases === 1 ? options?.firstReleaseResult : undefined) ??
                         output({ outcome: "released" })
@@ -494,6 +498,69 @@ it.effect("retains a failed finalizer release across restart until the Hub ackno
     expect(recovered.calls.map(({ args }) => args)).toEqual([releaseConfirmed, releaseConfirmed]);
     expect(yield* saved).toEqual([]);
   }),
+);
+
+it.effect.each(["release pending", "grant reply delayed"] as const)(
+  "rejects a same-key retry racing an orphan finalizer: %s",
+  (ordering) =>
+    Effect.gen(function* () {
+      const acquired = yield* Deferred.make<void>();
+      const closeOrphan = yield* Deferred.make<void>();
+      const releasing = yield* Deferred.make<void>();
+      const finishRelease = yield* Deferred.make<void>();
+      const retryGrant = yield* Deferred.make<void>();
+      const finishGrant = yield* Deferred.make<void>();
+      let grants = 0;
+      const { placement, calls } = yield* fixture(
+        { CANICODE_FLEETIX_PLACEMENT: "1" },
+        {
+          beforeClaimReply: Effect.suspend(() =>
+            ++grants === 2
+              ? Deferred.succeed(retryGrant, undefined).pipe(
+                  Effect.andThen(Deferred.await(finishGrant)),
+                )
+              : Effect.void,
+          ),
+          beforeReleaseReply: Deferred.succeed(releasing, undefined).pipe(
+            Effect.andThen(Deferred.await(finishRelease)),
+          ),
+        },
+      );
+      const orphan = yield* Effect.scoped(
+        placement
+          .acquireClaim(input)
+          .pipe(
+            Effect.andThen(Deferred.succeed(acquired, undefined)),
+            Effect.andThen(Deferred.await(closeOrphan)),
+          ),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(acquired);
+      if (ordering === "release pending") {
+        yield* Deferred.succeed(closeOrphan, undefined);
+        yield* Deferred.await(releasing);
+      }
+
+      const retry = yield* Effect.scoped(
+        placement.acquireClaim(input).pipe(
+          Effect.tap((handle) => Effect.sync(() => Option.getOrUndefined(handle)?.detach())),
+        ),
+      ).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(retryGrant);
+      if (ordering === "grant reply delayed") {
+        yield* Deferred.succeed(closeOrphan, undefined);
+        yield* Deferred.await(releasing);
+        yield* Deferred.succeed(finishRelease, undefined);
+        yield* Fiber.join(orphan);
+      }
+      yield* Deferred.succeed(finishGrant, undefined);
+      const result = yield* Fiber.await(retry);
+      yield* Deferred.succeed(finishRelease, undefined);
+      yield* Fiber.join(orphan);
+      expect(result).toMatchObject({ _tag: "Success", value: { _tag: "FleetixPlacementBusyError" } });
+      expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
+        releaseUnconfirmed,
+      ]);
+    }),
 );
 
 it.effect("hands off persisted live claims unfenced on shutdown and drops lost leases on resume", () =>

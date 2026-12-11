@@ -11340,6 +11340,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     stoppedThere: false,
     stopUnavailable: undefined,
     stopCount: (remote.stopCount ?? 0) + 1,
+    ...(remote.fleetixClaim === undefined
+      ? {}
+      : { fleetixClaim: { ...remote.fleetixClaim, confirmedStopped: undefined } }),
   });
 
   /**
