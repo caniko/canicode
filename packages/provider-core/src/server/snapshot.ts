@@ -13,6 +13,9 @@ export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
   readonly authLabel?: string;
   /** A full reading replaces sparse windows and clears a previous probe failure. */
   readonly complete?: boolean;
+  /** Optional live-query fence preventing stale/workspace-scoped sessions from overwriting machine limits. */
+  readonly expectedAccountSwitchVersion?: number | undefined;
+  readonly expectedBackendFingerprint?: string | null | undefined;
 };
 
 export interface ManagedServerProvider {
@@ -21,6 +24,11 @@ export interface ManagedServerProvider {
     readonly fresh?: boolean;
   }) => Effect.Effect<ProviderMaintenanceCapabilities>;
   readonly getSnapshot: Effect.Effect<ServerProvider>;
+  /** Current monotonic account switch version and private backend fingerprint for live-query fencing. */
+  readonly currentAccountFence?: Effect.Effect<{
+    readonly accountSwitchVersion: number;
+    readonly backendFingerprint: string | null | undefined;
+  }>;
   /** True while getSnapshot still returns the placeholder from before the first completed check. */
   readonly isAwaitingFirstCheck?: Effect.Effect<boolean>;
   readonly refresh: Effect.Effect<ServerProvider>;

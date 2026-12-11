@@ -2,6 +2,7 @@ import type {
   BackgroundScope,
   ChatAttachment,
   ChatImageAttachment,
+  RuntimeMode,
   ServerSettings,
   ServerSettingsError,
 } from "@t3tools/contracts";
@@ -44,6 +45,8 @@ export class ProviderHost extends Context.Service<
       readonly changes: Stream.Stream<ServerSettings>;
       /** Changes buffered from the moment the scoped subscription is acquired. */
       readonly subscribe: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+      /** Set when managed enterprise policy caps the runtime mode and locks provider environments. */
+      readonly managedRuntimeModeCeiling?: RuntimeMode | undefined;
     };
     readonly shouldRunBackgroundWork: (scope: BackgroundScope) => Effect.Effect<boolean>;
     /** Completes once server startup finishes; first provider checks wait for it. */

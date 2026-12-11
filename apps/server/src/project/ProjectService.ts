@@ -18,6 +18,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { resolvePhysicalDirectoryPath } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -208,6 +209,27 @@ export const layerWriteLock = Layer.effect(ProjectWriteLock, KeyedLock.make<Proj
 
 const FOLDER_SYNC_INTERVAL_MS = 30_000;
 
+export type WorkspaceScanTarget = {
+  readonly scanCwd: string;
+  readonly physicalScanCwd: string | undefined;
+  readonly timedOut: boolean;
+};
+
+const workspaceScanTargetByService = new WeakMap<
+  ProjectService["Service"],
+  (cwd: string) => Effect.Effect<WorkspaceScanTarget>
+>();
+
+/**
+ * Returns the single-pass, deadline-bounded scan target resolver for a live `ProjectService`
+ * without probing properties on `Layer.mock` proxies (R62).
+ */
+export function getWorkspaceScanTarget(
+  service: ProjectService["Service"],
+): ((cwd: string) => Effect.Effect<WorkspaceScanTarget>) | undefined {
+  return workspaceScanTargetByService.get(service);
+}
+
 const makeWithWriteLock = Effect.fnUntraced(function* (
   projectLocks: KeyedLock.KeyedLock<ProjectId>,
 ) {
@@ -223,6 +245,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
@@ -544,21 +567,60 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     },
   );
 
-  const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
-    function* (cwd: string) {
-      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
-      if (!(yield* isManagedWorktreePath(cwd))) return cwd;
+  // R62: Resolve both effective scan directory and physical identity in one single pass under a
+  // single 1 s deadline so slow remote mounts cannot stall tools/capabilities/target resolution.
+  const workspaceScanTarget = Effect.fn("ProjectService.workspaceScanTarget")(function* (
+    cwd: string,
+  ) {
+    const resolvePhysical = (dir: string) =>
+      resolvePhysicalDirectoryPath(dir, isWindows).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.map((physical) => ({
+          scanCwd: physical ?? dir,
+          physicalScanCwd: physical,
+          timedOut: false,
+        })),
+      );
+    const resolved = yield* Effect.gen(function* () {
+      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) {
+        // R56: Resolve symlinks to the live physical target so retargeted workspace aliases
+        // change `scanCwd` and never reuse or validate capabilities from the previous target.
+        return yield* resolvePhysical(cwd);
+      }
+      if (!(yield* isManagedWorktreePath(cwd))) {
+        return { scanCwd: cwd, physicalScanCwd: undefined, timedOut: false };
+      }
       const snapshot = yield* Effect.flatten(
         threadProjections.readShellSnapshot({ worktreePath: cwd }),
       );
       const thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
         (candidate) => candidate.branch !== null,
       );
-      if (thread === undefined) return cwd;
-      return Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot ?? cwd;
-    },
-    (effect, cwd) => Effect.orElseSucceed(effect, () => cwd),
-  );
+      if (thread === undefined) {
+        return { scanCwd: cwd, physicalScanCwd: undefined, timedOut: false };
+      }
+      const fallbackRoot = Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot;
+      return fallbackRoot === undefined
+        ? { scanCwd: cwd, physicalScanCwd: undefined, timedOut: false }
+        : yield* resolvePhysical(fallbackRoot);
+    }).pipe(
+      Effect.timeoutOption("1000 millis"),
+      Effect.map((maybe) =>
+        Option.isSome(maybe)
+          ? maybe.value
+          : { scanCwd: cwd, physicalScanCwd: undefined, timedOut: true },
+      ),
+      Effect.orElseSucceed(() => ({ scanCwd: cwd, physicalScanCwd: undefined, timedOut: false })),
+    );
+    return resolved;
+  });
+
+  const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(function* (
+    cwd: string,
+  ) {
+    return (yield* workspaceScanTarget(cwd)).scanCwd;
+  });
 
   const getByWorkspaceRoot: ProjectService["Service"]["getByWorkspaceRoot"] = Effect.fn(
     "ProjectService.getByWorkspaceRoot",
@@ -1131,7 +1193,7 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     );
   });
 
-  return ProjectService.of({
+  const service = ProjectService.of({
     create,
     bootstrap,
     update,
@@ -1145,6 +1207,8 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     listShells,
     importProjects,
   });
+  workspaceScanTargetByService.set(service, workspaceScanTarget);
+  return service;
 });
 
 export const make = Effect.flatMap(KeyedLock.make<ProjectId>(), makeWithWriteLock);

@@ -65,14 +65,14 @@ export const spawnOmp = Effect.fn("OmpProcess.spawn")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const resolved = yield* resolveSpawnCommand(spawn.command, args, {
     env: spawn.env,
-    extendEnv: true,
+    extendEnv: false,
   });
   const child = yield* spawner
     .spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         cwd: spawn.cwd,
         env: spawn.env,
-        extendEnv: true,
+        extendEnv: false,
         shell: resolved.shell,
       }),
     )

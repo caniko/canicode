@@ -27,10 +27,14 @@ export const ompMaintenance = (input: {
     updateArgs: ["update"],
     updateLockKey: `omp:${input.executable}`,
     env: input.env,
+    extendEnv: false,
     lookupLatestVersion: runMaintenanceProbe(
       input.executable,
       ["update", "--check"],
       input.env,
+      [0],
+      undefined,
+      false,
     ).pipe(
       Effect.map((output) => (output ? parseOmpLatestVersion(output) : null)),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, input.spawner),

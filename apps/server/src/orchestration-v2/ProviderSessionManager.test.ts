@@ -33,6 +33,8 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -2946,6 +2948,22 @@ it.live.each(["http", "stdio"] as const)(
           const script = yield* path.fromFileUrl(
             new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
           );
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const fixtureSpawner = ChildProcessSpawner.make((command) =>
+            spawner.spawn(
+              command._tag === "StandardCommand" && command.args.includes(script)
+                ? ChildProcess.make(command.command, command.args, {
+                    ...command.options,
+                    env: {
+                      ...command.options.env,
+                      T3_ACP_MCP_HTTP: transport === "http" ? "1" : "0",
+                      T3_ACP_CHECK_INHERITED_MCP: "1",
+                      T3_ACP_FAIL_LOAD_SESSION: failNativeResume ? "1" : "0",
+                    },
+                  })
+                : command,
+            ),
+          );
           const adapter = yield* makeOhMyPiAdapterV2({
             instanceId,
             settings: yield* decodeOmpSettings({}),
@@ -2973,6 +2991,7 @@ it.live.each(["http", "stdio"] as const)(
                 }),
             }),
           }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner),
             Effect.provide(
               Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
                 resolve: () =>
@@ -2981,11 +3000,7 @@ it.live.each(["http", "stdio"] as const)(
                     spawn: {
                       command: process.execPath,
                       args: [script],
-                      env: {
-                        T3_ACP_MCP_HTTP: transport === "http" ? "1" : "0",
-                        T3_ACP_CHECK_INHERITED_MCP: "1",
-                        T3_ACP_FAIL_LOAD_SESSION: failNativeResume ? "1" : "0",
-                      },
+                      env: {},
                     },
                   })),
               }),

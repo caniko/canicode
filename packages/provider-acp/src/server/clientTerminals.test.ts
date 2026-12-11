@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Encode fixtures using direnv's on-disk format.
+import * as NodeZlib from "node:zlib";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -9,6 +11,7 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 import {
   makeAcpClientTerminals,
@@ -108,34 +111,53 @@ describe("AcpClientTerminals", () => {
     ),
   );
 
-  it.live("applies workspace additions and deletions without exposing bridge credentials", () =>
+  it.live("uses the Windows instance PATH for Git and trusts only the session thread id", () =>
     Effect.gen(function* () {
+      const lookupPaths: Array<string | undefined> = [];
       const terminals = yield* makeAcpClientTerminals({
         defaultCwd: process.cwd(),
+        shellCommands: true,
         environment: {
           ...process.env,
           PATH: "/host",
           WORKSPACE_REMOVE: "host-value",
           t3_Acp_Mcp_Authorization: "host-bridge",
+          T3CODE_THREAD_ID: "host-spoof",
         },
-        environmentForSession: () => ({ T3CODE_THREAD_ID: "session-thread" }),
-      });
+        environmentForSession: (id) =>
+          id === "trusted"
+            ? { t3code_thread_id: "session-thread", T3_ACP_MCP_CALL: "session-bridge" }
+            : undefined,
+        instanceEnvironment: {
+          T3_ACP_MCP_AUTHORIZATION: "instance-bridge",
+          T3CODE_THREAD_ID: "instance-spoof",
+          Path: "C:\\Git\\cmd",
+        },
+      }).pipe(
+        Effect.provideService(SpawnExecutableResolution, async (command, platform, env) => {
+          expect(command).toBe("git");
+          expect(platform).toBe("win32");
+          lookupPaths.push(env.PATH ?? env.Path);
+          return undefined;
+        }),
+      );
       yield* Effect.addFinalizer(() => terminals.disposeAll);
-      for (const [requestPath, expectedPath] of [
-        [undefined, "/workspace"],
-        ["/request", "/request"],
+      for (const [sessionId, threadId] of [
+        ["trusted", "session-thread"],
+        ["unknown", undefined],
       ] as const) {
         const { terminalId } = yield* terminals.create(
           {
-            sessionId: "workspace",
+            sessionId,
             command: process.execPath,
             args: [
               "-e",
-              "const env = process.env; process.stdout.write(JSON.stringify({ path: env.Path ?? env.PATH, added: env.WORKSPACE_ADD, removed: env.WORKSPACE_REMOVE, bridge: Object.keys(env).filter(key => /^(T3_ACP_MCP_|T3CODE_THREAD_ID$)/i.test(key)) }))",
+              "const env = process.env; process.stdout.write(JSON.stringify({ path: env.Path ?? env.PATH, added: env.WORKSPACE_ADD, removed: env.WORKSPACE_REMOVE, thread: env.T3CODE_THREAD_ID, bridge: Object.keys(env).filter(key => /^T3_ACP_MCP_/i.test(key)) }))",
             ],
             env: [
               { name: "t3_acp_mcp_endpoint", value: "request-bridge" },
-              ...(requestPath === undefined ? [] : [{ name: "Path", value: requestPath }]),
+              { name: "t3code_thread_id", value: "request-spoof" },
+              { name: "PATH", value: "/workspace-only" },
             ],
           },
           {
@@ -143,16 +165,55 @@ describe("AcpClientTerminals", () => {
             WORKSPACE_ADD: "workspace-value",
             WORKSPACE_REMOVE: null,
             T3_ACP_MCP_NODE: "workspace-bridge",
+            T3CODE_THREAD_ID: "workspace-spoof",
           },
         );
-        yield* terminals.waitForExit({ sessionId: "workspace", terminalId });
-        const { output } = yield* terminals.output({ sessionId: "workspace", terminalId });
+        yield* terminals.waitForExit({ sessionId, terminalId });
+        const { output } = yield* terminals.output({ sessionId, terminalId });
         expect(JSON.parse(output)).toEqual({
-          path: expectedPath,
+          path: "/workspace-only",
+          ...(threadId === undefined ? {} : { thread: threadId }),
           added: "workspace-value",
           bridge: [],
         });
       }
+      expect(lookupPaths).toEqual(["C:\\Git\\cmd", "C:\\Git\\cmd"]);
+      // Legacy terminals (undefined delta, e.g. Devin) keep discovering Git from request PATH.
+      const legacy = yield* terminals.create({
+        sessionId: "legacy-session",
+        command: "printf legacy",
+        env: [{ name: "PATH", value: "C:\\RequestGit\\cmd" }],
+      });
+      yield* terminals.waitForExit({ sessionId: "legacy-session", terminalId: legacy.terminalId });
+      expect(lookupPaths).toEqual(["C:\\Git\\cmd", "C:\\Git\\cmd", "C:\\RequestGit\\cmd"]);
+      // S23: without an instance PATH override, workspace-scoped Git lookup unwinds direnv PATH.
+      const unwoundLookups: Array<string | undefined> = [];
+      const unwoundTerminals = yield* makeAcpClientTerminals({
+        defaultCwd: process.cwd(),
+        shellCommands: true,
+        environment: {
+          ...process.env,
+          PATH: "C:\\DirenvGit\\cmd;C:\\HostGit\\cmd",
+          DIRENV_DIFF: NodeZlib.deflateSync(
+            JSON.stringify({
+              p: { PATH: "C:\\HostGit\\cmd" },
+              n: { PATH: "C:\\DirenvGit\\cmd;C:\\HostGit\\cmd" },
+            }),
+          ).toString("base64url"),
+        },
+      }).pipe(
+        Effect.provideService(SpawnExecutableResolution, async (_command, _platform, env) => {
+          unwoundLookups.push(env.PATH ?? env.Path);
+          return undefined;
+        }),
+      );
+      yield* Effect.addFinalizer(() => unwoundTerminals.disposeAll);
+      const unwound = yield* unwoundTerminals.create(
+        { sessionId: "unwound", command: "printf unwound" },
+        {},
+      );
+      yield* unwoundTerminals.waitForExit({ sessionId: "unwound", terminalId: unwound.terminalId });
+      expect(unwoundLookups).toEqual(["C:\\HostGit\\cmd"]);
     }).pipe(
       Effect.provideService(HostProcess.Platform, "win32"),
       Effect.provide(NodeServices.layer),

@@ -33,6 +33,8 @@ import {
   resolveLatestProviderVersion,
   resolvePackageManagedProviderMaintenance,
   resolveProviderMaintenanceCapabilitiesEffect,
+  runMaintenanceProbe,
+  withWindowsExtendEnvFalseGuards,
   type PackageManagedProviderMaintenanceDefinition,
   type ProviderMaintenanceCapabilities,
 } from "./maintenanceResolver.ts";
@@ -1324,6 +1326,183 @@ it.layer(
       expect(yield* Fiber.join(waiter)).toEqual(manualPackageTool);
       expect(yield* resolve()).toEqual(manualPackageTool);
       expect(resolutions).toBe(2);
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "preserves extendEnv: false on npm maintenance updates and latest-version probes without reintroducing stripped host env (S160)",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-npm-extend-env-false");
+        const prefix = NodePath.join(tempDir, "npm-prefix");
+        const binDir = NodePath.join(prefix, "bin");
+        const npmBin = NodePath.join(binDir, "npm");
+        const pkgDir = NodePath.join(prefix, "lib", "node_modules", "@example", "package-tool");
+        const target = NodePath.join(pkgDir, "cli.js");
+        const toolBin = NodePath.join(binDir, "tool");
+        writeExecutable(npmBin);
+        writeExecutable(target);
+        NodeFS.writeFileSync(
+          NodePath.join(pkgDir, "package.json"),
+          JSON.stringify({ name: "@example/package-tool", version: "1.0.0" }),
+        );
+        NodeFS.symlinkSync(target, toolBin);
+
+        const seenSpawns: Array<{
+          readonly command: string;
+          readonly extendEnv: boolean | undefined;
+          readonly env: NodeJS.ProcessEnv | undefined;
+        }> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          const standard = command as unknown as {
+            readonly command: string;
+            readonly options: {
+              readonly extendEnv?: boolean;
+              readonly env?: NodeJS.ProcessEnv;
+            };
+          };
+          seenSpawns.push({
+            command: standard.command,
+            extendEnv: standard.options.extendEnv,
+            env: standard.options.env,
+          });
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.succeed({
+                _tag: "Exited",
+                code: ChildProcessSpawner.ExitCode(0),
+              }),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.encodeText(
+                Stream.make(JSON.stringify({ "@example/package-tool": { latest: "2.0.0" } })),
+              ),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        });
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          packageToolUpdate,
+          {
+            binaryPath: toolBin,
+            env: { PATH: binDir },
+            extendEnv: false,
+          },
+        ).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            PATH: "/raw-direnv-host/bin",
+            npm_config_registry: "https://stale-direnv-registry.invalid",
+          }),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        expect(capabilities.update).toMatchObject({
+          executable: "npm",
+          extendEnv: false,
+          env: { PATH: binDir },
+        });
+        expect(capabilities.lookupLatestVersion).toBeDefined();
+        const latest = yield* capabilities.lookupLatestVersion!;
+        expect(latest).toBe("2.0.0");
+        expect(seenSpawns.length).toBeGreaterThan(0);
+        for (const spawn of seenSpawns) {
+          expect(spawn.command).toBe(npmBin);
+          expect(spawn.extendEnv).toBe(false);
+          expect(spawn.env?.npm_config_registry).toBeUndefined();
+        }
+      }),
+  );
+
+  it.effect("guards omitted PATH and USERPROFILE on Windows when extendEnv is false (S174)", () =>
+    Effect.gen(function* () {
+      expect(
+        withWindowsExtendEnvFalseGuards({ FOO: "1" }, "C:\\Users\\clean", "win32", false),
+      ).toEqual({
+        FOO: "1",
+        PATH: "",
+        USERPROFILE: "C:\\Users\\clean",
+      });
+      expect(
+        withWindowsExtendEnvFalseGuards(
+          { Path: "C:\\Tools", userprofile: "C:\\Users\\explicit" },
+          "C:\\Users\\clean",
+          "win32",
+          false,
+        ),
+      ).toEqual({
+        Path: "C:\\Tools",
+        userprofile: "C:\\Users\\explicit",
+      });
+      expect(withWindowsExtendEnvFalseGuards({ FOO: "1" }, "/home/clean", "linux", false)).toEqual({
+        FOO: "1",
+      });
+      expect(
+        withWindowsExtendEnvFalseGuards({ FOO: "1" }, "C:\\Users\\clean", "win32", true),
+      ).toEqual({ FOO: "1" });
+
+      let capturedEnv: NodeJS.ProcessEnv | undefined;
+      let capturedExtendEnv: boolean | undefined;
+      const spawner = ChildProcessSpawner.make((command) => {
+        const standard = command as unknown as {
+          readonly options: {
+            readonly extendEnv?: boolean;
+            readonly env?: NodeJS.ProcessEnv;
+          };
+        };
+        capturedEnv = standard.options.env;
+        capturedExtendEnv = standard.options.extendEnv;
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(2),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({
+              _tag: "Exited",
+              code: ChildProcessSpawner.ExitCode(0),
+            }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.encodeText(Stream.make("ok\n")),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+
+      const output = yield* runMaintenanceProbe(
+        "C:\\Tools\\npm.exe",
+        ["--version"],
+        { CLEAN_ONLY: "1" },
+        [0],
+        5_000,
+        false,
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\clean"),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: "C:\\DirtyParent\\bin",
+          USERPROFILE: "C:\\Users\\dirty",
+        }),
+      );
+      expect(output).toBe("ok\n");
+      expect(capturedExtendEnv).toBe(false);
+      expect(capturedEnv).toEqual({
+        CLEAN_ONLY: "1",
+        PATH: "",
+        USERPROFILE: "C:\\Users\\clean",
+      });
     }),
   );
 });

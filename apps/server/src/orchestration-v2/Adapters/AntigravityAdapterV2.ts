@@ -124,10 +124,10 @@ const AntigravityProviderCapabilitiesV2 = {
 export type AntigravityAdapterV2RuntimeInput = Omit<
   AntigravityAcpRuntimeInput,
   "spawn" | "childProcessSpawner"
-> & {
-  readonly processEnvironment?: NodeJS.ProcessEnv;
-  readonly disableNativeSubagents?: boolean;
-};
+> &
+  Pick<AcpAdapterV2RuntimeInput, "processEnvironment" | "workspaceEnvironmentDelta"> & {
+    readonly disableNativeSubagents?: boolean;
+  };
 
 export interface AntigravityAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
@@ -307,6 +307,7 @@ export function makeAntigravityAcpAdapterFlavor(
 
   return {
     driver: ANTIGRAVITY_PROVIDER,
+    consumesWorkspaceEnvironment: true,
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilitiesV2,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),

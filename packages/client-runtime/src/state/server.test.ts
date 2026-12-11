@@ -1,4 +1,5 @@
 import {
+  AuthOrchestrationReadScope,
   DEFAULT_CLIENT_SETTINGS,
   type ClientSettingsSyncSnapshot,
   EnvironmentId,
@@ -28,6 +29,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as TestClock from "effect/testing/TestClock";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { RpcClientError } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 
@@ -52,6 +54,7 @@ import {
   makeEnvironmentServerWelcomeState,
   makeEnvironmentServerConfigState,
   isLegacyUpdateHandoffLoss,
+  pruneInvalidatedWorkspaceSnapshots,
   recordFetchedWorkspaceSnapshot,
   withFetchedWorkspaceSnapshots,
   matchesServerUpdateReadyEvent,
@@ -864,8 +867,84 @@ describe("server state projection", () => {
     const legacy = configWith(false, [provider(claude)]);
     expect(withFetchedWorkspaceSnapshots(legacy, fetched)).toBe(legacy);
 
-    // A fresh scan drops the cwd's other provider snapshots, as the server does.
-    expect(record(fetched, claude, true, [])).toEqual([]);
+    // An account, org, or endpoint switch with an unchanged machine catalog drops already-fetched
+    // workspace snapshots (including workspace models), whereas a same-account label update keeps them.
+    const withAuth = (
+      auth: NonNullable<ServerConfig["providers"][number]["auth"]>,
+      workspaceSnapshots?: ReadonlyArray<
+        ReturnType<typeof snapshot> & { models?: ReadonlyArray<unknown> }
+      >,
+    ) =>
+      ({
+        ...provider(claude, workspaceSnapshots),
+        catalogDigest: "d-auth",
+        models: [
+          { slug: "claude-sonnet-4-6", name: "Sonnet", isCustom: false, capabilities: null },
+        ],
+        auth,
+      }) as unknown as ServerConfig["providers"][number];
+    const workspaceWithModels = {
+      ...claudeA,
+      models: [{ slug: "claude-opus-4-6", name: "Opus", isCustom: false, capabilities: null }],
+    };
+    const authAccountA = {
+      status: "authenticated" as const,
+      type: "oauth",
+      label: "Claude Max",
+      email: "alice@example.com",
+      workspaceId: "org-1",
+      endpoint: "https://api.a.example",
+    };
+    const fetchedWithAuth = recordFetchedWorkspaceSnapshot(
+      [],
+      { instanceId: claude, cwd: "/a", fresh: false },
+      [withAuth(authAccountA, [workspaceWithModels])],
+      withAuth(authAccountA),
+    );
+    expect(
+      withFetchedWorkspaceSnapshots(
+        configWith(true, [withAuth({ ...authAccountA, label: "Claude Pro" })]),
+        fetchedWithAuth,
+      ).providers[0]?.workspaceSnapshots,
+    ).toEqual([workspaceWithModels]);
+    for (const switchedAuth of [
+      { ...authAccountA, email: "bob@example.com" },
+      { ...authAccountA, workspaceId: "org-2" },
+      { ...authAccountA, endpoint: "https://api.b.example" },
+      { ...authAccountA, type: "api-key" },
+      { status: "unauthenticated" as const },
+    ]) {
+      const switchedConfig = configWith(true, [withAuth(switchedAuth)]);
+      expect(
+        withFetchedWorkspaceSnapshots(switchedConfig, fetchedWithAuth).providers[0]
+          ?.workspaceSnapshots,
+      ).toBeUndefined();
+      // R35 #7: Pruning on B permanently discards A's snapshot so A -> B -> A cannot resurrect it.
+      const prunedOnB = pruneInvalidatedWorkspaceSnapshots(fetchedWithAuth, switchedConfig);
+      expect(prunedOnB).toEqual([]);
+      expect(
+        withFetchedWorkspaceSnapshots(configWith(true, [withAuth(authAccountA)]), prunedOnB)
+          .providers[0]?.workspaceSnapshots,
+      ).toBeUndefined();
+    }
+
+    // R48: A fresh scan reply drops only the scanned provider's own snapshot; cross-provider
+    // invalidation is driven by the server's pre-scan config push so a concurrent post-invalidation
+    // snapshot for another provider is preserved.
+    const afterFreshEmpty = record(fetched, claude, true, []);
+    expect(afterFreshEmpty.map((entry) => entry.instanceId)).toEqual([codex]);
+    expect(
+      pruneInvalidatedWorkspaceSnapshots(
+        afterFreshEmpty,
+        configWith(true, [
+          provider(claude),
+          {
+            ...provider(codex),
+            workspaceRescannedAt: "2026-10-25T00:10:00.000Z",
+          } as ReturnType<typeof provider>,
+        ]),
+      ),
+    ).toEqual([]);
   });
 
   it.effect.each([true, false])(
@@ -1131,5 +1210,462 @@ describe("launcher update resume", () => {
         yield* TestClock.adjust("1 minute");
         expect(update.state()).toMatchObject({ status: "idle" });
       }),
+  );
+
+  it.live(
+    "preserves a refreshProviders workspace snapshot in both reply/push arrival orders while rejecting superseding updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          type Environments = EnvironmentRegistry.EnvironmentRegistry["Service"];
+          type ServerProviderEntry = ServerConfig["providers"][number];
+          const claudeId = ProviderInstanceId.make("claude");
+          const cwd = "/repo/r47-order";
+          const makeProvider = (
+            workspaceRescannedAt: string,
+            workspaceSnapshots?: ServerProviderEntry["workspaceSnapshots"],
+            sparseReply = false,
+            options?: {
+              readonly modelSlug?: string;
+              readonly email?: string;
+              readonly workspaceBasisDigest?: string;
+              readonly workspaceBasisEpoch?: string;
+              readonly workspaceBasisRevision?: number;
+            },
+          ) =>
+            ({
+              instanceId: claudeId,
+              driver: "claudeAgent",
+              status: "ready",
+              enabled: true,
+              installed: true,
+              auth: {
+                status: "authenticated",
+                type: "claudeai",
+                email: options?.email ?? "alice@example.com",
+              },
+              checkedAt: "2026-08-01T00:00:00.000Z",
+              // Production wire shape (`ws.ts:3215`): config stream carries full models +
+              // catalogDigest, while workspace RPC replies send `models: []` and omit catalogDigest.
+              models: sparseReply
+                ? []
+                : [
+                    {
+                      slug: options?.modelSlug ?? "claude-sonnet-4-6",
+                      name: options?.modelSlug ?? "Claude Sonnet 4.6",
+                      isCustom: false,
+                    },
+                  ],
+              slashCommands: [],
+              skills: [],
+              ...(sparseReply ? {} : { catalogDigest: "digest-1" }),
+              ...(options?.workspaceBasisDigest === undefined
+                ? {}
+                : { workspaceBasisDigest: options.workspaceBasisDigest }),
+              ...(options?.workspaceBasisEpoch === undefined
+                ? {}
+                : { workspaceBasisEpoch: options.workspaceBasisEpoch }),
+              ...(options?.workspaceBasisRevision === undefined
+                ? {}
+                : { workspaceBasisRevision: options.workspaceBasisRevision }),
+              workspaceRescannedAt,
+              ...(workspaceSnapshots === undefined ? {} : { workspaceSnapshots }),
+            }) as unknown as ServerProviderEntry;
+          const makeConfig = (
+            workspaceRescannedAt: string,
+            options?: {
+              readonly modelSlug?: string;
+              readonly email?: string;
+              readonly workspaceBasisDigest?: string;
+              readonly workspaceBasisEpoch?: string;
+              readonly workspaceBasisRevision?: number;
+            },
+          ): ServerConfig =>
+            ({
+              ...CONFIG,
+              environment: {
+                ...CONFIG.environment,
+                capabilities: { providerWorkspaceSnapshotsOnDemand: true },
+              },
+              providers: [makeProvider(workspaceRescannedAt, undefined, false, options)],
+            }) as unknown as ServerConfig;
+          const makeWorkspaceRow = (cmd: string) => ({
+            cwd,
+            checkedAt: "2026-08-01T00:01:00.000Z",
+            slashCommands: [{ name: cmd }],
+            skills: [],
+          });
+
+          for (const order of [
+            "push-first",
+            "reply-first",
+            "fresh-basis-change-push-first",
+            "fresh-basis-change-reply-first",
+            "reply-first-intermediate-push",
+            "roundtrip-rejects-older-revision",
+            "superseded",
+          ] as const) {
+            const events = yield* Queue.unbounded<ServerConfigStreamEvent>();
+            const replyDeferred = yield* Deferred.make<{
+              readonly providers: ReadonlyArray<ServerProviderEntry>;
+            }>();
+            const rpcEntered = yield* Deferred.make<void>();
+            const client = {
+              [WS_METHODS.subscribeServerConfig]: () => Stream.fromQueue(events),
+              [WS_METHODS.serverRefreshProviders]: () =>
+                Deferred.succeed(rpcEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(replyDeferred)),
+                ),
+            } as unknown as WsRpcProtocolClient;
+            const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+              target: TARGET,
+              state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+              session: yield* SubscriptionRef.make(Option.some(session(client))),
+              prepared: yield* SubscriptionRef.make(
+                Option.some<PreparedConnection>({
+                  environmentId: TARGET.environmentId,
+                  label: TARGET.label,
+                  httpBaseUrl: "http://localhost:3773",
+                  socketUrl: "ws://localhost:3773",
+                  httpAuthorization: null,
+                  target: TARGET,
+                }),
+              ),
+              connect: Effect.void,
+              disconnect: Effect.void,
+              retryNow: Effect.void,
+            } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+            const runStream: Environments["runStream"] = (_envId, stream) =>
+              Stream.provideService(
+                stream,
+                EnvironmentSupervisor.EnvironmentSupervisor,
+                supervisor,
+              );
+            const run: Environments["run"] = (_envId, effect) =>
+              Effect.provideService(
+                effect,
+                EnvironmentSupervisor.EnvironmentSupervisor,
+                supervisor,
+              );
+            const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+              run,
+              runStream,
+              followStream: runStream,
+              stateChanges: () => Stream.never,
+              retryNow: () => Effect.void,
+            } as unknown as Environments);
+            const cache = Persistence.EnvironmentCacheStore.of({
+              loadShell: () => Effect.succeedNone,
+              saveShell: () => Effect.void,
+              loadThread: () => Effect.succeedNone,
+              saveThread: () => Effect.void,
+              removeThread: () => Effect.void,
+              loadServerConfig: () => Effect.succeedNone,
+              saveServerConfig: () => Effect.void,
+              loadVcsRefs: () => Effect.succeedNone,
+              saveVcsRefs: () => Effect.void,
+              removeVcsRefs: () => Effect.void,
+              clearVcsRefs: () => Effect.void,
+              clear: () => Effect.void,
+            });
+            const runtime = Atom.runtime(
+              Layer.mergeAll(
+                Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+                Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
+                Layer.succeed(
+                  HttpClient.HttpClient,
+                  HttpClient.make((request) =>
+                    Effect.succeed(
+                      HttpClientResponse.fromWeb(
+                        request,
+                        Response.json({
+                          authenticated: true,
+                          auth: {
+                            policy: "remote-reachable",
+                            bootstrapMethods: [],
+                            sessionMethods: [],
+                            sessionCookieName: "t3",
+                          },
+                          scopes: [AuthOrchestrationReadScope],
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+                Layer.succeed(Persistence.EnvironmentCacheStore, cache),
+              ),
+            );
+            const isFreshBasisChange =
+              order === "fresh-basis-change-push-first" ||
+              order === "fresh-basis-change-reply-first" ||
+              order === "reply-first-intermediate-push";
+            const isRevisionOrder =
+              order === "reply-first-intermediate-push" ||
+              order === "roundtrip-rejects-older-revision";
+            const initialOptions = isRevisionOrder
+              ? {
+                  workspaceBasisDigest: "basis-t1",
+                  workspaceBasisEpoch: "epoch-1",
+                  workspaceBasisRevision: order === "roundtrip-rejects-older-revision" ? 2 : 1,
+                }
+              : isFreshBasisChange
+                ? { workspaceBasisDigest: "basis-t1" }
+                : undefined;
+            const initialConfigValueAtom = Atom.make<ServerConfig | null>(null);
+            const atoms = createServerEnvironmentAtoms(runtime, {
+              initialConfigValueAtom: () => initialConfigValueAtom,
+            });
+            const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (reg) =>
+              Effect.sync(() => reg.dispose()),
+            );
+            const configAtom = atoms.configValueAtom(TARGET.environmentId);
+            yield* AtomRegistry.mount(registry, configAtom);
+            const configUpdates = AtomRegistry.toStream(registry, configAtom);
+            const waitForStamp = (stamp: string) =>
+              configUpdates.pipe(
+                Stream.filter((config) => config?.providers[0]?.workspaceRescannedAt === stamp),
+                Stream.runHead,
+              );
+            const waitForRevision = (revision: number) =>
+              configUpdates.pipe(
+                Stream.filter(
+                  (config) => config?.providers[0]?.workspaceBasisRevision === revision,
+                ),
+                Stream.runHead,
+              );
+            // Deliver initial live config at T1.
+            yield* Queue.offer(
+              events,
+              snapshotEvent(makeConfig("2026-08-01T00:00:00.000Z", initialOptions)),
+            );
+            yield* waitForStamp("2026-08-01T00:00:00.000Z");
+
+            const refreshFiber = yield* Effect.promise((signal) =>
+              runAtomCommand(
+                registry,
+                atoms.refreshProviders,
+                {
+                  environmentId: TARGET.environmentId,
+                  input: {
+                    instanceId: claudeId,
+                    cwd,
+                    ...(isFreshBasisChange ? { fresh: true } : {}),
+                  },
+                },
+                { reportFailure: false, reportDefect: false, signal },
+              ),
+            ).pipe(Effect.forkScoped);
+            const enteredOrFailed = yield* Effect.raceFirst(
+              Deferred.await(rpcEntered).pipe(Effect.as("entered" as const)),
+              Fiber.join(refreshFiber).pipe(Effect.map((result) => ({ failed: result }))),
+            );
+            expect(enteredOrFailed).toBe("entered");
+
+            const changedBasisOptions = {
+              modelSlug: "claude-opus-4-6",
+              email: "bob@example.com",
+              workspaceBasisDigest: "basis-t2-changed-machine",
+            };
+            const replyPayload = {
+              providers: [
+                makeProvider(
+                  "2026-08-01T00:01:00.000Z",
+                  [makeWorkspaceRow("fresh-cmd")],
+                  true,
+                  isFreshBasisChange ? changedBasisOptions : undefined,
+                ),
+              ],
+            };
+            if (order === "push-first" || order === "fresh-basis-change-push-first") {
+              yield* Queue.offer(
+                events,
+                snapshotEvent(
+                  makeConfig(
+                    "2026-08-01T00:01:00.000Z",
+                    isFreshBasisChange ? changedBasisOptions : undefined,
+                  ),
+                ),
+              );
+              yield* waitForStamp("2026-08-01T00:01:00.000Z");
+              yield* Deferred.succeed(replyDeferred, replyPayload);
+              yield* Fiber.join(refreshFiber);
+              const current = registry.get(configAtom);
+              expect(
+                current?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd)
+                  ?.slashCommands,
+              ).toEqual([{ name: "fresh-cmd" }]);
+            } else if (order === "reply-first" || order === "fresh-basis-change-reply-first") {
+              yield* Deferred.succeed(replyDeferred, replyPayload);
+              yield* Fiber.join(refreshFiber);
+              // R51: Do not render a reply-first sparse row against the older machine basis before
+              // its matching config push arrives (avoids mixing C's compacted row with A/B models).
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+              yield* Queue.offer(
+                events,
+                snapshotEvent(
+                  makeConfig(
+                    "2026-08-01T00:01:00.000Z",
+                    isFreshBasisChange ? changedBasisOptions : undefined,
+                  ),
+                ),
+              );
+              yield* waitForStamp("2026-08-01T00:01:00.000Z");
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd)?.slashCommands,
+              ).toEqual([{ name: "fresh-cmd" }]);
+              // Once the matching T2 push arrives, prePushBasis (T1) is retired so a later revert
+              // back to T1 cannot resurrect the T2 snapshot.
+              yield* Queue.offer(
+                events,
+                snapshotEvent(
+                  makeConfig(
+                    "2026-08-01T00:00:00.000Z",
+                    isFreshBasisChange ? { workspaceBasisDigest: "basis-t1" } : undefined,
+                  ),
+                ),
+              );
+              yield* waitForStamp("2026-08-01T00:00:00.000Z");
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+            } else if (order === "reply-first-intermediate-push") {
+              // R50 + R51: C reply (rev 3) arrives before B push (rev 2) and C push (rev 3).
+              // Intermediate B push must retain C without rendering C's sparse row against B's
+              // machine basis; C push must promote and render it; D push (rev 4) must drop it.
+              const cOptions = {
+                modelSlug: "claude-opus-4-6",
+                email: "bob@example.com",
+                workspaceBasisDigest: "basis-c",
+                workspaceBasisEpoch: "epoch-1",
+                workspaceBasisRevision: 3,
+              };
+              const bOptions = {
+                modelSlug: "claude-opus-4-6",
+                email: "bob@example.com",
+                workspaceBasisDigest: "basis-b",
+                workspaceBasisEpoch: "epoch-1",
+                workspaceBasisRevision: 2,
+              };
+              yield* Deferred.succeed(replyDeferred, {
+                providers: [
+                  makeProvider(
+                    "2026-08-01T00:02:00.000Z",
+                    [makeWorkspaceRow("fresh-c")],
+                    true,
+                    cOptions,
+                  ),
+                ],
+              });
+              yield* Fiber.join(refreshFiber);
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+              yield* Queue.offer(
+                events,
+                snapshotEvent(makeConfig("2026-08-01T00:01:00.000Z", bOptions)),
+              );
+              yield* waitForRevision(2);
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+              yield* Queue.offer(
+                events,
+                snapshotEvent(makeConfig("2026-08-01T00:02:00.000Z", cOptions)),
+              );
+              yield* waitForRevision(3);
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd)?.slashCommands,
+              ).toEqual([{ name: "fresh-c" }]);
+              yield* Queue.offer(
+                events,
+                snapshotEvent(
+                  makeConfig("2026-08-01T00:03:00.000Z", {
+                    ...cOptions,
+                    workspaceBasisDigest: "basis-d",
+                    workspaceBasisRevision: 4,
+                  }),
+                ),
+              );
+              yield* waitForRevision(4);
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+            } else if (order === "roundtrip-rejects-older-revision") {
+              // R50 + R51: B(rev 2) -> C(rev 3) -> B(rev 4) with identical digest to B(rev 2) must
+              // reject a late reply from rev 2 because replyRev (2) < liveRev (4) in the same epoch.
+              yield* Queue.offer(
+                events,
+                snapshotEvent(
+                  makeConfig("2026-08-01T00:00:00.000Z", {
+                    modelSlug: "claude-opus-4-6",
+                    workspaceBasisDigest: "basis-c",
+                    workspaceBasisEpoch: "epoch-1",
+                    workspaceBasisRevision: 3,
+                  }),
+                ),
+              );
+              yield* waitForRevision(3);
+              yield* Queue.offer(
+                events,
+                snapshotEvent(
+                  makeConfig("2026-08-01T00:00:00.000Z", {
+                    workspaceBasisDigest: "basis-t1",
+                    workspaceBasisEpoch: "epoch-1",
+                    workspaceBasisRevision: 4,
+                  }),
+                ),
+              );
+              yield* waitForRevision(4);
+              yield* Deferred.succeed(replyDeferred, {
+                providers: [
+                  makeProvider(
+                    "2026-08-01T00:00:00.000Z",
+                    [makeWorkspaceRow("stale-b-rev2")],
+                    true,
+                    {
+                      workspaceBasisDigest: "basis-t1",
+                      workspaceBasisEpoch: "epoch-1",
+                      workspaceBasisRevision: 2,
+                    },
+                  ),
+                ],
+              });
+              yield* Fiber.join(refreshFiber);
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+            } else {
+              // Unrelated superseding update T3 arrives before the delayed T2 reply.
+              yield* Queue.offer(events, snapshotEvent(makeConfig("2026-08-01T00:05:00.000Z")));
+              yield* waitForStamp("2026-08-01T00:05:00.000Z");
+              yield* Deferred.succeed(replyDeferred, replyPayload);
+              yield* Fiber.join(refreshFiber);
+              expect(
+                registry
+                  .get(configAtom)
+                  ?.providers[0]?.workspaceSnapshots?.find((s) => s.cwd === cwd),
+              ).toBeUndefined();
+            }
+          }
+        }),
+      ),
   );
 });

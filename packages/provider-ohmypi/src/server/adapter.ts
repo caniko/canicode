@@ -30,11 +30,15 @@ import {
   type ProviderAdapterDriverCreateInput,
 } from "@t3tools/provider-core/server/adapterDriver";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  providerInstanceEnvironmentOverrides,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
 
 import { OhMyPiSettings } from "../settings.ts";
 import {
@@ -52,6 +56,11 @@ import { makeAnsiFilter, type AnsiFilter } from "./ansi.ts";
 import { extractOmpAskElicitationForm, isOmpAskToolCall } from "./ask.ts";
 import { OHMYPI_DRIVER_KIND } from "./kind.ts";
 import { toAcpRegistrySettings } from "./registrySettings.ts";
+import {
+  applyOmpPinnedProfileEffect,
+  resolveOmpPinnedProfile,
+  type OmpPinnedProfile,
+} from "./sessionFiles.ts";
 import { readOmpConfiguredMcpServers } from "./configuredMcpServers.ts";
 import { OMP_SKILL_PREFIXES, rewriteOmpSkillMentions } from "./skills.ts";
 import {
@@ -69,6 +78,8 @@ export interface OhMyPiAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
   readonly settings: OhMyPiSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly hostEnvironment?: NodeJS.ProcessEnv | undefined;
+  readonly instanceEnv?: NodeJS.ProcessEnv | undefined;
   readonly selfInvocation: SelfInvocation;
   /** When set, omp loads the extension that lets one subagent be cancelled on request. */
   readonly stopExtension?: OmpStopExtension;
@@ -88,13 +99,41 @@ export interface OhMyPiAdapterV2Options {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapterV2>[0]["continuationRequests"];
 }
 
+function ompEnvironmentValue(env: NodeJS.ProcessEnv, name: string, windows: boolean) {
+  return windows
+    ? env[
+        Object.keys(env)
+          .sort()
+          .find((key) => key.toUpperCase() === name) ?? name
+      ]
+    : env[name];
+}
+
+function setOmpEnvironmentValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  value: string,
+  windows: boolean,
+) {
+  if (windows) {
+    for (const key of Object.keys(env)) {
+      if (key !== name && key.toUpperCase() === name) delete env[key];
+    }
+  }
+  env[name] = value;
+}
+
 function makeOmpRuntime(
   options: OhMyPiAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  liveHostEnvironment: NodeJS.ProcessEnv,
+  pinnedProfile: OmpPinnedProfile,
+  path: Path.Path | undefined,
   fileSystem: FileSystem.FileSystem,
   platform: NodeJS.Platform,
 ) {
   const registrySettings = toAcpRegistrySettings(options.settings);
+  const windows = platform === "win32";
   return (
     input: AcpAdapterV2RuntimeInput,
   ): Effect.Effect<
@@ -103,28 +142,41 @@ function makeOmpRuntime(
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   > =>
     Effect.gen(function* () {
-      const { processEnvironment, ...runtimeInput } = input;
+      const { processEnvironment, workspaceEnvironmentDelta, ...runtimeInput } = input;
+      const lookupEnv = composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: liveHostEnvironment,
+        isWindows: windows,
+        delta: {},
+        ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
+      }).env;
       const resolved = yield* catalog
-        .resolve(registrySettings, input.cwd, options.environment)
+        .resolve(registrySettings, input.cwd, lookupEnv)
         .pipe(
           Effect.mapError(
             (cause) =>
               new EffectAcpErrors.AcpSpawnError({ command: options.settings.binaryPath, cause }),
           ),
         );
-      const env: NodeJS.ProcessEnv = {
-        ...resolved.spawn.env,
-        ...(options.stopExtension === undefined
-          ? {}
-          : { [T3_OMP_STOP_DIR_ENV]: options.stopExtension.stopDir }),
-        ...processEnvironment,
-      };
+      // OMP always resolves a local command: the catalog returns the inherited env unchanged.
+      const env: NodeJS.ProcessEnv = composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: liveHostEnvironment,
+        isWindows: windows,
+        delta: workspaceEnvironmentDelta ?? {},
+        ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
+        ...(processEnvironment === undefined ? {} : { bridgeEnv: processEnvironment }),
+      }).env;
+      if (options.stopExtension !== undefined) {
+        env[T3_OMP_STOP_DIR_ENV] = options.stopExtension.stopDir;
+      }
+      yield* applyOmpPinnedProfileEffect(env, pinnedProfile, path, fileSystem, windows);
       if (options.autoCompactionOff !== undefined) {
-        env.PI_CONFIG_FILES = withOmpConfigOverlay(
-          env.PI_CONFIG_FILES,
-          options.autoCompactionOff.configPath,
-          options.autoCompactionOff.platform,
-        );
+        const { configPath, platform } = options.autoCompactionOff;
+        const windows = platform === "win32";
+        const existing = ompEnvironmentValue(env, "PI_CONFIG_FILES", windows);
+        const overlay = withOmpConfigOverlay(existing, configPath, platform);
+        setOmpEnvironmentValue(env, "PI_CONFIG_FILES", overlay, windows);
       }
       const configFiles = yield* withOmpNativeSubagentsPolicy(
         env.PI_CONFIG_FILES,
@@ -174,36 +226,51 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
     yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator),
   );
   const fileSystem = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
   const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
+  const platform = options.autoCompactionOff?.platform ?? (yield* HostProcess.Platform);
+  const windows = platform === "win32";
+  const liveHostEnvironment = options.hostEnvironment ?? options.environment;
   let skillNames: ReadonlySet<string> = new Set();
   const ansiFilters = new Map<string, AnsiFilter>();
-  // omp's default agent dir; PI_CODING_AGENT_DIR overrides it.
-  const agentDir =
-    options.environment.PI_CODING_AGENT_DIR ??
-    (options.environment.HOME === undefined || path === undefined
-      ? undefined
-      : path.join(options.environment.HOME, ".omp", "agent"));
+  // omp's default agent dir; unwind inherited direnv before reading HOME/PI_CODING_AGENT_DIR.
+  const unwoundHostAndInstanceEnv = composeWorkspaceConsumerEnv({
+    kind: "provider",
+    baseEnv: liveHostEnvironment,
+    isWindows: windows,
+    delta: {},
+    ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
+  }).env;
+  const fallbackHome = Option.getOrUndefined(
+    yield* Effect.serviceOption(HostProcess.HomeDirectory),
+  );
+  const pinnedProfile = yield* resolveOmpPinnedProfile(unwoundHostAndInstanceEnv, path, {
+    platform,
+    isWindows: windows,
+    fallbackHome,
+    fileSystem,
+  });
+  const sessionsDataRoot = pinnedProfile.sessionsDataRoot;
   const readChildAgentTranscript =
-    path === undefined || agentDir === undefined
+    path === undefined || sessionsDataRoot === undefined
       ? undefined
-      : makeOmpSubagentTranscriptReader({ fileSystem, path, agentDir });
+      : makeOmpSubagentTranscriptReader({ fileSystem, path, agentDir: sessionsDataRoot });
   const readSessionMetadata =
-    path === undefined || agentDir === undefined
+    path === undefined || sessionsDataRoot === undefined
       ? undefined
-      : makeOmpSessionMetadataReader({ fileSystem, path, agentDir });
+      : makeOmpSessionMetadataReader({ fileSystem, path, agentDir: sessionsDataRoot });
   const stopSubagent =
-    path === undefined || agentDir === undefined || options.stopExtension === undefined
+    path === undefined || sessionsDataRoot === undefined || options.stopExtension === undefined
       ? undefined
       : makeOmpSubagentStopper({
           fileSystem,
           path,
-          agentDir,
+          agentDir: sessionsDataRoot,
           stopDir: options.stopExtension.stopDir,
         });
   const startupKey = `ohmypi:${options.instanceId}`;
   const flavor: AcpAdapterV2Flavor = {
     driver: OHMYPI_DRIVER_KIND,
+    consumesWorkspaceEnvironment: true,
     capabilities: AcpProviderCapabilitiesV2,
     runtimeHarness: "Oh My Pi",
     mcpOverHttp: true,
@@ -254,7 +321,17 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
         },
       };
     },
-    makeRuntime: options.makeRuntime ?? makeOmpRuntime(options, catalog, fileSystem, platform),
+    makeRuntime:
+      options.makeRuntime ??
+      makeOmpRuntime(
+        options,
+        catalog,
+        liveHostEnvironment,
+        pinnedProfile,
+        path,
+        fileSystem,
+        platform,
+      ),
     onAvailableCommandsUpdate: (commands) => {
       const normalized = normalizeAcpRegistryCommands(commands, OMP_SKILL_PREFIXES);
       skillNames = new Set(normalized.skills.map((skill) => skill.name));
@@ -311,10 +388,18 @@ export const createOhMyPiAdapter = Effect.fn("OhMyPiAdapterV2Driver.create")(
           platform: yield* HostProcess.Platform,
         };
     const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
+    const environment = yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment);
+    const instanceEnv = providerInstanceEnvironmentOverrides(
+      input.environment,
+      environment,
+      yield* HostProcess.Platform,
+    );
     return yield* makeOhMyPiAdapterV2({
       instanceId: input.instanceId,
       settings: { ...input.config, enabled: input.enabled },
-      environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+      environment,
+      hostEnvironment,
+      instanceEnv,
       selfInvocation,
       ...(stopExtension === undefined ? {} : { stopExtension }),
       ...(autoCompactionOff === undefined ? {} : { autoCompactionOff }),

@@ -356,6 +356,28 @@ export const ServerProvider = Schema.Struct({
    * that ask for catalog digests; they load both lists with their next cwd snapshot.
    */
   catalogDigest: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * Server-issued digest of the full provider basis (`enabled`, `models`, auth identity, machine
+   * catalog, and `workspaceRescannedAt`) attached identically to both config stream updates and
+   * sparse on-demand workspace refresh replies.
+   */
+  workspaceBasisDigest: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * Server-issued per-boot epoch for `workspaceBasisRevision` so client caches and in-flight
+   * replies from an older server process cannot collide with counter resets after restart.
+   */
+  workspaceBasisEpoch: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * Server-issued monotonic publication revision per provider instance that advances on every
+   * workspace-basis transition (machine refresh, auth/backend/model/catalog change, rescan stamp,
+   * or instance replacement) so on-demand clients can strictly order replies against config pushes.
+   */
+  workspaceBasisRevision: Schema.optionalKey(Schema.Number),
+  /**
+   * Independent publication-order revision of `/usage-limits` command coverage (R63) so provider
+   * basis transitions and usage-limit coverage transitions form a 2D vector without collisions.
+   */
+  workspaceBasisCoverageRevision: Schema.optionalKey(Schema.Number),
   /** Set by the client, never sent: the `catalogDigest` its slash commands and skills belong to. */
   loadedCatalogDigest: Schema.optionalKey(TrimmedNonEmptyString),
 });

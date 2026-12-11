@@ -24,14 +24,23 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { hasProviderUsageLimits } from "@t3tools/shared/usageLimits";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import {
+  getProviderAccountSwitchVersion,
+  getProviderBackendFingerprint,
+  getProviderSourceOrder,
+  preserveProviderSnapshotMeta,
+} from "@t3tools/provider-core/server/managedProvider";
+import { BUNDLED_CLAUDE_MODEL_CATALOG, resolveClaudeModelCatalog } from "./ClaudeModelCatalog.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
@@ -101,6 +110,8 @@ export class ProviderRegistry extends Context.Service<
       readonly cwd: string;
       /** Directory the driver scans; the snapshot stays keyed by `cwd`. Defaults to `cwd`. */
       readonly scanCwd?: string;
+      /** Re-resolves the effective scan directory before publishing; returns `null` if resolution times out. */
+      readonly resolveScanCwd?: () => Effect.Effect<string | null>;
       readonly fresh?: boolean;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
@@ -147,6 +158,12 @@ export class ProviderRegistry extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly streamChanges: Stream.Stream<ReadonlyArray<ServerProvider>>;
+    /** Subscribe before reading a snapshot to retain revisions published before lazy stream startup. */
+    readonly subscribeChanges?: Effect.Effect<
+      Stream.Stream<ReadonlyArray<ServerProvider>>,
+      never,
+      Scope.Scope
+    >;
   }
 >()("t3/provider/ProviderRegistry") {}
 
@@ -174,26 +191,101 @@ const hasModelCapabilities = (model: ServerProvider["models"][number]): boolean 
   (model.capabilities?.optionDescriptors?.length ?? 0) > 0;
 
 const MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER = 16;
+let nextWorkspaceBasisEpochCounter = 0;
 
-function dropProviderWorkspaceSnapshot(provider: ServerProvider, cwd: string): ServerProvider {
-  return provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd)
-    ? {
-        ...provider,
-        workspaceSnapshots: provider.workspaceSnapshots.filter((snapshot) => snapshot.cwd !== cwd),
-      }
-    : provider;
+function advanceWorkspaceRescannedAt(
+  previous: ServerProvider["workspaceRescannedAt"],
+  nowMs: number,
+): NonNullable<ServerProvider["workspaceRescannedAt"]> {
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : 0;
+  const prevMs = previous === undefined ? Number.NEGATIVE_INFINITY : Date.parse(previous);
+  const nextMs = Number.isFinite(prevMs) && safeNowMs <= prevMs ? prevMs + 1 : safeNowMs;
+  return DateTime.formatIso(DateTime.makeUnsafe(nextMs)) as NonNullable<
+    ServerProvider["workspaceRescannedAt"]
+  >;
+}
+
+export const preserveProviderMeta = preserveProviderSnapshotMeta;
+
+export function stripProviderWorkspaceRow(
+  providers: ReadonlyArray<ServerProvider>,
+  instanceId: ProviderInstanceId,
+  cwd: string,
+): ReadonlyArray<ServerProvider> {
+  return providers.map((provider) => {
+    if (provider.instanceId !== instanceId || provider.workspaceSnapshots === undefined) {
+      return provider;
+    }
+    const nextSnapshots = provider.workspaceSnapshots.filter((snapshot) => snapshot.cwd !== cwd);
+    if (nextSnapshots.length === provider.workspaceSnapshots.length) {
+      return provider;
+    }
+    return preserveProviderMeta(provider, {
+      ...provider,
+      workspaceSnapshots: nextSnapshots,
+    });
+  });
+}
+
+function dropProviderWorkspaceSnapshot(
+  provider: ServerProvider,
+  cwd: string,
+  invalidatedAtMs?: number,
+  options?: { readonly advanceWhenAbsent?: boolean },
+): ServerProvider {
+  const hadSnapshot =
+    provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd) === true;
+  if (!hadSnapshot && !(options?.advanceWhenAbsent === true && invalidatedAtMs !== undefined)) {
+    return provider;
+  }
+  return preserveProviderMeta(provider, {
+    ...provider,
+    ...(hadSnapshot
+      ? {
+          workspaceSnapshots: provider.workspaceSnapshots!.filter(
+            (snapshot) => snapshot.cwd !== cwd,
+          ),
+        }
+      : {}),
+    ...(invalidatedAtMs === undefined
+      ? {}
+      : {
+          workspaceRescannedAt: advanceWorkspaceRescannedAt(
+            provider.workspaceRescannedAt,
+            invalidatedAtMs,
+          ),
+        }),
+  });
 }
 
 export function upsertProviderWorkspaceSnapshot(
   provider: ServerProvider,
   cwd: string,
   scopedSnapshot: ProviderWorkspaceSnapshot,
+  options?: {
+    readonly retainPrevious?: boolean;
+    readonly previousVerifiedModels?: ReadonlyArray<ServerProvider["models"][number]>;
+  },
 ): ServerProvider {
-  const previousSnapshot = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  const previousSnapshot =
+    options?.retainPrevious === false
+      ? undefined
+      : provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
   const optionDescriptors = scopedSnapshot.optionDescriptors ?? previousSnapshot?.optionDescriptors;
-  const models = scopedSnapshot.workspaceModelsPending
-    ? previousSnapshot?.models
+  const resolvedModels = scopedSnapshot.workspaceModelsPending
+    ? (scopedSnapshot.workspaceModels ??
+      previousSnapshot?.models ??
+      (options?.retainPrevious === false ? undefined : options?.previousVerifiedModels))
     : scopedSnapshot.workspaceModels;
+  // R62: Preserve explicit empty workspace model inventories (`models: []`) even when the
+  // machine catalog is also empty so downstream validation distinguishes authoritative empty
+  // workspace inventories from absent/advisory model lists.
+  const models =
+    resolvedModels !== undefined &&
+    resolvedModels.length > 0 &&
+    Equal.equals(resolvedModels, provider.models)
+      ? undefined
+      : resolvedModels;
   const workspaceSnapshot = {
     cwd,
     checkedAt: scopedSnapshot.checkedAt,
@@ -206,13 +298,13 @@ export function upsertProviderWorkspaceSnapshot(
     ...(models === undefined ? {} : { models }),
     ...(scopedSnapshot.workspaceModelsPending ? { modelsPending: true } : {}),
   } satisfies NonNullable<ServerProvider["workspaceSnapshots"]>[number];
-  return {
+  return preserveProviderMeta(provider, {
     ...provider,
     workspaceSnapshots: [
       ...(provider.workspaceSnapshots ?? []).filter((snapshot) => snapshot.cwd !== cwd),
       workspaceSnapshot,
     ].slice(-MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER),
-  };
+  });
 }
 
 const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean => {
@@ -289,38 +381,170 @@ const shouldRetainMissingOpenCodeMetadata = (provider: ServerProvider): boolean 
   provider.driver === ProviderDriverKind.make("opencode") &&
   shouldRetainMissingProviderModels(provider);
 
+const BUNDLED_CLAUDE_MODEL_SLUGS: ReadonlySet<string> = new Set(
+  BUNDLED_CLAUDE_MODEL_CATALOG.models
+    .filter((entry) => entry.model.isCustom !== true)
+    .map((entry) => entry.model.slug),
+);
+
+const claudeCatalogSlugsForManifest = (
+  manifest: ModelManifest.ModelManifestData,
+): ReadonlySet<string> => {
+  const activeCatalog = resolveClaudeModelCatalog(
+    ModelManifest.resolveProviderCatalog(manifest, ProviderDriverKind.make("claudeAgent")) ??
+      undefined,
+  );
+  const slugs = new Set(BUNDLED_CLAUDE_MODEL_SLUGS);
+  for (const entry of activeCatalog.models) {
+    if (entry.model.isCustom !== true) {
+      slugs.add(entry.model.slug);
+    }
+  }
+  return slugs;
+};
+
+const isSameClaudeBackendIdentity = (previous: ServerProvider, next: ServerProvider): boolean => {
+  if (
+    previous.driver !== ProviderDriverKind.make("claudeAgent") ||
+    next.driver !== ProviderDriverKind.make("claudeAgent")
+  ) {
+    return true;
+  }
+  if (next.auth.status === "unauthenticated") return false;
+  const differs = (a: string | undefined, b: string | undefined) =>
+    a !== undefined && b !== undefined && a !== b;
+  if (differs(previous.auth.type, next.auth.type)) return false;
+  if ((previous.auth.endpoint ?? undefined) !== (next.auth.endpoint ?? undefined)) return false;
+  if (differs(previous.auth.email?.toLowerCase(), next.auth.email?.toLowerCase())) return false;
+  if (differs(previous.auth.workspaceId, next.auth.workspaceId)) return false;
+  const previousFingerprint = getProviderBackendFingerprint(previous);
+  const nextFingerprint = getProviderBackendFingerprint(next);
+  if (
+    previousFingerprint !== undefined &&
+    nextFingerprint !== undefined &&
+    previousFingerprint !== nextFingerprint
+  ) {
+    return false;
+  }
+  const previousSwitchVersion = getProviderAccountSwitchVersion(previous);
+  const nextSwitchVersion = getProviderAccountSwitchVersion(next);
+  if (
+    previousSwitchVersion !== undefined &&
+    nextSwitchVersion !== undefined &&
+    previousSwitchVersion !== nextSwitchVersion
+  ) {
+    return false;
+  }
+  return true;
+};
+
+// R40 + R50: Align workspace-invalidation transition detection with client-runtime's `snapshotBasis`
+// (covering status, type, endpoint, email, profileId, workspaceId, enabled, and hidden backend
+// fingerprint / account switch version across all drivers, while keeping unchanged signed-out
+// probes and same-account `label` ticks transition-free).
+const workspaceAuthBasisOf = (auth: ServerProvider["auth"]) => ({
+  status: auth.status,
+  type: auth.type,
+  endpoint: auth.endpoint,
+  email: auth.email?.toLowerCase(),
+  profileId: auth.profileId,
+  workspaceId: auth.workspaceId,
+});
+
+const workspaceBasisSignatureOf = (provider: ServerProvider, hasNativeUsageLimits: boolean) => ({
+  enabled: provider.enabled,
+  models: provider.models,
+  auth: workspaceAuthBasisOf(provider.auth),
+  slashCommands: provider.slashCommands,
+  skills: provider.skills,
+  hasNativeUsageLimits,
+  workspaceRescannedAt: provider.workspaceRescannedAt,
+  backendFingerprint: getProviderBackendFingerprint(provider),
+  accountSwitchVersion: getProviderAccountSwitchVersion(provider),
+});
+
+const hasProviderWorkspaceBasisTransition = (
+  previous: ServerProvider,
+  next: ServerProvider,
+  effectiveAuth: ServerProvider["auth"],
+): boolean => {
+  const previousFingerprint = getProviderBackendFingerprint(previous);
+  const nextFingerprint = getProviderBackendFingerprint(next);
+  const backendFingerprintChanged =
+    previousFingerprint !== undefined &&
+    nextFingerprint !== undefined &&
+    previousFingerprint !== nextFingerprint;
+  const previousSwitchVersion = getProviderAccountSwitchVersion(previous);
+  const nextSwitchVersion = getProviderAccountSwitchVersion(next);
+  const accountSwitchVersionChanged =
+    previousSwitchVersion !== undefined &&
+    nextSwitchVersion !== undefined &&
+    previousSwitchVersion !== nextSwitchVersion;
+  return (
+    previous.enabled !== next.enabled ||
+    backendFingerprintChanged ||
+    accountSwitchVersionChanged ||
+    !Equal.equals(workspaceAuthBasisOf(previous.auth), workspaceAuthBasisOf(effectiveAuth))
+  );
+};
+
 const mergeProviderModels = (
   provider: ServerProvider,
   previousModels: ReadonlyArray<ServerProvider["models"][number]>,
   nextModels: ReadonlyArray<ServerProvider["models"][number]>,
+  options?: {
+    readonly activeClaudeCatalogSlugs?: ReadonlySet<string>;
+    readonly allowRetention?: boolean;
+  },
 ): ReadonlyArray<ServerProvider["models"][number]> => {
-  const shouldRetainMissingModels = shouldRetainMissingProviderModels(provider);
+  const allowRetention = options?.allowRetention ?? true;
+  const shouldRetainMissingModels = allowRetention && shouldRetainMissingProviderModels(provider);
   const updateRequiredSlugs = new Set(provider.updateRequiredModels?.map((model) => model.slug));
   const unavailableSubProviders = new Set(
     provider.subProviders?.flatMap((subProvider) =>
       subProvider.unavailableReason === undefined ? [] : [subProvider.name],
     ),
   );
-  const retainablePreviousModels = previousModels.filter(
-    (model) =>
-      !model.isCustom &&
-      !updateRequiredSlugs.has(model.slug) &&
-      !unavailableSubProviders.has(model.subProvider ?? ""),
-  );
+  // S350: For a ready Claude probe with `modelsIncomplete: true` (gateway cache miss), retain
+  // previously discovered non-catalog gateway models without re-adding bundled or active-manifest
+  // catalog models that the backend explicitly omitted/pruned.
+  const isReadyClaude =
+    provider.driver === ProviderDriverKind.make("claudeAgent") && provider.status === "ready";
+  const excludePrunedClaudeCatalogModels =
+    isReadyClaude && provider.modelsIncomplete === true && nextModels.length > 0;
+  const claudeCatalogSlugs = options?.activeClaudeCatalogSlugs ?? BUNDLED_CLAUDE_MODEL_SLUGS;
+  const retainablePreviousModels = allowRetention
+    ? previousModels.filter(
+        (model) =>
+          !model.isCustom &&
+          !updateRequiredSlugs.has(model.slug) &&
+          !unavailableSubProviders.has(model.subProvider ?? "") &&
+          !(excludePrunedClaudeCatalogModels && claudeCatalogSlugs.has(model.slug)),
+      )
+    : [];
 
   if (shouldRetainMissingModels && nextModels.length === 0 && retainablePreviousModels.length > 0) {
     return retainablePreviousModels;
   }
 
-  const previousBySlug = new Map(previousModels.map((model) => [model.slug, model] as const));
+  const previousBySlug = allowRetention
+    ? new Map(previousModels.map((model) => [model.slug, model] as const))
+    : new Map<string, ServerProvider["models"][number]>();
   const preserveDefault =
-    nextModels.length > 0 && !nextModels.some((model) => model.isDefault === true);
+    allowRetention &&
+    nextModels.length > 0 &&
+    !nextModels.some((model) => model.isDefault === true);
   const mergedModels = nextModels.map((model) => {
     const previousModel = previousBySlug.get(model.slug);
     if (!previousModel) {
       return model;
     }
-    const retainCapabilities = !hasModelCapabilities(model) && hasModelCapabilities(previousModel);
+    // Ready Claude probes report authoritative capabilities (including an explicit empty descriptor
+    // list when all options were pruned); never overwrite explicit empty descriptors with prior ones.
+    const nextHasCapabilities = isReadyClaude
+      ? model.capabilities?.optionDescriptors !== undefined
+      : hasModelCapabilities(model);
+    const retainCapabilities = !nextHasCapabilities && hasModelCapabilities(previousModel);
     const retainDefault = preserveDefault && previousModel.isDefault === true;
     if (!retainCapabilities && !retainDefault) {
       return model;
@@ -388,21 +612,54 @@ const retainsReadyCatalog = (
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
+  activeClaudeCatalogSlugs?: ReadonlySet<string>,
 ): ServerProvider => {
   if (!previousProvider) {
     return nextProvider;
   }
   const savedAccount = carrySavedAntigravityAccount(previousProvider, nextProvider);
   const { message: _uncheckedMessage, ...nextWithoutMessage } = nextProvider;
-  const models = mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models);
-  // Folder catalogs were compared with the old machine catalog, so every folder rescans.
-  const previousWorkspaceSnapshots = Equal.equals(models, previousProvider.models)
-    ? previousProvider.workspaceSnapshots
-    : previousProvider.workspaceSnapshots?.map((snapshot) => ({
-        ...snapshot,
-        modelsPending: true,
-      }));
+  const sameClaudeBackend = isSameClaudeBackendIdentity(previousProvider, nextProvider);
+  const models = mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models, {
+    ...(activeClaudeCatalogSlugs === undefined ? {} : { activeClaudeCatalogSlugs }),
+    allowRetention: sameClaudeBackend,
+  });
+  const effectiveAuth = savedAccount?.auth ?? nextProvider.auth;
+  const workspaceBasisChanged = hasProviderWorkspaceBasisTransition(
+    previousProvider,
+    nextProvider,
+    effectiveAuth,
+  );
+  // Folder catalogs were compared with the old machine catalog or old account/backend identity, so
+  // invalidate retained workspace snapshots whenever either changes.
+  const previousWorkspaceSnapshots =
+    !sameClaudeBackend || workspaceBasisChanged
+      ? undefined
+      : Equal.equals(models, previousProvider.models)
+        ? previousProvider.workspaceSnapshots
+        : previousProvider.workspaceSnapshots?.map((snapshot) => ({
+            ...snapshot,
+            modelsPending: true,
+          }));
   const nextWorkspaceSnapshots = nextProvider.workspaceSnapshots;
+  const driverWorkspaceSnapshotChanged =
+    nextWorkspaceSnapshots !== undefined &&
+    nextWorkspaceSnapshots.some((nextRow) => {
+      const prevRow = previousWorkspaceSnapshots?.find(
+        (candidate) => candidate.cwd === nextRow.cwd,
+      );
+      return (
+        prevRow !== undefined &&
+        !(
+          Equal.equals(nextRow.skills, prevRow.skills) &&
+          Equal.equals(nextRow.models, prevRow.models) &&
+          Equal.equals(nextRow.slashCommands, prevRow.slashCommands) &&
+          Equal.equals(nextRow.optionDescriptors, prevRow.optionDescriptors) &&
+          nextRow.modelsPending === prevRow.modelsPending &&
+          nextRow.slashCommandsPending === prevRow.slashCommandsPending
+        )
+      );
+    });
   // A provider reports only folders its own sessions saw, so registry scans of other folders stay.
   const workspaceSnapshots =
     nextWorkspaceSnapshots === undefined ||
@@ -416,7 +673,7 @@ export const mergeProviderSnapshot = (
           ),
           ...nextWorkspaceSnapshots,
         ].slice(-MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER);
-  return {
+  return preserveProviderMeta(nextProvider, {
     ...(savedAccount?.status === "ready" ? nextWithoutMessage : nextProvider),
     ...savedAccount,
     models,
@@ -429,10 +686,17 @@ export const mergeProviderSnapshot = (
       ? { modelsRetained: true }
       : {}),
     ...(workspaceSnapshots === undefined ? {} : { workspaceSnapshots }),
-    ...(nextProvider.workspaceRescannedAt === undefined &&
-    previousProvider.workspaceRescannedAt !== undefined
-      ? { workspaceRescannedAt: previousProvider.workspaceRescannedAt }
-      : {}),
+    ...(workspaceBasisChanged || driverWorkspaceSnapshotChanged
+      ? {
+          workspaceRescannedAt: advanceWorkspaceRescannedAt(
+            nextProvider.workspaceRescannedAt ?? previousProvider.workspaceRescannedAt,
+            Date.parse(nextProvider.checkedAt),
+          ),
+        }
+      : nextProvider.workspaceRescannedAt === undefined &&
+          previousProvider.workspaceRescannedAt !== undefined
+        ? { workspaceRescannedAt: previousProvider.workspaceRescannedAt }
+        : {}),
     ...(shouldRetainMissingOpenCodeMetadata(nextProvider)
       ? {
           slashCommands:
@@ -442,7 +706,7 @@ export const mergeProviderSnapshot = (
           skills: nextProvider.skills.length === 0 ? previousProvider.skills : nextProvider.skills,
         }
       : {}),
-  };
+  });
 };
 
 const haveProvidersChanged = (
@@ -574,17 +838,137 @@ export const layer = Layer.effect(
       provider: ServerProvider,
       manifest: ModelManifest.ModelManifestData,
     ) =>
-      applyProviderCompatibility(
+      preserveProviderMeta(
         provider,
-        manifest.compatibility,
-        ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
+        applyProviderCompatibility(
+          provider,
+          manifest.compatibility,
+          ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
+        ),
       );
+    // R50 + R51: Per-boot epoch + monotonic per-instance workspace-basis revision surviving
+    // removal/replacement, advancing only on actual workspace-basis transitions (models,
+    // auth/backend identity, enabled, machine catalog, workspaceRescannedAt, or instance
+    // rebuild/removal) and staying flat on quiet checkedAt/usageLimits/label ticks.
+    const workspaceBasisEpoch = `${DateTime.toEpochMillis(yield* DateTime.now)}-${yield* Random.nextIntBetween(0, 2_147_483_647)}-${++nextWorkspaceBasisEpochCounter}`;
+    const workspaceBasisRevisionByInstance = new Map<ProviderInstanceId, number>();
+    const lastWorkspaceBasisSignatureByInstance = new Map<
+      ProviderInstanceId,
+      ReturnType<typeof workspaceBasisSignatureOf>
+    >();
+    const lastSourceOrderByInstance = new Map<
+      ProviderInstanceId,
+      { readonly token: object; readonly sequence: number }
+    >();
+    let nextProvidersListSeq = 0;
+    const providersListSeq = new WeakMap<ReadonlyArray<ServerProvider>, number>();
+    const stampProviderRevisions = (
+      providers: ReadonlyArray<ServerProvider>,
+    ): ReadonlyArray<ServerProvider> => {
+      const stamped = providers.map((provider) => {
+        const key = snapshotInstanceKey(provider);
+        const signature = workspaceBasisSignatureOf(
+          provider,
+          hasProviderUsageLimits(provider, providers, []),
+        );
+        const prevRev = workspaceBasisRevisionByInstance.get(key);
+        const prevSig = lastWorkspaceBasisSignatureByInstance.get(key);
+        const nextRev =
+          prevRev === undefined
+            ? 1
+            : prevSig === undefined || !Equal.equals(prevSig, signature)
+              ? prevRev + 1
+              : prevRev;
+        if (prevRev !== nextRev || prevSig === undefined) {
+          workspaceBasisRevisionByInstance.set(key, nextRev);
+          lastWorkspaceBasisSignatureByInstance.set(key, signature);
+        }
+        return provider.workspaceBasisRevision === nextRev &&
+          provider.workspaceBasisEpoch === workspaceBasisEpoch
+          ? provider
+          : preserveProviderMeta(provider, {
+              ...provider,
+              workspaceBasisEpoch,
+              workspaceBasisRevision: nextRev,
+            });
+      });
+      providersListSeq.set(stamped, ++nextProvidersListSeq);
+      return stamped;
+    };
     const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(
-      bootProviders.map((provider) => classifyCompatibility(provider, initialManifest)),
+      stampProviderRevisions(
+        bootProviders.map((provider) => classifyCompatibility(provider, initialManifest)),
+      ),
     );
     const workspaceRefreshesRef = yield* Ref.make<
-      ReadonlyMap<ProviderInstance, ReadonlyMap<string, Deferred.Deferred<void>>>
+      ReadonlyMap<
+        ProviderInstance,
+        ReadonlyMap<
+          string,
+          {
+            readonly token: Deferred.Deferred<boolean>;
+            readonly effectiveScanCwd: string;
+            readonly basisGeneration: number;
+            readonly invalidated?: boolean;
+            readonly rescanJoined?: boolean;
+          }
+        >
+      >
     >(new Map());
+    // R40 + R43 + R45 + R46: Keep all per-row metadata (owner, monotonic publicationId, producer
+    // scanCwd/resolver, provenanceKey, and verified workspace models) solely in a WeakMap keyed by
+    // the published row object itself so metadata never outlives row eviction and pending rows
+    // retain full provenance/scanCwd/model tracking across machine-only `modelsPending` clones.
+    let nextWorkspaceRowPublicationId = 0;
+    const workspaceRowMeta = new WeakMap<
+      NonNullable<ServerProvider["workspaceSnapshots"]>[number],
+      {
+        readonly owner: ProviderInstance;
+        readonly publicationId: number;
+        readonly scanCwd?: string;
+        readonly resolveScanCwd?: () => Effect.Effect<string | null>;
+        readonly provenanceKey?: string;
+        readonly verifiedModels?: ReadonlyArray<ServerProvider["models"][number]>;
+      }
+    >();
+    const tagWorkspaceRowsOwner = (provider: ServerProvider, owner: ProviderInstance) => {
+      for (const row of provider.workspaceSnapshots ?? []) {
+        if (!workspaceRowMeta.has(row)) {
+          workspaceRowMeta.set(row, { owner, publicationId: ++nextWorkspaceRowPublicationId });
+        }
+      }
+    };
+    const filterForeignWorkspaceRow = (
+      list: ReadonlyArray<ServerProvider>,
+      instanceId: ProviderInstanceId,
+      cwd: string,
+      owner: ProviderInstance | undefined,
+      expectedScanCwd?: string,
+    ): ReadonlyArray<ServerProvider> =>
+      list.map((candidate) => {
+        if (candidate.instanceId !== instanceId) return candidate;
+        const row = candidate.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+        if (row === undefined) return candidate;
+        const meta = workspaceRowMeta.get(row);
+        const ownerMismatch = owner === undefined || meta?.owner !== owner;
+        const scanCwdMismatch = expectedScanCwd !== undefined && meta?.scanCwd !== expectedScanCwd;
+        return ownerMismatch || scanCwdMismatch
+          ? dropProviderWorkspaceSnapshot(candidate, cwd)
+          : candidate;
+      });
+    for (let index = 0; index < bootInstances.length; index++) {
+      const bootInstance = bootInstances[index];
+      const bootProvider = bootProviders.find(
+        (candidate) => candidate.instanceId === bootInstance?.instanceId,
+      );
+      if (bootInstance !== undefined && bootProvider !== undefined) {
+        tagWorkspaceRowsOwner(bootProvider, bootInstance);
+      }
+      const fallbackProvider = fallbackProviders[index];
+      if (bootInstance !== undefined && fallbackProvider !== undefined) {
+        tagWorkspaceRowsOwner(fallbackProvider, bootInstance);
+      }
+    }
     const workspaceRescans = yield* Queue.unbounded<{
       readonly instance: ProviderInstance;
       readonly cwd: string;
@@ -599,6 +983,34 @@ export const layer = Layer.effect(
     const liveSubsRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, ProviderInstance>>(
       new Map(),
     );
+    const retiredInstances = new WeakSet<ProviderInstance>();
+    // R39: Carry monotonic `workspaceRescannedAt` stamps across instance remove/re-add so
+    // `ws.ts` debouncing cannot coalesce `A -> absent -> A` into an unchanged client basis.
+    const lastWorkspaceRescannedAtByInstance = new Map<
+      ProviderInstanceId,
+      NonNullable<ServerProvider["workspaceRescannedAt"]>
+    >();
+    // R41: Monotonic per-instance auth-basis generation so a scan started under auth/profile A
+    // can never be joined by a B-era request or publish into B's cache on the same live instance.
+    let workspaceBasisGenerationCounter = 0;
+    const workspaceBasisGenerations = new Map<ProviderInstanceId, number>();
+    const currentWorkspaceBasisGeneration = (instanceId: ProviderInstanceId): number =>
+      workspaceBasisGenerations.get(instanceId) ?? 0;
+    const bumpWorkspaceBasisGeneration = (instanceId: ProviderInstanceId): number => {
+      const next = ++workspaceBasisGenerationCounter;
+      workspaceBasisGenerations.set(instanceId, next);
+      return next;
+    };
+    const isAuthoritativeInstanceSync = (
+      instanceId: ProviderInstanceId,
+      candidate: ProviderInstance,
+    ): boolean => {
+      if (retiredInstances.has(candidate)) return false;
+      if (instanceRegistry.isCurrentInstanceSync !== undefined) {
+        return instanceRegistry.isCurrentInstanceSync(instanceId, candidate);
+      }
+      return true;
+    };
     const syncSemaphore = yield* Semaphore.make(1);
 
     const persistProvider = Effect.fn("ProviderRegistry.persistProvider")(function* (
@@ -612,6 +1024,8 @@ export const layer = Layer.effect(
       const {
         workspaceSnapshots: _workspaceSnapshots,
         workspaceRescannedAt: _workspaceRescannedAt,
+        workspaceBasisEpoch: _workspaceBasisEpoch,
+        workspaceBasisRevision: _workspaceBasisRevision,
         ...machineProvider
       } = provider;
       yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
@@ -628,13 +1042,14 @@ export const layer = Layer.effect(
       const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
       const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
       if (!updateState) {
+        if (provider.updateState === undefined) return provider;
         const { updateState: _updateState, ...providerWithoutUpdateState } = provider;
-        return providerWithoutUpdateState;
+        return preserveProviderMeta(provider, providerWithoutUpdateState);
       }
-      return {
+      return preserveProviderMeta(provider, {
         ...provider,
         updateState,
-      };
+      });
     });
 
     const upsertProviders = Effect.fn("upsertProviders")(function* (
@@ -643,6 +1058,7 @@ export const layer = Layer.effect(
         readonly publish?: boolean;
         readonly persist?: boolean;
         readonly replace?: boolean;
+        readonly owner?: ProviderInstance;
       },
     ) {
       const manifest = yield* manifestService.current;
@@ -661,20 +1077,96 @@ export const layer = Layer.effect(
           );
           const updatedKeys = new Set<ProviderInstanceId>();
 
+          const activeClaudeCatalogSlugs = claudeCatalogSlugsForManifest(manifest);
           for (const provider of nextProvidersWithUpdateState) {
             const key = snapshotInstanceKey(provider);
+            // R52: Recheck authoritative instance ownership INSIDE `Ref.modify` so a retired
+            // instance's in-flight upsert can never overwrite a replacement with a different token.
+            if (options?.owner !== undefined && !isAuthoritativeInstanceSync(key, options.owner)) {
+              continue;
+            }
+            // R51: Enforce monotonic per-source publication order so an out-of-order PubSub
+            // delivery from a managed provider (e.g. usage tick committed before an account switch
+            // but published after it) can never overwrite newer state or bump workspaceBasisRevision.
+            const incomingOrder = getProviderSourceOrder(provider);
+            const committedOrder = lastSourceOrderByInstance.get(key);
+            if (
+              incomingOrder !== undefined &&
+              committedOrder !== undefined &&
+              incomingOrder.token === committedOrder.token &&
+              incomingOrder.sequence < committedOrder.sequence
+            ) {
+              continue;
+            }
+            if (incomingOrder !== undefined) {
+              lastSourceOrderByInstance.set(key, incomingOrder);
+            }
             updatedKeys.add(key);
-            mergedProviders.set(
-              key,
+            const previous = mergedProviders.get(key);
+            const merged =
               options?.replace === true
                 ? provider
-                : mergeProviderSnapshot(mergedProviders.get(key), provider),
-            );
+                : mergeProviderSnapshot(previous, provider, activeClaudeCatalogSlugs);
+            if (
+              previous !== undefined &&
+              hasProviderWorkspaceBasisTransition(previous, merged, merged.auth)
+            ) {
+              bumpWorkspaceBasisGeneration(key);
+            }
+            let mergedWithPreservedRows = merged;
+            if (options?.replace !== true && previous?.workspaceSnapshots !== undefined) {
+              const incomingCwds = new Set(
+                provider.workspaceSnapshots?.map((snapshot) => snapshot.cwd) ?? [],
+              );
+              let remappedAnyRow = false;
+              const remappedSnapshots = merged.workspaceSnapshots?.map((row) => {
+                if (workspaceRowMeta.has(row) || incomingCwds.has(row.cwd)) return row;
+                const prevRow = previous.workspaceSnapshots?.find(
+                  (candidate) => candidate.cwd === row.cwd,
+                );
+                const prevMeta = prevRow === undefined ? undefined : workspaceRowMeta.get(prevRow);
+                if (prevMeta === undefined) return row;
+                // R46: If a verified workspace model list matched the OLD machine catalog (and was
+                // compacted to `models: undefined`), materialize it explicitly when the machine
+                // catalog changes so the workspace never leaks newly added machine models.
+                const nextRow =
+                  row.models === undefined &&
+                  prevMeta.verifiedModels !== undefined &&
+                  !Equal.equals(prevMeta.verifiedModels, merged.models)
+                    ? { ...row, models: prevMeta.verifiedModels }
+                    : row;
+                if (nextRow !== row) remappedAnyRow = true;
+                workspaceRowMeta.set(nextRow, prevMeta);
+                return nextRow;
+              });
+              if (remappedAnyRow && remappedSnapshots !== undefined) {
+                mergedWithPreservedRows = preserveProviderMeta(merged, {
+                  ...merged,
+                  workspaceSnapshots: remappedSnapshots,
+                });
+              }
+            }
+            const carriedStamp = lastWorkspaceRescannedAtByInstance.get(key);
+            const mergedWithStamp =
+              carriedStamp !== undefined &&
+              (mergedWithPreservedRows.workspaceRescannedAt === undefined ||
+                Date.parse(mergedWithPreservedRows.workspaceRescannedAt) < Date.parse(carriedStamp))
+                ? preserveProviderMeta(mergedWithPreservedRows, {
+                    ...mergedWithPreservedRows,
+                    workspaceRescannedAt: carriedStamp,
+                  })
+                : mergedWithPreservedRows;
+            if (mergedWithStamp.workspaceRescannedAt !== undefined) {
+              lastWorkspaceRescannedAtByInstance.set(key, mergedWithStamp.workspaceRescannedAt);
+            }
+            mergedProviders.set(key, mergedWithStamp);
           }
 
-          const providers = orderProviderSnapshots(
-            [...mergedProviders.values()].map((provider) =>
-              classifyCompatibility(provider, manifest),
+          const providers = stampProviderRevisions(
+            orderProviderSnapshots(
+              [...mergedProviders.values()].map((provider) =>
+                classifyCompatibility(provider, manifest),
+              ),
             ),
           );
           const providersToPersist = providers.filter((provider) =>
@@ -715,6 +1207,7 @@ export const layer = Layer.effect(
       provider: ServerProvider,
       options?: {
         readonly publish?: boolean;
+        readonly owner?: ProviderInstance;
       },
     ) {
       // Latest-version status cannot resolve a failed recommended-version install.
@@ -760,20 +1253,23 @@ export const layer = Layer.effect(
           return next;
         });
 
-        const existingProviders = yield* Ref.get(providersRef);
-        const matchingProviders = existingProviders.filter((candidate) =>
-          targetIds.has(candidate.instanceId),
+        const maintenanceStates = yield* Ref.get(maintenanceActionStatesRef);
+        // R47: Apply `updateState` atomically to the live provider rows in `providersRef` instead
+        // of recapturing and upserting a stale snapshot that could overwrite a concurrent workspace scan.
+        return yield* updateProviders((currentProviders) =>
+          currentProviders.map((candidate) => {
+            if (!targetIds.has(candidate.instanceId)) return candidate;
+            const updateState = maintenanceStates.get(candidate.instanceId)?.update;
+            if (!updateState) {
+              if (candidate.updateState === undefined) return candidate;
+              const { updateState: _updateState, ...providerWithoutUpdateState } = candidate;
+              return preserveProviderMeta(candidate, providerWithoutUpdateState);
+            }
+            return Equal.equals(candidate.updateState, updateState)
+              ? candidate
+              : preserveProviderMeta(candidate, { ...candidate, updateState });
+          }),
         );
-        if (matchingProviders.length === 0) {
-          return existingProviders;
-        }
-
-        const nextProviders = yield* Effect.forEach(matchingProviders, applyProviderUpdateState, {
-          concurrency: "unbounded",
-        });
-        return yield* upsertProviders(nextProviders, {
-          persist: false,
-        });
       },
     );
 
@@ -795,7 +1291,8 @@ export const layer = Layer.effect(
       }
       const nextProvider = yield* probe;
       return yield* correlateSnapshotWithSource(providerSource, nextProvider).pipe(
-        Effect.flatMap(syncProvider),
+        Effect.tap((correlated) => Effect.sync(() => tagWorkspaceRowsOwner(correlated, instance))),
+        Effect.flatMap((correlated) => syncProvider(correlated, { owner: instance })),
       );
     });
 
@@ -988,22 +1485,31 @@ export const layer = Layer.effect(
       );
       const failedInstances = new Set<ProviderInstanceId>();
       const recoverInstanceFailure = Effect.fn("recoverPostUpdateRefreshFailure")(function* (
-        instanceId: ProviderInstanceId,
+        instance: ProviderInstance,
         cause: Cause.Cause<unknown>,
       ) {
         if (Cause.hasInterruptsOnly(cause)) {
           return yield* Effect.interrupt;
         }
         yield* Effect.logError("provider post-update refresh failed", {
-          instanceId,
+          instanceId: instance.instanceId,
           cause: Cause.pretty(cause),
         });
-        failedInstances.add(instanceId);
+        failedInstances.add(instance.instanceId);
+        // R53: Never let a retired instance's post-update failure overwrite a live replacement.
+        if (!(yield* isCurrentInstance(instance))) {
+          return yield* Ref.get(providersRef);
+        }
         // A cached ready snapshot cannot verify a successful update.
         return yield* updateProviders((providers) =>
           providers.map((candidate) =>
-            candidate.instanceId === instanceId
-              ? { ...candidate, status: "error", message: "Provider refresh failed after update." }
+            candidate.instanceId === instance.instanceId &&
+            isAuthoritativeInstanceSync(instance.instanceId, instance)
+              ? preserveProviderMeta(candidate, {
+                  ...candidate,
+                  status: "error",
+                  message: "Provider refresh failed after update.",
+                })
               : candidate,
           ),
         );
@@ -1038,14 +1544,14 @@ export const layer = Layer.effect(
               latestVersions.invalidate,
               { discard: true },
             );
-          }).pipe(Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause))),
+          }).pipe(Effect.catchCause((cause) => recoverInstanceFailure(instance, cause))),
         { concurrency: "unbounded", discard: true },
       );
       yield* Effect.forEach(
         instances.filter((instance) => !failedInstances.has(instance.instanceId)),
         (instance) =>
           refreshOneSource(instance).pipe(
-            Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause)),
+            Effect.catchCause((cause) => recoverInstanceFailure(instance, cause)),
           ),
         { concurrency: "unbounded", discard: true },
       );
@@ -1106,20 +1612,62 @@ export const layer = Layer.effect(
           newlyAdded.push([instanceId, instance] as const);
         }
 
+        const retiredPreviousInstances: Array<ProviderInstance> = [];
+        for (const [instanceId, previousInstance] of previousSubs) {
+          if (!carriedOver.has(instanceId)) {
+            retiredPreviousInstances.push(previousInstance);
+          }
+        }
         const rebuiltInstanceIds = new Set(
           newlyAdded
             .map(([instanceId]) => instanceId)
             .filter((instanceId) => previousSubs.has(instanceId)),
         );
-        if (rebuiltInstanceIds.size > 0) {
+        if (rebuiltInstanceIds.size > 0 || retiredPreviousInstances.length > 0) {
+          const rebuiltAtMs = DateTime.toEpochMillis(yield* DateTime.now);
           const [previousProviders, providers] = yield* Ref.modify(
             providersRef,
             (previousProviders) => {
-              const providers = previousProviders.map((provider) => {
-                if (!rebuiltInstanceIds.has(provider.instanceId)) return provider;
-                const { workspaceSnapshots: _workspaceSnapshots, ...machineSnapshot } = provider;
-                return machineSnapshot;
-              });
+              // R38: Mark replaced/removed instances retired inside the atomic `providersRef`
+              // mutation so in-flight workspace scans validate ownership at the point of mutation.
+              for (const retired of retiredPreviousInstances) {
+                retiredInstances.add(retired);
+              }
+              if (rebuiltInstanceIds.size === 0) {
+                return [[previousProviders, previousProviders] as const, previousProviders];
+              }
+              const providers = stampProviderRevisions(
+                previousProviders.map((provider) => {
+                  if (!rebuiltInstanceIds.has(provider.instanceId)) return provider;
+                  const nextOwner = nextByInstance.get(provider.instanceId);
+                  const retainedOwnRows =
+                    nextOwner === undefined
+                      ? undefined
+                      : provider.workspaceSnapshots?.filter(
+                          (row) => workspaceRowMeta.get(row)?.owner === nextOwner,
+                        );
+                  const { workspaceSnapshots: _workspaceSnapshots, ...machineSnapshot } = provider;
+                  // R37 + R39 + R50: Always stamp `workspaceRescannedAt` and advance the
+                  // workspace-basis revision on instance replacement (even if old rows were
+                  // evicted) and record it so `ws.ts` debounce cannot coalesce it away.
+                  const nextStamp = advanceWorkspaceRescannedAt(
+                    provider.workspaceRescannedAt ??
+                      lastWorkspaceRescannedAtByInstance.get(provider.instanceId),
+                    rebuiltAtMs,
+                  );
+                  lastWorkspaceRescannedAtByInstance.set(provider.instanceId, nextStamp);
+                  lastWorkspaceBasisSignatureByInstance.delete(provider.instanceId);
+                  lastSourceOrderByInstance.delete(provider.instanceId);
+                  bumpWorkspaceBasisGeneration(provider.instanceId);
+                  return preserveProviderMeta(provider, {
+                    ...machineSnapshot,
+                    ...(retainedOwnRows !== undefined && retainedOwnRows.length > 0
+                      ? { workspaceSnapshots: retainedOwnRows }
+                      : {}),
+                    workspaceRescannedAt: nextStamp,
+                  });
+                }),
+              );
               return [[previousProviders, providers] as const, providers];
             },
           );
@@ -1132,7 +1680,14 @@ export const layer = Layer.effect(
         for (const [, instance] of newlyAdded) {
           const source = buildSnapshotSource(instance);
           yield* Stream.runForEach(source.streamChanges, (provider) =>
-            correlateSnapshotWithSource(source, provider).pipe(Effect.flatMap(syncProvider)),
+            isAuthoritativeInstanceSync(instance.instanceId, instance)
+              ? correlateSnapshotWithSource(source, provider).pipe(
+                  Effect.tap((correlated) =>
+                    Effect.sync(() => tagWorkspaceRowsOwner(correlated, instance)),
+                  ),
+                  Effect.flatMap((correlated) => syncProvider(correlated, { owner: instance })),
+                )
+              : Effect.void,
           ).pipe(Effect.forkScoped);
           if (instance.workspaceRescans) {
             yield* Stream.runForEach(instance.workspaceRescans, (cwd) =>
@@ -1156,7 +1711,10 @@ export const layer = Layer.effect(
                 return yield* refreshCompatibility;
               }
               yield* correlateSnapshotWithSource(source, provider).pipe(
-                Effect.flatMap(syncProvider),
+                Effect.tap((correlated) =>
+                  Effect.sync(() => tagWorkspaceRowsOwner(correlated, instance)),
+                ),
+                Effect.flatMap((correlated) => syncProvider(correlated, { owner: instance })),
               );
             }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: "unbounded", discard: true },
@@ -1177,12 +1735,26 @@ export const layer = Layer.effect(
                 previous?.displayName !== provider.displayName ||
                 previous?.accentColor !== provider.accentColor
               ) {
-                yield* syncProvider(provider);
+                tagWorkspaceRowsOwner(provider, instance);
+                yield* syncProvider(provider, { owner: instance });
               }
             }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: "unbounded", discard: true },
         );
-        yield* upsertProviders(unavailableProviders, {
+        // R53: Re-read current registry inventory before committing unavailable placeholders or
+        // pruning removed rows so a stale reconciliation pass cannot clobber a concurrently added
+        // or recovered instance.
+        const latestInstances = yield* instanceRegistry.listInstances;
+        const latestUnavailable = yield* instanceRegistry.listUnavailable;
+        const latestLiveIds = new Set(latestInstances.map((instance) => instance.instanceId));
+        const latestUnavailableIds = new Set(
+          latestUnavailable.map((provider) => snapshotInstanceKey(provider)),
+        );
+        const stillUnavailableProviders = unavailableProviders.filter((provider) => {
+          const key = snapshotInstanceKey(provider);
+          return latestUnavailableIds.has(key) && !latestLiveIds.has(key);
+        });
+        yield* upsertProviders(stillUnavailableProviders, {
           persist: false,
           replace: true,
         });
@@ -1193,12 +1765,39 @@ export const layer = Layer.effect(
         }
         yield* Ref.set(liveSubsRef, nextSubs);
 
+        const effectiveKnownInstanceIds = new Set<string>([
+          ...knownInstanceIds,
+          ...latestLiveIds,
+          ...latestUnavailableIds,
+        ]);
+        const removedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
         const [previousProviders, providers] = yield* Ref.modify(
           providersRef,
           (previousProviders) => {
-            const providers = orderProviderSnapshots(
-              previousProviders.filter((provider) =>
-                knownInstanceIds.has(snapshotInstanceKey(provider)),
+            for (const provider of previousProviders) {
+              const key = snapshotInstanceKey(provider);
+              if (!effectiveKnownInstanceIds.has(key)) {
+                lastWorkspaceRescannedAtByInstance.set(
+                  key,
+                  advanceWorkspaceRescannedAt(
+                    provider.workspaceRescannedAt ?? lastWorkspaceRescannedAtByInstance.get(key),
+                    removedAtMs,
+                  ),
+                );
+                lastWorkspaceBasisSignatureByInstance.delete(key);
+                lastSourceOrderByInstance.delete(key);
+                workspaceBasisRevisionByInstance.set(
+                  key,
+                  (workspaceBasisRevisionByInstance.get(key) ?? 0) + 1,
+                );
+                bumpWorkspaceBasisGeneration(key);
+              }
+            }
+            const providers = stampProviderRevisions(
+              orderProviderSnapshots(
+                previousProviders.filter((provider) =>
+                  effectiveKnownInstanceIds.has(snapshotInstanceKey(provider)),
+                ),
               ),
             );
             return [[previousProviders, providers] as const, providers];
@@ -1210,7 +1809,7 @@ export const layer = Layer.effect(
         yield* Ref.update(maintenanceActionStatesRef, (previous) => {
           const next = new Map(previous);
           for (const instanceId of previous.keys()) {
-            if (!knownInstanceIds.has(instanceId)) {
+            if (!effectiveKnownInstanceIds.has(instanceId)) {
               next.delete(instanceId);
             }
           }
@@ -1260,7 +1859,7 @@ export const layer = Layer.effect(
       update: (providers: ReadonlyArray<ServerProvider>) => ReadonlyArray<ServerProvider>,
     ) =>
       Ref.modify(providersRef, (currentProviders) => {
-        const nextProviders = update(currentProviders);
+        const nextProviders = stampProviderRevisions(update(currentProviders));
         return [[currentProviders, nextProviders] as const, nextProviders];
       }).pipe(
         Effect.tap(([previousProviders, nextProviders]) =>
@@ -1275,6 +1874,7 @@ export const layer = Layer.effect(
       readonly instanceId: ProviderInstanceId;
       readonly cwd: string;
       readonly scanCwd?: string;
+      readonly resolveScanCwd?: () => Effect.Effect<string | null>;
       readonly fresh?: boolean;
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
@@ -1292,113 +1892,575 @@ export const layer = Layer.effect(
       // A rescan waits for a running scan, which may have read files before the hook linked them.
       // Claims are read before snapshots: a scan publishes before it releases its claim.
       const runningScan = input.rescan
-        ? (yield* Ref.get(workspaceRefreshesRef)).get(input.rescan)?.get(input.cwd)
+        ? (yield* Ref.get(workspaceRefreshesRef)).get(input.rescan)?.get(input.cwd)?.token
         : undefined;
       if (runningScan) yield* Deferred.await(runningScan);
       if (input.fresh) {
+        const freshNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        // R39 + R47: Mark only currently active in-flight scans for other providers at `input.cwd`
+        // as invalidated so they cannot be joined or restore stale data without retaining a
+        // permanent per-cwd map entry after the scan finishes.
+        yield* Ref.update(workspaceRefreshesRef, (refreshes) => {
+          let changed = false;
+          const next = new Map(refreshes);
+          for (const [otherInstance, byCwd] of refreshes) {
+            if (otherInstance.instanceId === input.instanceId) continue;
+            const running = byCwd.get(input.cwd);
+            if (running === undefined || running.invalidated === true) continue;
+            changed = true;
+            next.set(
+              otherInstance,
+              new Map(byCwd).set(input.cwd, { ...running, invalidated: true }),
+            );
+          }
+          return changed ? next : refreshes;
+        });
         yield* updateProviders((providers) =>
-          providers.map((candidate) =>
-            candidate.instanceId === input.instanceId
-              ? candidate
-              : dropProviderWorkspaceSnapshot(candidate, input.cwd),
-          ),
+          providers.map((candidate) => {
+            if (candidate.instanceId === input.instanceId) return candidate;
+            return dropProviderWorkspaceSnapshot(candidate, input.cwd, freshNowMs, {
+              advanceWhenAbsent: candidate.enabled,
+            });
+          }),
         );
       }
+      const initialInstance = yield* instanceRegistry.getInstance(input.instanceId);
+      const initialBasisGeneration = currentWorkspaceBasisGeneration(input.instanceId);
       const providers = yield* Ref.get(providersRef);
       const provider = providers.find((candidate) => candidate.instanceId === input.instanceId);
       const scannedFrom = workspaceSnapshotOf(provider);
       const now = yield* DateTime.now;
-      if (
-        !provider ||
-        !provider.enabled ||
-        (!input.fresh &&
-          !input.rescan &&
-          scannedFrom &&
-          !isProviderWorkspaceSnapshotPending(scannedFrom) &&
-          isProviderWorkspaceSnapshotCurrent(scannedFrom, DateTime.toEpochMillis(now)))
-      ) {
-        return providers;
+      const effectiveScanCwd = input.scanCwd ?? input.cwd;
+      let currentProviders = providers;
+      let currentProvider = provider;
+      let instance = initialInstance;
+      let currentScannedFrom =
+        scannedFrom !== undefined &&
+        instance !== undefined &&
+        workspaceRowMeta.get(scannedFrom)?.owner === instance
+          ? scannedFrom
+          : undefined;
+      const expectedScanCwd = input.scanCwd !== undefined ? effectiveScanCwd : undefined;
+      const publishedScanCwd =
+        currentScannedFrom === undefined
+          ? undefined
+          : workspaceRowMeta.get(currentScannedFrom)?.scanCwd;
+      // R56: When a pinned refresh targets a `snapshotForCwd` provider, require the cached row's
+      // scanCwd provenance to match `expectedScanCwd` (never accept provenance-less native rows
+      // only to strip them in `filterForeignWorkspaceRow` without starting a scan).
+      const scanCwdMatches =
+        expectedScanCwd !== undefined && instance?.snapshotForCwd !== undefined
+          ? publishedScanCwd === expectedScanCwd
+          : publishedScanCwd === undefined || publishedScanCwd === effectiveScanCwd;
+      // R39 + R40: Fence cache hits against BOTH authoritative instance ownership AND row ownership
+      // so a newly installed replacement instance can never hit its predecessor's cached row.
+      let snapshotStillCurrent =
+        !input.fresh &&
+        !input.rescan &&
+        instance !== undefined &&
+        isAuthoritativeInstanceSync(input.instanceId, instance) &&
+        currentScannedFrom !== undefined &&
+        !isProviderWorkspaceSnapshotPending(currentScannedFrom) &&
+        isProviderWorkspaceSnapshotCurrent(currentScannedFrom, DateTime.toEpochMillis(now)) &&
+        scanCwdMatches;
+      if (snapshotStillCurrent && instance?.isWorkspaceSnapshotStale !== undefined) {
+        const publishedProvenanceKey =
+          currentScannedFrom === undefined
+            ? undefined
+            : workspaceRowMeta.get(currentScannedFrom)?.provenanceKey;
+        const staleResult = yield* instance
+          .isWorkspaceSnapshotStale(effectiveScanCwd, { publishedProvenanceKey })
+          .pipe(
+            // R66: Enclose driver-internal physical-path + direnv (5s) + parallel settings (2s)
+            // validation budgets so healthy workspaces never time out on ordinary refreshes.
+            Effect.timeoutOption("10 seconds"),
+            Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : ("timedOut" as const))),
+            Effect.orElseSucceed(() => "timedOut" as const),
+          );
+        if (staleResult === "timedOut") {
+          // R64 + R65: A timed-out provenance check must NEVER validate a cached row as a cache hit,
+          // must not re-enter `snapshotForCwd` against the same stalled mount, and must preserve
+          // WeakMap provider metadata when stripping the unverified row.
+          return stripProviderWorkspaceRow(currentProviders, input.instanceId, input.cwd);
+        }
+        const stale = staleResult;
+        const currentScanCwd =
+          input.resolveScanCwd === undefined
+            ? effectiveScanCwd
+            : yield* input.resolveScanCwd().pipe(Effect.orElseSucceed(() => null));
+        if (currentScanCwd === null) {
+          // R65: A timed-out scan target re-resolution must NEVER validate a cached row or
+          // re-enter `snapshotForCwd` against the same stalled mount.
+          return stripProviderWorkspaceRow(currentProviders, input.instanceId, input.cwd);
+        }
+        // R36 + R39 + R40 + R41 + R42 + R43: Revalidate authoritative instance, auth-basis
+        // generation, scan directory, row ownership, provenance key, and cached row after async
+        // staleness checks so concurrent reconciliation, worktree recreation, auth transitions,
+        // or removal cannot return a stale row.
+        instance = yield* instanceRegistry.getInstance(input.instanceId);
+        currentProviders = yield* Ref.get(providersRef);
+        currentProvider = currentProviders.find(
+          (candidate) => candidate.instanceId === input.instanceId,
+        );
+        const refreshedRow = workspaceSnapshotOf(currentProvider);
+        const refreshedScannedFrom =
+          refreshedRow !== undefined &&
+          instance !== undefined &&
+          workspaceRowMeta.get(refreshedRow)?.owner === instance
+            ? refreshedRow
+            : undefined;
+        snapshotStillCurrent =
+          !stale &&
+          currentScanCwd === effectiveScanCwd &&
+          instance !== undefined &&
+          instance === initialInstance &&
+          isAuthoritativeInstanceSync(input.instanceId, instance) &&
+          currentWorkspaceBasisGeneration(input.instanceId) === initialBasisGeneration &&
+          (refreshedScannedFrom === undefined
+            ? undefined
+            : workspaceRowMeta.get(refreshedScannedFrom)?.provenanceKey) ===
+            publishedProvenanceKey &&
+          currentProvider !== undefined &&
+          currentProvider.enabled &&
+          Equal.equals(refreshedScannedFrom, currentScannedFrom);
+        currentScannedFrom = refreshedScannedFrom;
+      }
+      if (!instance) {
+        return filterForeignWorkspaceRow(currentProviders, input.instanceId, input.cwd, undefined);
+      }
+      if (!currentProvider || !currentProvider.enabled || snapshotStillCurrent) {
+        return filterForeignWorkspaceRow(
+          currentProviders,
+          input.instanceId,
+          input.cwd,
+          instance,
+          instance.snapshotForCwd !== undefined ? expectedScanCwd : undefined,
+        );
       }
       // Use scan start for TTL, not checkedAt inherited from the machine health check.
       const scannedAt = DateTime.formatIso(now);
-      const instance = yield* instanceRegistry.getInstance(input.instanceId);
-      const snapshotForCwd = instance?.snapshotForCwd;
-      if (!instance || !snapshotForCwd) return providers;
-      // A report never enrolls a cwd nobody requested, nor outlives the instance that made it.
-      if (input.rescan && (input.rescan !== instance || (!runningScan && !scannedFrom))) {
-        return providers;
+      const snapshotForCwd = instance.snapshotForCwd;
+      if (!snapshotForCwd) {
+        return filterForeignWorkspaceRow(currentProviders, input.instanceId, input.cwd, instance);
       }
-      const token = yield* Deferred.make<void>();
-      // A machine refresh can change this cwd's snapshot, so the scan publishes against the result.
+      const activeInstance = instance;
+      // A report never enrolls a cwd nobody requested, nor outlives the instance that made it.
+      if (
+        input.rescan &&
+        (input.rescan !== activeInstance || (!runningScan && !currentScannedFrom))
+      ) {
+        return currentProviders;
+      }
+      const token = yield* Deferred.make<boolean>();
+      let unverifiedOnFailure = false;
+      let scanCompleted = false;
+      const startedBasisGeneration = currentWorkspaceBasisGeneration(input.instanceId);
+      const initialScanBasePublicationId =
+        currentScannedFrom === undefined
+          ? undefined
+          : workspaceRowMeta.get(currentScannedFrom)?.publicationId;
+      // A machine refresh can change this cwd's snapshot or auth basis, so capture both after it.
       const refreshMachineSnapshot = input.fresh
-        ? (instance.invalidateCaches ?? Effect.void).pipe(
+        ? (activeInstance.invalidateCaches ?? Effect.void).pipe(
             Effect.andThen(refreshInstance(input.instanceId)),
-            Effect.andThen(Ref.get(providersRef)),
-            Effect.map((current) =>
-              workspaceSnapshotOf(
-                current.find((candidate) => candidate.instanceId === input.instanceId),
-              ),
+            Effect.andThen(
+              Effect.gen(function* () {
+                const postRefreshBasisGeneration = currentWorkspaceBasisGeneration(
+                  input.instanceId,
+                );
+                if (postRefreshBasisGeneration !== startedBasisGeneration) {
+                  yield* Ref.update(workspaceRefreshesRef, (refreshes) => {
+                    const current = refreshes.get(activeInstance);
+                    const running = current?.get(input.cwd);
+                    if (running?.token !== token) return refreshes;
+                    const next = new Map(refreshes);
+                    next.set(
+                      activeInstance,
+                      new Map(current).set(input.cwd, {
+                        ...running,
+                        basisGeneration: postRefreshBasisGeneration,
+                      }),
+                    );
+                    return next;
+                  });
+                }
+                const current = yield* Ref.get(providersRef);
+                const row = workspaceSnapshotOf(
+                  current.find((candidate) => candidate.instanceId === input.instanceId),
+                );
+                const rowMeta = row === undefined ? undefined : workspaceRowMeta.get(row);
+                const ownedRow =
+                  rowMeta !== undefined && rowMeta.owner === activeInstance ? row : undefined;
+                return {
+                  scanBase: ownedRow,
+                  scanBasePublicationId:
+                    ownedRow === undefined ? undefined : rowMeta?.publicationId,
+                  scanBasisGeneration: postRefreshBasisGeneration,
+                };
+              }),
             ),
           )
-        : Effect.succeed(scannedFrom);
+        : Effect.succeed({
+            scanBase: currentScannedFrom,
+            scanBasePublicationId: initialScanBasePublicationId,
+            scanBasisGeneration: startedBasisGeneration,
+          });
       const runScan = refreshMachineSnapshot.pipe(
-        Effect.flatMap((scanBase) =>
-          Effect.map(snapshotForCwd(input.scanCwd ?? input.cwd), (scopedSnapshot) => ({
-            scanBase,
-            scopedSnapshot,
-          })),
+        Effect.flatMap(({ scanBase, scanBasePublicationId, scanBasisGeneration }) =>
+          snapshotForCwd(effectiveScanCwd).pipe(
+            Effect.map((scopedSnapshot) => ({
+              scanBase,
+              scanBasePublicationId,
+              scanBasisGeneration,
+              scopedSnapshot,
+            })),
+            // R34 + R35 + R36 + R39 + R41 + R43: If a scan fails after the effective scanCwd or
+            // workspace provenance changed, drop the stale cached snapshot and advance
+            // `workspaceRescannedAt` — fenced against authoritative instance ownership,
+            // publication identity, and auth-basis generation inside the mutation callback.
+            Effect.tapError(() =>
+              Effect.gen(function* () {
+                const liveInstance = yield* instanceRegistry.getInstance(input.instanceId);
+                if (liveInstance !== activeInstance) return;
+                const previousMeta =
+                  scanBase === undefined ? undefined : workspaceRowMeta.get(scanBase);
+                const previousScanCwd = previousMeta?.scanCwd;
+                const previousProvenanceKey = previousMeta?.provenanceKey;
+                let scanCwdChanged =
+                  previousScanCwd !== undefined && previousScanCwd !== effectiveScanCwd;
+                const staleOutcome =
+                  !scanCwdChanged && activeInstance.isWorkspaceSnapshotStale !== undefined
+                    ? yield* activeInstance
+                        .isWorkspaceSnapshotStale(effectiveScanCwd, {
+                          publishedProvenanceKey: previousProvenanceKey,
+                        })
+                        .pipe(
+                          Effect.timeoutOption("10 seconds"),
+                          Effect.map((maybe) =>
+                            Option.isSome(maybe) ? maybe.value : ("timedOut" as const),
+                          ),
+                          Effect.orElseSucceed(() => "timedOut" as const),
+                        )
+                    : false;
+                const staleForEnv = staleOutcome === true;
+                const staleTimedOut = staleOutcome === "timedOut";
+                let resolveTimedOut = false;
+                // R45 + R65: Re-resolve the scan directory AFTER awaiting `isWorkspaceSnapshotStale`
+                // so worktree recreation drops the stale parent row and a timeout marks the cached
+                // row unverified instead of serving it back on recovery.
+                if (
+                  !scanCwdChanged &&
+                  !staleForEnv &&
+                  !staleTimedOut &&
+                  input.resolveScanCwd !== undefined
+                ) {
+                  const currentScanCwd = yield* input
+                    .resolveScanCwd()
+                    .pipe(Effect.orElseSucceed(() => null));
+                  if (currentScanCwd === null) {
+                    resolveTimedOut = true;
+                  } else {
+                    scanCwdChanged = currentScanCwd !== effectiveScanCwd;
+                  }
+                }
+                scanCompleted = true;
+                if (scanCwdChanged || staleForEnv || staleTimedOut || resolveTimedOut) {
+                  unverifiedOnFailure = true;
+                }
+                // R67 + R68: A background rescan (whether owner or waiter that joined an RPC claim)
+                // has no caller reply to strip; drop the stale row from `providersRef` on
+                // verification timeouts as well as confirmed staleness.
+                const activeClaimNow = Ref.getUnsafe(workspaceRefreshesRef)
+                  .get(activeInstance)
+                  ?.get(input.cwd);
+                const dropFromCache =
+                  scanCwdChanged ||
+                  staleForEnv ||
+                  ((input.rescan !== undefined || activeClaimNow?.rescanJoined === true) &&
+                    (staleTimedOut || resolveTimedOut));
+                if (!dropFromCache) return;
+                const liveInstanceAfterCheck = yield* instanceRegistry.getInstance(
+                  input.instanceId,
+                );
+                if (liveInstanceAfterCheck !== activeInstance) return;
+                const failedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+                yield* updateProviders((latestProviders) => {
+                  const activeScan = Ref.getUnsafe(workspaceRefreshesRef)
+                    .get(activeInstance)
+                    ?.get(input.cwd);
+                  if (
+                    !isAuthoritativeInstanceSync(input.instanceId, activeInstance) ||
+                    activeScan?.token !== token ||
+                    activeScan.invalidated === true ||
+                    currentWorkspaceBasisGeneration(input.instanceId) !== scanBasisGeneration
+                  ) {
+                    return latestProviders;
+                  }
+                  let invalidated = false;
+                  const nextProviders = latestProviders.map((candidate) => {
+                    const currentRow = workspaceSnapshotOf(candidate);
+                    const currentRowMeta =
+                      currentRow === undefined ? undefined : workspaceRowMeta.get(currentRow);
+                    const ownedCurrentRow =
+                      currentRowMeta !== undefined && currentRowMeta.owner === activeInstance
+                        ? currentRow
+                        : undefined;
+                    // R37 + R41 + R43: Distinguish LRU eviction (`ownedCurrentRow === undefined`)
+                    // and machine-only `modelsPending` clones (same `publicationId`) from a genuine
+                    // newer workspace publication by this instance.
+                    if (
+                      candidate.instanceId !== input.instanceId ||
+                      (ownedCurrentRow !== undefined &&
+                        currentRowMeta!.publicationId !== scanBasePublicationId)
+                    ) {
+                      return candidate;
+                    }
+                    const nextCandidate = dropProviderWorkspaceSnapshot(
+                      candidate,
+                      input.cwd,
+                      failedAtMs,
+                      { advanceWhenAbsent: true },
+                    );
+                    if (nextCandidate !== candidate) {
+                      invalidated = true;
+                    }
+                    return nextCandidate;
+                  });
+                  return invalidated ? nextProviders : latestProviders;
+                });
+              }),
+            ),
+          ),
         ),
         // Scans fail on error; returned inventory remains valid even when provider health reports an error.
-        Effect.flatMap(({ scanBase, scopedSnapshot }) =>
-          instanceRegistry.getInstance(input.instanceId).pipe(
-            Effect.flatMap((currentInstance) => {
-              if (currentInstance !== instance) return Ref.get(providersRef);
-              return updateProviders((currentProviders) => {
-                // Read ownership inside the update so a newer claim cannot race publication.
-                if (Ref.getUnsafe(workspaceRefreshesRef).get(instance)?.get(input.cwd) !== token) {
-                  return currentProviders;
+        Effect.flatMap(({ scanBase, scanBasePublicationId, scanBasisGeneration, scopedSnapshot }) =>
+          Effect.gen(function* () {
+            const liveInstance = yield* instanceRegistry.getInstance(input.instanceId);
+            if (liveInstance !== activeInstance) {
+              scanCompleted = true;
+              return filterForeignWorkspaceRow(
+                yield* Ref.get(providersRef),
+                input.instanceId,
+                input.cwd,
+                liveInstance,
+                expectedScanCwd,
+              );
+            }
+            // R43 + R65: Revalidate requested-to-effective scan directory before publishing so a
+            // worktree recreated (or timed out) while its probe ran never caches the stale row.
+            const postScanCwd =
+              scopedSnapshot.discardStale === true || input.resolveScanCwd === undefined
+                ? effectiveScanCwd
+                : yield* input.resolveScanCwd().pipe(Effect.orElseSucceed(() => null));
+            const effectiveDiscardStale =
+              scopedSnapshot.discardStale === true || postScanCwd !== effectiveScanCwd;
+            if (effectiveDiscardStale) {
+              scanCompleted = true;
+              unverifiedOnFailure = true;
+              const discardedNow = yield* DateTime.now;
+              return yield* updateProviders((latestProviders) => {
+                const activeScan = Ref.getUnsafe(workspaceRefreshesRef)
+                  .get(activeInstance)
+                  ?.get(input.cwd);
+                if (
+                  !isAuthoritativeInstanceSync(input.instanceId, activeInstance) ||
+                  activeScan?.token !== token ||
+                  activeScan.invalidated === true ||
+                  currentWorkspaceBasisGeneration(input.instanceId) !== scanBasisGeneration
+                ) {
+                  return latestProviders;
                 }
-                return currentProviders.map((candidate) => {
+                const discardedAtMs = DateTime.toEpochMillis(discardedNow);
+                let invalidated = false;
+                const nextProviders = latestProviders.map((candidate) => {
+                  const currentRow = workspaceSnapshotOf(candidate);
+                  const currentRowMeta =
+                    currentRow === undefined ? undefined : workspaceRowMeta.get(currentRow);
+                  const ownedCurrentRow =
+                    currentRowMeta !== undefined && currentRowMeta.owner === activeInstance
+                      ? currentRow
+                      : undefined;
+                  // R37 + R41 + R43: Distinguish LRU eviction and machine-only `modelsPending`
+                  // clones from a genuine newer workspace publication by this instance.
                   if (
                     candidate.instanceId !== input.instanceId ||
-                    !Equal.equals(workspaceSnapshotOf(candidate), scanBase)
+                    (ownedCurrentRow !== undefined &&
+                      currentRowMeta!.publicationId !== scanBasePublicationId)
                   ) {
                     return candidate;
                   }
-                  const scanned = upsertProviderWorkspaceSnapshot(candidate, input.cwd, {
+                  const nextCandidate = dropProviderWorkspaceSnapshot(
+                    candidate,
+                    input.cwd,
+                    discardedAtMs,
+                    { advanceWhenAbsent: true },
+                  );
+                  if (nextCandidate !== candidate) {
+                    invalidated = true;
+                  }
+                  return nextCandidate;
+                });
+                return invalidated ? nextProviders : latestProviders;
+              });
+            }
+            scanCompleted = true;
+            return yield* updateProviders((latestProviders) => {
+              // R38 + R39 + R41 + R47: Validate authoritative instance ownership, active un-invalidated
+              // scan token, AND auth-basis generation inside the atomic mutation.
+              const activeScan = Ref.getUnsafe(workspaceRefreshesRef)
+                .get(activeInstance)
+                ?.get(input.cwd);
+              if (
+                !isAuthoritativeInstanceSync(input.instanceId, activeInstance) ||
+                activeScan?.token !== token ||
+                activeScan.invalidated === true ||
+                currentWorkspaceBasisGeneration(input.instanceId) !== scanBasisGeneration
+              ) {
+                return latestProviders;
+              }
+              return latestProviders.map((candidate) => {
+                const currentRow = workspaceSnapshotOf(candidate);
+                const currentRowMeta =
+                  currentRow === undefined ? undefined : workspaceRowMeta.get(currentRow);
+                const ownedCurrentRow =
+                  currentRowMeta !== undefined && currentRowMeta.owner === activeInstance
+                    ? currentRow
+                    : undefined;
+                // R38 + R39 + R40 + R43: Allow publication if `scanBase` was LRU-evicted, replaced
+                // an unowned predecessor row, or was cloned machine-only with `modelsPending`
+                // (preserving `publicationId`); suppress when a genuine newer workspace scan of
+                // this instance already published a new `publicationId`.
+                if (
+                  candidate.instanceId !== input.instanceId ||
+                  (ownedCurrentRow !== undefined &&
+                    currentRowMeta!.publicationId !== scanBasePublicationId)
+                ) {
+                  return candidate;
+                }
+                const foreignPredecessorRow =
+                  currentRow !== undefined && ownedCurrentRow === undefined;
+                const previousMeta =
+                  ownedCurrentRow === undefined ? undefined : workspaceRowMeta.get(ownedCurrentRow);
+                const previousScanCwd = previousMeta?.scanCwd;
+                const previousProvenance = previousMeta?.provenanceKey;
+                // R46 + R47: For provenance-tracked drivers (`isWorkspaceSnapshotStale` defined) or
+                // whenever either side carries a provenance key, missing provenance never matches;
+                // only drivers that do not participate in provenance remain provenance-agnostic.
+                const driverTracksProvenance =
+                  activeInstance.isWorkspaceSnapshotStale !== undefined;
+                const provenanceMatches =
+                  ownedCurrentRow === undefined
+                    ? true
+                    : !driverTracksProvenance &&
+                        previousProvenance === undefined &&
+                        scopedSnapshot.workspaceProvenanceKey === undefined
+                      ? true
+                      : previousProvenance !== undefined &&
+                        scopedSnapshot.workspaceProvenanceKey !== undefined &&
+                        previousProvenance === scopedSnapshot.workspaceProvenanceKey;
+                // R41: Never retain pending models, commands, or option descriptors from a
+                // predecessor instance's unowned row.
+                const retainPrevious =
+                  !foreignPredecessorRow &&
+                  (previousScanCwd === undefined || previousScanCwd === effectiveScanCwd) &&
+                  provenanceMatches;
+                const candidateForUpsert = foreignPredecessorRow
+                  ? dropProviderWorkspaceSnapshot(candidate, input.cwd)
+                  : candidate;
+                const effectiveSlashCommandsPending =
+                  scopedSnapshot.slashCommandsPending ?? scopedSnapshot.status === "error";
+                const scanned = upsertProviderWorkspaceSnapshot(
+                  candidateForUpsert,
+                  input.cwd,
+                  {
                     ...scopedSnapshot,
                     checkedAt: scannedAt,
                     // Without driver command discovery, retain previous commands after failed health checks and retry.
-                    slashCommandsPending:
-                      scopedSnapshot.slashCommandsPending ?? scopedSnapshot.status === "error",
+                    slashCommandsPending: effectiveSlashCommandsPending,
+                  },
+                  {
+                    retainPrevious,
+                    ...(retainPrevious && previousMeta?.verifiedModels !== undefined
+                      ? { previousVerifiedModels: previousMeta.verifiedModels }
+                      : {}),
+                  },
+                );
+                scopedSnapshot.onPublish?.();
+                // Clients keep fetched snapshots, so a changed rescan or proven provenance
+                // change must advance `workspaceRescannedAt` so all on-demand clients refresh.
+                const rescanned = workspaceSnapshotOf(scanned);
+                if (rescanned !== undefined) {
+                  const nextVerifiedModels = scopedSnapshot.workspaceModelsPending
+                    ? (scopedSnapshot.workspaceModels ??
+                      (retainPrevious
+                        ? (ownedCurrentRow?.models ?? previousMeta?.verifiedModels)
+                        : undefined))
+                    : scopedSnapshot.workspaceModels;
+                  const nextResolveScanCwd =
+                    input.resolveScanCwd ??
+                    (retainPrevious ? previousMeta?.resolveScanCwd : undefined);
+                  workspaceRowMeta.set(rescanned, {
+                    owner: activeInstance,
+                    publicationId: ++nextWorkspaceRowPublicationId,
+                    scanCwd: effectiveScanCwd,
+                    ...(nextResolveScanCwd === undefined
+                      ? {}
+                      : { resolveScanCwd: nextResolveScanCwd }),
+                    ...(scopedSnapshot.workspaceProvenanceKey === undefined
+                      ? {}
+                      : { provenanceKey: scopedSnapshot.workspaceProvenanceKey }),
+                    ...(nextVerifiedModels === undefined
+                      ? {}
+                      : { verifiedModels: nextVerifiedModels }),
                   });
-                  // Clients keep fetched snapshots, so a changed rescan must tell them to fetch again.
-                  const rescanned = workspaceSnapshotOf(scanned);
-                  const held = heldBeforeWait ?? scanBase;
-                  return input.rescan &&
-                    !(
-                      Equal.equals(rescanned?.skills, held?.skills) &&
-                      Equal.equals(rescanned?.models, held?.models) &&
-                      Equal.equals(rescanned?.slashCommands, held?.slashCommands)
-                    )
-                    ? { ...scanned, workspaceRescannedAt: scannedAt }
-                    : scanned;
-                });
+                }
+                const held = heldBeforeWait ?? scanBase;
+                const snapshotContentChanged = !(
+                  Equal.equals(rescanned?.skills, held?.skills) &&
+                  Equal.equals(rescanned?.models, held?.models) &&
+                  Equal.equals(rescanned?.slashCommands, held?.slashCommands) &&
+                  Equal.equals(rescanned?.optionDescriptors, held?.optionDescriptors)
+                );
+                // R44 + R53: Transitioning a complete row to pending/unverifiable advances
+                // `workspaceRescannedAt` so on-demand clients drop stale rows, whereas LRU capacity
+                // eviction at `MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER` does NOT bump provider-wide
+                // `workspaceRescannedAt` (preventing a refetch storm when >16 cwds are open).
+                const prevRowForTransition = ownedCurrentRow ?? scanBase;
+                const transitionedToPending =
+                  rescanned !== undefined &&
+                  isProviderWorkspaceSnapshotPending(rescanned) &&
+                  (prevRowForTransition === undefined ||
+                    !isProviderWorkspaceSnapshotPending(prevRowForTransition));
+                return !retainPrevious ||
+                  transitionedToPending ||
+                  (held !== undefined && snapshotContentChanged)
+                  ? preserveProviderMeta(scanned, {
+                      ...scanned,
+                      workspaceRescannedAt: advanceWorkspaceRescannedAt(
+                        scanned.workspaceRescannedAt,
+                        DateTime.toEpochMillis(now),
+                      ),
+                    })
+                  : scanned;
               });
-            }),
-          ),
+            });
+          }),
         ),
         Effect.ensuring(
           Ref.update(workspaceRefreshesRef, (refreshes) => {
-            const current = refreshes.get(instance);
-            if (current?.get(input.cwd) !== token) return refreshes;
+            const current = refreshes.get(activeInstance);
+            if (current?.get(input.cwd)?.token !== token) return refreshes;
             const next = new Map(refreshes);
             const nextCwds = new Map(current);
             nextCwds.delete(input.cwd);
-            if (nextCwds.size) next.set(instance, nextCwds);
-            else next.delete(instance);
+            if (nextCwds.size) next.set(activeInstance, nextCwds);
+            else next.delete(activeInstance);
             return next;
-          }).pipe(Effect.andThen(Deferred.succeed(token, undefined))),
+          }).pipe(
+            Effect.andThen(
+              Effect.suspend(() => Deferred.succeed(token, unverifiedOnFailure || !scanCompleted)),
+            ),
+          ),
         ),
       );
       // The claim and the fork happen together, so the token is always completed. The scan is
@@ -1406,11 +2468,35 @@ export const layer = Layer.effect(
       const claim = yield* Effect.uninterruptible(
         Effect.gen(function* () {
           const inFlight = yield* Ref.modify(workspaceRefreshesRef, (refreshes) => {
-            const current = refreshes.get(instance);
+            const current = refreshes.get(activeInstance);
             const running = current?.get(input.cwd);
-            if (!input.fresh && running) return [running, refreshes] as const;
+            if (
+              !input.fresh &&
+              running !== undefined &&
+              running.invalidated !== true &&
+              running.effectiveScanCwd === effectiveScanCwd &&
+              running.basisGeneration === startedBasisGeneration
+            ) {
+              if (input.rescan !== undefined && running.rescanJoined !== true) {
+                const next = new Map(refreshes);
+                next.set(
+                  activeInstance,
+                  new Map(current).set(input.cwd, { ...running, rescanJoined: true }),
+                );
+                return [running.token, next] as const;
+              }
+              return [running.token, refreshes] as const;
+            }
             const next = new Map(refreshes);
-            next.set(instance, new Map(current).set(input.cwd, token));
+            next.set(
+              activeInstance,
+              new Map(current).set(input.cwd, {
+                token,
+                effectiveScanCwd,
+                basisGeneration: startedBasisGeneration,
+                ...(input.rescan !== undefined ? { rescanJoined: true } : {}),
+              }),
+            );
             return [undefined, next] as const;
           });
           if (inFlight) return { inFlight } as const;
@@ -1422,14 +2508,154 @@ export const layer = Layer.effect(
       );
       // Wait for the running scan: on-demand clients get its result only in this reply.
       if ("inFlight" in claim) {
-        return yield* Deferred.await(claim.inFlight).pipe(Effect.andThen(Ref.get(providersRef)));
+        return yield* Deferred.await(claim.inFlight).pipe(
+          Effect.flatMap((unverified) =>
+            Effect.gen(function* () {
+              // R68: If a background rescan joined an RPC claim that finished unverified (e.g.
+              // raced past the owner's `tapError` check before `rescanJoined` was visible), drop
+              // any still-stale row and advance `workspaceRescannedAt` under the same fences.
+              if (input.rescan !== undefined && unverified) {
+                const liveInstanceNow = yield* instanceRegistry.getInstance(input.instanceId);
+                if (liveInstanceNow === activeInstance) {
+                  const failedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+                  yield* updateProviders((latestProviders) => {
+                    if (
+                      !isAuthoritativeInstanceSync(input.instanceId, activeInstance) ||
+                      currentWorkspaceBasisGeneration(input.instanceId) !== startedBasisGeneration
+                    ) {
+                      return latestProviders;
+                    }
+                    let invalidated = false;
+                    const nextProviders = latestProviders.map((candidate) => {
+                      const currentRow = workspaceSnapshotOf(candidate);
+                      const currentRowMeta =
+                        currentRow === undefined ? undefined : workspaceRowMeta.get(currentRow);
+                      const ownedCurrentRow =
+                        currentRowMeta !== undefined && currentRowMeta.owner === activeInstance
+                          ? currentRow
+                          : undefined;
+                      if (
+                        candidate.instanceId !== input.instanceId ||
+                        (ownedCurrentRow !== undefined &&
+                          currentRowMeta!.publicationId !== initialScanBasePublicationId)
+                      ) {
+                        return candidate;
+                      }
+                      const nextCandidate = dropProviderWorkspaceSnapshot(
+                        candidate,
+                        input.cwd,
+                        failedAtMs,
+                        { advanceWhenAbsent: candidate.enabled },
+                      );
+                      if (nextCandidate !== candidate) invalidated = true;
+                      return nextCandidate;
+                    });
+                    return invalidated ? nextProviders : latestProviders;
+                  });
+                }
+              }
+              const [list, liveInstance] = yield* Effect.all([
+                Ref.get(providersRef),
+                instanceRegistry.getInstance(input.instanceId),
+              ]);
+              const filtered = filterForeignWorkspaceRow(
+                list,
+                input.instanceId,
+                input.cwd,
+                liveInstance,
+                expectedScanCwd,
+              );
+              return unverified
+                ? stripProviderWorkspaceRow(filtered, input.instanceId, input.cwd)
+                : filtered;
+            }),
+          ),
+        );
       }
-      return yield* Fiber.join(claim.scan);
+      // R50 + R55 + R59 + R65: Read live `providersRef` after the scan finishes (matching waiters)
+      // and filter against BOTH live instance ownership AND pinned `scanCwd`, stripping the
+      // unverified row when the scan failed or timed out without proving freshness.
+      return yield* Fiber.join(claim.scan).pipe(
+        Effect.catchCause((cause) => recoverRefreshFailure(cause).pipe(Effect.as(undefined))),
+        Effect.andThen(
+          Effect.all([Ref.get(providersRef), instanceRegistry.getInstance(input.instanceId)]),
+        ),
+        Effect.map(([liveList, liveInstance]) => {
+          const filtered = filterForeignWorkspaceRow(
+            liveList,
+            input.instanceId,
+            input.cwd,
+            liveInstance,
+            expectedScanCwd,
+          );
+          return unverifiedOnFailure || !scanCompleted
+            ? stripProviderWorkspaceRow(filtered, input.instanceId, input.cwd)
+            : filtered;
+        }),
+      );
     });
     yield* Stream.runForEach(Stream.fromQueue(workspaceRescans), ({ instance, cwd }) =>
-      refreshWorkspaceSnapshot({ instanceId: instance.instanceId, cwd, rescan: instance }).pipe(
-        Effect.ignoreCause({ log: true }),
-      ),
+      Effect.gen(function* () {
+        const providers = yield* Ref.get(providersRef);
+        const provider = providers.find(
+          (candidate) => candidate.instanceId === instance.instanceId,
+        );
+        const row = provider?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+        const meta = row === undefined ? undefined : workspaceRowMeta.get(row);
+        const resolveScanCwd = meta?.owner === instance ? meta.resolveScanCwd : undefined;
+        const scanCwd =
+          resolveScanCwd !== undefined
+            ? yield* resolveScanCwd().pipe(Effect.orElseSucceed(() => null))
+            : meta?.owner === instance && meta.scanCwd !== undefined
+              ? meta.scanCwd
+              : cwd;
+        if (scanCwd === null) {
+          // R66: Unlike RPC refreshes, a background rescan has no caller reply to strip; when the
+          // stored target resolver times out, invalidate the cached row and advance
+          // `workspaceRescannedAt` fenced against instance replacement and newer row publications.
+          const liveInstance = yield* instanceRegistry.getInstance(instance.instanceId);
+          if (liveInstance !== instance) return;
+          const expectedPublicationId = meta?.owner === instance ? meta.publicationId : undefined;
+          const timedOutAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+          yield* updateProviders((latestProviders) => {
+            if (!isAuthoritativeInstanceSync(instance.instanceId, instance)) {
+              return latestProviders;
+            }
+            let invalidated = false;
+            const nextProviders = latestProviders.map((candidate) => {
+              if (candidate.instanceId !== instance.instanceId) return candidate;
+              const currentRow = candidate.workspaceSnapshots?.find(
+                (snapshot) => snapshot.cwd === cwd,
+              );
+              const currentMeta =
+                currentRow === undefined ? undefined : workspaceRowMeta.get(currentRow);
+              if (
+                currentRow !== undefined &&
+                currentMeta?.owner === instance &&
+                currentMeta.publicationId !== expectedPublicationId
+              ) {
+                return candidate;
+              }
+              const nextCandidate = dropProviderWorkspaceSnapshot(candidate, cwd, timedOutAtMs, {
+                advanceWhenAbsent: true,
+              });
+              if (nextCandidate !== candidate) {
+                invalidated = true;
+              }
+              return nextCandidate;
+            });
+            return invalidated ? nextProviders : latestProviders;
+          });
+          return;
+        }
+        yield* refreshWorkspaceSnapshot({
+          instanceId: instance.instanceId,
+          cwd,
+          scanCwd,
+          ...(resolveScanCwd === undefined ? {} : { resolveScanCwd }),
+          rescan: instance,
+        });
+      }).pipe(Effect.ignoreCause({ log: true })),
     ).pipe(Effect.forkScoped);
 
     const runtimeModeLimits = Effect.fn("ProviderRegistry.runtimeModeLimits")(function* (input: {
@@ -1502,7 +2728,8 @@ export const layer = Layer.effect(
         return;
       }
       yield* correlateSnapshotWithSource(providerSource, result.value).pipe(
-        Effect.flatMap(syncProvider),
+        Effect.tap((correlated) => Effect.sync(() => tagWorkspaceRowsOwner(correlated, instance))),
+        Effect.flatMap((correlated) => syncProvider(correlated, { owner: instance })),
       );
     });
 
@@ -1584,7 +2811,33 @@ export const layer = Layer.effect(
       applySecretAndRefresh: (reference: SecretReference, value: string) =>
         applySecretAndRefresh(reference, value).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshWorkspaceSnapshot: (input) =>
-        refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
+        refreshWorkspaceSnapshot(input).pipe(
+          // R65: Preserve the filtered/timeout-stripped return list from `refreshWorkspaceSnapshot`
+          // on success; only reload and strip on an unexpected failure caught here.
+          Effect.catchCause((cause) =>
+            recoverRefreshFailure(cause).pipe(
+              Effect.flatMap((liveList) =>
+                instanceRegistry
+                  .getInstance(input.instanceId)
+                  .pipe(
+                    Effect.map((liveInstance) =>
+                      stripProviderWorkspaceRow(
+                        filterForeignWorkspaceRow(
+                          liveList,
+                          input.instanceId,
+                          input.cwd,
+                          liveInstance,
+                          liveInstance?.snapshotForCwd !== undefined ? input.scanCwd : undefined,
+                        ),
+                        input.instanceId,
+                        input.cwd,
+                      ),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        ),
       refreshAfterUpdate,
       runtimeModeLimits,
       invalidateModelCaches,
@@ -1601,6 +2854,32 @@ export const layer = Layer.effect(
       setProviderMaintenanceActionState,
       get streamChanges() {
         return Stream.fromPubSub(changesPubSub);
+      },
+      get subscribeChanges() {
+        return PubSub.subscribe(changesPubSub).pipe(
+          Effect.map((subscription) => {
+            // R56: Never emit an older buffered provider list after a newer revision is already
+            // committed in `providersRef` (e.g., while `upsertProviders` is persisting the new
+            // list), preventing WebSocket config streams from regressing after `initialConfig`.
+            let lastSeq = 0;
+            return Stream.fromSubscription(subscription).pipe(
+              Stream.mapEffect((emitted) =>
+                Ref.get(providersRef).pipe(
+                  Effect.map((live) => {
+                    const emittedSeq = providersListSeq.get(emitted) ?? 0;
+                    const liveSeq = providersListSeq.get(live) ?? 0;
+                    const chosen = liveSeq > emittedSeq ? live : emitted;
+                    const chosenSeq = Math.max(liveSeq, emittedSeq);
+                    if (chosenSeq < lastSeq) return undefined;
+                    lastSeq = chosenSeq;
+                    return chosen;
+                  }),
+                ),
+              ),
+              Stream.filter((list): list is ReadonlyArray<ServerProvider> => list !== undefined),
+            );
+          }),
+        );
       },
     } satisfies ProviderRegistry["Service"];
   }),

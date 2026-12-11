@@ -20,7 +20,13 @@ import { createModelCapabilities } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as LaunchedChild from "../process/launchedChild.ts";
 import * as SpawnWorker from "../process/SpawnWorker.ts";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import {
+  anchorResolvedExecutablePath,
+  inspectPosixEnvNodeShebang,
+  resolveNativeHostInterpreter,
+  resolveSpawnCommand,
+  SpawnExecutableResolution,
+} from "@t3tools/shared/shell";
 import {
   query as claudeQuery,
   type ModelInfo as ClaudeModelInfo,
@@ -29,6 +35,7 @@ import {
   type SDKControlGetUsageResponse,
   type SDKUserMessage,
   type SettingSource,
+  type Settings as ClaudeSdkSettings,
   type SpawnOptions as ClaudeSpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 
@@ -43,8 +50,14 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
+  isClaudeSdkScriptEntry,
+  resolveClaudeSdkExecutablePath,
+} from "./Drivers/ClaudeExecutable.ts";
+import {
+  claudeEffectiveHomeDirectory,
+  claudeEnvValue,
   claudeSignedOutMessage,
   hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
@@ -52,7 +65,10 @@ import {
 import {
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
+  hashCanonicalJson,
+  readClaudeLaunchArgSettingsOrUndefined,
   readClaudeSettingsEnv,
+  resolveClaudeLaunchArgSettingSources,
 } from "./Drivers/ClaudeSkills.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
@@ -61,6 +77,7 @@ import {
   claudeUsageResponseToLimits,
   recordClaudeUsageResponse,
 } from "./claudeUsageLimits.ts";
+import { withClaudeWorkspaceModelRoutes } from "./ClaudeCodeModelRoutes.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   CLAUDE_EFFORT_LEVELS,
@@ -234,48 +251,97 @@ const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
   "local",
 ] as const satisfies ReadonlyArray<SettingSource>;
 
+export function withWindowsClaudeEnvGuards(
+  environment: NodeJS.ProcessEnv,
+  effectiveHome: string,
+  isWindows: boolean,
+): NodeJS.ProcessEnv {
+  if (!isWindows) return environment;
+  const missingUserProfile = claudeEnvValue(environment, "USERPROFILE", true) === undefined;
+  const missingPath = claudeEnvValue(environment, "PATH", true) === undefined;
+  if (!missingUserProfile && !missingPath) return environment;
+  return {
+    ...environment,
+    ...(missingUserProfile ? { USERPROFILE: effectiveHome } : {}),
+    ...(missingPath ? { PATH: "" } : {}),
+  };
+}
+
+function isBareProbeCommand(command: string, platform: NodeJS.Platform): boolean {
+  return platform === "win32"
+    ? !/[\\/]/.test(command) && !/^[a-zA-Z]:/.test(command)
+    : !command.includes("/");
+}
+
 /**
  * The SDK's own spawn forks the whole server on Linux and hands libuv the workspace as cwd, so a
  * mount that stops answering freezes the server. The server's spawner launches the CLI from the
  * process launcher and enters the cwd in the child.
  */
-function spawnClaudeProbeThroughLauncher(launch: LaunchedChild.Spawn) {
+function spawnClaudeProbeThroughLauncher(
+  launch: LaunchedChild.Spawn,
+  pinCommand?: (command: string) => string,
+) {
   return ({ command, args, cwd, env, signal }: ClaudeSpawnOptions) =>
     // The probe ignores stderr.
-    launch(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "ignore"] }) as ReturnType<
-      NonNullable<ClaudeQueryOptions["spawnClaudeCodeProcess"]>
-    >;
+    launch(pinCommand ? pinCommand(command) : command, args, {
+      cwd,
+      env,
+      signal,
+      stdio: ["pipe", "pipe", "ignore"],
+    }) as ReturnType<NonNullable<ClaudeQueryOptions["spawnClaudeCodeProcess"]>>;
 }
 
 /** Windows runs CreateProcess on the calling thread, so the probe launches from a launcher thread. */
-function spawnClaudeProbeOffThread({ command, args, cwd, env, signal }: ClaudeSpawnOptions) {
-  const child = SpawnWorker.spawnPiped(command, args, { cwd, env, signal, windowsHide: true });
-  // The probe ignores stderr; drain it so a full pipe cannot stall the CLI.
-  child.stderr.resume();
-  return child;
+function spawnClaudeProbeOffThread(pinCommand?: (command: string) => string) {
+  return ({ command, args, cwd, env, signal }: ClaudeSpawnOptions) => {
+    const child = SpawnWorker.spawnPiped(pinCommand ? pinCommand(command) : command, args, {
+      cwd,
+      env,
+      signal,
+      windowsHide: true,
+    });
+    // The probe ignores stderr; drain it so a full pipe cannot stall the CLI.
+    child.stderr.resume();
+    return child;
+  };
 }
 
 export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly executablePath: string;
+  readonly executableArgs?: ReadonlyArray<string>;
   readonly abortController: AbortController;
   readonly environment: NodeJS.ProcessEnv;
   readonly cwd: string | undefined;
   readonly managedMcpConfig: boolean;
   readonly spawnVia: LaunchedChild.Spawn | "launcher-thread" | undefined;
+  readonly pinCommand?: (command: string) => string;
+  readonly settingSources?: ReadonlyArray<SettingSource>;
+  readonly extraSettings?: ClaudeSdkSettings;
 }): ClaudeQueryOptions {
-  const { spawnVia } = input;
+  const { spawnVia, pinCommand } = input;
   return {
     ...(spawnVia === "launcher-thread"
-      ? { spawnClaudeCodeProcess: spawnClaudeProbeOffThread }
+      ? { spawnClaudeCodeProcess: spawnClaudeProbeOffThread(pinCommand) }
       : spawnVia !== undefined
-        ? { spawnClaudeCodeProcess: spawnClaudeProbeThroughLauncher(spawnVia) }
-        : {}),
+        ? { spawnClaudeCodeProcess: spawnClaudeProbeThroughLauncher(spawnVia, pinCommand) }
+        : pinCommand !== undefined
+          ? {
+              spawnClaudeCodeProcess: spawnClaudeProbeThroughLauncher(
+                LaunchedChild.spawnNative,
+                pinCommand,
+              ),
+            }
+          : {}),
     persistSession: false,
     pathToClaudeCodeExecutable: input.executablePath,
+    ...(input.executableArgs === undefined || input.executableArgs.length === 0
+      ? {}
+      : { executableArgs: [...input.executableArgs] }),
     abortController: input.abortController,
-    settingSources: [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
+    settingSources: [...(input.settingSources ?? CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES)],
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
-    settings: { disableAllHooks: true },
+    settings: { ...input.extraSettings, disableAllHooks: true },
     allowedTools: [],
     // Exclude filesystem MCP servers; omit strict mode when managed-mcp.json already excludes them and forbids the flag.
     mcpServers: {},
@@ -309,9 +375,13 @@ export type ClaudeCapabilitiesProbe = {
   readonly apiProvider: string | undefined;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly models?: ReadonlyArray<ClaudeModelInfo>;
+  readonly gatewayDiscoveryActive?: boolean;
+  readonly gatewayDiscoveryGraceMs?: number;
   /** Undefined means get_usage failed; absent windows on success mean no subscription windows, as with API keys. */
   readonly usage?: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly usageCheckedAt?: string;
+  /** Settings-resolved ANTHROPIC_BASE_URL captured with the probe so auth classification uses the same snapshot (`null` = confirmed absent). */
+  readonly probedSettingsBaseUrl?: string | null;
   /** Each settings source's `maxEffortLevel` caps; Claude Code clamps every higher effort. */
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
 };
@@ -455,17 +525,23 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
  * With gateway model discovery on, Claude Code refreshes its model cache in the background after
  * initialization, so the probe subprocess outlives init by Claude Code's discovery timeout.
  */
-function claudeGatewayDiscoveryGraceMs(environment: Readonly<Record<string, unknown>>): number {
-  const enabled = String(environment.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY ?? "")
+function claudeGatewayDiscoveryGraceMs(
+  environment: NodeJS.ProcessEnv,
+  settingsEnv: Readonly<Record<string, unknown>>,
+  isWindows: boolean,
+): number {
+  const lookup = (name: string): unknown =>
+    settingsEnv[name] ?? claudeEnvValue(environment, name, isWindows);
+  const enabled = String(lookup("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY") ?? "")
     .trim()
     .toLowerCase();
   if (!enabled || enabled === "0" || enabled === "false") return 0;
-  if (!String(environment.ANTHROPIC_BASE_URL ?? "").trim()) return 0;
-  const configured = Number(environment.CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS);
+  if (!String(lookup("ANTHROPIC_BASE_URL") ?? "").trim()) return 0;
+  const configured = Number(lookup("CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS"));
   return Number.isFinite(configured) && configured > 0 ? configured : 3_000;
 }
 
-class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilitiesProbeSdkError>()(
+export class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilitiesProbeSdkError>()(
   "ClaudeCapabilitiesProbeSdkError",
   { operation: Schema.Literals(["initialize", "usage", "settings"]), cause: Schema.Defect() },
 ) {
@@ -474,34 +550,214 @@ class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilit
   }
 }
 
+function claudePathHasCwdDependentEntry(
+  pathValue: string | undefined,
+  platform: NodeJS.Platform,
+): boolean {
+  if (pathValue === undefined) return false;
+  if (platform === "win32") {
+    return pathValue.split(";").some((raw) => {
+      const entry = raw.trim().replace(/^"+|"+$/g, "");
+      return entry.length > 0 && !/^[a-zA-Z]:[\\/]/.test(entry) && !entry.startsWith("\\\\");
+    });
+  }
+  return pathValue.split(":").some((entry) => entry === "" || !entry.startsWith("/"));
+}
+
+function claudeNeedsHostExecutablePinning(
+  lookupEnv: NodeJS.ProcessEnv,
+  childEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): boolean {
+  if (platform === "win32") return true;
+  const lookupPath = claudeEnvValue(lookupEnv, "PATH", false);
+  const childPath = claudeEnvValue(childEnv, "PATH", false);
+  if (lookupPath !== childPath) return true;
+  return (
+    claudePathHasCwdDependentEntry(lookupPath, platform) ||
+    claudePathHasCwdDependentEntry(childPath, platform)
+  );
+}
+
+/**
+ * Filters version-supported catalog entries to those explicitly routed by a backend probe when the
+ * backend reported model routes or non-catalog gateway models, matching ClaudeAdapterV2's routing
+ * guard so the picker never advertises bundled models the adapter will reject (S350).
+ */
+function resolvePublishedClaudeModels(
+  baseCatalog: ClaudeModelCatalog,
+  routedCatalog: ClaudeModelCatalog,
+  version: string | null | undefined,
+  hasNonCatalogModels: boolean,
+): ReadonlyArray<ServerProviderModel> {
+  const restrictToRouted = routedCatalog !== baseCatalog || hasNonCatalogModels;
+  const effectiveCatalog = restrictToRouted
+    ? {
+        ...routedCatalog,
+        models: routedCatalog.models.filter(
+          (entry) => entry.model.isCustom === true || entry.apiModel !== undefined,
+        ),
+      }
+    : routedCatalog;
+  return resolveClaudeModelsForVersion(effectiveCatalog, version);
+}
+
 /** A never-yielding prompt allows local initialization IPC without sending an Anthropic request. */
+// @effect-diagnostics-next-line effectFnOpportunity:off
 const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
-  includeStatus: boolean | "usageOnly" = true,
+  includeStatus: boolean | "usageOnly" | "models" = true,
+  executableLookupEnv?: NodeJS.ProcessEnv,
+  settingSourcesOverride?: ReadonlyArray<SettingSource>,
+  extraSettings?: ClaudeSdkSettings,
 ) => {
-  const includeUsage = includeStatus !== false;
-  const includeSettings = includeStatus === true;
+  const includeUsage = includeStatus === true || includeStatus === "usageOnly";
+  const includeSettings = includeStatus === true || includeStatus === "models";
+  const allowGatewayDiscoveryGrace = includeStatus === true || includeStatus === "models";
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
     if (!abort.signal.aborted) abort.abort();
   });
   return Effect.gen(function* () {
-    const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
-    const executablePath = yield* resolveClaudeSdkExecutablePath(
-      claudeSettings.binaryPath,
-      claudeEnvironment,
-    );
-    const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
-    // Workspace and usage-only probes discard models; the machine probe refreshes the shared cache.
-    const graceMs = includeSettings
-      ? claudeGatewayDiscoveryGraceMs({
-          ...claudeEnvironment,
-          ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
-        })
-      : 0;
+    const rawClaudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
     const platform = yield* HostProcess.Platform;
+    const isWindows = platform === "win32";
+    const effectiveHome = claudeEffectiveHomeDirectory(
+      rawClaudeEnvironment,
+      yield* HostProcess.HomeDirectory,
+      isWindows,
+    );
+    const claudeEnvironment = withWindowsClaudeEnvGuards(
+      rawClaudeEnvironment,
+      effectiveHome,
+      isWindows,
+    );
+    const lookupEnvironment =
+      executableLookupEnv === undefined
+        ? claudeEnvironment
+        : yield* makeClaudeEnvironment(claudeSettings, executableLookupEnv);
+    let executablePath = yield* resolveClaudeSdkExecutablePath(
+      expandHomePath(claudeSettings.binaryPath, effectiveHome),
+      lookupEnvironment,
+    );
+    // S224: Anchor operator-configured relative binary paths against the trusted server cwd
+    // consistently across turns, probes, and text generation.
+    if (!isWindows && executablePath.includes("/") && !executablePath.startsWith("/")) {
+      executablePath = anchorResolvedExecutablePath(executablePath, platform);
+    }
+    let executableArgs: ReadonlyArray<string> | undefined;
+    let pinCommand: ((command: string) => string) | undefined;
+    const needsHostPinning = claudeNeedsHostExecutablePinning(
+      lookupEnvironment,
+      claudeEnvironment,
+      platform,
+    );
+    // S333 + S379: Pin bare binaries and JS interpreters whenever `cwd` or `executableLookupEnv`
+    // is set (on both POSIX and Windows) so host capability probes in `stateDir` and workspace
+    // probes match `--version` and live turns.
+    const shouldResolveBareCommand = executableLookupEnv !== undefined || cwd !== undefined;
+    const shouldPinInterpreters =
+      needsHostPinning && (executableLookupEnv !== undefined || cwd !== undefined);
+    const shouldCheckPosixShebang =
+      !isWindows &&
+      !isClaudeSdkScriptEntry(executablePath) &&
+      (shouldPinInterpreters || cwd !== undefined);
+    if (shouldResolveBareCommand || shouldPinInterpreters || shouldCheckPosixShebang) {
+      const resolveExecutable = yield* SpawnExecutableResolution;
+      // On POSIX, resolveClaudeSdkExecutablePath leaves bare commands like "claude" unpinned;
+      // resolve and anchor them against host+instance lookupEnvironment so workspace/stateDir cwd never wins.
+      if (shouldResolveBareCommand && isBareProbeCommand(executablePath, platform)) {
+        const resolved = yield* Effect.promise(async () =>
+          resolveExecutable(executablePath, platform, lookupEnvironment),
+        );
+        if (resolved === undefined) {
+          if (executableLookupEnv !== undefined || needsHostPinning) {
+            return yield* new ClaudeCapabilitiesProbeSdkError({
+              operation: "initialize",
+              cause: new Error(`Command not found in host lookup PATH: ${executablePath}`),
+            });
+          }
+        } else {
+          executablePath = anchorResolvedExecutablePath(resolved, platform);
+        }
+      }
+      const pinnedInterpreters = new Map<string, string>();
+      if (shouldPinInterpreters) {
+        for (const candidate of ["node", "bun", "deno"] as const) {
+          const resolved = yield* Effect.promise(() =>
+            resolveNativeHostInterpreter(candidate, platform, lookupEnvironment, resolveExecutable),
+          );
+          if (resolved !== undefined) {
+            pinnedInterpreters.set(candidate, resolved);
+          }
+        }
+      }
+      // Reject cwd-relative shebangs even with identical PATHs. The SDK runs JS entries directly.
+      if (
+        !isWindows &&
+        !isBareProbeCommand(executablePath, platform) &&
+        !isClaudeSdkScriptEntry(executablePath) &&
+        (shouldPinInterpreters || cwd !== undefined)
+      ) {
+        executablePath = anchorResolvedExecutablePath(executablePath, platform);
+        const shebang = yield* Effect.promise(() =>
+          inspectPosixEnvNodeShebang(executablePath, platform),
+        );
+        if (
+          shebang.kind === "unsupported-env" &&
+          (shouldPinInterpreters || shebang.cwdRelative === true)
+        ) {
+          return yield* new ClaudeCapabilitiesProbeSdkError({
+            operation: "initialize",
+            cause: new Error(shebang.reason),
+          });
+        }
+        if (shouldPinInterpreters && shebang.kind === "node") {
+          const pinnedNode = pinnedInterpreters.get("node");
+          if (pinnedNode === undefined) {
+            return yield* new ClaudeCapabilitiesProbeSdkError({
+              operation: "initialize",
+              cause: new Error("Command not found in host lookup PATH: node"),
+            });
+          }
+          executableArgs = [...shebang.args, shebang.scriptPath ?? executablePath];
+          executablePath = pinnedNode;
+        }
+      }
+      if (shouldPinInterpreters) {
+        pinCommand = (command: string) => {
+          if (!isBareProbeCommand(command, platform)) return command;
+          const key = isWindows ? command.toLowerCase() : command;
+          const pinned = pinnedInterpreters.get(key);
+          if (pinned !== undefined) return pinned;
+          throw new Error(`Command not found in host lookup PATH: ${command}`);
+        };
+      }
+    }
+    const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    const settingSources =
+      settingSourcesOverride ?? resolveClaudeLaunchArgSettingSources(claudeSettings.launchArgs);
+    // When `cwd` is undefined the SDK child inherits `process.cwd()`, so read settings from the
+    // child's effective cwd without changing child cwd inheritance (S204).
+    const effectiveSettingsCwd = cwd ?? process.cwd();
+    // Workspace and usage-only probes discard models; the machine and workspace-model probes allow
+    // gateway model discovery to finish writing its background cache before tearing down.
+    const graceMs = allowGatewayDiscoveryGrace
+      ? claudeGatewayDiscoveryGraceMs(
+          claudeEnvironment,
+          yield* readClaudeSettingsEnv(
+            claudeSettings,
+            effectiveSettingsCwd,
+            claudeEnvironment,
+            true,
+            extraSettings?.env,
+            settingSources,
+          ),
+          isWindows,
+        )
+      : 0;
     const spawnVia =
       platform === "win32"
         ? "launcher-thread"
@@ -517,11 +773,15 @@ const probeClaudeCapabilities = (
           })(),
           options: buildClaudeCapabilitiesProbeQueryOptions({
             executablePath,
+            ...(executableArgs === undefined ? {} : { executableArgs }),
             abortController: abort,
             environment: claudeEnvironment,
             cwd,
             managedMcpConfig,
             spawnVia,
+            ...(pinCommand === undefined ? {} : { pinCommand }),
+            ...(settingSources === undefined ? {} : { settingSources }),
+            ...(extraSettings === undefined ? {} : { extraSettings }),
           }),
         });
         const init = await q.initializationResult();
@@ -531,7 +791,12 @@ const probeClaudeCapabilities = (
     });
   }).pipe(
     Effect.timeout(
-      resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, environment),
+      resolveProviderProbeTimeoutMs(
+        "claude",
+        CAPABILITIES_PROBE_TIMEOUT_MS,
+        // R65: Resolve probe timeout from trusted host/instance env, never workspace-composed env.
+        executableLookupEnv ?? environment,
+      ),
     ),
     Effect.flatMap(({ q, init, graceMs }) =>
       Effect.gen(function* () {
@@ -589,7 +854,10 @@ const probeClaudeCapabilities = (
           apiKeySource: account?.apiKeySource,
           apiProvider: account?.apiProvider,
           slashCommands: parseClaudeInitializationCommands(init.commands),
-          ...(init.models?.length ? { models: init.models } : {}),
+          ...(init.models !== undefined ? { models: init.models } : {}),
+          ...(graceMs > 0
+            ? { gatewayDiscoveryActive: true, gatewayDiscoveryGraceMs: graceMs }
+            : {}),
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
         } satisfies ClaudeCapabilitiesProbe;
@@ -616,8 +884,85 @@ const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
 ) {
-  const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
-  const spawnCommand = yield* resolveSpawnCommand(claudeSettings.binaryPath, args, {
+  const rawClaudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
+  const platform = yield* HostProcess.Platform;
+  const isWindows = platform === "win32";
+  const effectiveHome = claudeEffectiveHomeDirectory(
+    rawClaudeEnvironment,
+    yield* HostProcess.HomeDirectory,
+    isWindows,
+  );
+  const claudeEnvironment = withWindowsClaudeEnvGuards(
+    rawClaudeEnvironment,
+    effectiveHome,
+    isWindows,
+  );
+  const rawBinaryPath = expandHomePath(claudeSettings.binaryPath, effectiveHome);
+  // S282 + S310 + S359 + S375: Anchor relative POSIX binaryPath, resolve bare commands against the
+  // trusted server cwd, fail closed under cwd-dependent PATH when lookup misses, and pin
+  // PATH-dependent Node shebangs before launching `--version` in `stateDir`.
+  let expandedBinaryPath =
+    !isWindows && rawBinaryPath.includes("/") && !rawBinaryPath.startsWith("/")
+      ? anchorResolvedExecutablePath(rawBinaryPath, platform)
+      : rawBinaryPath;
+  let effectiveArgs: ReadonlyArray<string> = args;
+  if (!isWindows && cwd !== undefined) {
+    const resolveExecutable = yield* SpawnExecutableResolution;
+    const hasCwdDependentPath = claudePathHasCwdDependentEntry(
+      claudeEnvValue(claudeEnvironment, "PATH", false),
+      platform,
+    );
+    if (!expandedBinaryPath.includes("/")) {
+      const resolvedBare = yield* Effect.promise(async () =>
+        resolveExecutable(expandedBinaryPath, platform, claudeEnvironment),
+      );
+      if (resolvedBare !== undefined) {
+        expandedBinaryPath = anchorResolvedExecutablePath(resolvedBare, platform);
+      } else if (hasCwdDependentPath) {
+        return yield* new ClaudeCapabilitiesProbeSdkError({
+          operation: "initialize",
+          cause: Object.assign(
+            new Error(`Command not found in host lookup PATH: ${expandedBinaryPath}`),
+            { code: "ENOENT" },
+          ),
+        });
+      }
+    }
+    // S375 + R34: Direct POSIX `--version` execution obeys the file's shebang even for `.js`/`.mjs`
+    // entries (unlike the SDK, which invokes its JS interpreter directly). Always reject
+    // cwd-relative shebangs regardless of PATH, and rewrite/reject env/shell shims under relative PATH.
+    if (expandedBinaryPath.includes("/")) {
+      const anchoredLauncher = anchorResolvedExecutablePath(expandedBinaryPath, platform);
+      const shebang = yield* Effect.promise(() =>
+        inspectPosixEnvNodeShebang(anchoredLauncher, platform),
+      );
+      if (
+        shebang.kind === "unsupported-env" &&
+        (hasCwdDependentPath || shebang.cwdRelative === true)
+      ) {
+        return yield* new ClaudeCapabilitiesProbeSdkError({
+          operation: "initialize",
+          cause: new Error(shebang.reason),
+        });
+      }
+      if (hasCwdDependentPath && shebang.kind === "node") {
+        const pinnedNode = yield* Effect.promise(() =>
+          resolveNativeHostInterpreter("node", platform, claudeEnvironment, resolveExecutable),
+        );
+        if (pinnedNode === undefined) {
+          return yield* new ClaudeCapabilitiesProbeSdkError({
+            operation: "initialize",
+            cause: Object.assign(new Error("Command not found in host lookup PATH: node"), {
+              code: "ENOENT",
+            }),
+          });
+        }
+        expandedBinaryPath = anchorResolvedExecutablePath(pinnedNode, platform);
+        effectiveArgs = [...shebang.args, shebang.scriptPath ?? anchoredLauncher, ...args];
+      }
+    }
+  }
+  const spawnCommand = yield* resolveSpawnCommand(expandedBinaryPath, effectiveArgs, {
     env: claudeEnvironment,
   });
   const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
@@ -625,7 +970,7 @@ const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
     shell: spawnCommand.shell,
     ...(cwd ? { cwd } : {}),
   });
-  return yield* spawnAndCollect(claudeSettings.binaryPath, command);
+  return yield* spawnAndCollect(expandedBinaryPath, command);
 });
 
 export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnapshot")(function* (
@@ -633,33 +978,231 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   machineSnapshot: ServerProvider,
   cwd: string,
   environment?: NodeJS.ProcessEnv,
+  hostLookupEnvironment?: NodeJS.ProcessEnv,
+  modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
+  preloadedLaunchSettings?: ClaudeSdkSettings | null,
 ): Effect.fn.Return<
   ProviderWorkspaceSnapshot,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
   if (!claudeSettings.enabled) return machineSnapshot;
-  const skills = yield* discoverClaudeSkills(claudeSettings, cwd, environment);
+  // R64: Bound skill discovery, cwd existence, and launch-settings reads so a stalled mount
+  // cannot keep the detached ProviderRegistry workspace scan in flight forever.
+  const maybeSkills = yield* discoverClaudeSkills(claudeSettings, cwd, environment).pipe(
+    Effect.timeoutOption("5 seconds"),
+  );
+  if (Option.isNone(maybeSkills)) {
+    return {
+      ...machineSnapshot,
+      skills: [],
+      slashCommands: [],
+      slashCommandsPending: true,
+      workspaceModels: [],
+      workspaceModelsPending: true,
+      discardStale: true,
+    };
+  }
+  const skills = maybeSkills.value;
   const fileSystem = yield* FileSystem.FileSystem;
   // A deleted worktree can never answer the probe. Pending would make clients rescan it forever.
-  const cwdExists = yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true));
-  const probeResult = cwdExists
-    ? yield* probeClaudeCapabilities(claudeSettings, environment, cwd, false).pipe(Effect.result)
-    : undefined;
-  const capabilities =
-    probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
+  const maybeCwdExists = yield* fileSystem.exists(cwd).pipe(
+    Effect.orElseSucceed(() => true),
+    Effect.timeoutOption("1000 millis"),
+  );
+  if (Option.isNone(maybeCwdExists)) {
+    return {
+      ...machineSnapshot,
+      skills: [],
+      slashCommands: [],
+      slashCommandsPending: true,
+      workspaceModels: [],
+      workspaceModelsPending: true,
+      discardStale: true,
+    };
+  }
+  const cwdExists = maybeCwdExists.value;
+  // S332 + S351 + R42 + R64: Forward parsed `--settings` (preferring the caller's fingerprinted
+  // snapshot when supplied) under a bounded deadline.
+  let workspaceLaunchSettings: ClaudeSdkSettings | undefined;
+  if (cwdExists) {
+    if (preloadedLaunchSettings !== undefined) {
+      workspaceLaunchSettings = preloadedLaunchSettings ?? undefined;
+    } else {
+      const maybeLaunchSettings = yield* readClaudeLaunchArgSettingsOrUndefined(
+        claudeSettings.launchArgs,
+        cwd,
+        environment ?? process.env,
+      ).pipe(Effect.timeoutOption("1000 millis"));
+      if (Option.isNone(maybeLaunchSettings)) {
+        return {
+          ...machineSnapshot,
+          skills: [],
+          slashCommands: [],
+          slashCommandsPending: true,
+          workspaceModels: [],
+          workspaceModelsPending: true,
+          discardStale: true,
+        };
+      }
+      workspaceLaunchSettings = maybeLaunchSettings.value as ClaudeSdkSettings | undefined;
+    }
+  }
+  const runWorkspaceCapabilityProbe = () =>
+    probeClaudeCapabilities(
+      claudeSettings,
+      environment,
+      cwd,
+      "models",
+      hostLookupEnvironment ?? environment ?? process.env,
+      undefined,
+      workspaceLaunchSettings,
+    ).pipe(Effect.result);
+  let probeResult = cwdExists ? yield* runWorkspaceCapabilityProbe() : undefined;
+  let capabilities = probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
+  // S351: On a cold gateway whose background model discovery was just triggered and has not yet
+  // populated non-catalog gateway models, wait one discovery grace window and re-probe once so
+  // both populated gateway lists and bundled-only gateways finish cleanly without staying pending.
+  // If the retry fails, keep workspace models pending so previously discovered gateway models stay.
+  let gatewayRetryFailed = false;
+  if (cwdExists && capabilities?.gatewayDiscoveryActive === true) {
+    const initialRouted =
+      capabilities.models && capabilities.models.length > 0
+        ? withClaudeWorkspaceModelRoutes(modelCatalog, capabilities.models)
+        : modelCatalog;
+    const initialReported = claudeReportedModels(
+      initialRouted,
+      claudeSettings.customModels,
+      capabilities.models,
+    );
+    if (!initialReported.hasNonCatalogModels) {
+      const waitMs = Math.min(Math.max(0, capabilities.gatewayDiscoveryGraceMs ?? 3_000), 10_000);
+      if (waitMs > 0) {
+        yield* Effect.sleep(waitMs);
+      }
+      const refreshedProbe = yield* runWorkspaceCapabilityProbe();
+      if (Result.isSuccess(refreshedProbe)) {
+        probeResult = refreshedProbe;
+        capabilities = refreshedProbe.success;
+      } else {
+        gatewayRetryFailed = true;
+      }
+    }
+  }
+  // S318 + S350 + R46 + R47: Prune unreported bundled models and contextWindow choices on
+  // workspace models to match what this workspace backend actually reports, and preserve an
+  // explicit empty inventory (`[]`) even if a gateway discovery retry fails so the composer
+  // never falls back to host models the workspace router rejects.
+  let workspaceModels: ProviderWorkspaceSnapshot["workspaceModels"] = undefined;
+  if (capabilities?.models !== undefined) {
+    if (capabilities.models.length === 0) {
+      workspaceModels = [];
+    } else if (!gatewayRetryFailed) {
+      const routedCatalog = withClaudeWorkspaceModelRoutes(modelCatalog, capabilities.models);
+      const { models: reportedModels, hasNonCatalogModels } = claudeReportedModels(
+        routedCatalog,
+        claudeSettings.customModels,
+        capabilities.models,
+      );
+      const candidateModels = capClaudeCatalogEffort(
+        routedCatalog,
+        claudeProviderModels(
+          [
+            ...resolvePublishedClaudeModels(
+              modelCatalog,
+              routedCatalog,
+              machineSnapshot.version ?? undefined,
+              hasNonCatalogModels,
+            ),
+            ...reportedModels,
+          ],
+          claudeSettings.customModels,
+        ),
+        capabilities.effortCapSources ?? [],
+      );
+      // R42: Always carry the discovered workspace models to ProviderRegistry so compaction against
+      // the machine model list happens atomically at publication time (preventing a concurrent
+      // same-auth machine model update from masking what this workspace actually reported).
+      workspaceModels = candidateModels;
+    }
+  }
+  const probePending = cwdExists && !capabilities;
+  const workspaceModelsPending = probePending || gatewayRetryFailed;
   return {
     ...machineSnapshot,
     skills,
+    ...(workspaceModels === undefined ? {} : { workspaceModels }),
+    // S346: Retain the last good workspace model list when a transient workspace probe or retry fails.
+    ...(workspaceModelsPending ? { workspaceModelsPending: true } : {}),
     // With no answer from the workspace (a failed probe or a deleted worktree), the machine
     // probe's commands are the best known list.
     slashCommands: dedupeSlashCommands([
       COMPACT_SLASH_COMMAND,
       ...(capabilities?.slashCommands ?? machineSnapshot.slashCommands),
     ]),
-    slashCommandsPending: cwdExists && !capabilities,
+    slashCommandsPending: probePending,
   };
 });
+
+export function resolveClaudeGatewayBackendInfo(baseUrl: string | undefined): {
+  readonly customApiEndpoint: boolean;
+  readonly endpoint: string | undefined;
+  readonly backendFingerprint: string | null;
+} {
+  const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
+  if (!customApiEndpoint) {
+    return { customApiEndpoint: false, endpoint: undefined, backendFingerprint: null };
+  }
+  const trimmed = baseUrl?.trim() ?? "";
+  const endpoint = URL.parse(trimmed)?.origin;
+  return {
+    customApiEndpoint: true,
+    endpoint,
+    backendFingerprint: hashCanonicalJson(trimmed),
+  };
+}
+
+export function resolveClaudeProbeAuthIdentity(
+  capabilities: ClaudeCapabilitiesProbe,
+  baseUrl: string | undefined,
+): {
+  readonly status: "authenticated" | "unauthenticated";
+  readonly customApiEndpoint: boolean;
+  readonly type?: string | undefined;
+  readonly endpoint?: string | undefined;
+  readonly label?: string | undefined;
+  readonly backendFingerprint: string | null;
+} {
+  const { customApiEndpoint, endpoint, backendFingerprint } =
+    resolveClaudeGatewayBackendInfo(baseUrl);
+  if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
+    return { status: "unauthenticated", customApiEndpoint: false, backendFingerprint };
+  }
+  const authMetadata =
+    apiProviderAuthMetadata(capabilities.apiProvider) ??
+    (customApiEndpoint
+      ? { type: "customEndpoint", label: "Custom API endpoint", ...(endpoint ? { endpoint } : {}) }
+      : undefined) ??
+    claudeAuthMetadata({
+      subscriptionType: capabilities.subscriptionType,
+      authMethod: capabilities.tokenSource,
+      apiKeySource: capabilities.apiKeySource,
+    });
+  const resolvedEndpoint =
+    authMetadata !== undefined &&
+    "endpoint" in authMetadata &&
+    typeof authMetadata.endpoint === "string"
+      ? authMetadata.endpoint
+      : undefined;
+  return {
+    status: "authenticated",
+    customApiEndpoint,
+    ...(authMetadata?.type !== undefined ? { type: authMetadata.type } : {}),
+    ...(resolvedEndpoint !== undefined ? { endpoint: resolvedEndpoint } : {}),
+    ...(authMetadata?.label !== undefined ? { label: authMetadata.label } : {}),
+    backendFingerprint,
+  };
+}
 
 export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(function* (
   claudeSettings: ClaudeSettings,
@@ -783,15 +1326,29 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
   const probeFailure =
     probeResult && Result.isFailure(probeResult) ? probeResult.failure : undefined;
+  // S318: Apply reported model variants to the status catalog so pruned contextWindow options
+  // match what the adapter allows at runtime.
+  const statusCatalog =
+    capabilities?.models && capabilities.models.length > 0
+      ? withClaudeWorkspaceModelRoutes(modelCatalog, capabilities.models)
+      : modelCatalog;
   const { models: reportedModels, hasNonCatalogModels } = claudeReportedModels(
-    modelCatalog,
+    statusCatalog,
     claudeSettings.customModels,
     capabilities?.models,
   );
   const models = capClaudeCatalogEffort(
-    modelCatalog,
+    statusCatalog,
     claudeProviderModels(
-      [...resolveClaudeModelsForVersion(modelCatalog, parsedVersion), ...reportedModels],
+      [
+        ...resolvePublishedClaudeModels(
+          modelCatalog,
+          statusCatalog,
+          parsedVersion,
+          hasNonCatalogModels,
+        ),
+        ...reportedModels,
+      ],
       claudeSettings.customModels,
     ),
     capabilities?.effortCapSources ?? [],
@@ -825,9 +1382,37 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   }
 
   // First-party account fields cannot verify custom endpoint credentials.
-  const baseUrl =
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
-    resolvedEnvironment.ANTHROPIC_BASE_URL;
+  // Match the capability probe's `--setting-sources`, `--settings`, and effective cwd (S202/S210),
+  // reusing the probe-bound baseUrl snapshot when provided so auth classification matches the probe (R46).
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  let baseUrl: string | undefined;
+  if (capabilities?.probedSettingsBaseUrl !== undefined) {
+    baseUrl = capabilities.probedSettingsBaseUrl ?? undefined;
+  } else {
+    const statusSettingSources = resolveClaudeLaunchArgSettingSources(claudeSettings.launchArgs);
+    const statusSettingsCwd = cwd ?? process.cwd();
+    const statusLaunchSettings = yield* readClaudeLaunchArgSettingsOrUndefined(
+      claudeSettings.launchArgs,
+      statusSettingsCwd,
+      resolvedEnvironment,
+    );
+    const statusLaunchSettingsEnv =
+      statusLaunchSettings !== undefined &&
+      typeof statusLaunchSettings.env === "object" &&
+      statusLaunchSettings.env !== null &&
+      !Array.isArray(statusLaunchSettings.env)
+        ? (statusLaunchSettings.env as Readonly<Record<string, unknown>>)
+        : undefined;
+    baseUrl =
+      (yield* readClaudeSettingsEnv(
+        claudeSettings,
+        statusSettingsCwd,
+        resolvedEnvironment,
+        true,
+        statusLaunchSettingsEnv,
+        statusSettingSources,
+      )).ANTHROPIC_BASE_URL ?? claudeEnvValue(resolvedEnvironment, "ANTHROPIC_BASE_URL", isWindows);
+  }
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
   if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {

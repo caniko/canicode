@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { resolveClaudeHomePath } from "./ClaudeHome.ts";
+import { claudeEnvValue, resolveClaudeHomePath } from "./ClaudeHome.ts";
 
 const NATIVE_RELEASES = "https://downloads.claude.ai/claude-code-releases";
 const UpdateChannelSettings = fromLenientJson(
@@ -44,20 +44,32 @@ const update = makePackageManagedProviderMaintenanceResolver({
   },
 });
 
-const readUpdateChannel = Effect.fn("ClaudeMaintenance.readUpdateChannel")(function* () {
+const readUpdateChannel = Effect.fn("ClaudeMaintenance.readUpdateChannel")(function* (options?: {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly extendEnv?: boolean;
+}) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const environment = yield* HostProcess.Environment;
+  const environment =
+    options?.extendEnv === false && options.env !== undefined
+      ? options.env
+      : options?.env !== undefined
+        ? { ...(yield* HostProcess.Environment), ...options.env }
+        : yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
+  const programFiles =
+    platform === "win32"
+      ? claudeEnvValue(environment, "ProgramFiles", true)?.trim() || "C:\\Program Files"
+      : undefined;
   const managedDirectory =
     platform === "darwin"
       ? "/Library/Application Support/ClaudeCode"
       : platform === "win32"
-        ? path.join(environment.PROGRAMFILES || "C:\\Program Files", "ClaudeCode")
+        ? path.join(programFiles!, "ClaudeCode")
         : "/etc/claude-code";
   const dropInDirectory = path.join(managedDirectory, "managed-settings.d");
   const dropIns = yield* fs.readDirectory(dropInDirectory).pipe(Effect.orElseSucceed(() => []));
-  // The updater inherits the server's config directory, not the instance's homePath.
+  // The updater inherits the cleaned process config directory, not the instance's homePath.
   const configDirectory = yield* resolveClaudeHomePath({ homePath: "" }, environment);
   const settingsPaths = [
     path.join(configDirectory, "settings.json"),
@@ -79,9 +91,13 @@ const readUpdateChannel = Effect.fn("ClaudeMaintenance.readUpdateChannel")(funct
 
 const resolveClaudeMaintenance = Effect.fn("ClaudeMaintenance.resolve")(function* (
   capabilities: ProviderMaintenanceCapabilities,
+  options?: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly extendEnv?: boolean;
+  },
 ) {
   if (capabilities.update?.lockKey !== "claudeAgent-native") return capabilities;
-  const channel = yield* readUpdateChannel();
+  const channel = yield* readUpdateChannel(options);
   const client = yield* HttpClient.HttpClient;
   const url = `${NATIVE_RELEASES}/${channel}`;
   return {
@@ -113,7 +129,7 @@ export const makeClaudeMaintenanceResolution = Effect.fn("ClaudeMaintenance.make
   );
   const resolve: typeof resolveInstallation = (refreshOptions) =>
     resolveInstallation(refreshOptions).pipe(
-      Effect.flatMap(resolveClaudeMaintenance),
+      Effect.flatMap((capabilities) => resolveClaudeMaintenance(capabilities, options)),
       Effect.provideContext(services),
     );
   return resolve;

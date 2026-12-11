@@ -1,5 +1,18 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+export class AgentScopeEnvHandoffError extends Schema.TaggedError<AgentScopeEnvHandoffError>()(
+  "AgentScopeEnvHandoffError",
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
 
 export const CGROUP_ROOT = "/sys/fs/cgroup";
 
@@ -55,6 +68,11 @@ export interface AgentScopeShape {
      * Shared processes are budgeted at the slice level, not per scope.
      */
     readonly shared?: boolean | undefined;
+    /**
+     * When true, defer updating the thread's tracked Force Stop/OOM scope until the caller runs
+     * `commitScope` on atomic handoff.
+     */
+    readonly deferredTracking?: boolean | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
   readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
   /**
@@ -93,6 +111,21 @@ export interface AgentControlGroups {
   }>;
 }
 
+export interface AgentScopePreparedSpawn {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: NodeJS.ProcessEnv;
+  readonly cleanup: () => void;
+  /**
+   * Synchronously adapts a pre-prepared async handoff to a final `targetEnv` + `extraArgs`
+   * without touching the filesystem or leaking values onto argv.
+   */
+  readonly withEnvOverrides?: (
+    targetEnv: NodeJS.ProcessEnv,
+    extraArgs?: ReadonlyArray<string>,
+  ) => AgentScopePreparedSpawn;
+}
+
 export interface AgentScopeCommand {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -100,6 +133,26 @@ export interface AgentScopeCommand {
   readonly unit?: string | undefined;
   /** The POSIX shell that runs the launch script; hosts without /bin/sh resolve another. */
   readonly shell?: string | undefined;
+  /**
+   * Builds a spawn invocation whose outer scope wrapper (`/bin/sh`, `systemd-run`) runs with the
+   * pinned host environment while handing off `childEnv` to the target executable after scope setup.
+   */
+  readonly prepareSpawn?: (
+    childEnv: NodeJS.ProcessEnv,
+    extraArgs?: ReadonlyArray<string>,
+  ) => AgentScopePreparedSpawn;
+  /**
+   * Async variant of `prepareSpawn` that writes the private POSIX env handoff file without
+   * blocking the Node event loop.
+   */
+  readonly prepareSpawnEffect?: (
+    childEnv: NodeJS.ProcessEnv,
+    extraArgs?: ReadonlyArray<string>,
+  ) => Effect.Effect<AgentScopePreparedSpawn, AgentScopeEnvHandoffError>;
+  /** Commits deferred thread-scope ownership when `deferredTracking: true` was requested. */
+  readonly commitScope?: Effect.Effect<void> | undefined;
+  /** Reaps an uncommitted deferred scope (including failed units) on rollback. */
+  readonly discardScope?: Effect.Effect<void> | undefined;
 }
 
 export const AgentScope = Context.Reference<AgentScopeShape>("@t3tools/shared/AgentScope", {
@@ -145,8 +198,168 @@ export interface AgentSystemdScope {
 }
 
 const DEFAULT_SHELL = "/bin/sh";
+const POSIX_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+const ENV_HANDOFF_WITH_RM_PREFIX = [
+  'exec 3<"$1"',
+  'if "$2" -f -- "$1" 2>/dev/null; then',
+  "  shift 2",
+  "  . /proc/self/fd/3",
+  "  exec 3<&-",
+  "else",
+  "  . /proc/self/fd/3",
+  "  exec 3<&-",
+  '  : > "$1" 2>/dev/null || true',
+  "  shift 2",
+  "fi",
+].join("\n");
+
+const ENV_HANDOFF_WITH_NODE_UNLINK_PREFIX = [
+  'exec 3<"$1"',
+  'if ELECTRON_RUN_AS_NODE=1 "$2" -e \'require("node:fs").unlinkSync(process.argv[1])\' -- "$1" 2>/dev/null; then',
+  "  shift 2",
+  "  . /proc/self/fd/3",
+  "  exec 3<&-",
+  "else",
+  "  . /proc/self/fd/3",
+  "  exec 3<&-",
+  '  : > "$1" 2>/dev/null || true',
+  "  shift 2",
+  "fi",
+].join("\n");
+
+const ENV_HANDOFF_WITHOUT_RM_PREFIX = [
+  'exec 3<"$1"',
+  ". /proc/self/fd/3",
+  "exec 3<&-",
+  ': > "$1" 2>/dev/null || true',
+  "shift",
+].join("\n");
+
+/**
+ * Computes a zero-FS, argv-secret-free POSIX shell overlay transitioning `baseEnv` to `targetEnv`.
+ * Modified/added values travel exclusively via uniquely named outer env vars that are copied into
+ * place and immediately unset before `exec "$@"`, so outer `/bin/sh` and `systemd-run` never see
+ * child variables and no values appear in process arguments.
+ */
+export function buildPosixEnvOverlay(
+  baseEnv: NodeJS.ProcessEnv,
+  targetEnv: NodeJS.ProcessEnv,
+  nonce: string,
+): { readonly script: string; readonly outerEnvOverrides: Record<string, string> } | null {
+  const safeNonce = nonce.replace(/[^A-Za-z0-9_]/g, "");
+  const lines: Array<string> = [];
+  const outerEnvOverrides: Record<string, string> = {};
+  let index = 0;
+  for (const key of Object.keys(baseEnv)) {
+    if (!POSIX_ENV_NAME.test(key)) continue;
+    if (baseEnv[key] !== undefined && targetEnv[key] === undefined) {
+      lines.push(`command unset ${key} 2>/dev/null || true`);
+    }
+  }
+  for (const [key, value] of Object.entries(targetEnv)) {
+    if (!POSIX_ENV_NAME.test(key) || value === undefined) continue;
+    if (baseEnv[key] !== value) {
+      const placeholder = `__T3_AGENT_OV_${safeNonce}_${index++}`;
+      outerEnvOverrides[placeholder] = value;
+      lines.push(
+        `command export ${key}="$${placeholder}" 2>/dev/null || true`,
+        `command unset ${placeholder} 2>/dev/null || true`,
+      );
+    }
+  }
+  return lines.length === 0 ? null : { script: lines.join("\n"), outerEnvOverrides };
+}
+
+/**
+ * Builds a POSIX shell script that transitions from `hostEnv` to `childEnv` without putting
+ * environment values on argv. Returns `null` when both environments have identical POSIX keys.
+ */
+export function buildPosixEnvHandoffScript(
+  hostEnv: NodeJS.ProcessEnv,
+  childEnv: NodeJS.ProcessEnv,
+): string | null {
+  // R56: Use `command unset` / `command export` so POSIX special-builtin error semantics never
+  // abort the handoff shell when `/bin/sh` is Bash and `childEnv` touches a read-only shell
+  // variable such as `PPID`, `UID`, `EUID`, `BASHOPTS`, or `SHELLOPTS`.
+  const lines: Array<string> = [];
+  for (const key of Object.keys(hostEnv)) {
+    if (!POSIX_ENV_NAME.test(key)) continue;
+    if (hostEnv[key] !== undefined && childEnv[key] === undefined) {
+      lines.push(`command unset ${key} 2>/dev/null || true`);
+    }
+  }
+  for (const [key, value] of Object.entries(childEnv)) {
+    if (!POSIX_ENV_NAME.test(key) || value === undefined) continue;
+    if (hostEnv[key] !== value) {
+      lines.push(`command export ${key}=${quoteShell(value)} 2>/dev/null || true`);
+    }
+  }
+  return lines.length === 0 ? null : `${lines.join("\n")}\n`;
+}
+
+/** Wraps a target command inside a POSIX shell step that loads `envFilePath` via fd 3 and execs it. */
+export function agentScopeEnvHandoffArgs(input: {
+  readonly shell: string;
+  readonly envFilePath?: string | undefined;
+  readonly rmPath?: string | undefined;
+  readonly nodePath?: string | undefined;
+  readonly overlayScript?: string | undefined;
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+}): { readonly command: string; readonly args: ReadonlyArray<string> } {
+  const suffix =
+    input.overlayScript !== undefined && input.overlayScript.length > 0
+      ? `${input.overlayScript}\nexec "$@"`
+      : 'exec "$@"';
+  if (input.envFilePath === undefined) {
+    return {
+      command: input.shell,
+      args: ["-c", suffix, "t3-agent-env", input.command, ...input.args],
+    };
+  }
+  if (input.rmPath !== undefined) {
+    return {
+      command: input.shell,
+      args: [
+        "-c",
+        `${ENV_HANDOFF_WITH_RM_PREFIX}\n${suffix}`,
+        "t3-agent-env",
+        input.envFilePath,
+        input.rmPath,
+        input.command,
+        ...input.args,
+      ],
+    };
+  }
+  if (input.nodePath !== undefined) {
+    return {
+      command: input.shell,
+      args: [
+        "-c",
+        `${ENV_HANDOFF_WITH_NODE_UNLINK_PREFIX}\n${suffix}`,
+        "t3-agent-env",
+        input.envFilePath,
+        input.nodePath,
+        input.command,
+        ...input.args,
+      ],
+    };
+  }
+  return {
+    command: input.shell,
+    args: [
+      "-c",
+      `${ENV_HANDOFF_WITHOUT_RM_PREFIX}\n${suffix}`,
+      "t3-agent-env",
+      input.envFilePath,
+      input.command,
+      ...input.args,
+    ],
+  };
+}
 
 /** An executable file for launchers that take a path, not a command line, such as Playwright. */
 export function agentScopeLauncherScript(launch: AgentScopeCommand): string {

@@ -1291,3 +1291,193 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
     });
   }),
 );
+
+it.effect(
+  "prunes workspace-unsupported inherited options on existing-workspace launches (R62)",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const workspaceRoot = "/projects/r62-200k-only";
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: [
+            {
+              slug: "claude-opus-4-6",
+              name: "Claude Opus 4.6",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    options: [{ id: "high", label: "High" }],
+                  },
+                  {
+                    id: "contextWindow",
+                    label: "Context",
+                    type: "select",
+                    options: [
+                      { id: "200k", label: "200k" },
+                      { id: "1m", label: "1m" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+          workspaceSnapshots: [
+            {
+              cwd: workspaceRoot,
+              checkedAt: "2026-01-01T00:00:00Z",
+              slashCommands: [],
+              skills: [],
+              models: [
+                {
+                  slug: "claude-opus-4-6",
+                  name: "Claude Opus 4.6",
+                  isCustom: false,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "effort",
+                        label: "Effort",
+                        type: "select",
+                        options: [{ id: "high", label: "High" }],
+                      },
+                      {
+                        id: "contextWindow",
+                        label: "Context",
+                        type: "select",
+                        options: [{ id: "200k", label: "200k" }],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        workspaceRoot,
+        providers,
+        overrideModel: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-4-6",
+          options: [
+            { id: "effort", value: "high" },
+            { id: "contextWindow", value: "1m" },
+          ],
+        },
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const outcome = yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "R62 pruned default options",
+          projectId,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+      expect(outcome.at(-1)?.result).toMatchObject({ projectId });
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.modelSelection.options).toEqual([{ id: "effort", value: "high" }]);
+    }),
+);
+
+it.effect(
+  "does not reject inherited workspace-only Pi models against a command-only workspace row (R63)",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const workspaceRoot = "/projects/r63-pi-command-only";
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          instanceId: ProviderInstanceId.make("pi"),
+          driver: ProviderDriverKind.make("pi"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: [
+            {
+              slug: "openai/gpt-5",
+              name: "GPT-5",
+              isCustom: false,
+              capabilities: {},
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+          workspaceSnapshots: [
+            {
+              cwd: workspaceRoot,
+              checkedAt: "2026-01-01T00:00:00Z",
+              slashCommands: [{ name: "workspace-cmd", description: "Workspace command" }],
+              skills: [],
+            },
+          ],
+        },
+      ];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        workspaceRoot,
+        providers,
+        callerThread: {
+          id: ThreadId.make("thread:pi-caller"),
+          projectId: ProjectId.make("project:client-target"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("pi"),
+            model: "workspace-ext/custom-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          providerInstanceId: ProviderInstanceId.make("pi"),
+          activeRunId: "run:pi-caller",
+          archivedAt: null,
+          deletedAt: null,
+        } as unknown as OrchestrationV2ThreadShell,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const outcome = yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "R63 Pi workspace-only inherited model",
+          projectId,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+      expect(outcome.at(-1)?.result).toMatchObject({ projectId });
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.modelSelection).toEqual({
+        instanceId: ProviderInstanceId.make("pi"),
+        model: "workspace-ext/custom-model",
+      });
+    }),
+);

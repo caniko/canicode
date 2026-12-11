@@ -8,6 +8,10 @@ import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
+import {
+  getProviderAccountSwitchVersion,
+  getProviderBackendFingerprint,
+} from "@t3tools/provider-core/server/managedProvider";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -318,6 +322,7 @@ import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { resolvePhysicalDirectoryPath } from "@t3tools/shared/shell";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import {
   SOCKET_FRAME_PARTS_QUERY_PARAM,
@@ -540,23 +545,76 @@ function machineCatalogDigest({
   return digest;
 }
 
+function workspaceBasisDigest(
+  basisSource: ServerProvider,
+  decoratedProvider: ServerProvider = basisSource,
+): string {
+  const backendFingerprint = getProviderBackendFingerprint(basisSource);
+  const accountSwitchVersion = getProviderAccountSwitchVersion(basisSource);
+  return NodeCrypto.createHash("sha256")
+    .update(
+      JSON.stringify({
+        enabled: basisSource.enabled,
+        models: basisSource.models,
+        auth: {
+          status: basisSource.auth.status,
+          ...(basisSource.auth.type === undefined ? {} : { type: basisSource.auth.type }),
+          ...(basisSource.auth.endpoint === undefined
+            ? {}
+            : { endpoint: basisSource.auth.endpoint }),
+          ...(basisSource.auth.email === undefined
+            ? {}
+            : { email: basisSource.auth.email.toLowerCase() }),
+          ...(basisSource.auth.profileId === undefined
+            ? {}
+            : { profileId: basisSource.auth.profileId }),
+          ...(basisSource.auth.workspaceId === undefined
+            ? {}
+            : { workspaceId: basisSource.auth.workspaceId }),
+        },
+        ...(backendFingerprint === undefined ? {} : { backendFingerprint }),
+        ...(accountSwitchVersion === undefined ? {} : { accountSwitchVersion }),
+        // R53: Hash the decorated catalog (including `/usage-limits` coverage) while reading
+        // WeakMap backend/account tags from the undecorated registry provider so coverage-only
+        // updates still invalidate stale cached workspace command lists.
+        catalogDigest: machineCatalogDigest(decoratedProvider),
+        ...(basisSource.workspaceRescannedAt === undefined
+          ? {}
+          : { workspaceRescannedAt: basisSource.workspaceRescannedAt }),
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
 // Names, or the digest that stands for them, still change the config when the machine catalog
 // does, so the client refetches its cwd snapshot.
 function withoutWorkspaceSnapshots(
   providers: ReadonlyArray<ServerProvider>,
   catalogsPerCwd: ReadonlySet<string> = new Set(),
   catalogDigests = false,
+  basisProviders?: ReadonlyArray<ServerProvider>,
 ): ServerProvider[] {
-  return providers.map(({ workspaceSnapshots: _workspaceSnapshots, ...provider }) => {
-    if (!catalogsPerCwd.has(provider.instanceId)) return provider;
+  const basisByInstance =
+    basisProviders === undefined
+      ? undefined
+      : new Map(basisProviders.map((provider) => [provider.instanceId, provider] as const));
+  return providers.map((fullProvider) => {
+    const basisSource = basisByInstance?.get(fullProvider.instanceId) ?? fullProvider;
+    const basisDigest = workspaceBasisDigest(basisSource, fullProvider);
+    const { workspaceSnapshots: _workspaceSnapshots, ...provider } = fullProvider;
+    if (!catalogsPerCwd.has(provider.instanceId)) {
+      return { ...provider, workspaceBasisDigest: basisDigest };
+    }
     return catalogDigests
       ? {
           ...provider,
           slashCommands: [],
           skills: [],
-          catalogDigest: machineCatalogDigest(provider),
+          catalogDigest: machineCatalogDigest(fullProvider),
+          workspaceBasisDigest: basisDigest,
         }
-      : { ...provider, ...machineCatalogNames(provider) };
+      : { ...provider, ...machineCatalogNames(fullProvider), workspaceBasisDigest: basisDigest };
   });
 }
 
@@ -1568,6 +1626,42 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+// R60 + R61: Track `/usage-limits` command coverage revisions per server `UsageLimitSources`
+// service instance (never reset per WebSocket connection under the same server epoch) so
+// `workspaceBasisRevision` stays monotonically aligned with `workspaceBasisDigest`.
+const usageLimitCoverageStateByService = new WeakMap<
+  UsageLimitSources.UsageLimitSources["Service"],
+  {
+    revision: number;
+    lastSources: Parameters<typeof sameUsageLimitCommandCoverage>[0] | undefined;
+    readonly bySources: WeakMap<object, number>;
+  }
+>();
+
+function revisionForUsageLimitSources(
+  service: UsageLimitSources.UsageLimitSources["Service"],
+  sources: Parameters<typeof sameUsageLimitCommandCoverage>[0],
+): number {
+  const publishedRevision = UsageLimitSources.getUsageLimitCommandCoverageRevision(sources);
+  if (publishedRevision !== undefined) return publishedRevision;
+  let state = usageLimitCoverageStateByService.get(service);
+  if (state === undefined) {
+    state = { revision: 0, lastSources: undefined, bySources: new WeakMap() };
+    usageLimitCoverageStateByService.set(service, state);
+  }
+  const existing = state.bySources.get(sources);
+  if (existing !== undefined) return existing;
+  if (
+    state.lastSources !== undefined &&
+    !sameUsageLimitCommandCoverage(state.lastSources, sources)
+  ) {
+    state.revision += 1;
+  }
+  state.lastSources = sources;
+  state.bySources.set(sources, state.revision);
+  return state.revision;
+}
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1663,6 +1757,24 @@ export const layerWsRpc = (
             );
       const usage = yield* UsageService.UsageService;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
+      const decorateUsageLimitsCommandProviders = (
+        providers: ReadonlyArray<ServerProvider>,
+        sources: Parameters<typeof sameUsageLimitCommandCoverage>[0],
+      ): ReadonlyArray<ServerProvider> => {
+        const coverageRevision = revisionForUsageLimitSources(usageLimitSources, sources);
+        const decorated = withUsageLimitsCommands(providers, sources);
+        // R63: Carry `/usage-limits` coverage revision in its own vector component instead of
+        // summing into `workspaceBasisRevision` so `(P+1, C)` and `(P, C+1)` never collide.
+        if (coverageRevision === 0) return decorated;
+        return decorated.map((provider) =>
+          provider.workspaceBasisRevision === undefined
+            ? provider
+            : {
+                ...provider,
+                workspaceBasisCoverageRevision: coverageRevision,
+              },
+        );
+      };
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
       const repositoryIdentityResolver =
@@ -2230,13 +2342,14 @@ export const layerWsRpc = (
           { concurrency: "unbounded" },
         );
         const commandProviders = options.usageLimitsCommand
-          ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
+          ? decorateUsageLimitsCommandProviders(currentProviders, yield* usageLimitSources.current)
           : currentProviders;
         const providers = options.workspaceSnapshotsOnDemand
           ? withoutWorkspaceSnapshots(
               commandProviders,
               options.catalogsPerCwd,
               options.catalogDigests,
+              currentProviders,
             )
           : commandProviders;
         const settings = ServerSettings.redactServerSettingsForClient(
@@ -3183,18 +3296,60 @@ export const layerWsRpc = (
             if (input.instanceId === undefined) {
               yield* usageLimitSources.refresh;
             }
+            const resolveWorkspaceTargetForRefresh = (targetCwd: string) => {
+              const liveScanTarget = ProjectService.getWorkspaceScanTarget(projectService);
+              return liveScanTarget !== undefined
+                ? liveScanTarget(targetCwd)
+                : projectService.workspaceScanDirectory(targetCwd).pipe(
+                    Effect.map((scanCwd) => ({
+                      scanCwd,
+                      physicalScanCwd: undefined,
+                      timedOut: false,
+                    })),
+                  );
+            };
+            let stripTimedOutCwd = false;
             let providers = yield* input.cwd !== undefined && input.instanceId !== undefined
-              ? providerRegistry.refreshWorkspaceSnapshot({
-                  instanceId: input.instanceId,
-                  cwd: input.cwd,
-                  scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
-                  fresh: input.fresh === true,
-                })
+              ? resolveWorkspaceTargetForRefresh(input.cwd).pipe(
+                  Effect.flatMap((target) => {
+                    if (target.timedOut) {
+                      // R64 + R65: Never return a cached workspace row as current when target
+                      // canonicalization timed out on a stalled mount, and preserve provider
+                      // WeakMap metadata for `workspaceBasisDigest`.
+                      stripTimedOutCwd = true;
+                      return providerRegistry.getProviders.pipe(
+                        Effect.map((current) =>
+                          ProviderRegistry.stripProviderWorkspaceRow(
+                            current,
+                            input.instanceId!,
+                            input.cwd!,
+                          ),
+                        ),
+                      );
+                    }
+                    return providerRegistry.refreshWorkspaceSnapshot({
+                      instanceId: input.instanceId!,
+                      cwd: input.cwd!,
+                      scanCwd: target.scanCwd,
+                      resolveScanCwd: () =>
+                        resolveWorkspaceTargetForRefresh(input.cwd!).pipe(
+                          Effect.map((resolved) => (resolved.timedOut ? null : resolved.scanCwd)),
+                        ),
+                      fresh: input.fresh === true,
+                    });
+                  }),
+                )
               : input.reloadSecrets === true
                 ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
                 : input.instanceId !== undefined
                   ? providerRegistry.refreshInstance(input.instanceId)
                   : providerRegistry.refresh();
+            const requestedCwdAbsentAfterWorkspaceRefresh =
+              input.cwd !== undefined &&
+              input.instanceId !== undefined &&
+              providers
+                .find((provider) => provider.instanceId === input.instanceId)
+                ?.workspaceSnapshots?.some((snapshot) => snapshot.cwd === input.cwd) !== true;
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
               for (const instance of instances) {
@@ -3222,6 +3377,19 @@ export const layerWsRpc = (
                 providers = yield* providerRegistry.refreshInstance(instance.instanceId);
               }
             }
+            // R65: Re-apply timeout/unverified workspace row stripping to the FINAL provider list
+            // so combining `cwd` + `instanceId` + `refreshModels` cannot resurrect a stripped row.
+            if (
+              (stripTimedOutCwd || requestedCwdAbsentAfterWorkspaceRefresh) &&
+              input.cwd !== undefined &&
+              input.instanceId !== undefined
+            ) {
+              providers = ProviderRegistry.stripProviderWorkspaceRow(
+                providers,
+                input.instanceId,
+                input.cwd,
+              );
+            }
             const { instanceId, cwd } = input;
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
@@ -3229,18 +3397,29 @@ export const layerWsRpc = (
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
-                ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
+                ? decorateUsageLimitsCommandProviders(providers, yield* usageLimitSources.current)
                 : providers;
             if (instanceId === undefined || cwd === undefined) {
-              return { providers: withoutWorkspaceSnapshots(commandProviders) };
+              return {
+                providers: withoutWorkspaceSnapshots(
+                  commandProviders,
+                  undefined,
+                  undefined,
+                  providers,
+                ),
+              };
             }
             const catalogOnDemand =
               input.providerCatalogsOnDemand === true &&
               (yield* providerInstances.getInstance(instanceId))?.snapshotForCwd !== undefined;
+            const rawProviderByInstance = new Map(
+              providers.map((provider) => [provider.instanceId, provider] as const),
+            );
             return {
               providers: commandProviders
                 .filter((provider) => provider.instanceId === instanceId)
                 .map((provider) => {
+                  const basisSource = rawProviderByInstance.get(provider.instanceId) ?? provider;
                   const catalog =
                     catalogOnDemand && input.machineCatalog === true
                       ? machineCatalogNames(provider)
@@ -3254,12 +3433,26 @@ export const layerWsRpc = (
                     ...(catalog === undefined
                       ? {}
                       : { catalogDigest: machineCatalogDigest(provider) }),
+                    workspaceBasisDigest: workspaceBasisDigest(basisSource, provider),
                     workspaceSnapshots: workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand),
                   };
                 }),
             };
           }),
         [WS_METHODS.serverGetProviderRuntimeModeLimits]: Effect.fnUntraced(function* (input) {
+          const liveScanTarget = ProjectService.getWorkspaceScanTarget(projectService);
+          if (liveScanTarget !== undefined) {
+            const target = yield* liveScanTarget(input.cwd);
+            if (target.timedOut) {
+              return { limits: [] };
+            }
+            return {
+              limits: yield* providerRegistry.runtimeModeLimits({
+                instanceId: input.instanceId,
+                scanCwd: target.scanCwd,
+              }),
+            };
+          }
           return {
             limits: yield* providerRegistry.runtimeModeLimits({
               instanceId: input.instanceId,
@@ -3451,24 +3644,213 @@ export const layerWsRpc = (
                     (project) => project.workspaceRoot,
                   ),
                 ));
-          if (cwd !== undefined) {
-            const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
-            yield* Effect.forEach(
-              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
-              (provider) =>
-                providerRegistry.refreshWorkspaceSnapshot({
-                  instanceId: provider.instanceId,
-                  cwd,
-                  scanCwd,
-                }),
-              { concurrency: "unbounded", discard: true },
-            );
+          let providersForTools: ReadonlyArray<ServerProvider>;
+          if (cwd === undefined) {
+            providersForTools = yield* providerRegistry.getProviders;
+          } else {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const isWindows = (yield* HostProcess.Platform) === "win32";
+            // R62: Use single-pass deadline-bounded `workspaceScanTarget` when available so
+            // canonicalization runs once under one 1 s budget instead of two passes.
+            const liveScanTarget = ProjectService.getWorkspaceScanTarget(projectService);
+            const resolveScanTarget = (targetCwd: string) =>
+              liveScanTarget !== undefined
+                ? liveScanTarget(targetCwd)
+                : projectService.workspaceScanDirectory(targetCwd).pipe(
+                    Effect.flatMap((scanCwd) =>
+                      resolvePhysicalDirectoryPath(scanCwd, isWindows).pipe(
+                        Effect.provideService(FileSystem.FileSystem, fileSystem),
+                        Effect.provideService(Path.Path, path),
+                        Effect.map((physicalScanCwd) => ({
+                          scanCwd,
+                          physicalScanCwd,
+                          timedOut: false,
+                        })),
+                      ),
+                    ),
+                    Effect.timeoutOption("1000 millis"),
+                    Effect.map((maybe) =>
+                      Option.isSome(maybe)
+                        ? maybe.value
+                        : { scanCwd: targetCwd, physicalScanCwd: undefined, timedOut: true },
+                    ),
+                  );
+            // R59 + R63: Resolve the initial scan target BEFORE reading providers, and never
+            // dispatch provider discovery if physical target resolution timed out on a stalled mount.
+            let activeScanTarget = yield* resolveScanTarget(cwd);
+            providersForTools = yield* providerRegistry.getProviders;
+            if (activeScanTarget.timedOut) {
+              // R64 + R65: Never serve stale cached workspace rows when target canonicalization
+              // timed out, while preserving provider WeakMap metadata.
+              providersForTools = providersForTools.map((provider) => {
+                if (provider.workspaceSnapshots === undefined) return provider;
+                const { workspaceSnapshots: _workspaceSnapshots, ...machineOnly } = provider;
+                return ProviderRegistry.preserveProviderMeta(provider, machineOnly);
+              });
+            }
+            const targetInstanceIds = activeScanTarget.timedOut
+              ? []
+              : providersForTools
+                  .filter((provider) => provider.enabled)
+                  .map((provider) => provider.instanceId);
+            // R51 + R52 + R53: Consume each scan's ownership-filtered result and revalidate every
+            // original target against final live publications AND final scanCwd + physical
+            // directory (catching symlink retargets) instead of reloading raw `getProviders`.
+            const scannedByInstance = new Map<
+              ServerProvider["instanceId"],
+              ServerProvider | undefined
+            >();
+            const isScannedStaleAgainstLatest = (
+              latest: ServerProvider,
+              scanned: ServerProvider | undefined,
+            ): boolean => {
+              if (scanned === undefined) return true;
+              if (
+                latest.workspaceBasisEpoch !== undefined &&
+                latest.workspaceBasisEpoch !== scanned.workspaceBasisEpoch
+              ) {
+                return true;
+              }
+              if (latest.workspaceBasisRevision !== undefined) {
+                return (
+                  scanned.workspaceBasisRevision === undefined ||
+                  latest.workspaceBasisRevision > scanned.workspaceBasisRevision
+                );
+              }
+              return (
+                latest.workspaceRescannedAt !== scanned.workspaceRescannedAt ||
+                latest.enabled !== scanned.enabled ||
+                JSON.stringify(latest.auth) !== JSON.stringify(scanned.auth)
+              );
+            };
+            const runToolScans = (
+              targets: ReadonlyArray<ServerProvider["instanceId"]>,
+              pinnedScanCwd: string,
+            ) =>
+              Effect.forEach(
+                targets,
+                (targetInstanceId) =>
+                  providerRegistry
+                    .refreshWorkspaceSnapshot({
+                      instanceId: targetInstanceId,
+                      cwd,
+                      scanCwd: pinnedScanCwd,
+                      // R54 + R65: Pin sibling scans to the resolved physical directory and
+                      // revalidate physically at commit time (returning `null` on timeout).
+                      resolveScanCwd: () =>
+                        resolveScanTarget(cwd).pipe(
+                          Effect.map((target) =>
+                            target.timedOut ? null : (target.physicalScanCwd ?? target.scanCwd),
+                          ),
+                        ),
+                    })
+                    .pipe(
+                      Effect.tap((providers) =>
+                        Effect.sync(() => {
+                          scannedByInstance.set(
+                            targetInstanceId,
+                            providers.find(
+                              (candidate) => candidate.instanceId === targetInstanceId,
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+                { concurrency: "unbounded", discard: true },
+              );
+            if (targetInstanceIds.length > 0) {
+              yield* runToolScans(
+                targetInstanceIds,
+                activeScanTarget.physicalScanCwd ?? activeScanTarget.scanCwd,
+              );
+              // R58 + R60: Read live provider revisions AFTER the awaited cwd lookup and loop up
+              // to 2 bounded retry passes so providers enabled mid-scan or during the first retry
+              // batch are also scanned for workspace skills instead of falling back to machine skills.
+              let latestProviders: ReadonlyArray<ServerProvider> = [];
+              let scanCwdShiftedAgain = false;
+              for (let pass = 0; pass < 2; pass += 1) {
+                const latestScanTarget = yield* resolveScanTarget(cwd);
+                latestProviders = yield* providerRegistry.getProviders;
+                if (latestScanTarget.timedOut) {
+                  scanCwdShiftedAgain = true;
+                  break;
+                }
+                const scanCwdChanged =
+                  latestScanTarget.scanCwd !== activeScanTarget.scanCwd ||
+                  latestScanTarget.physicalScanCwd !== activeScanTarget.physicalScanCwd;
+                if (scanCwdChanged) {
+                  activeScanTarget = latestScanTarget;
+                }
+                const latestByInstance = new Map(
+                  latestProviders.map((provider) => [provider.instanceId, provider] as const),
+                );
+                const staleTargets: Array<ServerProvider["instanceId"]> = [];
+                for (const targetInstanceId of targetInstanceIds) {
+                  const latest = latestByInstance.get(targetInstanceId);
+                  const scanned = scannedByInstance.get(targetInstanceId);
+                  if (latest === undefined) {
+                    scannedByInstance.set(targetInstanceId, undefined);
+                  } else if (scanCwdChanged || isScannedStaleAgainstLatest(latest, scanned)) {
+                    staleTargets.push(targetInstanceId);
+                  }
+                }
+                for (const latest of latestProviders) {
+                  if (latest.enabled && !scannedByInstance.has(latest.instanceId)) {
+                    targetInstanceIds.push(latest.instanceId);
+                    staleTargets.push(latest.instanceId);
+                  }
+                }
+                if (staleTargets.length === 0) {
+                  scanCwdShiftedAgain = false;
+                  break;
+                }
+                yield* runToolScans(
+                  staleTargets,
+                  activeScanTarget.physicalScanCwd ?? activeScanTarget.scanCwd,
+                );
+                if (pass === 1) {
+                  const finalScanTarget = yield* resolveScanTarget(cwd);
+                  latestProviders = yield* providerRegistry.getProviders;
+                  scanCwdShiftedAgain =
+                    finalScanTarget.timedOut ||
+                    finalScanTarget.scanCwd !== activeScanTarget.scanCwd ||
+                    finalScanTarget.physicalScanCwd !== activeScanTarget.physicalScanCwd;
+                }
+              }
+              const finalByInstance = new Map(
+                latestProviders.map((provider) => [provider.instanceId, provider] as const),
+              );
+              for (const targetInstanceId of targetInstanceIds) {
+                const latest = finalByInstance.get(targetInstanceId);
+                const scanned = scannedByInstance.get(targetInstanceId);
+                if (latest === undefined) {
+                  scannedByInstance.set(targetInstanceId, undefined);
+                } else if (scanCwdShiftedAgain || isScannedStaleAgainstLatest(latest, scanned)) {
+                  const { workspaceSnapshots: _workspaceSnapshots, ...machineOnly } = latest;
+                  scannedByInstance.set(
+                    targetInstanceId,
+                    ProviderRegistry.preserveProviderMeta(latest, machineOnly),
+                  );
+                }
+              }
+              providersForTools = latestProviders.flatMap((provider) => {
+                if (!scannedByInstance.has(provider.instanceId)) {
+                  // R61: Strip unverified workspace rows from providers first observed after the
+                  // final retry pass so a concurrent scan for an old physical target cannot leak.
+                  const { workspaceSnapshots: _workspaceSnapshots, ...machineOnly } = provider;
+                  return [ProviderRegistry.preserveProviderMeta(provider, machineOnly)];
+                }
+                const scanned = scannedByInstance.get(provider.instanceId);
+                return scanned === undefined ? [] : [scanned];
+              });
+            }
           }
           return listAgentTools({
             settings: yield* serverSettings.getSettings,
             projectId,
             overrides: thread?.toolOverrides,
-            providers: yield* providerRegistry.getProviders,
+            providers: providersForTools,
             cwd,
           });
         }),
@@ -4264,6 +4646,13 @@ export const layerWsRpc = (
               const keybindingsChanges =
                 input.omitKeybindings === true ? Stream.empty : yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              // R53: Subscribe to provider changes BEFORE loading the initial snapshot so no
+              // workspaceBasisRevision published between seed read and lazy stream startup is lost.
+              const providerChanges = yield* Effect.suspend(
+                () =>
+                  providerRegistry.subscribeChanges ??
+                  Effect.succeed(providerRegistry.streamChanges),
+              ).pipe(Effect.catchDefect(() => Effect.succeed(providerRegistry.streamChanges)));
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -4299,20 +4688,21 @@ export const layerWsRpc = (
               );
               const providerStatuses = Stream.zipLatestWith(
                 // Seed the changes-only stream so early source refreshes pair with current providers.
-                Stream.concat(
-                  Stream.fromEffect(providerRegistry.getProviders),
-                  providerRegistry.streamChanges,
-                ),
+                Stream.concat(Stream.fromEffect(providerRegistry.getProviders), providerChanges),
                 usageLimitSources.streamChanges.pipe(
                   Stream.changesWith(
                     usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,
                   ),
                 ),
-                (providers, sources) =>
-                  usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
+                (providers, sources) => ({
+                  rawProviders: providers,
+                  commandProviders: usageLimitsCommand
+                    ? decorateUsageLimitsCommandProviders(providers, sources)
+                    : providers,
+                }),
               ).pipe(
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
-                Stream.mapEffect((commandProviders) =>
+                Stream.mapEffect(({ rawProviders, commandProviders }) =>
                   workspaceSnapshotsOnDemand
                     ? currentCatalogsPerCwd.pipe(
                         Effect.map((catalogsPerCwd) =>
@@ -4320,6 +4710,7 @@ export const layerWsRpc = (
                             commandProviders,
                             catalogsPerCwd,
                             catalogDigests,
+                            rawProviders,
                           ),
                         ),
                       )

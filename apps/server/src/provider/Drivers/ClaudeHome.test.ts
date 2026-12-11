@@ -6,6 +6,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
@@ -47,6 +49,35 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
           explicit,
         );
       }),
+    );
+
+    it.effect(
+      "reads case-insensitive CLAUDE_CONFIG_DIR on Windows and uses effective env HOME/USERPROFILE (S18)",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const customHome = path.resolve("/tmp/claude-env-home");
+          expect(
+            yield* resolveClaudeHomePath({ homePath: "" }, { HOME: customHome }).pipe(
+              Effect.provideService(HostProcess.Platform, "linux"),
+              Effect.provideService(HostProcess.HomeDirectory, "/tmp/raw-host-home"),
+            ),
+          ).toBe(path.resolve(customHome, ".claude"));
+          expect(
+            yield* resolveClaudeHomePath({ homePath: "~/.claude-work" }, { HOME: customHome }).pipe(
+              Effect.provideService(HostProcess.Platform, "linux"),
+              Effect.provideService(HostProcess.HomeDirectory, "/tmp/raw-host-home"),
+            ),
+          ).toBe(path.resolve(customHome, ".claude-work"));
+
+          const winConfig = "C:\\Users\\alice\\.claude-custom";
+          expect(
+            yield* resolveClaudeHomePath({ homePath: "" }, { claude_config_dir: winConfig }).pipe(
+              Effect.provideService(HostProcess.Platform, "win32"),
+              Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\raw"),
+            ),
+          ).toBe(path.resolve(winConfig));
+        }),
     );
   });
 

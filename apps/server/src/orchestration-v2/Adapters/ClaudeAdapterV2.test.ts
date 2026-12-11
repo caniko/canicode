@@ -4333,6 +4333,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             provenance: {},
             sources: [],
           }));
+        const policyReads = () =>
+          resolveSettings.mock.calls.filter(
+            ([options]) => options?.serverManagedSettings !== undefined,
+          );
         const harness = yield* makeWakeHarnessWithOptions({
           close: Queue.shutdown,
           freshQueueOnReopen: true,
@@ -4383,7 +4387,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(harness.getOpenedOptions()?.permissionMode, "auto");
         yield* finish;
         assert.equal(notices().length, 0);
-        assert.equal(resolveSettings.mock.calls.length, 0);
+        assert.equal(policyReads().length, 0);
 
         yield* start("/restricted");
         const openedOptions = harness.getOpenedOptions()!;
@@ -4436,13 +4440,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* start("/restricted");
         assert.strictEqual(harness.getOpenedOptions(), openedOptions);
         assert.deepEqual(harness.permissionModeChanges, ["auto"]);
-        assert.equal(resolveSettings.mock.calls.length, 1);
+        assert.equal(policyReads().length, 1);
         yield* finish;
 
         yield* start("/restricted-worktree");
         assert.equal(harness.getOpenedOptions()?.permissionMode, "default");
         assert.isUndefined(harness.getOpenedOptions()?.allowDangerouslySkipPermissions);
-        assert.equal(resolveSettings.mock.calls.length, 2);
+        assert.equal(policyReads().length, 2);
         yield* finish;
 
         yield* start("/unrestricted");
@@ -4541,7 +4545,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ["auto"],
           "A CLI policy downgrade must not be restored to bypass on the next turn",
         );
-        assert.equal(resolveSettings.mock.calls.length, 3);
+        assert.equal(policyReads().length, 3);
         yield* harness.offerAndWait(
           claudeSdkFrame({
             type: "system",
@@ -4699,11 +4703,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* fileSystem.writeFileString(settingsFile, "{ invalid json");
           assert.equal((yield* open).permissionMode, "auto");
           yield* fileSystem.remove(settingsFile);
-          const resolveSettings = vi
-            .mocked(ClaudeSdk.resolveSettings)
-            .mockClear()
-            .mockRejectedValueOnce(new Error("Cannot resolve managed settings"))
-            .mockResolvedValue({ effective: {}, provenance: {}, sources: [] });
+          const policyReadCwds: Array<string | undefined> = [];
+          vi.mocked(ClaudeSdk.resolveSettings).mockImplementation(async (options) => {
+            if (
+              options?.serverManagedSettings !== undefined &&
+              policyReadCwds.push(options.cwd) === 1
+            ) {
+              throw new Error("Cannot resolve managed settings");
+            }
+            return { effective: {}, provenance: {}, sources: [] };
+          });
           const harness = yield* makeWakeHarnessWithOptions({
             settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: home },
             close: Queue.shutdown,
@@ -4729,17 +4738,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             );
             if (ordinal === 1) assert.isUndefined(options.allowDangerouslySkipPermissions);
             else assert.equal(options.allowDangerouslySkipPermissions, true);
-            assert.equal(resolveSettings.mock.calls.length, ordinal);
+            assert.equal(policyReadCwds.length, ordinal);
             yield* harness.offerAndWait(
               makeResultFrame({ uuid: `settings-recovery-result-${ordinal}`, result: "Done." }),
             );
             assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
           }
           assert.equal(harness.offeredMessages.length, 2);
-          assert.equal(
-            resolveSettings.mock.calls[0]?.[0]?.cwd,
-            resolveSettings.mock.calls[1]?.[0]?.cwd,
-          );
+          assert.equal(policyReadCwds[0], policyReadCwds[1]);
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

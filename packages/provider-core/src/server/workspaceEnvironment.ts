@@ -4,18 +4,25 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeUtil from "node:util";
-import * as NodeZlib from "node:zlib";
-import * as NodePerfHooks from "node:perf_hooks";
-import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import {
   OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
   OPERATOR_REQUEST_CREATE_ENDPOINT_ENV,
 } from "./mcpSession.ts";
-
-const usesWindowsPaths = NodePath.sep === "\\";
+import * as NodeZlib from "node:zlib";
+import * as NodePerfHooks from "node:perf_hooks";
+import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
+import {
+  SpawnExecutableResolution,
+  anchorResolvedExecutablePath,
+  canonicalWindowsCachePath,
+  inspectPosixEnvNodeShebang,
+  preserveWindowsVerbatimNamespace,
+  resolveNativeHostInterpreter,
+} from "@t3tools/shared/shell";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 export type WorkspaceEnvironmentDelta = Readonly<Record<string, string | null>>;
 
@@ -148,8 +155,234 @@ export function buildCleanDirenvProbeBaseline(
   for (const name of Object.keys(env))
     if (name.toUpperCase() !== "DIRENV_CONFIG" && isBaselineControl(name)) delete env[name];
   // Cargo's build directory, wrapper and incremental setting are ordinary inherited values.
-  applyLayer(env, selectionVars, usesWindowsPaths, isBaselineControl);
+  applyLayer(
+    env,
+    selectionVars,
+    HostProcess.Platform.defaultValue() === "win32",
+    isBaselineControl,
+  );
   return env;
+}
+
+function sanitizeAppImageBaseline(
+  env: NodeJS.ProcessEnv,
+  rawHost: Readonly<NodeJS.ProcessEnv>,
+): NodeJS.ProcessEnv {
+  const withAppImageMarkers: NodeJS.ProcessEnv =
+    env.APPIMAGE === undefined &&
+    env.APPDIR === undefined &&
+    (rawHost.APPIMAGE !== undefined || rawHost.APPDIR !== undefined)
+      ? {
+          ...env,
+          ...(rawHost.APPIMAGE === undefined ? {} : { APPIMAGE: rawHost.APPIMAGE }),
+          ...(rawHost.APPDIR === undefined ? {} : { APPDIR: rawHost.APPDIR }),
+        }
+      : env;
+  return stripAppImageRuntimeEnv(withAppImageMarkers);
+}
+
+function unwindDirenvBaseline(
+  hostEnvironment: Readonly<NodeJS.ProcessEnv>,
+  windows: boolean,
+  tolerateInvalidDiff = false,
+) {
+  const host = buildCleanDirenvProbeBaseline(hostEnvironment);
+  const key = (name: string) => (windows ? name.toUpperCase() : name);
+  const diff = windows
+    ? Object.entries(hostEnvironment).findLast(([name]) => key(name) === "DIRENV_DIFF")?.[1]
+    : hostEnvironment.DIRENV_DIFF;
+  if (!diff) return { host: sanitizeAppImageBaseline(host, hostEnvironment) };
+
+  const readSide = (side: unknown) => {
+    const values = side ?? {};
+    if (!record(values)) throw new Error();
+    const entries = new Map<string, string>();
+    for (const [name, value] of Object.entries(values)) {
+      if (typeof value !== "string") throw new Error();
+      if (!isBaselineControl(name) && name.toUpperCase() !== "PWD") entries.set(key(name), value);
+    }
+    return entries;
+  };
+  // Decode directly; never discover or execute a hook to reconstruct the host baseline.
+  let prev: Map<string, string>;
+  let next: Map<string, string>;
+  try {
+    const parsed: unknown = JSON.parse(
+      NodeZlib.inflateSync(Buffer.from(diff, "base64url")).toString("utf8"),
+    );
+    if (!record(parsed)) throw new Error();
+    prev = readSide(parsed.p);
+    next = readSide(parsed.n);
+  } catch (error) {
+    if (tolerateInvalidDiff) return { host: sanitizeAppImageBaseline(host, hostEnvironment) };
+    throw error;
+  }
+  const current = windows
+    ? Object.fromEntries(Object.entries(host).map(([name, value]) => [key(name), value]))
+    : host;
+  const restored = new Map<string, string | null>();
+  for (const name of new Set([...prev.keys(), ...next.keys()])) {
+    const before = prev.get(name);
+    const loaded = next.get(name);
+    const now = Object.hasOwn(current, name) ? current[name] : undefined;
+    if (now === loaded) {
+      restored.set(name, before ?? null);
+    } else if (name === "PATH") {
+      const separator = windows ? ";" : ":";
+      const beforeParts = before ? before.split(separator) : [];
+      const loadedParts = loaded ? loaded.split(separator) : [];
+      const nowParts = now ? now.split(separator) : [];
+      const originalBeforeCounts = new Map<string, number>();
+      for (const entry of beforeParts) {
+        const id = key(entry);
+        originalBeforeCounts.set(id, (originalBeforeCounts.get(id) ?? 0) + 1);
+      }
+      let loadedSpanStart = -1;
+      if (loadedParts.length > 0 && loadedParts.length <= nowParts.length) {
+        for (let i = 0; i <= nowParts.length - loadedParts.length; i++) {
+          let matches = true;
+          for (let j = 0; j < loadedParts.length; j++) {
+            if (key(nowParts[i + j]!) !== key(loadedParts[j]!)) {
+              matches = false;
+              break;
+            }
+          }
+          if (matches) {
+            loadedSpanStart = i;
+            break;
+          }
+        }
+      }
+      let unwoundParts: Array<string>;
+      if (loadedSpanStart >= 0) {
+        unwoundParts = [
+          ...nowParts.slice(0, loadedSpanStart),
+          ...beforeParts,
+          ...nowParts.slice(loadedSpanStart + loadedParts.length),
+        ];
+      } else {
+        // Match `before` inside `loaded` to separate prepended (left) vs appended (right) direnv entries.
+        let contiguousStart = -1;
+        if (beforeParts.length > 0 && beforeParts.length <= loadedParts.length) {
+          for (let i = 0; i <= loadedParts.length - beforeParts.length; i++) {
+            let matches = true;
+            for (let j = 0; j < beforeParts.length; j++) {
+              if (key(loadedParts[i + j]!) !== key(beforeParts[j]!)) {
+                matches = false;
+                break;
+              }
+            }
+            if (matches) {
+              contiguousStart = i;
+              break;
+            }
+          }
+        }
+        const dropLeft = new Map<string, number>();
+        const dropRight = new Map<string, number>();
+        if (contiguousStart >= 0) {
+          for (let i = 0; i < contiguousStart; i++) {
+            const id = key(loadedParts[i]!);
+            dropLeft.set(id, (dropLeft.get(id) ?? 0) + 1);
+          }
+          for (let i = contiguousStart + beforeParts.length; i < loadedParts.length; i++) {
+            const id = key(loadedParts[i]!);
+            dropRight.set(id, (dropRight.get(id) ?? 0) + 1);
+          }
+        } else {
+          let b = 0;
+          let firstMatch = -1;
+          for (let i = 0; i < loadedParts.length; i++) {
+            const id = key(loadedParts[i]!);
+            if (b < beforeParts.length && id === key(beforeParts[b]!)) {
+              if (firstMatch < 0) firstMatch = i;
+              b++;
+            } else if (firstMatch < 0) {
+              dropLeft.set(id, (dropLeft.get(id) ?? 0) + 1);
+            } else {
+              dropRight.set(id, (dropRight.get(id) ?? 0) + 1);
+            }
+          }
+        }
+        const nowCounts = new Map<string, number>();
+        for (const entry of nowParts) {
+          const id = key(entry);
+          nowCounts.set(id, (nowCounts.get(id) ?? 0) + 1);
+        }
+        // Never drop more occurrences than exceed `before`, so surviving host entries are preserved.
+        const excessBudget = new Map<string, number>();
+        for (const [id, count] of nowCounts) {
+          const excess = count - (originalBeforeCounts.get(id) ?? 0);
+          if (excess > 0) excessBudget.set(id, excess);
+        }
+        const afterLeft: Array<string> = [];
+        for (const entry of nowParts) {
+          const id = key(entry);
+          const drop = dropLeft.get(id) ?? 0;
+          const budget = excessBudget.get(id) ?? 0;
+          if (drop > 0 && budget > 0) {
+            dropLeft.set(id, drop - 1);
+            excessBudget.set(id, budget - 1);
+          } else {
+            afterLeft.push(entry);
+          }
+        }
+        const afterRight: Array<string> = [];
+        for (let i = afterLeft.length - 1; i >= 0; i--) {
+          const entry = afterLeft[i]!;
+          const id = key(entry);
+          const drop = dropRight.get(id) ?? 0;
+          const budget = excessBudget.get(id) ?? 0;
+          if (drop > 0 && budget > 0) {
+            dropRight.set(id, drop - 1);
+            excessBudget.set(id, budget - 1);
+          } else {
+            afterRight.push(entry);
+          }
+        }
+        afterRight.reverse();
+        unwoundParts = afterRight;
+      }
+      const kept: Array<string> = [];
+      const seenCounts = new Map<string, number>();
+      for (const entry of unwoundParts) {
+        const id = key(entry);
+        const seen = seenCounts.get(id) ?? 0;
+        const allowed = Math.max(1, originalBeforeCounts.get(id) ?? 0);
+        if (seen >= allowed) continue;
+        seenCounts.set(id, seen + 1);
+        kept.push(entry);
+      }
+      restored.set(name, kept.length === 0 ? null : kept.join(separator));
+    }
+  }
+  const unwind: Record<string, string | null> = Object.fromEntries(restored);
+  applyLayer(host, unwind, windows);
+  const sanitized = sanitizeAppImageBaseline(host, hostEnvironment);
+  for (const name of new Set([
+    ...Object.keys(unwind),
+    ...Object.keys(host),
+    ...Object.keys(sanitized),
+  ])) {
+    const beforeSanitize = Object.hasOwn(host, name) ? host[name] : undefined;
+    const afterSanitize = Object.hasOwn(sanitized, name) ? sanitized[name] : undefined;
+    if (beforeSanitize !== afterSanitize) {
+      unwind[name] = afterSanitize ?? null;
+    }
+  }
+  return { host: sanitized, unwind };
+}
+
+export function workspaceBaselineFingerprint(
+  hostEnvironment: Readonly<NodeJS.ProcessEnv>,
+  isWindows = HostProcess.Platform.defaultValue() === "win32",
+): string {
+  const { host } = unwindDirenvBaseline(hostEnvironment, isWindows, true);
+  const hash = NodeCrypto.createHash("sha256");
+  for (const [name, value] of Object.entries(host).sort()) {
+    hash.update(`${name.length}:${name}${value?.length ?? -1}:${value ?? ""}`, "utf16le");
+  }
+  return hash.digest("hex");
 }
 
 type ConsumerBase = {
@@ -169,6 +402,7 @@ type WorkspaceConsumer = ConsumerBase &
         readonly kind: "acp-terminal";
         readonly delta?: WorkspaceEnvironmentDelta;
         readonly sessionEnv?: EnvironmentLayer;
+        readonly instanceEnv?: EnvironmentLayer;
         readonly requestEnv?: EnvironmentLayer;
       }
     | {
@@ -203,7 +437,7 @@ export function composeWorkspaceConsumerEnv(
 export function composeWorkspaceConsumerEnv(
   input: WorkspaceConsumer,
 ): ConsumerEnv | WorkspaceMcpEnv {
-  const windows = input.isWindows ?? usesWindowsPaths;
+  const windows = input.isWindows ?? HostProcess.Platform.defaultValue() === "win32";
   if (
     input.kind === "pty" &&
     input.workspace?.source === "borrowed-provider" &&
@@ -212,7 +446,7 @@ export function composeWorkspaceConsumerEnv(
   ) {
     throw new Error("Borrowed workspace environments require a hook-free PTY");
   }
-  const env = buildCleanDirenvProbeBaseline(input.baseEnv);
+  const { host: env } = unwindDirenvBaseline(input.baseEnv, windows, true);
   for (const name of Object.keys(env)) if (name.toUpperCase() === "DIRENV_CONFIG") delete env[name];
   // Borrowing and consumers do not inherit direnv's load bookkeeping or shell startup hooks.
   const skip = (name: string) => isShellControl(name) || isBridgeVariable(name);
@@ -225,6 +459,7 @@ export function composeWorkspaceConsumerEnv(
     case "acp-terminal":
       applyLayer(env, input.sessionEnv, windows, skip);
       applyLayer(env, input.delta, windows, skip);
+      applyLayer(env, input.instanceEnv, windows, skip);
       applyLayer(env, input.requestEnv, windows, skip);
       break;
     case "workspace-mcp":
@@ -282,12 +517,111 @@ export interface WorkspaceEnvironmentResolverOptions {
     options: { readonly cwd: string; readonly env: Readonly<NodeJS.ProcessEnv> },
   ) => Promise<string>;
   readonly promotionActive?: (cwd: string) => Promise<boolean>;
+  readonly resolveRealPath?: (path: string) => Promise<string>;
 }
 
-const run = NodeUtil.promisify(NodeChildProcess.execFile);
 const commandLimits = { timeout: 10_000, maxBuffer: 8 * 1024 * 1024 };
+const DIRENV_EXPORT_TIMEOUT_MS = 120_000;
+const DIRENV_SIGKILL_GRACE_MS = 1_000;
 const conventionalInputs = [".envrc", "flake.nix", "flake.lock"];
 const maxCacheEntries = 128;
+
+/**
+ * Spawns `direnv` in its own POSIX process group (when non-Windows) and escalates `SIGTERM` to
+ * `SIGKILL` after a bounded grace window, settling the promise even if the child ignores `SIGTERM`
+ * so a hung `direnv` can never wedge a single-flight slot indefinitely (R68).
+ */
+export function runDirenvProcess(
+  executable: string,
+  args: readonly string[],
+  options: {
+    readonly cwd: string;
+    readonly env: Readonly<NodeJS.ProcessEnv>;
+    readonly timeout: number;
+    readonly maxBuffer: number;
+  },
+): Promise<{ readonly stdout: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const isPosix = HostProcess.Platform.defaultValue() !== "win32";
+    const child = NodeChildProcess.spawn(executable, [...args], {
+      cwd: options.cwd,
+      env: options.env,
+      detached: isPosix,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const chunks: Array<Buffer> = [];
+    let totalBytes = 0;
+    let settled = false;
+    let timedOut = false;
+
+    const killGroup = (signal: NodeJS.Signals) => {
+      try {
+        if (isPosix && child.pid !== undefined) {
+          process.kill(-child.pid, signal);
+        } else {
+          child.kill(signal);
+        }
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          /* Process already exited. */
+        }
+      }
+    };
+
+    const finish = (error?: Error, stdout?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(termTimer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      if (error !== undefined) rejectPromise(error);
+      else resolvePromise({ stdout: stdout ?? "" });
+    };
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled || timedOut) return;
+      totalBytes += chunk.length;
+      if (totalBytes > options.maxBuffer) {
+        killGroup("SIGKILL");
+        finish(new Error(`direnv output exceeded maxBuffer (${options.maxBuffer} bytes)`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr?.resume();
+    child.once("error", (error) => {
+      if (!timedOut) finish(error);
+    });
+    child.once("close", (code, signal) => {
+      if (timedOut) return;
+      if (code === 0 && signal === null) {
+        finish(undefined, Buffer.concat(chunks).toString("utf8"));
+      } else {
+        const exitError = Object.assign(
+          new Error(`Process exited with code=${String(code)} signal=${String(signal)}`),
+          code === null ? {} : { code },
+        );
+        finish(exitError);
+      }
+    });
+
+    // @effect-diagnostics-next-line globalTimers:off -- Bounded child timeout inside Promise helper.
+    const termTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killGroup("SIGTERM");
+      // @effect-diagnostics-next-line globalTimers:off -- Escalate SIGTERM to SIGKILL and settle.
+      setTimeout(() => {
+        killGroup("SIGKILL");
+        finish(new Error(`direnv timed out after ${options.timeout}ms`));
+      }, DIRENV_SIGKILL_GRACE_MS);
+    }, options.timeout);
+    termTimer.unref?.();
+  });
+}
 
 function isMissing(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
@@ -310,12 +644,15 @@ async function canonicalizePath(raw: string): Promise<string | undefined> {
   const direct = await optional(NodeFSP.realpath(raw));
   if (direct !== undefined) return direct;
   const { root } = NodePath.parse(raw);
-  const parts = raw.slice(root.length).split(usesWindowsPaths ? /[\\/]+/ : NodePath.sep);
+  const parts = raw
+    .slice(root.length)
+    .split(HostProcess.Platform.defaultValue() === "win32" ? /[\\/]+/ : NodePath.sep);
   let acc = root;
   for (const part of parts) {
     if (!part || part === ".") continue;
     const candidate = acc
-      ? acc.endsWith(NodePath.sep) || (usesWindowsPaths && acc.endsWith("/"))
+      ? acc.endsWith(NodePath.sep) ||
+        (HostProcess.Platform.defaultValue() === "win32" && acc.endsWith("/"))
         ? `${acc}${part}`
         : `${acc}${NodePath.sep}${part}`
       : part;
@@ -380,12 +717,49 @@ async function linksToWorktree(dotGit: string, gitDir: string) {
   );
 }
 
+async function resolveHostCommandExecutable(
+  command: string,
+  env: Readonly<NodeJS.ProcessEnv>,
+): Promise<string> {
+  const platform = HostProcess.Platform.defaultValue();
+  const resolveExecutable = SpawnExecutableResolution.defaultValue();
+  const found =
+    platform === "win32"
+      ? await resolveNativeHostInterpreter(command, platform, env, resolveExecutable)
+      : await resolveExecutable(command, platform, env);
+  if (found === undefined) {
+    throw Object.assign(new Error(`Command not found in host lookup PATH: ${command}`), {
+      code: "ENOENT",
+    });
+  }
+  const anchored = anchorResolvedExecutablePath(found, platform);
+  if (platform !== "win32") {
+    const hasCwdDependentPath = (env.PATH ?? "")
+      .split(":")
+      .some((entry) => entry === "" || !NodePath.isAbsolute(entry));
+    const shebang = await inspectPosixEnvNodeShebang(anchored, platform);
+    if (
+      shebang.kind !== "none" &&
+      (hasCwdDependentPath || (shebang.kind === "unsupported-env" && shebang.cwdRelative === true))
+    ) {
+      throw new Error(
+        shebang.kind === "unsupported-env"
+          ? shebang.reason
+          : `${command} launcher is PATH-dependent`,
+      );
+    }
+  }
+  return anchored;
+}
+
 async function gitDirectory(cwd: string, host: Readonly<NodeJS.ProcessEnv>, common = false) {
   const env = Object.fromEntries(
     Object.entries(host).filter(([name]) => !name.toUpperCase().startsWith("GIT_")),
   );
-  const { stdout } = await run(
-    "git",
+  // R47: Pin `git` strictly from the trusted host PATH before running in an unapproved workspace.
+  const gitExecutable = await resolveHostCommandExecutable("git", env);
+  const { stdout } = await runDirenvProcess(
+    gitExecutable,
     ["rev-parse", "--path-format=absolute", common ? "--git-common-dir" : "--git-dir"],
     { cwd, env, ...commandLimits },
   );
@@ -403,9 +777,14 @@ async function promotionActive(cwd: string, host: Readonly<NodeJS.ProcessEnv>) {
   if (await optional(NodeFSP.lstat(marker))) return true;
   if (await optional(NodeFSP.lstat(lock))) {
     try {
-      await run(
-        "flock",
-        ["--shared", "--nonblock", "--conflict-exit-code", "75", "--", lock, "true"],
+      // R47: Pin both `flock` and `true` strictly from trusted host PATH before approval.
+      const [flockExecutable, trueExecutable] = await Promise.all([
+        resolveHostCommandExecutable("flock", host),
+        resolveHostCommandExecutable("true", host),
+      ]);
+      await runDirenvProcess(
+        flockExecutable,
+        ["--shared", "--nonblock", "--conflict-exit-code", "75", "--", lock, trueExecutable],
         { cwd, env: host, ...commandLimits },
       );
     } catch (error) {
@@ -585,65 +964,60 @@ interface Slot {
   flight: Promise<WorkspaceEnvironmentResolution> | undefined;
 }
 
+const FS_OP_TIMEOUT_MS = 5_000;
+
+function withFsTimeout<T>(promise: Promise<T>, timeoutMs: number = FS_OP_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    // @effect-diagnostics-next-line globalTimers:off
+    const timer = setTimeout(() => {
+      rejectPromise(
+        new Error(`Workspace environment filesystem check timed out after ${timeoutMs}ms`),
+      );
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolvePromise(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        rejectPromise(error);
+      },
+    );
+  });
+}
+
 export function makeWorkspaceEnvironmentResolver(
   options: WorkspaceEnvironmentResolverOptions = {},
 ): WorkspaceEnvironmentResolver {
-  const hostEnvironment = options.hostEnvironment ?? process.env;
   const direnv =
     options.runDirenv ??
-    (async (args, opts) =>
-      (
-        await run("direnv", args, {
+    (async (args, opts) => {
+      // R46 + R66: Pin `direnv` strictly from the trusted host environment under a bounded FS
+      // deadline before spawning in an unapproved workspace cwd.
+      const executable = await withFsTimeout(resolveHostCommandExecutable("direnv", opts.env));
+      return (
+        await runDirenvProcess(executable, args, {
           ...opts,
           ...commandLimits,
-          timeout: args[0] === "export" ? 120_000 : commandLimits.timeout,
+          timeout: args[0] === "export" ? DIRENV_EXPORT_TIMEOUT_MS : commandLimits.timeout,
         })
-      ).stdout);
+      ).stdout;
+    });
   const checkPromotion = options.promotionActive ?? promotionActive;
+  const resolveRealPath = options.resolveRealPath ?? NodeFSP.realpath;
+  const boundedRealPath = (target: string) => withFsTimeout(resolveRealPath(target));
+  const boundedSnapshot = (paths: readonly string[]) => withFsTimeout(snapshot(paths));
+  const boundedCheckPromotion = (dir: string, env: NodeJS.ProcessEnv) =>
+    withFsTimeout(checkPromotion(dir, env));
   const slots = new Map<string, { readonly cwd: string; readonly slot: Slot }>();
 
-  const reverseDirenvDiff = (raw: string): WorkspaceEnvironmentDelta => {
-    const parsed: unknown = JSON.parse(
-      NodeZlib.inflateSync(Buffer.from(raw, "base64url")).toString("utf8"),
-    );
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-    const { p, n } = parsed as { p?: unknown; n?: unknown };
-    const prev = p ?? {};
-    const next = n ?? {};
-    if (
-      typeof prev !== "object" ||
-      prev === null ||
-      Array.isArray(prev) ||
-      typeof next !== "object" ||
-      next === null ||
-      Array.isArray(next)
-    ) {
-      throw new Error();
-    }
-    const unwind: Record<string, string | null> = {};
-    for (const [name, value] of Object.entries(next)) {
-      if (typeof value !== "string") throw new Error();
-      if (!isBaselineControl(name) && name.toUpperCase() !== "PWD") {
-        unwind[name] = null;
-      }
-    }
-    for (const [name, value] of Object.entries(prev)) {
-      if (typeof value !== "string") throw new Error();
-      if (!isBaselineControl(name) && name.toUpperCase() !== "PWD") {
-        unwind[name] = value;
-      }
-    }
-    return unwind;
-  };
-
   const baseline = () => {
-    if (!hostEnvironment.DIRENV_DIFF)
-      return { host: buildCleanDirenvProbeBaseline(hostEnvironment) };
-    // Decode and reverse DIRENV_DIFF directly without discovering or executing hooks.
-    const unwind = reverseDirenvDiff(hostEnvironment.DIRENV_DIFF);
-    const host = buildCleanDirenvProbeBaseline(hostEnvironment);
-    applyLayer(host, unwind, usesWindowsPaths);
-    return { host, unwind };
+    return unwindDirenvBaseline(
+      options.hostEnvironment ?? process.env,
+      HostProcess.Platform.defaultValue() === "win32",
+    );
   };
 
   const context = async (
@@ -656,7 +1030,12 @@ export function makeWorkspaceEnvironmentResolver(
       .filter(([name]) => !isBaselineControl(name))
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const selection = Object.fromEntries(entries);
-    const cwd = await NodeFSP.realpath(request.cwd);
+    // Collapse redundant `\\?\` / `\\.\` prefixes on ordinary Windows paths so alternating alias
+    // spellings share one identical probe cwd, slot key, watch signature, and invalidation identity,
+    // while keeping verbatim-required paths (trailing dot/space, DOS devices, >= MAX_PATH) intact.
+    const cwd = canonicalWindowsCachePath(
+      preserveWindowsVerbatimNamespace(request.cwd, await boundedRealPath(request.cwd)),
+    );
     return {
       cwd,
       baselineGeneration,
@@ -707,10 +1086,11 @@ export function makeWorkspaceEnvironmentResolver(
       if (found.allowed === 2) return { status: "denied", cwd, rcPath, baselineGeneration };
       if ((found.allowed !== 0 && found.allowed !== 1) || parsed.state.loadedRC != null)
         return failure(ctx, "probe", rcPath);
-      const files = found.allowed === 0 ? await snapshot(watchedPaths(rcPath, watches)) : undefined;
+      const files =
+        found.allowed === 0 ? await boundedSnapshot(watchedPaths(rcPath, watches)) : undefined;
       if (
-        (await checkPromotion(cwd, ctx.host)) ||
-        (!inside(cwd, rcPath) && (await checkPromotion(NodePath.dirname(rcPath), ctx.host)))
+        (await boundedCheckPromotion(cwd, ctx.host)) ||
+        (!inside(cwd, rcPath) && (await boundedCheckPromotion(NodePath.dirname(rcPath), ctx.host)))
       ) {
         return failure(ctx, "promotion", rcPath);
       }
@@ -808,15 +1188,15 @@ export function makeWorkspaceEnvironmentResolver(
       let profiles = paths.filter((path) => isNixProfile(root, path));
       if (profiles.length === 0) {
         const cache = NodePath.join(root, ".direnv");
-        profiles = ((await optional(NodeFSP.readdir(cache))) ?? [])
+        profiles = ((await optional(withFsTimeout(NodeFSP.readdir(cache)))) ?? [])
           .map((name) => NodePath.join(cache, name))
           .filter((path) => isNixProfile(root, path))
           .sort();
       }
-      const files = await snapshot(watchedPaths(before.rcPath, [...paths, ...profiles]));
+      const files = await boundedSnapshot(watchedPaths(before.rcPath, [...paths, ...profiles]));
       const observedFiles = new Map(files);
       if (profiles.length > 0) {
-        const receiptRoots = await direnvReceiptRoots(ctx.env, ctx.cwd);
+        const receiptRoots = await withFsTimeout(direnvReceiptRoots(ctx.env, ctx.cwd));
         let newestInput = 0n;
         for (const path of paths) {
           const file = observedFiles.get(path);
@@ -848,7 +1228,7 @@ export function makeWorkspaceEnvironmentResolver(
       if (changed) return changed;
       const watchedSignature = signature(files);
       if (
-        watchedSignature !== signature(await snapshot(files.map(([path]) => path))) ||
+        watchedSignature !== signature(await boundedSnapshot(files.map(([path]) => path))) ||
         !current(ctx, slot, epoch)
       )
         return failure(ctx, "changed", before.rcPath);
@@ -966,7 +1346,7 @@ export function makeWorkspaceEnvironmentResolver(
             : await matchingInputs(provider.cwd, ctx.cwd, watchedInputs, true);
         if (watchedInputs.length > 0 && !watchedBefore) return fail();
         const rootVars = new Set(request.rootVars);
-        const windows = usesWindowsPaths;
+        const windows = HostProcess.Platform.defaultValue() === "win32";
         const isBorrowedBlockedKey = (name: string) =>
           isShellControl(name) ||
           isBridgeVariable(name) ||
@@ -1106,11 +1486,19 @@ export function makeWorkspaceEnvironmentResolver(
       const clear = (canonical: string) => {
         for (const [key, entry] of slots) if (entry.cwd === canonical) slots.delete(key);
       };
-      const canonical = await optional(NodeFSP.realpath(cwd));
+      const rawCanonical = await optional(boundedRealPath(cwd));
+      const canonical =
+        rawCanonical === undefined
+          ? undefined
+          : canonicalWindowsCachePath(preserveWindowsVerbatimNamespace(cwd, rawCanonical));
       if (canonical !== undefined) {
         clear(canonical);
       } else {
-        clear(NodePath.resolve(cwd));
+        const fallback =
+          cwd.startsWith("\\\\?\\") || cwd.startsWith("\\\\.\\")
+            ? cwd
+            : preserveWindowsVerbatimNamespace(cwd, NodePath.resolve(cwd));
+        clear(canonicalWindowsCachePath(fallback));
       }
     },
   };
