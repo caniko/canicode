@@ -58,6 +58,35 @@ const expectedSchemaNames = [...activeTurnItemIndexNames, "web_push_subscription
 
 const migrationsAfter = (id: number) => migrationManifest.filter(([entryId]) => entryId > id);
 
+it.effect.each([false, true])(
+  "upgrades a v133 Fleetix journal (ack column present: %s)",
+  (patched) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 133 });
+      if (patched) {
+        yield* sql`ALTER TABLE fleetix_claim_journal ADD COLUMN hub_acknowledged INTEGER NOT NULL DEFAULT 0`;
+      }
+      yield* sql`
+      INSERT INTO fleetix_claim_journal (claim_id, parent_thread_id, host, holder, confirmed_stopped)
+      VALUES ('lease', 'parent', 'nomad', 'holder', 1)
+    `;
+      if (patched) yield* sql`UPDATE fleetix_claim_journal SET hub_acknowledged = 1`;
+      assert.deepStrictEqual(yield* runMigrations(), migrationsAfter(133));
+      assert.deepStrictEqual(
+        yield* sql`SELECT claim_id, confirmed_stopped, hub_acknowledged, release_attempted FROM fleetix_claim_journal`,
+        [
+          {
+            claim_id: "lease",
+            confirmed_stopped: 1,
+            hub_acknowledged: Number(patched),
+            release_attempted: 0,
+          },
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 describe("Web Push migration id collisions", () => {
   // Fork builds recorded Web Push at 73, then 74, 78, 80, 86, then 117, before upstream took each id.
   it.effect.each([73, 74, 78, 80, 86, 117, 127])(

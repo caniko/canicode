@@ -1419,7 +1419,13 @@ const make = Effect.gen(function* () {
         claimId: claim.id,
       });
     }).pipe(Effect.catchIf(localParentMissing, () => Effect.void));
-    if (!(yield* fleetix.releasePersistedClaim(claim, { confirmedStopped }, clearTask))) {
+    if (
+      !(yield* fleetix.releasePersistedClaim(
+        claim,
+        { parentThreadId, confirmedStopped },
+        clearTask,
+      ))
+    ) {
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
         message: "Fleetix claim release was not acknowledged.",
@@ -1452,7 +1458,10 @@ const make = Effect.gen(function* () {
       remote,
     );
     const attempt = Effect.gen(function* () {
-      if (task.result !== null) {
+      if (
+        task.result !== null ||
+        (remote.stoppedThere === false && remote.directStop !== undefined)
+      ) {
         const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
         const stopRunId =
           remote.stoppedThere === false
@@ -1461,9 +1470,16 @@ const make = Effect.gen(function* () {
               ? undefined
               : remote.runId;
         // Follow-up tasks sharing this peer thread each count their own Stops.
-        const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
+        const key =
+          remote.directStop?.key ??
+          (remote.runId === undefined ? count : `${count}:${remote.runId}`);
         const stopRemote = stopRunId === remote.runId ? remote : { ...remote, runId: stopRunId };
-        const stopOutcome = yield* stopTaskThere(scope, stopRemote, key).pipe(
+        const stopOutcome = yield* stopTaskThere(
+          scope,
+          stopRemote,
+          key,
+          remote.directStop?.reason,
+        ).pipe(
           Effect.catchIf(isModeRefusal, (error) =>
             Effect.logWarning("A linked environment refused to stop a delegated task", {
               taskId,
@@ -1488,8 +1504,8 @@ const make = Effect.gen(function* () {
         yield* complete(
           parentThreadId,
           taskId,
-          terminalStatus(task.status),
-          task.result,
+          task.result === null ? "cancelled" : terminalStatus(task.status),
+          task.result ?? cancellationMessage(remote.directStop?.reason),
           observed,
           remote.stopCount,
         ).pipe(Effect.retry(followRetry));
@@ -1682,6 +1698,9 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const cancellationMessage = (reason: string | undefined) =>
+    reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
+
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
       const remote = task.remoteChild;
@@ -1697,6 +1716,45 @@ const make = Effect.gen(function* () {
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
+      const currentStatus = () =>
+        ({
+          taskId: task.id,
+          status: task.result === null ? "cancel_requested" : terminalStatus(task.status),
+        }) satisfies OrchestratorMcpTaskCancelResult;
+      const runId = task.result === null || task.status === "cancelled" ? remote.runId : undefined;
+      // The intent's receipt binds the request key to one peer operation, even if completion wins.
+      const intent = yield* threads
+        .dispatch({
+          type: "delegated_task.remote.stop",
+          commandId: CommandId.make(`command:remote-task-stop:${task.id}:${key}`),
+          parentThreadId: task.threadId,
+          taskId: task.id,
+          ...(runId === undefined ? {} : { runId }),
+          directStop: { key, ...(reason === undefined ? {} : { reason }) },
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Unable to record the cancellation.",
+              }),
+          ),
+        );
+      const recorded = intent.storedEvents.find(
+        ({ event }) => event.type === "subagent.updated",
+      )?.event;
+      const target =
+        recorded?.type === "subagent.updated" ? recorded.payload.remoteChild : undefined;
+      if (target === undefined) return currentStatus();
+      if (
+        intent.replayed &&
+        (remote.stopCount !== target.stopCount || remote.stoppedThere === true)
+      ) {
+        return currentStatus();
+      }
+      const stopRemote = { ...remote, runId: target.stopRunId };
+      const stopReason = target.directStop?.reason;
       const observeStop = Effect.fn("RemoteDelegation.observeStop")(function* (
         outcome: StopOutcome,
       ): Effect.fn.Return<"stopped" | "unreachable" | undefined> {
@@ -1707,7 +1765,7 @@ const make = Effect.gen(function* () {
         }
         // An interrupt receipt is not terminal proof. Let an active follower keep renewing.
         if (task.result === null && following.has(task.id)) return;
-        return yield* confirmRemoteTerminal(there, remote, 5_000, {
+        return yield* confirmRemoteTerminal(there, stopRemote, 5_000, {
           wholeThread: outcome.kind === "thread",
         }).pipe(
           Effect.map((state) =>
@@ -1722,55 +1780,16 @@ const make = Effect.gen(function* () {
         record.pipe(
           Effect.retry(followRetry),
           Effect.tap(() =>
-            remote.fleetixClaim === undefined
-              ? Effect.void
-              : followOne(task.threadId, task.id).pipe(Effect.forkIn(followers), Effect.asVoid),
+            followOne(task.threadId, task.id).pipe(Effect.forkIn(followers), Effect.asVoid),
           ),
           // Keep the captured proof even if the caller disconnects during write backoff.
           Effect.forkIn(followers, { startImmediately: true }),
           Effect.flatMap(Fiber.join),
         );
 
-      if (task.result !== null) {
-        // Best effort: the result stands whether or not the stop gets there.
-        // Preserve run-scoped stopTaskThere on retries of an already-cancelled task so a queued-run
-        // cancel retry does not escalate into a whole-thread Stop with a different receipt operation.
-        const stopEffect =
-          task.status === "cancelled"
-            ? stopTaskThere(there, remote, key, reason)
-            : stopThere(there, remote, key, reason);
-        yield* stopEffect.pipe(
-          Effect.flatMap(observeStop),
-          Effect.catchIf(peerThreadMissing, () => Effect.succeed("stopped" as const)),
-          Effect.tap((observed) =>
-            persistProof(
-              complete(
-                task.threadId,
-                task.id,
-                terminalStatus(task.status),
-                task.result!,
-                observed,
-                remote.stopCount,
-                undefined,
-                task.status === "cancelled" && remote.runId !== undefined
-                  ? { runId: remote.runId }
-                  : {},
-              ),
-            ),
-          ),
-          Effect.ignoreCause({ log: true }),
-        );
-        return {
-          taskId: task.id,
-          status:
-            task.status === "completed" || task.status === "failed" || task.status === "interrupted"
-              ? task.status
-              : "cancelled",
-        } satisfies OrchestratorMcpTaskCancelResult;
-      }
       // A link that is gone or a machine that is down still cancels the task
       // here; its follower keeps trying to stop it there, across restarts.
-      const stopResult = yield* stopTaskThere(there, remote, key, reason).pipe(
+      const stopResult = yield* stopTaskThere(there, stopRemote, key, stopReason).pipe(
         Effect.map((outcome) => ({ ok: true as const, outcome })),
         Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
       );
@@ -1781,18 +1800,17 @@ const make = Effect.gen(function* () {
           : undefined;
       const unstopped =
         !stopResult.ok && observed === undefined ? stopResult.error.message : undefined;
-      const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
+      const cancelled = cancellationMessage(stopReason);
       const record = complete(
         task.threadId,
         task.id,
-        "cancelled",
-        unstopped === undefined
-          ? cancelled
-          : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
+        task.result === null ? "cancelled" : terminalStatus(task.status),
+        task.result ??
+          (unstopped === undefined
+            ? cancelled
+            : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`),
         observed,
-        remote.stopCount,
-        undefined,
-        remote.runId === undefined ? {} : { runId: remote.runId },
+        target.stopCount,
       );
       yield* persistProof(record).pipe(
         Effect.tapError((cause) =>
@@ -1806,10 +1824,7 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      return {
-        taskId: task.id,
-        status: "cancel_requested",
-      } satisfies OrchestratorMcpTaskCancelResult;
+      return currentStatus();
     },
   );
 

@@ -2793,7 +2793,7 @@ it.effect.each(
           }),
         resumeClaim: () => Effect.die("A pending release must not renew its claim"),
         releasePersistedClaim: (saved, proof) =>
-          Queue.offer(releases, { id: saved.id, ...proof }).pipe(
+          Queue.offer(releases, { id: saved.id, confirmedStopped: proof.confirmedStopped }).pipe(
             Effect.andThen(recovering ? Deferred.await(ack) : Effect.void),
             Effect.as(recovering),
           ),
@@ -3415,114 +3415,154 @@ it.effect.each(["running", "settled", "unconfirmed", "purged", "parent purged"] 
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a run-scoped cancel stays scoped when completion wins the local write", () =>
-  Effect.gen(function* () {
-    const thread = yield* makeBoxThread;
-    const b = yield* serveBox(thread);
-    const database = yield* Layer.build(SqlitePersistence.layerMemory);
-    const offers = yield* SubscriptionRef.make<
-      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-    >([]);
-    const following = yield* Deferred.make<void>();
-    const resumeFollower = yield* Deferred.make<void>();
-    const writingCancel = yield* Deferred.make<void>();
-    const writeCancel = yield* Deferred.make<void>();
-    const stops: Record<string, unknown>[] = [];
-    const a = yield* makeLaptop(
-      database,
-      offers,
-      undefined,
-      Deferred.succeed(following, undefined).pipe(Effect.andThen(Deferred.await(resumeFollower))),
-      auditPlacement(),
-      {
-        onPeerStop: (input) => stops.push(input),
-        beforeDispatch: (command) =>
-          command.type === "delegated_task.remote.complete" && command.status === "cancelled"
-            ? Deferred.succeed(writingCancel, undefined).pipe(
-                Effect.andThen(Deferred.await(writeCancel)),
-              )
-            : Effect.void,
-      },
-    );
-    yield* linkTo(a.links, b, "full-access");
-    yield* seedParent(a);
-    const { taskId } = yield* delegateToBox(a);
-    yield* Deferred.await(following);
-    const cancel = yield* a.call("task_cancel", { taskId }).pipe(Effect.forkScoped);
-    yield* Deferred.await(writingCancel);
-    expect(stops).toEqual([expect.objectContaining({ runId: boxRunId })]);
-    yield* Ref.set(thread.status, "completed");
-    yield* Deferred.succeed(thread.finished, undefined);
-    yield* a.threads.dispatch({
-      type: "delegated_task.remote.complete",
-      commandId: CommandId.make("command:completion-won-cancel-race"),
-      parentThreadId,
-      taskId,
-      status: "completed",
-      result: "Done before the cancel write.",
-      stoppedThere: "ran-out",
-    });
-    yield* Deferred.succeed(writeCancel, undefined);
-    expect((yield* Fiber.join(cancel)).structuredContent).toEqual({
-      taskId,
-      status: "cancel_requested",
-    });
-    yield* Deferred.succeed(resumeFollower, undefined);
-    const cleared = yield* claimCleared(a, taskId);
-    expect(Option.getOrThrow(cleared).event).toMatchObject({
-      payload: { status: "completed", result: "Done before the cancel write." },
-    });
-    expect(stops).toHaveLength(2);
-    for (const stop of stops) {
-      expect(stop.runId).toBe(boxRunId);
-      expect(stop.stop).not.toBe(true);
-    }
-  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+it.effect.each(["completion", "newer Stop"] as const)(
+  "a run-scoped cancel remains safe when superseded by %s",
+  (winner) =>
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const database = yield* Layer.build(SqlitePersistence.layerMemory);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const following = yield* Deferred.make<void>();
+      const resumeFollower = yield* Deferred.make<void>();
+      const writingCancel = yield* Deferred.make<void>();
+      const writeCancel = yield* Deferred.make<void>();
+      const retries = yield* steppedRetries;
+      const stops: Record<string, unknown>[] = [];
+      const a = yield* makeLaptop(
+        database,
+        offers,
+        undefined,
+        Deferred.succeed(following, undefined).pipe(Effect.andThen(Deferred.await(resumeFollower))),
+        auditPlacement(),
+        {
+          onPeerStop: (input) => stops.push(input),
+          beforeDispatch: (command) =>
+            command.type === "delegated_task.remote.complete" && command.status === "cancelled"
+              ? Deferred.succeed(writingCancel, undefined).pipe(
+                  Effect.andThen(Deferred.await(writeCancel)),
+                )
+              : Effect.void,
+        },
+      ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const { taskId } = yield* delegateToBox(a);
+      yield* Deferred.await(following);
+      const input = { taskId, clientRequestId: "cancel-that-raced" };
+      const cancel = yield* a.call("task_cancel", input).pipe(Effect.forkScoped);
+      yield* Deferred.await(writingCancel);
+      expect(stops).toEqual([expect.objectContaining({ runId: boxRunId })]);
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      if (winner === "completion") {
+        yield* a.threads.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make("command:completion-won-cancel-race"),
+          parentThreadId,
+          taskId,
+          status: "completed",
+          result: "Done before the cancel write.",
+          stoppedThere: "ran-out",
+        });
+      } else {
+        yield* a.threads.stopDelegatedTasks({
+          threadId: parentThreadId,
+          commandId: CommandId.make("command:whole-thread-stop-won-cancel-race"),
+        });
+      }
+      yield* Deferred.succeed(writeCancel, undefined);
+      const cancelled = yield* Effect.raceFirst(
+        Fiber.join(cancel),
+        Queue.take(retries.failed).pipe(Effect.andThen(Effect.die("Retried a superseded cancel"))),
+      );
+      expect(cancelled.structuredContent).toEqual({
+        taskId,
+        status: "cancel_requested",
+      });
+      expect((yield* a.call("task_cancel", input)).structuredContent).toEqual({
+        taskId,
+        status: winner === "completion" ? "completed" : "interrupted",
+      });
+      yield* Deferred.succeed(resumeFollower, undefined);
+      const cleared = yield* claimCleared(a, taskId);
+      expect(Option.getOrThrow(cleared).event).toMatchObject({
+        payload:
+          winner === "completion"
+            ? { status: "completed", result: "Done before the cancel write." }
+            : { status: "interrupted", remoteChild: { stopCount: 2 } },
+      });
+      expect(stops).toHaveLength(2);
+      if (winner === "completion") {
+        expect(stops[1]).toMatchObject({
+          runId: boxRunId,
+          clientRequestId: stops[0]?.clientRequestId,
+        });
+        expect(stops[1]?.stop).not.toBe(true);
+      } else {
+        expect(stops[1]).toMatchObject({ stop: true });
+        expect(stops[1]?.clientRequestId).not.toBe(stops[0]?.clientRequestId);
+      }
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a direct Stop during release backoff discards a saved result's old proof", () =>
-  Effect.gen(function* () {
-    const thread = yield* makeBoxThread;
-    const b = yield* serveBox(thread);
-    const database = yield* Layer.build(SqlitePersistence.layerMemory);
-    const offers = yield* SubscriptionRef.make<
-      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-    >([]);
-    const retries = yield* steppedRetries;
-    const releases: boolean[] = [];
-    const a = yield* makeLaptop(
-      database,
-      offers,
-      undefined,
-      Effect.void,
-      auditPlacement({
-        releasePersistedClaim: (_, proof) =>
-          Effect.sync(() => {
-            releases.push(proof.confirmedStopped);
-            return releases.length > 1;
-          }),
-      }),
-    ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
-    yield* linkTo(a.links, b, "full-access");
-    yield* seedParent(a);
-    const { taskId } = yield* delegateToBox(a);
-    yield* Ref.set(thread.status, "completed");
-    yield* Deferred.succeed(thread.finished, undefined);
-    yield* Queue.take(retries.failed);
-    expect(releases).toEqual([true]);
+it.effect.each(["unconfirmed workload", "unreachable peer"] as const)(
+  "a direct Stop clears old proof before a saved result's %s",
+  (failure) =>
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const database = yield* Layer.build(SqlitePersistence.layerMemory);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const retries = yield* steppedRetries;
+      const releases: boolean[] = [];
+      const a = yield* makeLaptop(
+        database,
+        offers,
+        undefined,
+        Effect.void,
+        auditPlacement({
+          releasePersistedClaim: (_, proof) =>
+            Effect.sync(() => {
+              releases.push(proof.confirmedStopped);
+              return releases.length > 1;
+            }),
+        }),
+      ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const { taskId } = yield* delegateToBox(a);
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* Queue.take(retries.failed);
+      expect(releases).toEqual([true]);
 
-    yield* Ref.set(thread.missingRun, "implicit");
-    expect((yield* a.call("task_cancel", { taskId })).structuredContent).toEqual({
-      taskId,
-      status: "completed",
-    });
-    yield* Queue.offer(retries.retry, undefined);
-    const cleared = yield* claimCleared(a, taskId);
-    expect(Option.getOrThrow(cleared).event).toMatchObject({
-      payload: { status: "completed", remoteChild: { stopCount: 1, stopUnavailable: true } },
-    });
-    expect(releases).toEqual([true, false]);
-  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+      if (failure === "unreachable peer") yield* a.links.unlink(box.environmentId);
+      else yield* Ref.set(thread.missingRun, "implicit");
+      expect((yield* a.call("task_cancel", { taskId })).structuredContent).toEqual({
+        taskId,
+        status: "completed",
+      });
+      if (failure === "unreachable peer") {
+        const {
+          subagents: [task],
+        } = yield* a.projections.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentIds: [taskId],
+        });
+        expect(task?.remoteChild).toMatchObject({ stopCount: 1, stoppedThere: false });
+        expect(task?.remoteChild?.fleetixClaim?.confirmedStopped).toBeUndefined();
+      }
+      yield* Queue.offer(retries.retry, undefined);
+      const cleared = yield* claimCleared(a, taskId);
+      expect(Option.getOrThrow(cleared).event).toMatchObject({
+        payload: { status: "completed", remoteChild: { stopCount: 1, stopUnavailable: true } },
+      });
+      expect(releases).toEqual([true, false]);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a new Stop during release backoff renews once and discards the old stop proof", () =>

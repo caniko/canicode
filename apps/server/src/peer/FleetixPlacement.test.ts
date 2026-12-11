@@ -205,6 +205,7 @@ const input = {
   idempotencyKey: "request",
   project: "phemus",
 };
+const confirmedProof = { parentThreadId: input.parentThreadId, confirmedStopped: true };
 const releaseConfirmed = [
   "--output",
   "json",
@@ -460,9 +461,7 @@ it.effect.each([
       { CANICODE_FLEETIX_PLACEMENT: "1" },
       { firstReleaseResult: output({ outcome }) },
     );
-    expect(yield* placement.releasePersistedClaim(claim, { confirmedStopped: true })).toBe(
-      accepted,
-    );
+    expect(yield* placement.releasePersistedClaim(claim, confirmedProof)).toBe(accepted);
   }),
 );
 
@@ -639,7 +638,7 @@ it.effect.each(["journal DELETE", "task clearance"] as const)(
           ? Effect.fail("task write failed")
           : Effect.void,
       );
-      const release = placement.releasePersistedClaim(claim, { confirmedStopped: true }, clearTask);
+      const release = placement.releasePersistedClaim(claim, confirmedProof, clearTask);
       const saved = sql`SELECT claim_id FROM fleetix_claim_journal`;
       if (failure === "journal DELETE") expect(yield* release).toBe(true);
       else expect(yield* Effect.flip(release)).toBe("task write failed");
@@ -661,69 +660,99 @@ it.effect.each(["journal DELETE", "task clearance"] as const)(
     }),
 );
 
-it.effect("restores the Hub acknowledgement fence until the saved task claim is cleared", () =>
-  Effect.gen(function* () {
-    const database = yield* Layer.build(Sqlite.layerMemory);
-    const sql = Context.get(database, SqlClient.SqlClient);
-    const env = { CANICODE_FLEETIX_PLACEMENT: "1" };
-    const task = sql`SELECT json_extract(payload_json, '$.remoteChild.fleetixClaim.id') AS claim
+it.effect.each(["task clearance", "Hub acknowledgement write"] as const)(
+  "restores the release fence after a failed %s and restart",
+  (failure) =>
+    Effect.gen(function* () {
+      const database = yield* Layer.build(Sqlite.layerMemory);
+      const sql = Context.get(database, SqlClient.SqlClient);
+      const env = { CANICODE_FLEETIX_PLACEMENT: "1" };
+      const task = sql`SELECT json_extract(payload_json, '$.remoteChild.fleetixClaim.id') AS claim
       FROM orchestration_v2_projection_subagents WHERE subagent_id = 'remote-task'`;
-    const journal = sql`SELECT hub_acknowledged FROM fleetix_claim_journal`;
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const { placement, calls } = yield* fixture(env, { database });
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const handle = Option.getOrThrow(yield* placement.acquireClaim(input));
-            yield* sql`
+      const journal = sql`SELECT hub_acknowledged, release_attempted FROM fleetix_claim_journal`;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { placement, calls } = yield* fixture(env, { database });
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const handle = Option.getOrThrow(yield* placement.acquireClaim(input));
+              yield* sql`
               INSERT INTO orchestration_v2_projection_subagents
                 (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
               VALUES ('remote-task', ${input.parentThreadId}, 'parent-node', 'remote', 'app_owned',
                 'completed', '2026-01-01', ${JSON.stringify({ remoteChild: { fleetixClaim: claim } })})
             `;
-            handle.markPersisted();
-          }),
-        );
-        expect(
-          yield* placement
-            .releasePersistedClaim(
-              claim,
-              { confirmedStopped: true },
-              Effect.fail("task write failed"),
-            )
-            .pipe(Effect.flip),
-        ).toBe("task write failed");
-        expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
-          releaseConfirmed,
-        ]);
-        expect(yield* task).toEqual([{ claim: claim.id }]);
-        expect(yield* journal).toEqual([{ hub_acknowledged: 1 }]);
-      }),
-    );
+              handle.markPersisted();
+            }),
+          );
+          if (failure === "task clearance") {
+            expect(
+              yield* placement
+                .releasePersistedClaim(claim, confirmedProof, Effect.fail("task write failed"))
+                .pipe(Effect.flip),
+            ).toBe("task write failed");
+          } else {
+            yield* sql`
+            CREATE TRIGGER reject_hub_ack BEFORE UPDATE OF hub_acknowledged ON fleetix_claim_journal
+            BEGIN SELECT RAISE(ABORT, 'injected ack write failure'); END
+          `;
+            expect(yield* placement.releasePersistedClaim(claim, confirmedProof)).toBe(false);
+          }
+          expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual(
+            [releaseConfirmed],
+          );
+          expect(yield* task).toEqual([{ claim: claim.id }]);
+          expect(yield* journal).toEqual([
+            { hub_acknowledged: Number(failure === "task clearance"), release_attempted: 1 },
+          ]);
+        }),
+      );
 
-    const { placement, calls } = yield* fixture(env, { database });
-    expect(yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip)).toMatchObject({
-      reason: "Hub is still reconciling this claim.",
-    });
-    expect(yield* task).toEqual([{ claim: claim.id }]);
-    expect(yield* journal).toEqual([{ hub_acknowledged: 1 }]);
-    const clearTask = sql`
+      const recovering = yield* Deferred.make<void>();
+      const acknowledge = yield* Deferred.make<void>();
+      if (failure === "Hub acknowledgement write") yield* sql`DROP TRIGGER reject_hub_ack`;
+      const { placement, calls } = yield* fixture(env, {
+        database,
+        beforeReleaseReply: Deferred.succeed(recovering, undefined).pipe(
+          Effect.andThen(Deferred.await(acknowledge)),
+        ),
+      });
+      if (failure === "Hub acknowledgement write") yield* Deferred.await(recovering);
+      expect(yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip)).toMatchObject({
+        reason: "Hub is still reconciling this claim.",
+      });
+      expect(yield* task).toEqual([{ claim: claim.id }]);
+      expect(yield* journal).toEqual([
+        { hub_acknowledged: Number(failure === "task clearance"), release_attempted: 1 },
+      ]);
+      if (failure === "Hub acknowledgement write") {
+        yield* Deferred.succeed(acknowledge, undefined);
+        yield* TestClock.adjust("0 seconds");
+        expect(yield* journal).toEqual([{ hub_acknowledged: 1, release_attempted: 1 }]);
+      }
+      const clearTask = sql`
       UPDATE orchestration_v2_projection_subagents
       SET payload_json = json_remove(payload_json, '$.remoteChild.fleetixClaim')
       WHERE subagent_id = 'remote-task'
     `.pipe(Effect.asVoid);
-    expect(
-      yield* placement.releasePersistedClaim(claim, { confirmedStopped: false }, clearTask),
-    ).toBe(true);
-    expect(yield* task).toEqual([{ claim: null }]);
-    expect(yield* journal).toEqual([]);
-    yield* Effect.scoped(
-      placement
-        .acquireClaim(input)
-        .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrThrow(handle).detach()))),
-    );
-    expect(calls.filter(({ args }) => args[4] === "release")).toEqual([]);
-  }),
+      expect(
+        yield* placement.releasePersistedClaim(
+          claim,
+          { ...confirmedProof, confirmedStopped: false },
+          clearTask,
+        ),
+      ).toBe(true);
+      expect(yield* task).toEqual([{ claim: null }]);
+      expect(yield* journal).toEqual([]);
+      yield* Effect.scoped(
+        placement
+          .acquireClaim(input)
+          .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrThrow(handle).detach()))),
+      );
+      expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual(
+        failure === "Hub acknowledgement write" ? [releaseConfirmed] : [],
+      );
+    }),
 );
 
 it.effect.each(["owner lookup after failed INSERT", "proof UPDATE"] as const)(
@@ -768,6 +797,7 @@ it.effect.each(["owner lookup after failed INSERT", "proof UPDATE"] as const)(
       expect(calls.filter(({ args }) => args[4] === "release")).toEqual([]);
       if (failure === "owner lookup after failed INSERT") {
         yield* sql`ALTER TABLE tasks_unavailable RENAME TO orchestration_v2_projection_subagents`;
+        yield* sql`DROP TRIGGER reject_claim_insert`;
       } else {
         yield* sql`DROP TRIGGER reject_claim_proof`;
       }
@@ -779,7 +809,7 @@ it.effect.each(["owner lookup after failed INSERT", "proof UPDATE"] as const)(
     }),
 );
 
-it.effect("releases an unowned Hub grant unconfirmed when the journal INSERT fails", () =>
+it.effect("does not release an unowned Hub grant until its release intent can be journaled", () =>
   Effect.gen(function* () {
     const database = yield* Layer.build(Sqlite.layerMemory);
     const sql = Context.get(database, SqlClient.SqlClient);
@@ -790,6 +820,9 @@ it.effect("releases an unowned Hub grant unconfirmed when the journal INSERT fai
     `;
     const error = yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip);
     expect(error.reason).toBe("Unable to record the granted Fleetix claim.");
+    expect(calls.filter(({ args }) => args[4] === "release")).toEqual([]);
+    yield* sql`DROP TRIGGER reject_claim_insert`;
+    yield* TestClock.adjust("5 seconds");
     expect(calls.slice(1).map(({ args }) => args)).toEqual([releaseUnconfirmed]);
     expect(yield* sql`SELECT claim_id FROM fleetix_claim_journal`).toEqual([]);
   }),
@@ -837,10 +870,10 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
     );
     expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim", "heartbeat"]);
     expect(
-      yield* persisted.placement.releasePersistedClaim(claim, { confirmedStopped: true }),
+      yield* persisted.placement.releasePersistedClaim(claim, confirmedProof),
     ).toBe(false);
     expect(
-      yield* persisted.placement.releasePersistedClaim(claim, { confirmedStopped: true }),
+      yield* persisted.placement.releasePersistedClaim(claim, confirmedProof),
     ).toBe(true);
     expect(persisted.calls.slice(2).map(({ args }) => args)).toEqual([
       releaseConfirmed,

@@ -1103,6 +1103,10 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   stopUnavailable: Schema.optional(Schema.Boolean),
   /** A pending Stop scoped to this run rather than the whole peer thread. */
   stopRunId: Schema.optional(RunId),
+  /** Reuse the direct cancel's peer receipt when its follower retries the Stop. */
+  directStop: Schema.optional(
+    Schema.Struct({ key: Schema.String, reason: Schema.optional(Schema.String) }),
+  ),
   /**
    * Generation of the latest Stop request. A report for an older generation
    * cannot settle it.
@@ -4213,6 +4217,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
     runId: Schema.optional(RunId),
+    directStop: Schema.optional(
+      Schema.Struct({ key: Schema.String, reason: Schema.optional(Schema.String) }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

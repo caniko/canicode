@@ -273,7 +273,7 @@ export class FleetixPlacement extends Context.Service<
     ) => Effect.Effect<Option.Option<FleetixClaimHandle>, never, Scope.Scope>;
     readonly releasePersistedClaim: <E = never>(
       claim: FleetixActiveClaim,
-      options: { readonly confirmedStopped: boolean },
+      options: { readonly parentThreadId: string; readonly confirmedStopped: boolean },
       clearTask?: Effect.Effect<void, E>,
     ) => Effect.Effect<boolean, E>;
   }
@@ -438,29 +438,56 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  const releaseJournaledClaim = Effect.fn("FleetixPlacement.releaseJournaledClaim")(function* <
-    E = never,
-  >(claim: FleetixActiveClaim, confirmedStopped: boolean, clearTask?: Effect.Effect<void, E>) {
+  const acknowledgeRelease = Effect.fn("FleetixPlacement.acknowledgeRelease")(function* (
+    claim: FleetixActiveClaim,
+    parentThreadId: string,
+    confirmedStopped: boolean,
+  ) {
     const progress = releaseProgress.get(claim.id);
-    if (progress === undefined || progress === "attempted") {
-      releaseProgress.set(claim.id, "attempted");
-      if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
-      releaseProgress.set(claim.id, "acknowledged");
-    }
-    if (progress !== "journal-acknowledged") {
+    if (progress === "journal-acknowledged") return true;
+    if (progress !== "acknowledged") {
       const saved = yield* sql`
-        UPDATE fleetix_claim_journal SET hub_acknowledged = 1 WHERE claim_id = ${claim.id}
+        INSERT INTO fleetix_claim_journal
+          (claim_id, parent_thread_id, host, holder, confirmed_stopped, release_attempted)
+        VALUES (${claim.id}, ${parentThreadId}, ${claim.host}, ${claim.holder}, ${Number(confirmedStopped)}, 1)
+        ON CONFLICT(claim_id) DO UPDATE SET
+          confirmed_stopped = excluded.confirmed_stopped, release_attempted = 1
       `.pipe(
         Effect.as(true),
         Effect.catch((cause) =>
-          Effect.logWarning("fleetix-placement.release-ack-write-failed", cause).pipe(
+          Effect.logWarning("fleetix-placement.release-intent-write-failed", cause).pipe(
             Effect.as(false),
           ),
         ),
       );
       if (!saved) return false;
-      releaseProgress.set(claim.id, "journal-acknowledged");
+      releaseProgress.set(claim.id, "attempted");
+      if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
+      releaseProgress.set(claim.id, "acknowledged");
     }
+    const saved = yield* sql`
+      UPDATE fleetix_claim_journal SET hub_acknowledged = 1 WHERE claim_id = ${claim.id}
+    `.pipe(
+      Effect.as(true),
+      Effect.catch((cause) =>
+        Effect.logWarning("fleetix-placement.release-ack-write-failed", cause).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
+    if (saved) releaseProgress.set(claim.id, "journal-acknowledged");
+    return saved;
+  });
+
+  const releaseJournaledClaim = Effect.fn("FleetixPlacement.releaseJournaledClaim")(function* <
+    E = never,
+  >(
+    claim: FleetixActiveClaim,
+    parentThreadId: string,
+    confirmedStopped: boolean,
+    clearTask?: Effect.Effect<void, E>,
+  ) {
+    if (!(yield* acknowledgeRelease(claim, parentThreadId, confirmedStopped))) return false;
     if (clearTask !== undefined) yield* clearTask;
     if (yield* deleteReleasedClaim(claim.id)) return true;
     if (clearTask === undefined) return false;
@@ -500,23 +527,34 @@ const make = Effect.gen(function* () {
     });
 
   if (enabled) {
-    // Restore fences before serving admissions. Task-owned rows are cleaned up by their followers.
+    // Restore fences before serving admissions; only the owning follower may clear its task claim.
     const pending = yield* sql<
       FleetixActiveClaim & {
+        readonly parentThreadId: string;
         readonly confirmedStopped: number;
         readonly hubAcknowledged: number;
+        readonly releaseAttempted: number;
         readonly owned: number;
       }
     >`
       SELECT claim_id AS id, host, holder, confirmed_stopped AS "confirmedStopped",
-        hub_acknowledged AS "hubAcknowledged",
+        parent_thread_id AS "parentThreadId", hub_acknowledged AS "hubAcknowledged",
+        release_attempted AS "releaseAttempted",
         ${ownedByTask(sql`journal.parent_thread_id`, sql`journal.claim_id`)} AS owned
       FROM fleetix_claim_journal AS journal
     `;
     for (const claim of pending) {
       if (claim.hubAcknowledged === 1) releaseProgress.set(claim.id, "journal-acknowledged");
-      if (claim.owned === 1) continue;
-      yield* recoverOrphan(claim.id, releaseJournaledClaim(claim, claim.confirmedStopped === 1));
+      else if (claim.releaseAttempted === 1) releaseProgress.set(claim.id, "attempted");
+      const confirmed = claim.confirmedStopped === 1;
+      if (claim.owned === 0) {
+        yield* recoverOrphan(
+          claim.id,
+          releaseJournaledClaim(claim, claim.parentThreadId, confirmed),
+        );
+      } else if (claim.hubAcknowledged === 0 && claim.releaseAttempted === 1) {
+        yield* recoverOrphan(claim.id, acknowledgeRelease(claim, claim.parentThreadId, confirmed));
+      }
     }
   }
 
@@ -654,12 +692,7 @@ const make = Effect.gen(function* () {
         )`;
         const owned = yield* sql`SELECT 1 WHERE ${ownedByTask(ownerThread, sql`${claim.id}`)}`;
         if (owned.length > 0) return true;
-        if (confirmedStopped) {
-          yield* sql`
-            UPDATE fleetix_claim_journal SET confirmed_stopped = 1 WHERE claim_id = ${claim.id}
-          `;
-        }
-        return yield* releaseJournaledClaim(claim, confirmedStopped);
+        return yield* releaseJournaledClaim(claim, parentThreadId, confirmedStopped);
       }).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("fleetix-placement.orphan-check-failed", cause).pipe(Effect.as(false)),
@@ -774,7 +807,7 @@ const make = Effect.gen(function* () {
   const resumeClaim = Effect.fn("FleetixPlacement.resumeClaim")(function* (
     claim: FleetixActiveClaim,
   ) {
-    if (!enabled) return Option.none();
+    if (!enabled || releaseProgress.has(claim.id)) return Option.none();
     const initial = yield* heartbeat(claim, true);
     if (initial === "lost") {
       yield* Effect.logWarning("fleetix-placement.resume-lost", {
@@ -798,13 +831,13 @@ const make = Effect.gen(function* () {
     E = never,
   >(
     claim: FleetixActiveClaim,
-    options: { readonly confirmedStopped: boolean },
+    options: { readonly parentThreadId: string; readonly confirmedStopped: boolean },
     clearTask?: Effect.Effect<void, E>,
   ) {
     if (!enabled) return false;
     return yield* withClaimRelease(
       claim.id,
-      releaseJournaledClaim(claim, options.confirmedStopped, clearTask),
+      releaseJournaledClaim(claim, options.parentThreadId, options.confirmedStopped, clearTask),
     );
   });
 

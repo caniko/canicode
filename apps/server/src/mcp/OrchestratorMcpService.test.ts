@@ -4575,6 +4575,22 @@ describe("OrchestratorMcpService thread stop", () => {
           runId: runningRun.id,
           status: scoped ? "completed" : "interrupt_requested",
         });
+        if (scoped) {
+          const lateWatch = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make("late-watch:stopped-owner"),
+              threadId,
+              host: "github.com",
+              repository: "pingdotgg/t3code",
+              number: 3,
+              watching: true,
+              ownerRunId: runningRun.id,
+              link: { url: "https://github.com/pingdotgg/t3code/pull/3", source: "agent" },
+            }),
+          );
+          assert.isTrue(Exit.isFailure(lateWatch));
+        }
         // An agent's Stop must not read as the user's, on its thread or a task it delegated.
         const interruptMessages = (id: ThreadId) =>
           orchestrator
@@ -4587,7 +4603,7 @@ describe("OrchestratorMcpService thread stop", () => {
               ),
             );
         const reason = "Stopped by an agent: Make room";
-        assert.deepEqual(yield* interruptMessages(threadId), scoped ? [] : [reason]);
+        assert.deepEqual(yield* interruptMessages(threadId), [reason]);
         assert.deepEqual(yield* interruptMessages(childThreadId), [reason]);
         if (scoped) {
           const childInterrupted = yield* orchestrator.streamDomainEvents.pipe(

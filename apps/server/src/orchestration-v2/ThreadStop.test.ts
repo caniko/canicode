@@ -544,6 +544,60 @@ it.effect("Stop still stops the thread when a delegated child cannot be read", (
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "run-scoped Stop reaches a delegate started by the original child's completion wake",
+  () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parentThreadId = ThreadId.make("thread:stop-wake-parent");
+      yield* createWatchingThread(parentThreadId, 1);
+      yield* send(parentThreadId, "parent", "start_immediately");
+      const childThreadId = yield* delegate(parentThreadId, "original child");
+      yield* delegate(childThreadId, "whose completion wakes the child");
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      const child = yield* orchestrator.getThreadProjection(childThreadId);
+      const original = child.runs[0]!;
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:original-child-completed"),
+        type: "run.updated",
+        threadId: childThreadId,
+        runId: original.id,
+        occurredAt: now,
+        payload: { ...original, status: "completed", completedAt: now },
+      });
+      yield* send(childThreadId, "completion wake", "start_immediately");
+      const waking = yield* orchestrator.getThreadProjection(childThreadId);
+      const wake = waking.runs.at(-1)!;
+      const message = waking.messages.find((candidate) => candidate.id === wake.userMessageId)!;
+      yield* projections.apply({
+        id: EventId.make("event:wake-lineage"),
+        type: "message.updated",
+        threadId: childThreadId,
+        runId: wake.id,
+        occurredAt: now,
+        payload: {
+          ...message,
+          delegatedCompletion: {
+            parentRunId: original.id,
+            generation: 1,
+            taskIds: [child.subagents[0]!.id],
+          },
+        },
+      });
+      const nested = yield* delegate(childThreadId, "started by the wake");
+      yield* threads.stopDelegatedTasks({
+        threadId: parentThreadId,
+        runId: parentRun.id,
+        commandId: CommandId.make("stop:parent-wake-tree"),
+      });
+      assert.deepEqual((yield* threadState(childThreadId)).runs, ["completed", "interrupted"]);
+      assert.deepEqual((yield* threadState(nested)).runs, ["interrupted"]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["run.interrupt", "thread.stop"] as const)(
   "%s Stop ends watches, holds queues, and stops the delegated tasks under the thread",
   (type) =>

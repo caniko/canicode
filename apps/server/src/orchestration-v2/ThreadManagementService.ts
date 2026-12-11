@@ -1878,6 +1878,15 @@ const make = Effect.gen(function* () {
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
+    if (input.runId !== undefined) {
+      yield* orchestrator.markRunStopped({
+        type: "run.interrupt",
+        commandId: CommandId.make(`${input.commandId}:fence:${input.runId}`),
+        threadId: input.threadId,
+        runId: input.runId,
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+      });
+    }
     const { thread, subagents } = yield* orchestrator.getThreadRecords(
       input.threadId,
       ["subagents"],
@@ -1968,14 +1977,11 @@ const make = Effect.gen(function* () {
         const child = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"], {
           messageRoles: ["user"],
         });
-        const ownedRuns = new Set(delegatedTaskRuns(child, task.id));
-        if (
-          child.thread.forkedFrom?.type === "node" &&
-          child.thread.forkedFrom.nodeId === task.id
-        ) {
-          const firstRun = child.runs[0];
-          if (firstRun !== undefined) ownedRuns.add(firstRun);
-        }
+        const originalRunId =
+          child.thread.forkedFrom?.type === "node" && child.thread.forkedFrom.nodeId === task.id
+            ? child.runs[0]?.id
+            : undefined;
+        const ownedRuns = delegatedTaskRuns(child, task.id, originalRunId);
         for (const run of ownedRuns) {
           const commandId = CommandId.make(`${input.commandId}:stop:${run.id}`);
           const stopped = yield* orchestrator.interruptRunFollowingRestart({
