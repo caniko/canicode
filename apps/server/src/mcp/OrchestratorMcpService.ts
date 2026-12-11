@@ -1730,11 +1730,12 @@ const make = Effect.gen(function* () {
       current === undefined &&
       ThreadManagementService.isTerminalRunStatus(waitedRun.status);
     const blockingRuns = new Set<RunId>();
+    // Queued runs cannot own live requests; the active run blocks them regardless of creation order.
     for (const run of runs) {
       if (
         ThreadManagementService.isActiveRun(run) &&
         (run.id === current?.id ||
-          (current?.status === "queued" && run.ordinal < current.ordinal) ||
+          current?.status === "queued" ||
           (following && run.ordinal > waitedRun.ordinal))
       ) {
         blockingRuns.add(run.id);

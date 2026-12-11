@@ -1017,6 +1017,126 @@ const optionValues = (question: OrchestrationV2UserInputQuestion | undefined) =>
 describe("AcpAdapterV2", () => {
   beforeAll(() => bundleAgents);
 
+  it.live("keeps delivered instructions and tracked children when rotating a run credential", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-credential-rotation");
+      const threadId = ThreadId.make("thread-acp-credential-rotation");
+      const providerSessionId = ProviderSessionId.make("provider-session-acp-credential-rotation");
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const setCredential = (authorizationHeader: string) =>
+        mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-acp-credential-rotation"),
+          threadId,
+          providerSessionId,
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader,
+          browserToolsAvailable: false,
+        });
+      yield* setCredential("Bearer first-run");
+      const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+      const childSessionId = "019f44a6-4820-7402-925d-bc862ee711dd";
+      const stopped: string[] = [];
+      const resumedSessions: Array<string | undefined> = [];
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+        protocolEvents,
+        environment: (ordinal): Readonly<Record<string, string>> =>
+          ordinal === 1 ? { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" } : {},
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          mcpOverHttp: true,
+          refreshRunMcpOnTurnStart: true,
+          subagentsOutlivePrompt: true,
+          readChildAgentTranscript: () => Effect.succeed({ nextByte: 1, entries: [] }),
+          extractSubagentUpdate: (toolCall) =>
+            toolCall.toolCallId === "tool-call-generic-1" && toolCall.status === "completed"
+              ? {
+                  nativeTaskId: "background-child",
+                  prompt: "Background child",
+                  title: "Background child",
+                  model: null,
+                  status: "running",
+                  childSessionId,
+                  transcriptAgentIds: [childSessionId],
+                  result: null,
+                }
+              : undefined,
+          stopSubagent: ({ agentIds }) =>
+            Effect.sync(() => {
+              stopped.push(...agentIds);
+            }),
+          makeRuntime: (input) =>
+            Effect.sync(() => {
+              resumedSessions.push(input.resumeSessionId);
+            }).pipe(Effect.andThen(makeRuntime(input))),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" };
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const runTurn = Effect.fnUntraced(function* (ordinal: number, credential: string) {
+        yield* runtime.startTurn({
+          ...makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal,
+            messageText: `Run ${ordinal}`,
+          }),
+          refreshRunMcpCredential: setCredential(credential),
+        });
+        const terminal = Option.getOrThrow(
+          yield* runtime.events.pipe(
+            Stream.filter((event) => event.type === "turn.terminal"),
+            Stream.runHead,
+          ),
+        );
+        assert.equal(terminal.status, "completed");
+        const prompt = Option.getOrThrow(
+          yield* Stream.fromQueue(protocolEvents).pipe(
+            Stream.filter((event) => rawProtocolMethod(event) === "session/prompt"),
+            Stream.runHead,
+          ),
+        );
+        assert.equal(
+          rawProtocolRequestParam(prompt, "sessionId"),
+          providerThread.nativeThreadRef?.nativeId,
+        );
+        return rawProtocolPromptTextBlocks(prompt)
+          .map(({ text }) => text)
+          .join("\n");
+      });
+      assert.include(yield* runTurn(1, "Bearer first-run"), "<t3_code_instructions>");
+      assert.equal(yield* runTurn(2, "Bearer second-run"), "Run 2");
+      assert.deepEqual(resumedSessions, [undefined, providerThread.nativeThreadRef?.nativeId]);
+      yield* runtime.stopSubagent!({ providerThread, nativeTaskId: "background-child" });
+      assert.deepEqual(stopped, [childSessionId]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("reports per-turn usage unavailable on a continuation turn that never prompts", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-usage-continuation");

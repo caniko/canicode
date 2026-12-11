@@ -10476,7 +10476,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return replacementExit.value.started;
         });
 
-        const commitReplacementSession = Effect.fn("AcpAdapterV2.commitReplacementSession")(
+        const commitReplacementProcess = Effect.fn("AcpAdapterV2.commitReplacementProcess")(
           function* (
             threadId: ThreadId | null,
             candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -10489,41 +10489,46 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* setActiveSessionSetup(candidate);
             yield* Ref.set(activeSelection, null);
             yield* Ref.set(activeInteractionMode, null);
-            yield* Ref.set(promptInstructionStates, new Map());
-            yield* Ref.set(promptRuntimeInstructions, new Map());
-            yield* Ref.set(deliveredAppContext, new Map());
-            yield* Ref.set(compactionMarkers, new Map());
-            yield* Ref.set(completedCompactionIds, new Set());
-            yield* Ref.set(snapshot, emptySnapshotState());
             yield* endReleasedTools("failed");
-            yield* continuationPermit.withPermit(
-              Effect.gen(function* () {
-                yield* Ref.update(continuationGeneration, (value) => value + 1);
-                yield* Ref.set(stoppedRunQuarantine, false);
-                yield* Ref.set(wakeBuffer, []);
-                yield* Ref.set(wakeReports, noWakeReports);
-                yield* Ref.set(continuationRequested, false);
-                yield* Ref.set(runningBackgroundTaskIds, new Set());
-                yield* Ref.set(detachedBackgroundCommands, new Map());
-                yield* Ref.set(detachedUnawaitedTools, new Map());
-                yield* Ref.set(endedBackgroundTaskIds, new Set());
-                yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
-                yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
-                const previousCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
-                if (previousCarryover !== null) {
-                  yield* Effect.forEach(
-                    previousCarryover.subagents,
-                    stopSubagentTranscriptFollower,
-                    { discard: true },
-                  );
-                }
-                yield* stopIdleOutlivingSubagents();
-                yield* Ref.set(suppressPostSettleMonitorPrompt, false);
-                yield* Ref.set(lastTurnRoute, null);
-              }),
-            );
           },
         );
+
+        const commitNewSession = Effect.fn("AcpAdapterV2.commitNewSession")(function* (
+          threadId: ThreadId | null,
+          candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+        ) {
+          yield* commitReplacementProcess(threadId, candidate);
+          yield* Ref.set(promptInstructionStates, new Map());
+          yield* Ref.set(promptRuntimeInstructions, new Map());
+          yield* Ref.set(deliveredAppContext, new Map());
+          yield* Ref.set(compactionMarkers, new Map());
+          yield* Ref.set(completedCompactionIds, new Set());
+          yield* Ref.set(snapshot, emptySnapshotState());
+          yield* continuationPermit.withPermit(
+            Effect.gen(function* () {
+              yield* Ref.update(continuationGeneration, (value) => value + 1);
+              yield* Ref.set(stoppedRunQuarantine, false);
+              yield* Ref.set(wakeBuffer, []);
+              yield* Ref.set(wakeReports, noWakeReports);
+              yield* Ref.set(continuationRequested, false);
+              yield* Ref.set(runningBackgroundTaskIds, new Set());
+              yield* Ref.set(detachedBackgroundCommands, new Map());
+              yield* Ref.set(detachedUnawaitedTools, new Map());
+              yield* Ref.set(endedBackgroundTaskIds, new Set());
+              yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
+              yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
+              const previousCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
+              if (previousCarryover !== null) {
+                yield* Effect.forEach(previousCarryover.subagents, stopSubagentTranscriptFollower, {
+                  discard: true,
+                });
+              }
+              yield* stopIdleOutlivingSubagents();
+              yield* Ref.set(suppressPostSettleMonitorPrompt, false);
+              yield* Ref.set(lastTurnRoute, null);
+            }),
+          );
+        });
 
         // Read before the session exists: its own config updates replace what the client showed.
         const unsetOptionDefaults = yield* flavor.unsetOptionDefaults ?? Effect.succeed([]);
@@ -12277,7 +12282,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const activated = mcpChanged
                 ? yield* startReplacementAcpRuntime(
                     turnInput.threadId,
-                    (candidate) => commitReplacementSession(turnInput.threadId, candidate),
+                    (candidate) =>
+                      alreadyActive && candidate.sessionId === requestedSessionId
+                        ? commitReplacementProcess(turnInput.threadId, candidate)
+                        : commitNewSession(turnInput.threadId, candidate),
                     requestedSessionId,
                   )
                 : yield* activateSession(requestedSessionId, turnInput.threadId);
@@ -13203,7 +13211,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     itemIdentityVersion = 2;
                     prepareTerminalEnvironment(yield* readMcpContext(threadInput.threadId));
                     yield* startReplacementAcpRuntime(threadInput.threadId, (candidate) =>
-                      commitReplacementSession(threadInput.threadId, candidate),
+                      commitNewSession(threadInput.threadId, candidate),
                     ).pipe(
                       Effect.tapError(() =>
                         Effect.sync(() => {
@@ -14144,7 +14152,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const replacement = yield* startReplacementAcpRuntime(
                     rollbackInput.providerThread.appThreadId,
                     (candidate) =>
-                      commitReplacementSession(rollbackInput.providerThread.appThreadId, candidate),
+                      commitNewSession(rollbackInput.providerThread.appThreadId, candidate),
                   ).pipe(Effect.retry({ times: 1 }));
                   const now = yield* DateTime.now;
                   return {

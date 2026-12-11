@@ -619,6 +619,13 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     },
   );
 
+  const settleSyncDelivery = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
+    if (waiters.get(record.requestId)?.fallback !== undefined)
+      yield* persist(record, undefined, undefined, true);
+    waiters.delete(record.requestId);
+    return record;
+  });
+
   const create: OperatorRequestService["create"] = Effect.fn("OperatorRequests.create")(
     function* (input, scope) {
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -769,10 +776,8 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
             }),
           );
           if (waiter === undefined) return record;
-          if (isOperatorRequestTerminalStatus(record.status)) {
-            waiters.delete(requestId);
-            return record;
-          }
+          if (isOperatorRequestTerminalStatus(record.status))
+            return yield* locks.withLock(requestId, settleSyncDelivery(record));
           const result = Deferred.await(waiter.result);
           // A stop/archive closes the card without calling this service; replay from the create receipt.
           const events =
@@ -820,16 +825,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           return yield* restore(wait.pipe(Effect.timeoutOption(timeoutMs))).pipe(
             Effect.flatMap(
               Option.match({
-                onSome: (resolved) =>
-                  locks.withLock(
-                    requestId,
-                    Effect.gen(function* () {
-                      if (waiters.get(requestId)?.fallback !== undefined)
-                        yield* persist(resolved, undefined, undefined, true);
-                      waiters.delete(requestId);
-                      return resolved;
-                    }),
-                  ),
+                onSome: (resolved) => locks.withLock(requestId, settleSyncDelivery(resolved)),
                 onNone: () =>
                   locks.withLock(
                     requestId,
@@ -839,12 +835,8 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                           { requestId, threadId: record.threadId },
                           scope,
                         ).pipe(Effect.flatMap(expire));
-                        if (isOperatorRequestTerminalStatus(current.status)) {
-                          if (waiters.get(requestId)?.fallback !== undefined)
-                            yield* persist(current, undefined, undefined, true);
-                          waiters.delete(requestId);
-                          return current;
-                        }
+                        if (isOperatorRequestTerminalStatus(current.status))
+                          return yield* settleSyncDelivery(current);
                         if (record.waitPolicy.onTimeout === "cancel") {
                           return yield* decide(current, { status: "cancelled", wakeThread: false });
                         }

@@ -1028,10 +1028,10 @@ it.effect(
     }),
 );
 
-it.effect("--wait exits 2 when the watched run is blocked on an answer", () =>
+it.effect("--wait exits 2 when the watched queued run is blocked on an answer", () =>
   Effect.gen(function* () {
     const { tools } = scriptedTools({
-      t3_thread_wait: [{ threadId, runId, status: "running", timedOut: true, needsInput: true }],
+      t3_thread_wait: [{ threadId, runId, status: "queued", timedOut: true, needsInput: true }],
     });
 
     const error = yield* finishRun(tools, {

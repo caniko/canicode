@@ -4373,7 +4373,7 @@ describe("OrchestratorMcpService thread lookup", () => {
       const running: OrchestrationV2ThreadProjection["runs"][number] = {
         id: runId,
         threadId: bareId,
-        ordinal: 1,
+        ordinal: 3,
         providerInstanceId: shell.providerInstanceId,
         modelSelection: shell.modelSelection,
         providerThreadId: null,
@@ -4444,7 +4444,10 @@ describe("OrchestratorMcpService thread lookup", () => {
         const bound = yield* wait();
         assert.isTrue(bound.needsInput);
         assert.notMatch(JSON.stringify(bound), /private-card|Private card/);
-        assert.isTrue((yield* wait(queuedRunId)).needsInput);
+        // The later-created run was reordered ahead of the exact run being watched.
+        const blockedInQueue = yield* wait(queuedRunId);
+        assert.include(blockedInQueue, { runId: queuedRunId, needsInput: true });
+        assert.notMatch(JSON.stringify(blockedInQueue), /private-card|Private card/);
 
         request = { ...sync, waitPolicy: { mode: "async" } };
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "async");

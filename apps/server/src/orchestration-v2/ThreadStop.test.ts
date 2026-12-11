@@ -25,8 +25,10 @@ import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -36,6 +38,7 @@ import * as EventStore from "./EventStore.ts";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { make as makeOperatorRequests } from "../operatorRequests/OperatorRequests.ts";
 import * as SqliteMaint from "../persistence/Services/SqliteMaintService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -1514,6 +1517,80 @@ it.effect.each([
         assert.include(yield* readDrain, { liveFamilyThreadCount: 0, drained: true });
       }
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a sync answer before create's reread clears the Paperclip drain blocker", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:drain-sync-answer");
+    const requestId = "drain-sync-answer";
+    yield* createThread(threadId, undefined, true);
+    yield* send(threadId, "Root admission", "start_immediately").pipe(
+      Effect.provideService(Paperclip.AuthorizedMessageThread, threadId),
+    );
+    const {
+      runs: [run],
+    } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+    const published = yield* Deferred.make<void>();
+    const reread = yield* Deferred.make<void>();
+    const fs = yield* FileSystem.FileSystem;
+    const requests = yield* makeOperatorRequests({
+      stateDir: yield* fs.makeTempDirectoryScoped({ prefix: "t3-drain-sync-" }),
+      desktop: { getUid: () => 1000 },
+      projection,
+      orchestrator: {
+        dispatch: (command) =>
+          orchestrator
+            .dispatch(command)
+            .pipe(
+              Effect.tap(() =>
+                command.type === "operator_request.record" && command.request.status === "pending"
+                  ? Deferred.succeed(published, undefined).pipe(
+                      Effect.andThen(Deferred.await(reread)),
+                    )
+                  : Effect.void,
+              ),
+            ),
+      },
+    });
+    const waiting = yield* requests
+      .create({
+        requestId,
+        threadId,
+        runId: run!.id,
+        title: "Confirm the next step",
+        kind: "custom",
+        privilege: "user",
+        waitPolicy: { mode: "sync" },
+      })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(published);
+    const readDrain = threads.getPaperclipRunDrainState({ threadId, admittedRunId: run!.id });
+    const { answer, beforeReread } = yield* Effect.gen(function* () {
+      const answer = yield* requests.resolve({ requestId, threadId, status: "submitted" });
+      const now = yield* DateTime.now;
+      yield* projection.apply({
+        id: EventId.make("event:drain-sync-answer:completed"),
+        type: "run.updated",
+        threadId,
+        runId: run!.id,
+        occurredAt: now,
+        payload: { ...run!, status: "completed", completedAt: now },
+      });
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start", "thread-title.generate"],
+        reason: "The admission is already settled in this fixture.",
+      });
+      return { answer, beforeReread: yield* readDrain };
+    }).pipe(Effect.ensuring(Deferred.succeed(reread, undefined)));
+    assert.isFalse(beforeReread.drained);
+    assert.deepEqual(yield* Fiber.join(waiting), answer);
+    assert.isTrue((yield* readDrain).drained);
+  }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect.each(["checkpoint.capture", "attachment.cleanup"] as const)(
