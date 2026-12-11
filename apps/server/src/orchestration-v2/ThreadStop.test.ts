@@ -1614,6 +1614,7 @@ const operatorWakeReplaySources = [
   "disconnect",
   "startup",
   "startup scan",
+  "legacy startup",
   "project read",
   "project missing",
 ] as const;
@@ -1757,7 +1758,7 @@ it.effect.each(operatorWakeReplaySources)(
           commandId: CommandId.make("wake-replay:publish"),
           request: pending,
         });
-        yield* orchestrator.dispatch({
+        const resolution = yield* orchestrator.dispatch({
           ...command,
           commandId: CommandId.make("wake-replay:resolve"),
           request: {
@@ -1767,6 +1768,19 @@ it.effect.each(operatorWakeReplaySources)(
           },
           fallbackWakePending: true,
         });
+        if (source === "legacy startup") {
+          const event = resolution.storedEvents[0]?.event;
+          if (event?.type !== "turn-item.updated" || event.payload.type !== "operator_request")
+            throw new Error("Missing operator request decision");
+          const { fallbackWakeModeLimit: _, ...legacyCard } = event.payload;
+          yield* projection.apply({ ...event, payload: legacyCard });
+        } else {
+          const [card] = yield* projection.listOperatorRequests({
+            threadId,
+            includePendingFallbackWakes: true,
+          });
+          assert.equal(card?.fallbackWakeModeLimit, "unrestricted");
+        }
         remainingFailures = source === "startup" ? 2 : 0;
         failProjectRead = source === "project read";
         if (source === "startup scan") {
@@ -1778,6 +1792,16 @@ it.effect.each(operatorWakeReplaySources)(
         } else {
           yield* open;
         }
+      }
+
+      if (source === "legacy startup") {
+        yield* Deferred.await(acknowledged);
+        const [card] = yield* projection.listOperatorRequests({ threadId, includeTerminal: true });
+        assert.equal(card?.request.status, "submitted");
+        assert.isUndefined(card?.fallbackWakePending);
+        const messageId = MessageId.make(`message:operator-request:${requestId}`);
+        assert.isFalse((yield* projection.getMessagesById(threadId, [messageId])).has(messageId));
+        return;
       }
 
       const { commandId, committed } = yield* Queue.take(attempts);

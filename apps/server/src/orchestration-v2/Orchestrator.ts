@@ -12589,9 +12589,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(command.fallbackWakePending === true && terminal && request.status !== "expired"
             ? {
                 fallbackWakePending: true as const,
-                ...(command.fallbackWakeModeLimit === undefined
-                  ? {}
-                  : { fallbackWakeModeLimit: command.fallbackWakeModeLimit }),
+                fallbackWakeModeLimit: command.fallbackWakeModeLimit ?? ("unrestricted" as const),
               }
             : {}),
           id: turnItemId,

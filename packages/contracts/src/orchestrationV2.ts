@@ -2058,7 +2058,10 @@ const OrchestrationV2OperatorRequestFields = {
   request: OperatorRequestRecord,
   fallbackWakePending: Schema.optionalKey(Schema.Literal(true)),
   fallbackWakeModeLimit: Schema.optionalKey(
-    Schema.Struct({ runtimeMode: RuntimeMode, interactionMode: ProviderInteractionMode }),
+    Schema.Union([
+      Schema.Struct({ runtimeMode: RuntimeMode, interactionMode: ProviderInteractionMode }),
+      Schema.Literal("unrestricted"),
+    ]),
   ),
 } as const;
 

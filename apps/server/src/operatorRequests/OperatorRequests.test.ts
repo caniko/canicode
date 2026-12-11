@@ -113,7 +113,12 @@ function fixture(
               threadId: command.threadId,
               request,
               title: request.title,
-              ...(command.fallbackWakePending === true ? { fallbackWakePending: true } : {}),
+              ...(command.fallbackWakePending === true
+                ? {
+                    fallbackWakePending: true,
+                    fallbackWakeModeLimit: command.fallbackWakeModeLimit ?? "unrestricted",
+                  }
+                : {}),
               status: terminal ? "completed" : "waiting",
               runId: null,
               nodeId: null,

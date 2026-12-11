@@ -423,8 +423,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     while: (error: OrchestratorV2Error) =>
       error._tag === "OrchestratorDispatchError" || error._tag === "OrchestratorProjectionError",
   };
-  const deliverFallback = Effect.fn("OperatorRequests.deliverFallback")(function* (
+  const recoverFallback = Effect.fn("OperatorRequests.recoverFallback")(function* (
     record: OperatorRequestRecord,
+    deliver: boolean,
   ) {
     const suppress = () =>
       settleFallback(record, false).pipe(
@@ -432,14 +433,18 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         Effect.retry(retryWake),
       );
     // The request owner can disconnect; the server owns retries until shutdown.
-    yield* settleFallback(record, true).pipe(
-      Effect.retry(retryWake),
-      Effect.catchTags({
-        OrchestratorCommandRejectedError: suppress,
-        OrchestratorCommandPreviouslyRejectedError: suppress,
-        OrchestratorThreadAboveModeLimitError: suppress,
-        OrchestratorRuntimeModeAboveCeilingError: suppress,
-      }),
+    const recovery = deliver
+      ? settleFallback(record, true).pipe(
+          Effect.retry(retryWake),
+          Effect.catchTags({
+            OrchestratorCommandRejectedError: suppress,
+            OrchestratorCommandPreviouslyRejectedError: suppress,
+            OrchestratorThreadAboveModeLimitError: suppress,
+            OrchestratorRuntimeModeAboveCeilingError: suppress,
+          }),
+        )
+      : suppress();
+    yield* recovery.pipe(
       Effect.catch((error) =>
         Effect.logWarning("Could not settle operator request fallback wake", {
           requestId: record.requestId,
@@ -966,7 +971,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                   if (abandoned === undefined) return;
                   waiters.delete(requestId);
                   if (abandoned.fallback !== undefined) {
-                    yield* deliverFallback(abandoned.fallback.record).pipe(
+                    yield* recoverFallback(abandoned.fallback.record, true).pipe(
                       Effect.provideService(DispatchModeLimit, abandoned.fallback.limit),
                     );
                   } else {
@@ -1097,7 +1102,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       })),
     ),
   );
-  // No sync caller survives process restart, so deliver any unacknowledged answer.
+  // No sync caller survives process restart, and legacy cards have no recorded wake authority.
   const startupCards = yield* projection
     .listOperatorRequests({ includePendingFallbackWakes: true })
     .pipe(
@@ -1111,8 +1116,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   for (const card of startupCards) {
     const record = { ...card.request, threadId: card.threadId, turnItemId: card.id };
     if (card.fallbackWakePending === true) {
-      yield* deliverFallback(record).pipe(
-        Effect.provideService(DispatchModeLimit, card.fallbackWakeModeLimit),
+      const limit = card.fallbackWakeModeLimit;
+      yield* recoverFallback(record, limit !== undefined).pipe(
+        Effect.provideService(DispatchModeLimit, limit === "unrestricted" ? undefined : limit),
       );
     } else yield* demote(record);
   }
