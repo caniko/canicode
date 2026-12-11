@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- This fixture binds a Unix socket and verifies file modes on disk.
 import {
+  EventId,
   isOperatorRequestTerminalStatus,
   ThreadId,
   type OperatorRequestCreateInput,
   type OrchestrationV2InternalCommand,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -13,6 +15,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import { describe, expect, it } from "@effect/vitest";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -44,9 +48,14 @@ function fixture(
   afterExternalLookup: (externalId: string) => Effect.Effect<void> = () => Effect.void,
   afterCommit: (command: Command) => Effect.Effect<void> = () => Effect.void,
   beforeProjectionRead: () => Effect.Effect<void, ProjectionStoreReadError> = () => Effect.void,
+  replayStarted?: Deferred.Deferred<void>,
 ) {
   return Effect.gen(function* () {
     const created = yield* Deferred.make<void>();
+    const events =
+      replayStarted === undefined
+        ? undefined
+        : yield* Queue.unbounded<OrchestrationV2StoredEvent>();
     const commands: Command[] = [];
     const cards = new Map<string, Card>();
     const options: Parameters<typeof make>[0] = {
@@ -75,6 +84,20 @@ function fixture(
           ),
       },
       orchestrator: {
+        ...(events === undefined || replayStarted === undefined
+          ? {}
+          : {
+              streamStoredEventsFrom: (lookup) =>
+                Stream.unwrap(
+                  Deferred.succeed(replayStarted, undefined).pipe(
+                    Effect.as(
+                      Stream.fromQueue(events).pipe(
+                        Stream.filter(({ sequence }) => sequence > (lookup?.afterSequence ?? 0)),
+                      ),
+                    ),
+                  ),
+                ),
+            }),
         dispatch: (command) =>
           Effect.gen(function* () {
             if (command.type !== "operator_request.record")
@@ -84,7 +107,7 @@ function fixture(
             const { request } = command;
             const now = DateTime.makeUnsafe(request.updatedAt);
             const terminal = isOperatorRequestTerminalStatus(request.status);
-            cards.set(command.turnItemId, {
+            const card: Card = {
               type: "operator_request",
               id: command.turnItemId,
               threadId: command.threadId,
@@ -102,10 +125,24 @@ function fixture(
               startedAt: now,
               completedAt: terminal ? now : null,
               updatedAt: now,
-            });
+            };
+            cards.set(command.turnItemId, card);
+            const sequence = commands.length;
+            const storedEvent: OrchestrationV2StoredEvent = {
+              sequence,
+              commandId: command.commandId,
+              event: {
+                id: EventId.make(`event:operator-request:${sequence}`),
+                threadId: command.threadId,
+                type: "turn-item.updated",
+                occurredAt: now,
+                payload: card,
+              },
+            };
+            if (events !== undefined) yield* Queue.offer(events, storedEvent);
             yield* Deferred.succeed(created, undefined);
             yield* afterCommit(command);
-            return { sequence: commands.length, storedEvents: [] };
+            return { sequence, storedEvents: [storedEvent] };
           }),
       },
     };
@@ -313,6 +350,45 @@ describe("OperatorRequests", () => {
       }),
   );
 
+  it.effect("acknowledges an event-delivered answer when resolve's post-commit read fails", () =>
+    Effect.gen(function* () {
+      const replayStarted = yield* Deferred.make<void>();
+      let failRead = false;
+      const { service, commands, cards } = yield* fixture(
+        {},
+        undefined,
+        undefined,
+        (command) =>
+          Effect.sync(() => {
+            if (command.fallbackWakePending === true) failRead = true;
+          }),
+        () =>
+          Effect.suspend(() => {
+            if (!failRead) return Effect.void;
+            failRead = false;
+            return Effect.fail(new ProjectionStoreReadError({ threadId }));
+          }),
+        replayStarted,
+      );
+      const requestId = "event-delivered-answer";
+      const waiting = yield* service
+        .create({ ...input, threadId, requestId, waitPolicy: { mode: "sync" } })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(replayStarted);
+      const note = "keep the committed private receipt";
+      expect(
+        yield* Effect.flip(service.resolve({ requestId, status: "submitted", note })),
+      ).toMatchObject({ reason: "storage_failed" });
+      const answer = yield* Fiber.join(waiting);
+      expect(answer.status).toBe("submitted");
+      expect(yield* service.readPrivateReceipt(answer)).toMatchObject({ note });
+      expect(
+        commands.filter((command) => command.wakeOnly === true).map((command) => command.wake),
+      ).toEqual([undefined]);
+      expect(cards.get(answer.turnItemId!)?.fallbackWakePending).toBeUndefined();
+    }),
+  );
+
   it.effect("wakes exactly once when a sync caller disconnects during decision persistence", () =>
     Effect.gen(function* () {
       const committing = yield* Deferred.make<void>();
@@ -347,17 +423,20 @@ describe("OperatorRequests", () => {
     }),
   );
 
-  it.effect.each(["disconnect", "acknowledgement failure"] as const)(
-    "delivers the fallback after a terminal create reread on %s",
+  it.effect.each(["disconnect", "read failure", "acknowledgement failure"] as const)(
+    "delivers the fallback when a committed create cannot return the answer: %s",
     (outcome) =>
       Effect.gen(function* () {
         const published = yield* Deferred.make<void>();
         const reread = yield* Deferred.make<void>();
         const woken = yield* Deferred.make<void>();
+        let failRead = false;
         const { service, commands, cards } = yield* fixture(
           {},
           (command) =>
-            command.wakeOnly === true && command.wake === undefined
+            outcome === "acknowledgement failure" &&
+            command.wakeOnly === true &&
+            command.wake === undefined
               ? Effect.fail(
                   new OrchestratorDispatchError({
                     commandId: command.commandId,
@@ -376,6 +455,12 @@ describe("OperatorRequests", () => {
               ? Effect.void
               : Deferred.succeed(woken, undefined).pipe(Effect.asVoid);
           },
+          () =>
+            Effect.suspend(() => {
+              if (!failRead) return Effect.void;
+              failRead = false;
+              return Effect.fail(new ProjectionStoreReadError({ threadId }));
+            }),
         );
         const requestId = "terminal-reread";
         const waiting = yield* service
@@ -383,19 +468,23 @@ describe("OperatorRequests", () => {
           .pipe(Effect.forkChild);
         yield* Deferred.await(published);
         if (outcome === "disconnect") waiting.interruptUnsafe();
-        const answer = yield* service
-          .resolve({ requestId, status: "submitted" })
-          .pipe(Effect.ensuring(Deferred.succeed(reread, undefined)));
+        const answer = yield* service.resolve({ requestId, status: "submitted" }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              failRead = outcome === "read failure";
+            }).pipe(Effect.andThen(Deferred.succeed(reread, undefined))),
+          ),
+        );
         const exit = yield* Fiber.await(waiting);
-        if (outcome === "acknowledgement failure") {
-          expect(exit).toMatchObject({ _tag: "Failure" });
-        } else {
+        if (outcome === "disconnect") {
           expect(Exit.hasInterrupts(exit)).toBe(true);
+        } else {
+          expect(exit).toMatchObject({ _tag: "Failure" });
         }
         yield* Deferred.await(woken);
         expect(
           commands.filter((command) => command.wakeOnly === true).map((command) => !!command.wake),
-        ).toEqual(outcome === "disconnect" ? [true] : [false, true]);
+        ).toEqual(outcome === "acknowledgement failure" ? [false, true] : [true]);
         expect(cards.get(answer.turnItemId!)?.fallbackWakePending).toBeUndefined();
       }),
   );

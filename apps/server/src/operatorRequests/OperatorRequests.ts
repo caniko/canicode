@@ -43,7 +43,10 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import { ServerConfig } from "../config.ts";
-import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import {
+  DispatchModeLimit,
+  type DispatchModeLimitValue,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorV2, type OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 
@@ -258,11 +261,12 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   const recordsDir = NodePath.join(storage, "records");
   const standalone = new Map<string, { record: OperatorRequestRecord; ownerPrincipal: string }>();
   const serviceScope = yield* Scope.Scope;
+  type DecidedRecord = OperatorRequestRecord & { receipt: OperatorRequestReceiptMetadata };
   const waiters = new Map<
     string,
     {
       result: Deferred.Deferred<OperatorRequestRecord>;
-      fallback?: Effect.Effect<void>;
+      fallback?: { record: DecidedRecord; limit: DispatchModeLimitValue | undefined };
     }
   >();
   const locks = yield* KeyedLock.make<string>();
@@ -446,7 +450,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     );
   });
 
-  const persist = Effect.fn("OperatorRequests.persist")(function* (
+  const commitRecord = Effect.fn("OperatorRequests.commitRecord")(function* (
     record: OperatorRequestRecord,
     wake?: RecordCommand["wake"],
     owner?: string,
@@ -463,14 +467,10 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         ...(wake === undefined ? {} : { wake }),
         ...(fallbackWakePending === undefined ? {} : { fallbackWakePending }),
       });
-      const { sequence } = yield* dispatch.pipe(
+      return yield* dispatch.pipe(
         Effect.onError(() => cleanupRejectedReceipt),
         Effect.mapError(storeFailure),
       );
-      return {
-        record: yield* find({ threadId: record.threadId, turnItemId: record.turnItemId }),
-        sequence,
-      };
     }
     const ownerPrincipal =
       standalone.get(record.requestId)?.ownerPrincipal ?? owner ?? LOCAL_OPERATOR_OWNER;
@@ -481,8 +481,21 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       ),
     ).pipe(Effect.onError(() => cleanupRejectedReceipt));
     standalone.set(record.requestId, { record, ownerPrincipal });
-    return { record, sequence: undefined };
+    return undefined;
   });
+
+  const readPersisted = (record: OperatorRequestRecord) =>
+    record.threadId === undefined
+      ? Effect.succeed(record)
+      : find({ threadId: record.threadId, turnItemId: record.turnItemId });
+
+  const matchesDecision = (
+    record: OperatorRequestRecord,
+    receipt: OperatorRequestReceiptMetadata,
+  ): record is DecidedRecord =>
+    record.status === receipt.status &&
+    record.receipt?.decidedAt === receipt.decidedAt &&
+    record.receipt.receiptPath === receipt.receiptPath;
 
   const demote = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
     if (
@@ -491,24 +504,27 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       record.demotedToAsync === true
     )
       return record;
-    const { record: updated } = yield* persist({
+    const updated = {
       ...record,
       demotedToAsync: true,
       updatedAt: DateTime.formatIso(yield* DateTime.now),
-    });
-    return updated;
+    } as const;
+    yield* commitRecord(updated);
+    return yield* readPersisted(updated);
   });
 
   const expire = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
     const now = yield* DateTime.now;
     if (!isOperatorRequestDue(record, DateTime.toEpochMillis(now))) return record;
     const decidedAt = DateTime.formatIso(now);
-    const { record: saved } = yield* persist({
+    const expired = {
       ...record,
       status: "expired",
       updatedAt: decidedAt,
       receipt: { status: "expired", decidedAt, decidedVia: "external" },
-    });
+    } as const;
+    yield* commitRecord(expired);
+    const saved = yield* readPersisted(expired);
     const waiter = waiters.get(record.requestId);
     if (waiter !== undefined) yield* Deferred.succeed(waiter.result, saved);
     return saved;
@@ -628,8 +644,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         ? undefined
         : wakeFor(record.requestId, input.status);
     const deferWake = waiter !== undefined && wake !== undefined && input.wakeThread === undefined;
-    const { record: saved } = yield* persist(
-      { ...record, status: input.status, updatedAt: decidedAt, receipt },
+    const decision = { ...record, status: input.status, updatedAt: decidedAt, receipt };
+    const committed = yield* commitRecord(
+      decision,
       waiter === undefined || input.wakeThread === true ? wake : undefined,
       undefined,
       writeLocalReceipt
@@ -637,23 +654,28 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         : Effect.void,
       deferWake ? true : undefined,
     );
-    if (
-      saved.receipt?.receiptPath !== receipt.receiptPath ||
-      saved.receipt?.decidedAt !== decidedAt
-    ) {
+    if (waiter !== undefined && deferWake) {
+      // The commit can succeed even if the projection reread fails.
+      for (const { event } of committed?.storedEvents ?? []) {
+        if (
+          event.type === "turn-item.updated" &&
+          event.payload.type === "operator_request" &&
+          event.payload.id === record.turnItemId &&
+          event.payload.fallbackWakePending === true &&
+          matchesDecision(event.payload.request, receipt)
+        ) {
+          waiter.fallback = { record: event.payload.request, limit: yield* DispatchModeLimit };
+          break;
+        }
+      }
+    }
+    const saved = yield* readPersisted(decision);
+    if (!matchesDecision(saved, receipt)) {
       if (writeLocalReceipt)
         yield* io(() => NodeFSP.rm(localReceiptPath, { force: true })).pipe(Effect.ignore);
       return yield* alreadyTerminal();
     }
-    if (waiter !== undefined) {
-      if (deferWake) {
-        const limit = yield* DispatchModeLimit;
-        waiter.fallback = deliverFallback(saved).pipe(
-          Effect.provideService(DispatchModeLimit, limit),
-        );
-      }
-      yield* Deferred.succeed(waiter.result, saved);
-    }
+    if (waiter !== undefined) yield* Deferred.succeed(waiter.result, saved);
     return saved;
   });
 
@@ -680,8 +702,11 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   );
 
   const settleSyncDelivery = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
-    if (waiters.get(record.requestId)?.fallback !== undefined)
-      yield* settleFallback(record, false).pipe(Effect.mapError(storeFailure));
+    const fallback = waiters.get(record.requestId)?.fallback;
+    if (fallback !== undefined) {
+      if (!matchesDecision(record, fallback.record.receipt)) return record;
+      yield* settleFallback(fallback.record, false).pipe(Effect.mapError(storeFailure));
+    }
     waiters.delete(record.requestId);
     return record;
   });
@@ -815,76 +840,79 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                   ? { result: yield* Deferred.make<OperatorRequestRecord>() }
                   : undefined;
               if (waiter !== undefined) waiters.set(requestId, waiter);
-              const saved = yield* persist(
-                {
-                  ...validated,
-                  requestId,
-                  issuerNamespace,
-                  ...(scope?.issuerGrantId === undefined
-                    ? {}
-                    : { issuerGrantId: scope.issuerGrantId }),
-                  ...(turnItemId === undefined ? {} : { turnItemId }),
-                  waitPolicy,
-                  status: "pending",
-                  createdAt: now,
-                  updatedAt: now,
-                },
-                undefined,
-                owner ?? undefined,
-              ).pipe(Effect.onError(() => Effect.sync(() => waiters.delete(requestId))));
-              return { ...saved, waiter };
+              const record: OperatorRequestRecord = {
+                ...validated,
+                requestId,
+                issuerNamespace,
+                ...(scope?.issuerGrantId === undefined
+                  ? {}
+                  : { issuerGrantId: scope.issuerGrantId }),
+                ...(turnItemId === undefined ? {} : { turnItemId }),
+                waitPolicy,
+                status: "pending",
+                createdAt: now,
+                updatedAt: now,
+              };
+              const committed = yield* commitRecord(record, undefined, owner ?? undefined).pipe(
+                Effect.onError(() => Effect.sync(() => waiters.delete(requestId))),
+              );
+              return { record, waiter, sequence: committed?.sequence };
             }),
           );
-          if (waiter === undefined) return record;
-          const awaitDelivery = restore(
-            Effect.gen(function* () {
-              if (isOperatorRequestTerminalStatus(record.status)) return Option.some(record);
-              const result = Deferred.await(waiter.result);
-              // A stop/archive closes the card without calling this service; replay from the create receipt.
-              const events =
-                sequence === undefined || record.threadId === undefined
-                  ? undefined
-                  : orchestrator.streamStoredEventsFrom?.({
-                      afterSequence: sequence,
-                      threadId: record.threadId,
-                      eventType: "turn-item.updated",
-                    });
-              const wait =
-                events === undefined
-                  ? result
-                  : Effect.raceFirst(
-                      result,
-                      events.pipe(
-                        Stream.filterMap((stored) => {
-                          const event = stored.event;
-                          return event.type === "turn-item.updated" &&
-                            event.payload.type === "operator_request" &&
-                            event.payload.request.requestId === requestId &&
-                            isOperatorRequestTerminalStatus(event.payload.request.status)
-                            ? Result.succeed(event.payload.request)
-                            : Result.fail(undefined);
-                        }),
-                        Stream.runHead,
-                        Effect.option,
-                        Effect.map(Option.flatten),
-                        Effect.flatMap(
-                          Option.match({ onSome: Effect.succeed, onNone: () => Effect.never }),
+          const reread = sequence === undefined ? Effect.succeed(record) : readPersisted(record);
+          if (waiter === undefined) return yield* reread;
+          const awaitDelivery = reread.pipe(
+            Effect.flatMap(
+              Effect.fnUntraced(function* (record) {
+                if (isOperatorRequestTerminalStatus(record.status)) return Option.some(record);
+                const result = Deferred.await(waiter.result);
+                // A stop/archive closes the card without calling this service; replay from the create receipt.
+                const events =
+                  sequence === undefined || record.threadId === undefined
+                    ? undefined
+                    : orchestrator.streamStoredEventsFrom?.({
+                        afterSequence: sequence,
+                        threadId: record.threadId,
+                        eventType: "turn-item.updated",
+                      });
+                const wait =
+                  events === undefined
+                    ? result
+                    : Effect.raceFirst(
+                        result,
+                        events.pipe(
+                          Stream.filterMap((stored) => {
+                            const event = stored.event;
+                            return event.type === "turn-item.updated" &&
+                              event.payload.type === "operator_request" &&
+                              event.payload.id === record.turnItemId &&
+                              isOperatorRequestTerminalStatus(event.payload.request.status)
+                              ? Result.succeed(event.payload.request)
+                              : Result.fail(undefined);
+                          }),
+                          Stream.runHead,
+                          Effect.option,
+                          Effect.map(Option.flatten),
+                          Effect.flatMap(
+                            Option.match({ onSome: Effect.succeed, onNone: () => Effect.never }),
+                          ),
                         ),
-                      ),
-                    );
-              const syncTimeoutMs = record.waitPolicy.syncTimeoutMs ?? 180_000;
-              const timeoutMs =
-                record.expiresAt === undefined
-                  ? syncTimeoutMs
-                  : Math.min(
-                      syncTimeoutMs,
-                      Math.max(
-                        0,
-                        Date.parse(record.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now),
-                      ),
-                    );
-              return yield* wait.pipe(Effect.timeoutOption(timeoutMs));
-            }),
+                      );
+                const syncTimeoutMs = record.waitPolicy.syncTimeoutMs ?? 180_000;
+                const timeoutMs =
+                  record.expiresAt === undefined
+                    ? syncTimeoutMs
+                    : Math.min(
+                        syncTimeoutMs,
+                        Math.max(
+                          0,
+                          Date.parse(record.expiresAt) -
+                            DateTime.toEpochMillis(yield* DateTime.now),
+                        ),
+                      );
+                return yield* restore(wait.pipe(Effect.timeoutOption(timeoutMs)));
+              }),
+            ),
           );
           return yield* awaitDelivery.pipe(
             Effect.flatMap(
@@ -928,7 +956,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                   if (abandoned === undefined) return;
                   waiters.delete(requestId);
                   if (abandoned.fallback !== undefined) {
-                    yield* abandoned.fallback;
+                    yield* deliverFallback(abandoned.fallback.record).pipe(
+                      Effect.provideService(DispatchModeLimit, abandoned.fallback.limit),
+                    );
                   } else {
                     const current = yield* find(
                       { requestId, threadId: record.threadId },
