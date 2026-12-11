@@ -20,6 +20,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
@@ -1609,7 +1610,15 @@ it.effect("a sync answer before create's reread clears the Paperclip drain block
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each(["disconnect", "startup", "project read", "project missing"] as const)(
+const operatorWakeReplaySources = [
+  "disconnect",
+  "startup",
+  "startup scan",
+  "project read",
+  "project missing",
+] as const;
+
+it.effect.each(operatorWakeReplaySources)(
   "settles a durable operator wake with the correct receipt on %s",
   (source) => {
     const threadId = ThreadId.make(`thread:wake-replay:${source}`);
@@ -1680,10 +1689,19 @@ it.effect.each(["disconnect", "startup", "project read", "project missing"] as c
       const reread = yield* Deferred.make<void>();
       const attempts = yield* Queue.unbounded<{ commandId: CommandId; committed: boolean }>();
       const acknowledged = yield* Deferred.make<void>();
+      let failStartupScan = false;
       const open = makeOperatorRequests({
         stateDir,
         desktop: { getUid: () => 1000 },
-        projection,
+        projection: {
+          listOperatorRequests: (input) =>
+            Effect.suspend(() => {
+              if (!failStartupScan || !input.includePendingFallbackWakes)
+                return projection.listOperatorRequests(input);
+              failStartupScan = false;
+              return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+            }),
+        },
         orchestrator: {
           dispatch: (command) => {
             const dispatch = orchestrator.dispatch(command);
@@ -1751,11 +1769,19 @@ it.effect.each(["disconnect", "startup", "project read", "project missing"] as c
         });
         remainingFailures = source === "startup" ? 2 : 0;
         failProjectRead = source === "project read";
-        yield* open;
+        if (source === "startup scan") {
+          failStartupScan = true;
+          yield* TestClock.testClockWith((clock) =>
+            open.pipe(Effect.provideService(Clock.Clock, { ...clock, sleep: clock.adjust })),
+          );
+          assert.isFalse(failStartupScan);
+        } else {
+          yield* open;
+        }
       }
 
       const { commandId, committed } = yield* Queue.take(attempts);
-      assert.isFalse(committed);
+      assert.equal(committed, source === "startup scan");
       if (source === "project missing") {
         yield* Deferred.await(acknowledged);
         assert.equal(
@@ -1773,20 +1799,21 @@ it.effect.each(["disconnect", "startup", "project read", "project missing"] as c
         assert.isFalse((yield* projection.getMessagesById(threadId, [messageId])).has(messageId));
         return;
       }
-      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
       const pendingWakes = projection.listOperatorRequests({
         threadId,
         includePendingFallbackWakes: true,
       });
-      assert.isTrue((yield* pendingWakes)[0]?.fallbackWakePending);
-
-      yield* TestClock.adjust("100 millis");
-      if (source !== "project read") {
-        assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: false });
+      if (!committed) {
         assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
-        yield* TestClock.adjust("200 millis");
+        assert.isTrue((yield* pendingWakes)[0]?.fallbackWakePending);
+        yield* TestClock.adjust("100 millis");
+        if (source !== "project read") {
+          assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: false });
+          assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+          yield* TestClock.adjust("200 millis");
+        }
+        assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: true });
       }
-      assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: true });
       assert.equal(Option.getOrThrow(yield* receipts.getByCommandId(commandId)).status, "accepted");
       assert.deepEqual(yield* pendingWakes, []);
       const messageId = MessageId.make(`message:operator-request:${requestId}`);
@@ -1794,6 +1821,10 @@ it.effect.each(["disconnect", "startup", "project read", "project missing"] as c
         (yield* projection.getMessagesById(threadId, [messageId])).get(messageId)?.text,
         `Operator request ${requestId} was submitted.`,
       );
+      if (source === "startup scan") {
+        yield* open;
+        assert.equal(yield* Queue.size(attempts), 0);
+      }
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

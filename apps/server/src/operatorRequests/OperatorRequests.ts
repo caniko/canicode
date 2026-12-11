@@ -1100,7 +1100,14 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   // No sync caller survives process restart, so deliver any unacknowledged answer.
   const startupCards = yield* projection
     .listOperatorRequests({ includePendingFallbackWakes: true })
-    .pipe(Effect.mapError(storeFailure));
+    .pipe(
+      Effect.retry({
+        schedule: retryDelay,
+        times: 3,
+        while: (error) => error._tag === "ProjectionStoreReadError",
+      }),
+      Effect.mapError(storeFailure),
+    );
   for (const card of startupCards) {
     const record = { ...card.request, threadId: card.threadId, turnItemId: card.id };
     if (card.fallbackWakePending === true) {
