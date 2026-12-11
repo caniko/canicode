@@ -2329,10 +2329,9 @@ describe("parseAgentSessionTranscript", () => {
           yield* fs.makeDirectory(path.join(s273MainRepo, ".git", "worktrees", "wt1"), {
             recursive: true,
           });
-          yield* fs.writeFileString(
-            path.join(s273MainRepo, ".git", "config"),
-            "[core]\n\tbare = false\n",
-          );
+          const s273Config = path.join(s273MainRepo, ".git", "config");
+          const s273ConfigText = "[core]\n\tbare = false\n";
+          yield* fs.writeFileString(s273Config, s273ConfigText);
           yield* fs.writeFileString(
             path.join(s273MainRepo, ".git", "worktrees", "wt1", "commondir"),
             "../..\n",
@@ -2377,7 +2376,7 @@ describe("parseAgentSessionTranscript", () => {
             ].join("\n"),
           );
           yield* fs.utimes(s273MainTranscriptPath, literalMtimeSeconds, literalMtimeSeconds);
-          const s273Layer = layerScannerTest({
+          const s273Input = {
             claudeHomePath: path.join(root, "unused-claude-s273"),
             codexHomePath: path.join(root, "empty-codex-s273"),
             configBaseDir: path.join(root, "t3-config-s273"),
@@ -2389,19 +2388,22 @@ describe("parseAgentSessionTranscript", () => {
                 config: { homePath: "" },
               },
             },
-          });
-          const scanS273 = Effect.flatMap(
-            AgentSessionScanner.AgentSessionScanner,
-            (scanner) => scanner.scan,
-          ).pipe(
-            Effect.provide(s273Layer),
-            Effect.provideService(HostProcess.Platform, "linux"),
-            Effect.provideService(HostProcess.HomeDirectory, cleanHome),
-            Effect.provideService(HostProcess.Environment, {
-              HOME: cleanHome,
-              CLAUDE_CONFIG_DIR: ".claude-profile",
-            }),
-          );
+          } satisfies ScannerTestInput;
+          const scanWithRunner = (processRunner?: ScannerTestInput["processRunner"]) =>
+            Effect.flatMap(AgentSessionScanner.AgentSessionScanner, (scanner) => scanner.scan).pipe(
+              Effect.provide(
+                layerScannerTest(
+                  processRunner === undefined ? s273Input : { ...s273Input, processRunner },
+                ),
+              ),
+              Effect.provideService(HostProcess.Platform, "linux"),
+              Effect.provideService(HostProcess.HomeDirectory, cleanHome),
+              Effect.provideService(HostProcess.Environment, {
+                HOME: cleanHome,
+                CLAUDE_CONFIG_DIR: ".claude-profile",
+              }),
+            );
+          const scanS273 = scanWithRunner();
           const s273Scan = yield* scanS273;
           expect(
             s273Scan.candidates.some(
@@ -2412,6 +2414,32 @@ describe("parseAgentSessionTranscript", () => {
             ),
           ).toBe(true);
           expect(s273Scan.truncated).toBeUndefined();
+          yield* fs.remove(s273Config);
+          expect((yield* scanS273).truncated).toBeUndefined();
+          yield* fs.makeDirectory(s273Config);
+          expect((yield* scanS273).truncated).toBe(true);
+          yield* fs.remove(s273Config);
+          yield* fs.writeFileString(s273Config, s273ConfigText);
+
+          const timeoutRunner = Layer.effect(
+            ProcessRunner.ProcessRunner,
+            Effect.map(ProcessRunner.ProcessRunner, (runner) => ({
+              run: (input) =>
+                input.command === "cat" && input.args?.[1] === s273Config
+                  ? Effect.succeed({
+                      stdout: "",
+                      stderr: "",
+                      code: null,
+                      timedOut: true,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    })
+                  : runner.run(input),
+            })),
+          ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(NodeServices.layer));
+          expect((yield* scanWithRunner(timeoutRunner)).truncated).toBe(true);
           const s273Commondir = path.join(s273MainRepo, ".git", "worktrees", "wt1", "commondir");
           yield* fs.remove(s273Commondir);
           yield* fs.makeDirectory(s273Commondir);

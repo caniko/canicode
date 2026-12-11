@@ -2513,10 +2513,14 @@ export const make = Effect.gen(function* () {
       // `dirname(commonGitDir)` is a checkout for `--separate-git-dir /srv/storage/.git`.
       if (isLinkedWorktree) {
         const configPath = path.join(commonGitDir, "config");
-        const configText = (yield* readGitFiles([configPath])).get(configPath) ?? "";
-        const resolved = yield* resolveCommonGitMainCheckout(commonGitDir, configText);
-        if (!resolved.bare && resolved.mainCheckout !== null) {
-          yield* pushRootWithRealPath(resolved.mainCheckout);
+        const config = (yield* readGitFilesDetailed([configPath])).get(configPath);
+        if (config?.kind === "failed") {
+          truncated = true;
+        } else if (config?.kind === "ok") {
+          const resolved = yield* resolveCommonGitMainCheckout(commonGitDir, config.content);
+          if (!resolved.bare && resolved.mainCheckout !== null) {
+            yield* pushRootWithRealPath(resolved.mainCheckout);
+          }
         }
       }
       const worktreesDir = path.join(commonGitDir, "worktrees");
