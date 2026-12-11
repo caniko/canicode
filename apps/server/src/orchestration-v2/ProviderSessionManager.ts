@@ -845,6 +845,7 @@ export const layerWithOptions = (
         providerInstanceId: ProviderInstanceId,
         driver: ProviderDriverKind,
         operatorRequestRunId?: RunId,
+        refreshRunCredential = false,
       ): Effect.Effect<PreparedMcpCredential> =>
         options.configureMcp === false
           ? mcpSessions
@@ -895,6 +896,8 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    (!refreshRunCredential ||
+                      resolved.thread.operatorRequestRunId === operatorRequestRunId) &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
@@ -2382,6 +2385,7 @@ export const layerWithOptions = (
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
         readonly operatorRequestRunId?: RunId | undefined;
+        readonly refreshRunCredential?: true;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
@@ -2400,12 +2404,18 @@ export const layerWithOptions = (
               Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
               Effect.uninterruptible,
             );
-            if (attached !== undefined) {
+            const runtime =
+              attached ??
+              (input.refreshRunCredential === true
+                ? (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId))?.runtime
+                : undefined);
+            if (runtime !== undefined) {
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.providerInstanceId,
-                attached.driver,
+                runtime.driver,
                 input.operatorRequestRunId,
+                input.refreshRunCredential,
               );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -2413,7 +2423,7 @@ export const layerWithOptions = (
                 const recorded = yield* Ref.modify(sessions, (current) => {
                   const key = sessionKey(input.providerSessionId);
                   const entry = current.get(key);
-                  if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
+                  if (entry?.runtime !== runtime || !entry.attachedThreadIds.has(input.threadId)) {
                     return [false, current] as const;
                   }
                   const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
@@ -2423,12 +2433,14 @@ export const layerWithOptions = (
                   return [true, updated] as const;
                 });
                 // Detached while preparing: its detach found no credential to end, so this does.
-                if (!recorded && Option.isSome(mcpGateway)) {
+                if (!recorded && prepared.issued) {
+                  yield* clearMcpSession(input.threadId, mcpCredentialId);
+                } else if (!recorded && Option.isSome(mcpGateway)) {
                   yield* mcpGateway.value.revokeCredential(mcpCredentialId);
                 }
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-              if (entry !== undefined) {
+              if (attached !== undefined && entry !== undefined) {
                 yield* withActivityError(
                   input.providerSessionId,
                   writeProviderSessionEvents({
@@ -3217,6 +3229,19 @@ export const layerWithOptions = (
               ),
             ),
           );
+        const withRunMcpRefresh = (input: ProviderAdapter.ProviderAdapterV2TurnInput) => ({
+          ...input,
+          refreshRunMcpCredential: observeActivity(
+            providerSessionId,
+            ensureThreadAttached({
+              providerSessionId,
+              threadId: input.threadId,
+              providerInstanceId: runtime.instanceId,
+              operatorRequestRunId: input.runId,
+              refreshRunCredential: true,
+            }).pipe(Effect.uninterruptible),
+          ),
+        });
         return {
           ...runtime,
           // Pi replaces its session snapshot as metadata changes.
@@ -3350,7 +3375,9 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap((agentFeedback) =>
+                  runtime.startTurn(withRunMcpRefresh({ ...input, agentFeedback })),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3369,7 +3396,7 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    runtime.compactThread!(withRunMcpRefresh(input)).pipe(
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),

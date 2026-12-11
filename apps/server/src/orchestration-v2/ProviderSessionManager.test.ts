@@ -9,6 +9,7 @@ import {
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
+  OperatorRequestRecord,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
@@ -19,6 +20,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  type RunId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -37,9 +39,17 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
+import { McpSchema, McpServer } from "effect/ai";
+import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import { OhMyPiSettings } from "@t3tools/provider-ohmypi/settings";
+import { makeOhMyPiAdapterV2 } from "@t3tools/provider-ohmypi/testing";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as Path from "effect/Path";
 
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -48,6 +58,12 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { layerInProcessMcpServer, layerOperatorRequestToolkit } from "../mcp/McpHttpServer.ts";
+import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { OperatorRequests } from "../operatorRequests/OperatorRequests.ts";
+import { ThreadManagementService } from "./ThreadManagementService.ts";
+import { makeTurnInput } from "./Adapters/AcpAdapterV2.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -277,6 +293,8 @@ const modelSelection = {
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const decodeOmpSettings = Schema.decodeUnknownEffect(OhMyPiSettings);
+const decodeOperatorRequest = Schema.decodeUnknownEffect(OperatorRequestRecord);
 
 const runtimePolicy = {
   runtimeMode: "full-access",
@@ -699,6 +717,11 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly adapterLayer?: Layer.Layer<
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+    never,
+    McpProviderSessions.McpProviderSessions
+  >;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly maxIdleRuntimes?: number;
@@ -851,7 +874,7 @@ function layerTest(input: {
     }).pipe(
       Layer.provide(
         Layer.mergeAll(
-          layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
+          (input.adapterLayer ?? layerRegistry).pipe(Layer.provideMerge(McpProviderSessions.layer)),
           CommandOutputHub.layer.pipe(
             Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
           ),
@@ -2872,6 +2895,220 @@ it.effect("refreshes the Codex stdio create grant between runs on one attached s
       }
     }).pipe(Effect.provide(layerTest({ state })));
   }),
+);
+
+it.live(
+  "rotates the bearer installed on one attached OMP HTTP session before the next prompt",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const instanceId = ProviderInstanceId.make("ohmypi");
+      const selection = { instanceId, model: "default" };
+      const threadId = ThreadId.make("thread:omp-run-mcp");
+      const activation = Schema.decodeUnknownOption(
+        Schema.Struct({
+          sessionId: Schema.optionalKey(Schema.String),
+          mcpServers: Schema.Array(
+            Schema.Struct({
+              type: Schema.Literal("http"),
+              name: Schema.String,
+              headers: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+            }),
+          ),
+        }),
+      );
+      const installed: Array<{ sessionId?: string; bearer: string }> = [];
+      const adapterLayer = Layer.unwrap(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const script = yield* path.fromFileUrl(
+            new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
+          );
+          const adapter = yield* makeOhMyPiAdapterV2({
+            instanceId,
+            settings: yield* decodeOmpSettings({}),
+            environment: {},
+            selfInvocation: yield* resolveSelfInvocation(),
+            nativeLogging: () => ({
+              requestLogger: (event) =>
+                Effect.sync(() => {
+                  if (event.status !== "started") return;
+                  const config = Option.getOrUndefined(activation(event.payload));
+                  const bearer = config?.mcpServers
+                    .find((server) => server.name === "t3-code")
+                    ?.headers.find((header) => header.name === "Authorization")?.value;
+                  if (config !== undefined && bearer !== undefined) {
+                    installed.push({
+                      ...(config.sessionId === undefined ? {} : { sessionId: config.sessionId }),
+                      bearer,
+                    });
+                  }
+                }),
+            }),
+          }).pipe(
+            Effect.provide(
+              Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+                resolve: () =>
+                  Effect.succeed({
+                    distribution: "local" as const,
+                    spawn: {
+                      command: process.execPath,
+                      args: [script],
+                      env: { T3_ACP_MCP_HTTP: "1" },
+                    },
+                  }),
+              }),
+            ),
+          );
+          return ProviderAdapterRegistry.layerSingle(adapter);
+        }).pipe(Effect.orDie),
+      ).pipe(
+        Layer.provide(Layer.mergeAll(TestProviderHost.layer(), IdAllocator.layer)),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      const started = yield* Ref.make<RunId | undefined>(undefined);
+      let firstRequest: OperatorRequestRecord | undefined;
+      const layerTools = layerOperatorRequestToolkit.pipe(
+        Layer.provideMerge(layerInProcessMcpServer),
+        Layer.provide(
+          Layer.merge(
+            Layer.mock(ThreadManagementService)({
+              getThreadShell: (threadId) =>
+                Ref.get(started).pipe(
+                  Effect.map((runId) => ({
+                    ...liveThreadShell(threadId, { activeRunId: runId ?? null }),
+                    providerInstanceId: instanceId,
+                    modelSelection: selection,
+                  })),
+                ),
+            }),
+            Layer.mock(OperatorRequests)({
+              create: (input, scope) =>
+                Effect.gen(function* () {
+                  const now = DateTime.formatIso(yield* DateTime.now);
+                  return {
+                    ...input,
+                    ...(scope?.issuerGrantId === undefined
+                      ? {}
+                      : { issuerGrantId: scope.issuerGrantId }),
+                    requestId: input.externalId!,
+                    status: "pending" as const,
+                    waitPolicy: { mode: "async" as const },
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                }),
+              status: () => Effect.sync(() => firstRequest!),
+              readPrivateReceipt: (request) =>
+                Effect.succeed({ ...request.receipt!, answers: { approved: true } }),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const mcp = yield* McpServer.McpServer;
+        const profile = McpSchema.McpServerClient.of({
+          clientId: 1,
+          clientCapabilities: {},
+          clientInfo: { name: "omp", version: "1" },
+          protocolVersion: "2025-06-18",
+          initializePayload: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "omp", version: "1" },
+          },
+          getClient: Effect.die("unused"),
+        });
+        const call = (scope: McpInvocationScope, name: string, args: Record<string, unknown>) =>
+          mcp
+            .callTool({ name, arguments: args })
+            .pipe(
+              Effect.provideService(McpInvocationContext, scope),
+              Effect.provideService(McpSchema.McpServerClient, profile),
+            );
+        const now = yield* DateTime.now;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: instanceId,
+        });
+        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+        yield* eventSink.write({
+          events: [
+            {
+              ...created,
+              payload: {
+                ...created.payload,
+                providerInstanceId: instanceId,
+                modelSelection: selection,
+              },
+            },
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: selection,
+          runtimePolicy,
+          operatorRequestRunId: idAllocator.derive.run({ threadId, ordinal: 1 }),
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection: selection,
+          runtimePolicy,
+        });
+        const run = Effect.fnUntraced(function* (ordinal: number) {
+          const runId = idAllocator.derive.run({ threadId, ordinal });
+          const subscription = yield* runtime.subscribeEvents!;
+          yield* Ref.set(started, runId);
+          yield* runtime.startTurn({
+            ...makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal }),
+            runId,
+          });
+          const terminal = yield* subscription.events.pipe(
+            Stream.filter((event) => event.type === "turn.terminal"),
+            Stream.runHead,
+          );
+          assert.equal(Option.getOrUndefined(terminal)?.status, "completed");
+          const token = installed.at(-1)!.bearer.slice("Bearer ".length);
+          const scope = yield* registry.resolve(token);
+          assert.equal(scope?.thread.operatorRequestRunId, runId);
+          const created = yield* call(scope!, "t3_operator_request", {
+            kind: "custom",
+            privilege: "user",
+            title: "Review output",
+            summary: "Check the report.",
+            externalId: `omp-${ordinal}`,
+          });
+          assert.notEqual(created.isError, true, JSON.stringify(created.content));
+          const record = yield* decodeOperatorRequest(created.structuredContent);
+          assert.equal(record.runId, runId);
+          return { token, scope: scope!, record };
+        });
+        const first = yield* run(1);
+        const decidedAt = DateTime.formatIso(now);
+        firstRequest = {
+          ...first.record,
+          status: "submitted",
+          receipt: { status: "submitted", decidedAt, decidedVia: "external" },
+        };
+        const lookup = { requestId: firstRequest.requestId };
+        const originalStatus = yield* call(first.scope, "t3_operator_request_status", lookup);
+        assert.property(originalStatus.structuredContent, "privateReceipt");
+        const second = yield* run(2);
+        assert.lengthOf(installed, 2);
+        assert.equal(installed[1]?.sessionId, providerThread.nativeThreadRef?.nativeId);
+        assert.notEqual(first.token, second.token);
+        assert.isUndefined(yield* registry.resolve(first.token));
+        const laterStatus = yield* call(second.scope, "t3_operator_request_status", lookup);
+        assert.include(laterStatus.structuredContent, { status: "submitted" });
+        assert.notProperty(laterStatus.structuredContent, "privateReceipt");
+        yield* manager.close(providerSessionId);
+        assert.isUndefined(yield* registry.resolve(second.token));
+      }).pipe(Effect.provide(Layer.merge(layerTest({ state, adapterLayer }), layerTools)));
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 duplicate detach preserves replacement MCP credentials", () =>
