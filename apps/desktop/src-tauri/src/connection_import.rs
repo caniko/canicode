@@ -379,6 +379,17 @@ pub(crate) struct ExpectedCatalog {
     raw: Option<String>,
 }
 
+#[derive(Debug)]
+pub(crate) struct StaleCatalogRevision;
+
+impl std::fmt::Display for StaleCatalogRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Connection catalog changed on disk; retry the operation")
+    }
+}
+
+impl std::error::Error for StaleCatalogRevision {}
+
 pub(crate) fn write_renderer_catalog(
     home: &Path,
     value: Value,
@@ -398,7 +409,9 @@ pub(crate) fn write_renderer_catalog(
                     .zip(serde_json::from_str::<Value>(expected).ok())
                     .is_some_and(|(current, expected)| current == expected)
             });
-    ensure!(matches, "Connection catalog changed on disk; retry the operation");
+    if !matches {
+        bail!(StaleCatalogRevision);
+    }
     persist(home, &value)
 }
 
@@ -776,7 +789,9 @@ mod tests {
         import_fixture(home.path(), &fixture("bearer:atlas", "atlas", RENEWED))?;
         let mut next = original;
         next["disabledEnvironmentIds"] = json!(["atlas"]);
-        assert!(write_renderer_catalog(home.path(), json!(next.to_string()), stale).is_err());
+        let error = write_renderer_catalog(home.path(), json!(next.to_string()), stale)
+            .expect_err("stale revision must not overwrite the imported catalog");
+        assert!(error.is::<StaleCatalogRevision>());
         let raw = read_renderer_catalog(home.path())?.context("missing catalog")?;
         let mut fresh: Value = serde_json::from_str(&raw)?;
         fresh["disabledEnvironmentIds"] = json!(["atlas"]);
@@ -789,6 +804,25 @@ mod tests {
         )?;
         assert_eq!(fresh["credentials"][0]["credential"]["token"], RENEWED);
         assert_eq!(read_disk(home.path())?, Some(fresh));
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_io_failure_is_not_a_stale_revision() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        persist(home.path(), &json!({"a": 1, "b": 2}))?;
+        std::fs::create_dir(home.path().join(LOCK_FILE))?;
+        let error = write_renderer_catalog(
+            home.path(),
+            json!({"a": 3, "b": 2}),
+            ExpectedCatalog {
+                raw: Some(r#"{"b":2,"a":1}"#.into()),
+            },
+        )
+        .expect_err("opening the lock directory as a file must fail");
+        assert!(!error.is::<StaleCatalogRevision>());
+        assert_eq!(error.to_string(), "Cannot open connection catalog lock");
+        assert_eq!(read_disk(home.path())?, Some(json!({"a": 1, "b": 2})));
         Ok(())
     }
 

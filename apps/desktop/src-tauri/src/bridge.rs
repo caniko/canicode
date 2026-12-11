@@ -413,14 +413,26 @@ pub(crate) fn write_setting(
     setting: Setting,
     value: Value,
     expected: Option<connection_import::ExpectedCatalog>,
-) -> Ipc<()> {
+) -> Result<(), tauri::ipc::InvokeError> {
     match setting {
         Setting::Connections => {
             let expected = expected.ok_or("Missing connection catalog revision")?;
-            connection_import::write_renderer_catalog(&state.home, value, expected).map_err(err)
+            connection_import::write_renderer_catalog(&state.home, value, expected).map_err(
+                |cause| {
+                    if cause.is::<connection_import::StaleCatalogRevision>() {
+                        tauri::ipc::InvokeError::from(json!({
+                            "code": "stale-catalog-revision",
+                            "message": cause.to_string(),
+                        }))
+                    } else {
+                        err(cause).into()
+                    }
+                },
+            )
         }
         Setting::Client => {
-            server_lifecycle::write_json(&setting.path(&state.home), &value).map_err(err)
+            server_lifecycle::write_json(&setting.path(&state.home), &value)
+                .map_err(|cause| err(cause).into())
         }
     }
 }

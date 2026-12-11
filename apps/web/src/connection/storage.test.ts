@@ -89,7 +89,9 @@ describe("ConnectionStorage.makeCatalogStore", () => {
         write: (document, _, expected) =>
           Effect.suspend(() => {
             if (expected?.raw !== raw) {
-              return Effect.fail(conflict);
+              return Effect.fail(
+                new ConnectionStorage.StaleCatalogRevisionError({ cause: conflict }),
+              );
             }
             raw = document;
             return Effect.void;
@@ -124,6 +126,29 @@ describe("ConnectionStorage.makeCatalogStore", () => {
       expect(reload).toHaveBeenCalledOnce();
       const reloaded = yield* ConnectionStorage.makeCatalogStore(backend);
       expect(yield* reloaded.read).toEqual(decodeCatalog(onDisk));
+    }),
+  );
+
+  it.effect("propagates a write failure without reloading reordered catalog JSON", () =>
+    Effect.gen(function* () {
+      let raw = JSON.stringify(emptyCatalog);
+      const reload = vi.fn();
+      const diskFull = new ConnectionTransientError({
+        reason: "remote-unavailable",
+        detail: "No space left on device",
+      });
+      const store = yield* ConnectionStorage.makeCatalogStore({
+        read: Effect.sync(() => raw),
+        reloadOnConflict: reload,
+        write: () => Effect.fail(diskFull),
+      });
+      const loaded = yield* store.read;
+      raw = JSON.stringify(Object.fromEntries(Object.entries(emptyCatalog).reverse()));
+      expect(decodeCatalog(raw)).toEqual(loaded);
+      expect(
+        yield* store.update((catalog) => ({ ...catalog, targets: [] })).pipe(Effect.flip),
+      ).toBe(diskFull);
+      expect(reload).not.toHaveBeenCalled();
     }),
   );
 });

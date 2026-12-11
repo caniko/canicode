@@ -525,13 +525,22 @@ const encodeCatalog = Effect.fn("web.connectionStorage.encodeCatalog")(function*
   );
 });
 
+export class StaleCatalogRevisionError extends Schema.TaggedError<StaleCatalogRevisionError>()(
+  "StaleCatalogRevisionError",
+  { cause: ConnectionTransientError },
+) {}
+
+const isNativeStaleCatalogRevision = Schema.is(
+  Schema.Struct({ code: Schema.Literal("stale-catalog-revision"), message: Schema.String }),
+);
+
 export interface CatalogBackend {
   readonly read: Effect.Effect<string | null, ConnectionTransientError>;
   readonly write: (
     raw: string,
     sshTunnelClaim?: string,
     expected?: { raw: string | null },
-  ) => Effect.Effect<void, ConnectionTransientError>;
+  ) => Effect.Effect<void, ConnectionTransientError | StaleCatalogRevisionError>;
   readonly reloadOnConflict?: () => void;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
@@ -550,7 +559,10 @@ function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
       write: (raw, sshTunnelClaim, expected) =>
         Effect.tryPromise({
           try: () => bridge.setConnectionCatalog(raw, sshTunnelClaim, expected),
-          catch: (cause) => catalogError("save", cause),
+          catch: (cause) =>
+            isNativeStaleCatalogRevision(cause)
+              ? new StaleCatalogRevisionError({ cause: catalogError("save", cause.message) })
+              : catalogError("save", cause),
         }).pipe(
           Effect.flatMap((stored) =>
             stored
@@ -648,21 +660,17 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
           const catalog = transform(previous.catalog);
           const raw = yield* encodeCatalog(catalog);
           const reload = backend.reloadOnConflict;
-          if (reload === undefined) {
-            yield* backend.write(raw, sshTunnelClaim);
-          } else {
-            // The registry was hydrated from this snapshot plus this renderer's own writes.
-            yield* backend.write(raw, sshTunnelClaim, { raw: previous.raw }).pipe(
-              Effect.tapError(() =>
-                backend.read.pipe(
-                  Effect.tap((current) =>
-                    current === previous.raw ? Effect.void : Effect.sync(reload),
-                  ),
-                  Effect.ignore,
-                ),
-              ),
+          // The registry was hydrated from this snapshot plus this renderer's own writes.
+          yield* backend
+            .write(raw, sshTunnelClaim, reload === undefined ? undefined : { raw: previous.raw })
+            .pipe(
+              Effect.catchTags({
+                StaleCatalogRevisionError: ({ cause }) => {
+                  reload?.();
+                  return Effect.fail(cause);
+                },
+              }),
             );
-          }
           yield* Ref.set(state, Option.some({ catalog, raw }));
         }),
       );
