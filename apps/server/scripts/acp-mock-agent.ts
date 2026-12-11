@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";
@@ -117,6 +118,9 @@ const terminalOutputBytes = Number(process.env.T3_ACP_EMIT_TERMINAL_OUTPUT_BYTES
 const supportsSessionLifecycle = process.env.T3_ACP_SESSION_LIFECYCLE === "1";
 const supportsAcpMcp = process.env.T3_ACP_MCP_ACP === "1";
 const supportsHttpMcp = process.env.T3_ACP_MCP_HTTP === "1";
+const checkInheritedMcp = process.env.T3_ACP_CHECK_INHERITED_MCP === "1";
+const isHttpMcp = Schema.is(AcpSchema.McpServerHttp);
+const isStdioMcp = Schema.is(AcpSchema.McpServerStdio);
 const supportsV2Management = process.env.T3_ACP_V2_MANAGEMENT === "1";
 const failDeleteSession = process.env.T3_ACP_FAIL_DELETE_SESSION === "1";
 const advertisedAuthMethodId = process.env.T3_ACP_AUTH_METHOD_ID?.trim();
@@ -588,9 +592,31 @@ const program = Effect.gen(function* () {
     }
   });
 
-  yield* agent.handleCreateSession(() =>
+  const checkSessionMcp = Effect.fnUntraced(function* (
+    servers: ReadonlyArray<AcpSchema.McpServer>,
+  ) {
+    if (!checkInheritedMcp) return;
+    const server = servers.find(({ name }) => name === "t3-code");
+    const expected = isHttpMcp(server)
+      ? server.headers?.find(({ name }) => name === "Authorization")?.value
+      : isStdioMcp(server)
+        ? server.env?.find(({ name }) => name === "T3_ACP_MCP_AUTHORIZATION")?.value
+        : undefined;
+    const inherited = NodeChildProcess.execFileSync(
+      process.execPath,
+      ["-e", "process.stdout.write(process.env.T3_ACP_MCP_AUTHORIZATION ?? '')"],
+      { encoding: "utf8" },
+    );
+    if (expected === undefined || inherited !== expected)
+      return yield* AcpError.AcpRequestError.internalError(
+        "MCP transport and subprocess grants differ",
+      );
+  });
+
+  yield* agent.handleCreateSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
+      yield* checkSessionMcp(request.mcpServers ?? []);
       if (newSessionErrorData !== undefined) {
         return yield* AcpError.AcpRequestError.internalError("Internal error", newSessionErrorData);
       }
@@ -627,6 +653,7 @@ const program = Effect.gen(function* () {
   yield* agent.handleResumeSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
+      yield* checkSessionMcp(request.mcpServers ?? []);
       yield* agent.client.sessionUpdate({
         sessionId: request.sessionId,
         update: {
@@ -674,6 +701,7 @@ const program = Effect.gen(function* () {
 
   yield* agent.handleLoadSession((request) =>
     Effect.gen(function* () {
+      yield* checkSessionMcp(request.mcpServers ?? []);
       const requestedSessionId = String(request.sessionId ?? sessionId);
       sessionsLoading.add(requestedSessionId);
       if (loadedCommandNames !== undefined) {

@@ -2438,6 +2438,12 @@ export const layerWithOptions = (
                 } else if (!recorded && Option.isSome(mcpGateway)) {
                   yield* mcpGateway.value.revokeCredential(mcpCredentialId);
                 }
+                if (!recorded && input.refreshRunCredential === true) {
+                  return yield* new ProviderSessionActivityError({
+                    providerSessionId: input.providerSessionId,
+                    cause: "The provider thread detached while refreshing its MCP credential.",
+                  });
+                }
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
               if (attached !== undefined && entry !== undefined) {
@@ -2451,6 +2457,11 @@ export const layerWithOptions = (
                   }),
                 );
               }
+            } else if (input.refreshRunCredential === true) {
+              return yield* new ProviderSessionActivityError({
+                providerSessionId: input.providerSessionId,
+                cause: "The provider session closed before its MCP credential could be refreshed.",
+              });
             }
           }).pipe(
             Effect.onError(() =>
@@ -3231,15 +3242,22 @@ export const layerWithOptions = (
           );
         const withRunMcpRefresh = (input: ProviderAdapter.ProviderAdapterV2TurnInput) => ({
           ...input,
-          refreshRunMcpCredential: observeActivity(
+          refreshRunMcpCredential: ensureThreadAttached({
             providerSessionId,
-            ensureThreadAttached({
-              providerSessionId,
-              threadId: input.threadId,
-              providerInstanceId: runtime.instanceId,
-              operatorRequestRunId: input.runId,
-              refreshRunCredential: true,
-            }).pipe(Effect.uninterruptible),
+            threadId: input.threadId,
+            providerInstanceId: runtime.instanceId,
+            operatorRequestRunId: input.runId,
+            refreshRunCredential: true,
+          }).pipe(
+            Effect.catchCause(() =>
+              Effect.fail(
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: runtime.driver,
+                  detail: "Could not refresh the provider's run-bound MCP credential.",
+                }),
+              ),
+            ),
+            Effect.uninterruptible,
           ),
         });
         return {

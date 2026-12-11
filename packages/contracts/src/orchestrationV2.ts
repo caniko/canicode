@@ -2056,6 +2056,7 @@ const OrchestrationV2OperatorRequestFields = {
   type: Schema.Literal("operator_request"),
   // Includes the deadline and bounded metadata in both event and command payloads.
   request: OperatorRequestRecord,
+  fallbackWakePending: Schema.optionalKey(Schema.Literal(true)),
 } as const;
 
 export const OrchestrationV2TurnItem = Schema.Union([
@@ -4352,6 +4353,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     turnItemId: TurnItemId,
     request: OrchestrationV2OperatorRequestFields.request,
+    fallbackWakePending: OrchestrationV2OperatorRequestFields.fallbackWakePending,
     wakeOnly: Schema.optional(Schema.Literal(true)),
     wake: Schema.optional(
       Schema.Struct({

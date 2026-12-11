@@ -747,6 +747,7 @@ function layerTest(input: {
     readonly armed: Ref.Ref<boolean>;
     readonly paused: Deferred.Deferred<void>;
   };
+  readonly beforeMcpIssue?: Effect.Effect<void>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
@@ -840,9 +841,21 @@ function layerTest(input: {
     ),
   );
   const layerConfiguredMcpRegistry =
-    input.pauseResolve === undefined
-      ? layerTestMcpRegistry
-      : layerPausingMcpRegistry(input.pauseResolve);
+    input.beforeMcpIssue !== undefined
+      ? Layer.effect(
+          McpSessionRegistry.McpSessionRegistry,
+          Effect.gen(function* () {
+            const delegate = yield* McpSessionRegistry.McpSessionRegistry;
+            return McpSessionRegistry.McpSessionRegistry.of({
+              ...delegate,
+              issue: (request) =>
+                input.beforeMcpIssue!.pipe(Effect.andThen(delegate.issue(request))),
+            });
+          }),
+        ).pipe(Layer.provide(layerTestMcpRegistry))
+      : input.pauseResolve === undefined
+        ? layerTestMcpRegistry
+        : layerPausingMcpRegistry(input.pauseResolve);
   const layerProviderEventIngestorTest = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -2897,9 +2910,9 @@ it.effect("refreshes the Codex stdio create grant between runs on one attached s
   }),
 );
 
-it.live(
-  "rotates the bearer installed on one attached OMP HTTP session before the next prompt",
-  () =>
+it.live.each(["http", "stdio"] as const)(
+  "rotates the bearer for attached OMP %s MCP and shell subprocesses before the next prompt",
+  (transport) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const instanceId = ProviderInstanceId.make("ohmypi");
@@ -2909,15 +2922,24 @@ it.live(
         Schema.Struct({
           sessionId: Schema.optionalKey(Schema.String),
           mcpServers: Schema.Array(
-            Schema.Struct({
-              type: Schema.Literal("http"),
-              name: Schema.String,
-              headers: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
-            }),
+            Schema.Union([
+              Schema.Struct({
+                type: Schema.Literal("http"),
+                name: Schema.String,
+                headers: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+              }),
+              Schema.Struct({
+                name: Schema.String,
+                env: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+              }),
+            ]),
           ),
         }),
       );
       const installed: Array<{ sessionId?: string; bearer: string }> = [];
+      let prompts = 0;
+      let failIssue = false;
+      let failNativeResume = false;
       const adapterLayer = Layer.unwrap(
         Effect.gen(function* () {
           const path = yield* Path.Path;
@@ -2934,9 +2956,14 @@ it.live(
                 Effect.sync(() => {
                   if (event.status !== "started") return;
                   const config = Option.getOrUndefined(activation(event.payload));
-                  const bearer = config?.mcpServers
-                    .find((server) => server.name === "t3-code")
-                    ?.headers.find((header) => header.name === "Authorization")?.value;
+                  if (event.method === "session/prompt") prompts++;
+                  const server = config?.mcpServers.find((server) => server.name === "t3-code");
+                  const bearer =
+                    server === undefined
+                      ? undefined
+                      : "headers" in server
+                        ? server.headers.find(({ name }) => name === "Authorization")?.value
+                        : server.env.find(({ name }) => name === "T3_ACP_MCP_AUTHORIZATION")?.value;
                   if (config !== undefined && bearer !== undefined) {
                     installed.push({
                       ...(config.sessionId === undefined ? {} : { sessionId: config.sessionId }),
@@ -2949,14 +2976,18 @@ it.live(
             Effect.provide(
               Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
                 resolve: () =>
-                  Effect.succeed({
+                  Effect.sync(() => ({
                     distribution: "local" as const,
                     spawn: {
                       command: process.execPath,
                       args: [script],
-                      env: { T3_ACP_MCP_HTTP: "1" },
+                      env: {
+                        T3_ACP_MCP_HTTP: transport === "http" ? "1" : "0",
+                        T3_ACP_CHECK_INHERITED_MCP: "1",
+                        T3_ACP_FAIL_LOAD_SESSION: failNativeResume ? "1" : "0",
+                      },
                     },
-                  }),
+                  })),
               }),
             ),
           );
@@ -3097,9 +3128,32 @@ it.live(
         const lookup = { requestId: firstRequest.requestId };
         const originalStatus = yield* call(first.scope, "t3_operator_request_status", lookup);
         assert.property(originalStatus.structuredContent, "privateReceipt");
+        const startSecond = () =>
+          runtime.startTurn({
+            ...makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now,
+              ordinal: 2,
+            }),
+            runId: idAllocator.derive.run({ threadId, ordinal: 2 }),
+          });
+        failIssue = true;
+        const refreshFailure = yield* Effect.flip(startSecond());
+        assert.equal(refreshFailure._tag, "ProviderAdapterTurnStartError");
+        assert.equal(prompts, 1, "failed refresh did not send a prompt");
+        assert.isUndefined(yield* registry.resolve(first.token));
+        failIssue = false;
+        failNativeResume = true;
+        const restartFailure = yield* Effect.flip(startSecond());
+        assert.equal(restartFailure._tag, "ProviderAdapterTurnStartError");
+        assert.equal(prompts, 1, "failed process reload did not send a prompt");
+        failNativeResume = false;
         const second = yield* run(2);
-        assert.lengthOf(installed, 2);
-        assert.equal(installed[1]?.sessionId, providerThread.nativeThreadRef?.nativeId);
+        assert.equal(prompts, 2);
+        assert.equal(installed.at(-1)?.sessionId, providerThread.nativeThreadRef?.nativeId);
         assert.notEqual(first.token, second.token);
         assert.isUndefined(yield* registry.resolve(first.token));
         const laterStatus = yield* call(second.scope, "t3_operator_request_status", lookup);
@@ -3107,7 +3161,20 @@ it.live(
         assert.notProperty(laterStatus.structuredContent, "privateReceipt");
         yield* manager.close(providerSessionId);
         assert.isUndefined(yield* registry.resolve(second.token));
-      }).pipe(Effect.provide(Layer.merge(layerTest({ state, adapterLayer }), layerTools)));
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            layerTest({
+              state,
+              adapterLayer,
+              beforeMcpIssue: Effect.suspend(() =>
+                failIssue ? Effect.die("credential issuance failed") : Effect.void,
+              ),
+            }),
+            layerTools,
+          ),
+        ),
+      );
     }),
 );
 

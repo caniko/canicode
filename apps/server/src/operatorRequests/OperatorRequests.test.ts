@@ -45,19 +45,21 @@ function fixture(
     const created = yield* Deferred.make<void>();
     const commands: Command[] = [];
     const cards = new Map<string, Card>();
-    const service = yield* make({
+    const options: Parameters<typeof make>[0] = {
       stateDir,
       desktop: { getUid: () => 1000, ...desktop },
       projection: {
         listOperatorRequests: (lookup) =>
           Effect.sync(() =>
             [...cards.values()].filter(
-              ({ request }) =>
+              ({ request, fallbackWakePending }) =>
                 (lookup.threadId === undefined || lookup.threadId === request.threadId) &&
                 (lookup.requestId === undefined || lookup.requestId === request.requestId) &&
                 (lookup.turnItemId === undefined || lookup.turnItemId === request.turnItemId) &&
                 (lookup.externalId === undefined || lookup.externalId === request.externalId) &&
-                (lookup.includeTerminal || !isOperatorRequestTerminalStatus(request.status)),
+                (lookup.includeTerminal ||
+                  !isOperatorRequestTerminalStatus(request.status) ||
+                  (lookup.includePendingFallbackWakes === true && fallbackWakePending === true)),
             ),
           ).pipe(
             Effect.tap(() =>
@@ -83,6 +85,7 @@ function fixture(
               threadId: command.threadId,
               request,
               title: request.title,
+              ...(command.fallbackWakePending === true ? { fallbackWakePending: true } : {}),
               status: terminal ? "completed" : "waiting",
               runId: null,
               nodeId: null,
@@ -99,8 +102,10 @@ function fixture(
             return { sequence: commands.length, storedEvents: [] };
           }),
       },
-    }).pipe(Effect.provide(NodeCrypto.layer));
-    return { service, commands, created, cards };
+    };
+    const reopen = () => make(options).pipe(Effect.provide(NodeCrypto.layer));
+    const service = yield* reopen();
+    return { service, commands, created, cards, reopen };
   });
 }
 
@@ -270,10 +275,16 @@ describe("OperatorRequests", () => {
         });
         expect(yield* Fiber.join(waiting)).toEqual(answered);
         expect(answered.receipt?.status).toBe("submitted");
-        expect(commands).toHaveLength(2);
-        expect(commands.map(({ wake, wakeOnly }) => [wake !== undefined, wakeOnly])).toEqual([
-          [false, undefined],
-          [wakeThread === true, undefined],
+        expect(
+          commands.map(({ wake, wakeOnly, fallbackWakePending }) => [
+            wake !== undefined,
+            wakeOnly,
+            fallbackWakePending,
+          ]),
+        ).toEqual([
+          [false, undefined, undefined],
+          [wakeThread === true, undefined, wakeThread === undefined ? true : undefined],
+          ...(wakeThread === undefined ? [[false, true, undefined]] : []),
         ]);
       }),
   );
@@ -309,6 +320,29 @@ describe("OperatorRequests", () => {
         [false, undefined],
         [true, true],
       ]);
+    }),
+  );
+
+  it.effect.each(["disconnect", "startup"])("demotes an unanswered sync card on %s", (source) =>
+    Effect.gen(function* () {
+      const { service, created, reopen } = yield* fixture();
+      const requestId = `sync-${source}`;
+      const waiting = yield* service
+        .create({
+          ...input,
+          threadId,
+          requestId,
+          waitPolicy: { mode: "sync" },
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(created);
+      expect((yield* service.status({ requestId })).demotedToAsync).toBeUndefined();
+      if (source === "disconnect") yield* Fiber.interrupt(waiting);
+      const reader = source === "startup" ? yield* reopen() : service;
+      expect(yield* reader.status({ requestId })).toMatchObject({
+        status: "pending",
+        demotedToAsync: true,
+      });
     }),
   );
 

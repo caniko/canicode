@@ -973,6 +973,10 @@ const make = Effect.gen(function* () {
         ({ status, pendingBackgroundTasks }) =>
           !inactiveProviderThreadStatuses[status] || (pendingBackgroundTasks?.length ?? 0) > 0,
       ) ||
+      (yield* sql`SELECT 1 FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${thread.id} AND type = 'operator_request'
+          AND json_extract(payload_json, '$.fallbackWakePending') = 1
+        LIMIT 1`).length > 0 ||
       (yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
         WHERE effect.thread_id = ${thread.id} AND (
           (effect.status IN ('pending', 'running') AND (

@@ -207,7 +207,7 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
     capabilities: AcpProviderCapabilitiesV2,
     runtimeHarness: "Oh My Pi",
     mcpOverHttp: true,
-    refreshHttpMcpOnTurnStart: true,
+    refreshRunMcpOnTurnStart: true,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     promptFailure: ompPromptFailure,
     instructionSections: {

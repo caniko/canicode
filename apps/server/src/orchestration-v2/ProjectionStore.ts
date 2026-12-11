@@ -667,6 +667,7 @@ export interface ProjectionStoreV2Shape {
     readonly externalId?: string | undefined;
     readonly includeTerminal?: boolean | undefined;
     readonly includeDeleted?: boolean;
+    readonly includePendingFallbackWakes?: true;
   }) => Effect.Effect<
     ReadonlyArray<Extract<OrchestrationV2TurnItem, { type: "operator_request" }>>,
     ProjectionStoreV2Error
@@ -7402,7 +7403,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         JOIN orchestration_v2_projection_threads t ON t.thread_id = item.thread_id
         WHERE item.type = 'operator_request'
           ${input.includeDeleted === true ? sql`` : sql`AND t.deleted_at IS NULL`}
-          ${input.includeTerminal === true ? sql`` : sql`AND item.status IN ('pending', 'running', 'waiting') AND item.status = 'waiting'`}
+          ${
+            input.includeTerminal === true
+              ? sql``
+              : input.includePendingFallbackWakes === true
+                ? sql`AND (item.status = 'waiting' OR json_extract(item.payload_json, '$.fallbackWakePending') = 1)`
+                : sql`AND item.status = 'waiting'`
+          }
           ${input.threadId === undefined ? sql`` : sql`AND item.thread_id = ${input.threadId}`}
           ${input.turnItemId === undefined ? sql`` : sql`AND item.turn_item_id = ${input.turnItemId}`}
           ${input.requestId === undefined ? sql`` : sql`AND json_extract(item.payload_json, '$.request.requestId') = ${input.requestId}`}

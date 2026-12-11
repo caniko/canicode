@@ -78,6 +78,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { make as makeOperatorRequests } from "../operatorRequests/OperatorRequests.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -4381,11 +4382,11 @@ describe("OrchestratorMcpService thread lookup", () => {
         expiresAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
       };
       let request = sync;
-      const card = (): OrchestrationV2TurnItem => ({
+      const card = (): Extract<OrchestrationV2TurnItem, { type: "operator_request" }> => ({
         type: "operator_request",
         request,
         title: request.title,
-        id: turnItemId,
+        id: request.turnItemId ?? turnItemId,
         threadId: bareId,
         runId: shell.activeRunId,
         nodeId: null,
@@ -4408,8 +4409,52 @@ describe("OrchestratorMcpService thread lookup", () => {
 
         request = { ...sync, waitPolicy: { mode: "async" } };
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "async");
-        request = { ...sync, demotedToAsync: true };
-        assert.equal((yield* read()).thread.pendingRequestCount, 0, "demoted");
+        const published = yield* Deferred.make<void>();
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-request-" });
+        request = sync;
+        const requests = yield* makeOperatorRequests({
+          stateDir,
+          projection: {
+            listOperatorRequests: (lookup) =>
+              Effect.sync(() => {
+                const current = card();
+                return (lookup.requestId === undefined || lookup.requestId === request.requestId) &&
+                  (lookup.turnItemId === undefined || lookup.turnItemId === current.id)
+                  ? [current]
+                  : [];
+              }),
+          },
+          orchestrator: {
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                assert.equal(command.type, "operator_request.record");
+                if (command.type !== "operator_request.record")
+                  return yield* Effect.die("expected operator request command");
+                request = command.request;
+                if (request.requestId === "new-card") yield* Deferred.succeed(published, undefined);
+                return { sequence: 1, storedEvents: [] };
+              }),
+          },
+        });
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "orphan demoted at startup");
+
+        request = { ...sync, requestId: "another-card", waitPolicy: { mode: "async" } };
+        const waiting = yield* requests
+          .create({
+            requestId: "new-card",
+            threadId: bareId,
+            title: sync.title,
+            kind: sync.kind,
+            privilege: sync.privilege,
+            waitPolicy: sync.waitPolicy,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(published);
+        const live = yield* read();
+        assert.equal(live.thread.pendingRequestCount, 1);
+        yield* Fiber.interrupt(waiting);
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "demoted on disconnect");
         request = { ...sync, status: "submitted" };
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "resolved");
 
@@ -4418,16 +4463,20 @@ describe("OrchestratorMcpService thread lookup", () => {
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "expired before cleanup");
       }).pipe(
         Effect.provide(
-          service([shell], sent, {
-            getProjectThreadRecords: (_input, fields) =>
-              Effect.succeed({
-                ...idleThreadProjection(shell),
-                turnItems: fields.some((field) => field === "turnItems") ? [card()] : [],
-              }),
-            getRunCount: () => Effect.succeed(1),
-            getTimelinePage: () =>
-              Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
-          }),
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            service([shell], sent, {
+              getProjectThreadRecords: (_input, fields) =>
+                Effect.succeed({
+                  ...idleThreadProjection(shell),
+                  turnItems: fields.some((field) => field === "turnItems") ? [card()] : [],
+                }),
+              getRunCount: () => Effect.succeed(1),
+              getTimelinePage: () =>
+                Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+            }),
+          ),
         ),
       );
     }),

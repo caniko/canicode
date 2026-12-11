@@ -608,8 +608,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
-  /** Run inside the adapter's turn-start lock, before installing a reloadable MCP config. */
-  readonly refreshRunMcpCredential?: Effect.Effect<void>;
+  /** Run inside the adapter's turn-start lock, before installing credentials or sending a prompt. */
+  readonly refreshRunMcpCredential?: Effect.Effect<void, ProviderAdapterProtocolError>;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
     readonly text: string;

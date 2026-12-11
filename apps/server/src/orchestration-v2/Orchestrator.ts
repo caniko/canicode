@@ -12478,15 +12478,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.wakeOnly === true) {
         if (
           existing?.type === "operator_request" &&
-          isOperatorRequestTerminalStatus(existing.request.status) &&
-          existing.request.status !== "expired" &&
+          existing.fallbackWakePending === true &&
           existing.request.status === command.request.status &&
           existing.request.receipt !== undefined &&
           existing.request.receipt.decidedAt === command.request.receipt?.decidedAt &&
-          existing.request.receipt.receiptPath === command.request.receipt?.receiptPath &&
-          (existing.runId === null || !(yield* stopReachedRun(command, threadId, existing.runId)))
-        )
-          yield* wakeThread();
+          existing.request.receipt.receiptPath === command.request.receipt?.receiptPath
+        ) {
+          if (
+            existing.runId === null ||
+            !(yield* stopReachedRun(command, threadId, existing.runId))
+          )
+            yield* wakeThread();
+          const { fallbackWakePending: _, ...settled } = existing;
+          const now = yield* DateTime.now;
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "turn-item.updated",
+            threadId,
+            ...(existing.runId === null ? {} : { runId: existing.runId }),
+            ...(existing.nodeId === null ? {} : { nodeId: existing.nodeId }),
+            occurredAt: now,
+            payload: { ...settled, updatedAt: now },
+          });
+        }
         return;
       }
       if (
@@ -12548,6 +12564,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(runId === null ? {} : { runId }),
             ...(nodeId === null ? {} : { nodeId }),
           },
+          ...(command.fallbackWakePending === true && terminal && request.status !== "expired"
+            ? { fallbackWakePending: true as const }
+            : {}),
           id: turnItemId,
           threadId,
           runId,
@@ -12580,22 +12599,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly now: DateTime.Utc;
       readonly scopedRunId?: RunId;
     }) {
-      const { turnItems } = yield* projectionStore
-        .getThreadRecords(input.threadId, ["turnItems"], {
-          turnItemTypes: ["operator_request"],
-          turnItemStatuses: ["waiting"],
-          messageRoles: [],
-        })
+      const turnItems = yield* projectionStore
+        .listOperatorRequests({ threadId: input.threadId, includePendingFallbackWakes: true })
         .pipe(mapDispatchError(input.command));
       const decidedAt = DateTime.formatIso(input.now);
       for (const item of turnItems) {
-        if (
-          item.type !== "operator_request" ||
-          (input.scopedRunId !== undefined && item.runId !== input.scopedRunId) ||
-          isOperatorRequestTerminalStatus(item.request.status)
-        )
+        if (input.scopedRunId !== undefined && item.runId !== input.scopedRunId) continue;
+        const { fallbackWakePending, ...card } = item;
+        if (fallbackWakePending !== true && isOperatorRequestTerminalStatus(card.request.status))
           continue;
-        const status = isOperatorRequestDue(item.request, DateTime.toEpochMillis(input.now))
+        const status = isOperatorRequestDue(card.request, DateTime.toEpochMillis(input.now))
           ? "expired"
           : "cancelled";
         yield* emit(
@@ -12607,18 +12620,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(item.runId === null ? {} : { runId: item.runId }),
           ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
           occurredAt: input.now,
-          payload: {
-            ...item,
-            request: {
-              ...item.request,
-              status,
-              updatedAt: decidedAt,
-              receipt: { status, decidedAt, decidedVia: "external" },
-            },
-            status: "cancelled",
-            completedAt: input.now,
-            updatedAt: input.now,
-          },
+          payload:
+            fallbackWakePending === true
+              ? { ...card, updatedAt: input.now }
+              : {
+                  ...card,
+                  request: {
+                    ...card.request,
+                    status,
+                    updatedAt: decidedAt,
+                    receipt: { status, decidedAt, decidedVia: "external" },
+                  },
+                  status: "cancelled",
+                  completedAt: input.now,
+                  updatedAt: input.now,
+                },
         });
       }
     },

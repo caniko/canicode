@@ -1840,7 +1840,7 @@ it.effect(
           kind: "custom",
           privilege: "user",
           title: "Confirm the next step",
-          waitPolicy: { mode: "async" },
+          waitPolicy: { mode: "sync" },
           status: "pending",
           createdAt: DateTime.formatIso(createdAt),
           updatedAt: DateTime.formatIso(createdAt),
@@ -1859,7 +1859,30 @@ it.effect(
         yield* orchestrator.dispatch({
           ...record,
           commandId: CommandId.make(`resolve:${requestId}`),
-          request: { ...request, status: "submitted" },
+          request: {
+            ...request,
+            status: "submitted",
+            receipt: {
+              status: "submitted",
+              decidedAt: DateTime.formatIso(createdAt),
+              decidedVia: "external",
+            },
+          },
+          fallbackWakePending: true,
+        });
+        assert.include(yield* readDrain, {
+          drained: false,
+          liveFamilyThreadCount: target === childId ? 1 : 0,
+        });
+        const [decided] = yield* projections.listOperatorRequests({
+          turnItemId,
+          includeTerminal: true,
+        });
+        yield* orchestrator.dispatch({
+          ...record,
+          commandId: CommandId.make(`suppress-wake:${requestId}`),
+          request: decided!.request,
+          wakeOnly: true,
         });
         assert.include(yield* readDrain, { drained: true, liveFamilyThreadCount: 0 });
 

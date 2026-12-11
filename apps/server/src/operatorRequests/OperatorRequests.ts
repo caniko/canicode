@@ -377,6 +377,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     owner?: string,
     wakeOnly?: true,
     cleanupRejectedReceipt: Effect.Effect<void> = Effect.void,
+    fallbackWakePending?: true,
   ) {
     if (record.threadId !== undefined && record.turnItemId !== undefined) {
       const { sequence } = yield* orchestrator
@@ -390,6 +391,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           request: record,
           ...(wake === undefined ? {} : { wake }),
           ...(wakeOnly === undefined ? {} : { wakeOnly }),
+          ...(fallbackWakePending === undefined ? {} : { fallbackWakePending }),
         })
         .pipe(
           Effect.onError(() => cleanupRejectedReceipt),
@@ -410,6 +412,21 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     ).pipe(Effect.onError(() => cleanupRejectedReceipt));
     standalone.set(record.requestId, { record, ownerPrincipal });
     return { record, sequence: undefined };
+  });
+
+  const demote = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
+    if (
+      isOperatorRequestTerminalStatus(record.status) ||
+      record.waitPolicy.mode !== "sync" ||
+      record.demotedToAsync === true
+    )
+      return record;
+    const { record: updated } = yield* persist({
+      ...record,
+      demotedToAsync: true,
+      updatedAt: DateTime.formatIso(yield* DateTime.now),
+    });
+    return updated;
   });
 
   const expire = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
@@ -549,6 +566,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
               summary,
             },
           };
+    const deferWake = waiter !== undefined && wake !== undefined && input.wakeThread === undefined;
     const { record: saved } = yield* persist(
       { ...record, status: input.status, updatedAt: decidedAt, receipt },
       waiter === undefined || input.wakeThread === true ? wake : undefined,
@@ -557,6 +575,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       writeLocalReceipt
         ? io(() => NodeFSP.rm(localReceiptPath, { force: true })).pipe(Effect.ignore)
         : Effect.void,
+      deferWake ? true : undefined,
     );
     if (
       saved.receipt?.receiptPath !== receipt.receiptPath ||
@@ -567,7 +586,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       return yield* alreadyTerminal();
     }
     if (waiter !== undefined) {
-      if (wake !== undefined && input.wakeThread === undefined) {
+      if (deferWake) {
         const limit = yield* DispatchModeLimit;
         waiter.fallback = persist(saved, wake, undefined, true).pipe(
           Effect.provideService(DispatchModeLimit, limit),
@@ -801,10 +820,16 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           return yield* restore(wait.pipe(Effect.timeoutOption(timeoutMs))).pipe(
             Effect.flatMap(
               Option.match({
-                onSome: (resolved) => {
-                  waiters.delete(requestId);
-                  return Effect.succeed(resolved);
-                },
+                onSome: (resolved) =>
+                  locks.withLock(
+                    requestId,
+                    Effect.gen(function* () {
+                      if (waiters.get(requestId)?.fallback !== undefined)
+                        yield* persist(resolved, undefined, undefined, true);
+                      waiters.delete(requestId);
+                      return resolved;
+                    }),
+                  ),
                 onNone: () =>
                   locks.withLock(
                     requestId,
@@ -815,18 +840,15 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                           scope,
                         ).pipe(Effect.flatMap(expire));
                         if (isOperatorRequestTerminalStatus(current.status)) {
+                          if (waiters.get(requestId)?.fallback !== undefined)
+                            yield* persist(current, undefined, undefined, true);
                           waiters.delete(requestId);
                           return current;
                         }
                         if (record.waitPolicy.onTimeout === "cancel") {
                           return yield* decide(current, { status: "cancelled", wakeThread: false });
                         }
-                        const { record: updated } = yield* persist({
-                          ...current,
-                          status: "pending",
-                          demotedToAsync: true,
-                          updatedAt: DateTime.formatIso(yield* DateTime.now),
-                        });
+                        const updated = yield* demote(current);
                         waiters.delete(requestId);
                         return updated;
                       }),
@@ -837,21 +859,34 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
             Effect.ensuring(
               locks.withLock(
                 requestId,
-                Effect.suspend(() => {
+                Effect.gen(function* () {
                   const abandoned = waiters.get(requestId);
+                  if (abandoned === undefined) return;
                   waiters.delete(requestId);
-                  return (
-                    abandoned?.fallback?.pipe(
+                  const current = yield* find(
+                    { requestId, threadId: record.threadId },
+                    record.threadId === undefined ? scope : undefined,
+                  );
+                  if (abandoned.fallback !== undefined) {
+                    yield* abandoned.fallback.pipe(
                       Effect.catch((error) =>
                         Effect.logWarning("Could not wake abandoned operator request", {
                           requestId,
                           error,
-                        }),
+                        }).pipe(Effect.andThen(persist(current, undefined, undefined, true))),
                       ),
-                      Effect.asVoid,
-                    ) ?? Effect.void
-                  );
-                }),
+                    );
+                  } else {
+                    yield* demote(current);
+                  }
+                }).pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning("Could not settle abandoned operator request", {
+                      requestId,
+                      error,
+                    }),
+                  ),
+                ),
               ),
             ),
           );
@@ -945,6 +980,17 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       })),
     ),
   );
+  // No sync caller survives process restart. A terminal reply may already have reached it.
+  const startupCards = yield* projection
+    .listOperatorRequests({ includePendingFallbackWakes: true })
+    .pipe(Effect.mapError(storeFailure));
+  for (const card of startupCards) {
+    const record = { ...card.request, threadId: card.threadId, turnItemId: card.id };
+    if (card.fallbackWakePending === true) yield* persist(record, undefined, undefined, true);
+    else yield* demote(record);
+  }
+  for (const { record } of standalone.values()) yield* demote(record);
+
   return OperatorRequests.of({
     create,
     status,

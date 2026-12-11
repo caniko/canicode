@@ -501,7 +501,7 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
-  readonly refreshHttpMcpOnTurnStart?: true;
+  readonly refreshRunMcpOnTurnStart?: true;
   /**
    * The agent has no tool search of its own, so T3 lists optional tools on demand.
    * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that freeze tools per turn.
@@ -10307,6 +10307,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           commitSessionState: (
             replacement: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           ) => Effect.Effect<void>,
+          resumeSessionId?: string,
         ) {
           const previousScope = runtimeScope;
           const previousGeneration = yield* Ref.get(runtimeCallbackGeneration);
@@ -10353,7 +10354,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   replacementGeneration,
                   replacementAgentRequests,
                   mcpContext,
-                  undefined,
+                  resumeSessionId,
                   handleCandidateTermination,
                 ),
               )
@@ -10369,7 +10370,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
             yield* wireAcpRuntimeMcpHandlers(replacementRuntime, replacementMcpBridge);
             const started = yield* replacementRuntime.start();
-            return { replacementRuntime, started };
+            return { replacementRuntime, started, mcpContext };
           });
           const replacementExit = yield* Effect.exit(
             (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10415,10 +10416,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   runtime = replacementExit.value.replacementRuntime;
                   runtimeScope = replacementScope;
                   runtimeMcpBridge = replacementMcpBridge;
+                  installedMcpAuthorization = replacementExit.value.mcpContext.authorization;
                   openAgentRequests = replacementAgentRequests;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
                   prepareTerminalEnvironment(
-                    yield* readMcpContext(threadId),
+                    replacementExit.value.mcpContext,
                     replacementExit.value.started.sessionId,
                   );
                   yield* wireAcpRuntimeTerminalHandlers(replacementExit.value.replacementRuntime);
@@ -10480,7 +10482,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           ) {
             const mcpContext = yield* readMcpContext(threadId);
-            installedMcpAuthorization = mcpContext.authorization;
             rememberTerminalEnvironment(candidate.sessionId, mcpContext);
             yield* Ref.set(runtimeRestartRequired, false);
             yield* reportStartupPhase(undefined);
@@ -10575,7 +10576,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const activateSession = Effect.fnUntraced(function* (
           sessionId: string,
           threadId: ThreadId | null,
-          refreshMcp = false,
         ) {
           const initialFailure = yield* Ref.modify(initialSessionActivationFailure, (failure) =>
             failure?.sessionId === sessionId ? [failure.error, null] : [undefined, failure],
@@ -10595,15 +10595,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
             yield* reportStartupPhase("resume");
-            // Resume updates MCP on an already loaded OMP session without replaying its history.
-            return canResumeSession && (refreshMcp || !canLoadSession)
+            return canResumeSession && !canLoadSession
               ? yield* runtime.resumeSession(sessionId, activationOptions)
               : yield* runtime.loadSession(sessionId, activationOptions);
           }).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
             Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
           );
-          installedMcpAuthorization = mcpContext.authorization;
           rememberTerminalEnvironment(activated.sessionId, mcpContext);
           return activated;
         });
@@ -12262,27 +12260,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
-            const mcpCapabilities = started.initializeResult.agentCapabilities?.mcpCapabilities;
             const refreshMcp =
-              flavor.refreshHttpMcpOnTurnStart === true &&
-              mcpCapabilities?.http === true &&
-              mcpCapabilities.acp !== true &&
-              turnInput.refreshRunMcpCredential !== undefined;
-            if (refreshMcp) yield* turnInput.refreshRunMcpCredential;
-            const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
-              turnInput.threadId,
-            );
-            const alreadyActive = (yield* Ref.get(activeSessionId)) === requestedSessionId;
+              flavor.refreshRunMcpOnTurnStart === true
+                ? turnInput.refreshRunMcpCredential
+                : undefined;
+            if (refreshMcp !== undefined) yield* refreshMcp;
+            // Session activation alone cannot replace a process's inherited bearer or ACP bridge.
             const mcpChanged =
-              refreshMcp &&
+              refreshMcp !== undefined &&
               (yield* mcpSessions.read(turnInput.threadId))?.authorizationHeader !==
                 installedMcpAuthorization;
-            if (!alreadyActive || restartAfterInterrupt || mcpChanged) {
-              const activated = yield* activateSession(
-                requestedSessionId,
-                turnInput.threadId,
-                mcpChanged && alreadyActive,
-              );
+            const restarted =
+              !mcpChanged && (yield* restartRuntimeAfterTeardownIfRequired(turnInput.threadId));
+            const alreadyActive = (yield* Ref.get(activeSessionId)) === requestedSessionId;
+            if (!alreadyActive || restarted || mcpChanged) {
+              const activated = mcpChanged
+                ? yield* startReplacementAcpRuntime(
+                    turnInput.threadId,
+                    (candidate) => commitReplacementSession(turnInput.threadId, candidate),
+                    requestedSessionId,
+                  )
+                : yield* activateSession(requestedSessionId, turnInput.threadId);
               yield* Ref.set(activeSessionId, activated.sessionId);
               yield* Ref.set(loadingSessionId, null);
               yield* setActiveSessionSetup(activated);
