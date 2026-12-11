@@ -500,6 +500,36 @@ it.effect("retains a failed finalizer release across restart until the Hub ackno
   }),
 );
 
+it.effect("retries a failed orphan release and reopens admission without a restart", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const saved = sql`SELECT claim_id FROM fleetix_claim_journal`;
+    const { placement, calls } = yield* fixture(
+      { CANICODE_FLEETIX_PLACEMENT: "1" },
+      { database, firstReleaseResult: output(null, 1) },
+    );
+    yield* Effect.scoped(placement.acquireClaim(input));
+    expect(yield* saved).toEqual([{ claim_id: claim.id }]);
+    expect(yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip)).toMatchObject({
+      _tag: "FleetixPlacementBusyError",
+    });
+
+    yield* TestClock.adjust("5 seconds");
+    expect(yield* saved).toEqual([]);
+    expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
+      releaseUnconfirmed,
+      releaseUnconfirmed,
+    ]);
+
+    yield* Effect.scoped(
+      placement
+        .acquireClaim(input)
+        .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrThrow(handle).detach()))),
+    );
+  }),
+);
+
 it.effect.each(["release pending", "grant reply delayed"] as const)(
   "rejects a same-key retry racing an orphan finalizer: %s",
   (ordering) =>

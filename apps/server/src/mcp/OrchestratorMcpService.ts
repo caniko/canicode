@@ -4153,6 +4153,16 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run.id,
         status: result.type === "already_terminal" ? result.run.status : "interrupt_requested",
+        ...(result.type === "interrupt_requested" &&
+        result.run.status === "queued" &&
+        result.dispatch.storedEvents.some(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === result.run.id &&
+            event.payload.status === "cancelled",
+        )
+          ? { queuedCancelled: true }
+          : {}),
       } satisfies OrchestratorMcpThreadInterruptResult;
     }),
   });

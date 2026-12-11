@@ -11360,6 +11360,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
+    const stopObservation =
+      command.stoppedThere === "stopped" || command.stoppedThere === "unreachable";
     // Delivery planning reads only this task and the undelivered tasks of the queued delivery;
     // the task's own node and turn item are all it updates besides.
     const parentProjection = yield* projectionStore
@@ -11375,24 +11377,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       )
       .pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: (error) =>
+            stopObservation ? Effect.undefined : Effect.fail(error),
+        }),
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
+    if (parentProjection === undefined) return;
     const task = parentProjection.subagents.find((candidate) => candidate.id === command.taskId);
     const remote = task?.origin === "app_owned" ? task.remoteChild : undefined;
     if (task === undefined || remote === undefined) {
+      // Stop observations are idempotent after the task has been purged too.
+      if (stopObservation) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause: `Delegated task ${command.taskId} is not a remote task of thread ${command.parentThreadId}.`,
       });
     }
-    if (
-      (command.stoppedThere === "stopped" || command.stoppedThere === "unreachable") &&
-      (command.stopCount ?? 0) !== (remote.stopCount ?? 0)
-    )
-      return;
+    if (stopObservation && (command.stopCount ?? 0) !== (remote.stopCount ?? 0)) return;
     const observed = command.stoppedThere;
     const ranOut = observed === "ran-out" || observed === "ran-out-unconfirmed";
     const confirmedStopped = observed === "ran-out" || observed === "stopped";

@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
@@ -282,6 +282,7 @@ const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const env = yield* HostProcess.Environment;
   const sql = yield* SqlClient.SqlClient;
+  const serviceScope = yield* Scope.Scope;
   const flag = env.CANICODE_FLEETIX_PLACEMENT?.trim().toLowerCase();
   const enabled = flag === "1" || flag === "true";
   const command = env.CANICODE_FLEETIX_CANIX_BIN?.trim() || "canix";
@@ -453,6 +454,26 @@ const make = Effect.gen(function* () {
       releasing.add(id);
       return release.pipe(Effect.ensuring(Effect.sync(() => releasing.delete(id))));
     }).pipe(Effect.uninterruptible);
+
+  const recoverOrphan = (
+    claim: FleetixActiveClaim,
+    confirmedStopped: boolean,
+    delayFirst = false,
+  ) =>
+    Effect.suspend(() => {
+      if (recovering.has(claim.id)) return Effect.void;
+      recovering.add(claim.id);
+      const release = releaseJournaledClaim(claim, confirmedStopped).pipe(
+        Effect.repeat({ schedule: Schedule.spaced("5 seconds"), while: (ack) => !ack }),
+        Effect.tap(() => Effect.sync(() => recovering.delete(claim.id))),
+      );
+      return forkParked(
+        (delayFirst ? Effect.sleep("5 seconds").pipe(Effect.andThen(release)) : release).pipe(
+          Effect.interruptible,
+        ),
+      ).pipe(Scope.provide(serviceScope));
+    });
+
   if (enabled) {
     // Take the snapshot before accepting new admissions. Rows claimed by a task are
     // recovered by its follower; orphaned launches require Hub reconciliation.
@@ -462,13 +483,7 @@ const make = Effect.gen(function* () {
       WHERE NOT ${ownedByTask(sql`journal.parent_thread_id`, sql`journal.claim_id`)}
     `;
     for (const claim of pending) {
-      recovering.add(claim.id);
-      yield* forkParked(
-        releaseJournaledClaim(claim, claim.confirmedStopped === 1).pipe(
-          Effect.repeat({ schedule: Schedule.spaced("5 seconds"), while: (ack) => !ack }),
-          Effect.tap(() => Effect.sync(() => recovering.delete(claim.id))),
-        ),
-      );
+      yield* recoverOrphan(claim, claim.confirmedStopped === 1);
     }
   }
 
@@ -612,7 +627,9 @@ const make = Effect.gen(function* () {
             UPDATE fleetix_claim_journal SET confirmed_stopped = 1 WHERE claim_id = ${claim.id}
           `;
         }
-        return yield* releaseJournaledClaim(claim, confirmedStopped);
+        const acknowledged = yield* releaseJournaledClaim(claim, confirmedStopped);
+        if (!acknowledged) yield* recoverOrphan(claim, confirmedStopped, true);
+        return acknowledged;
       }),
     ).pipe(Effect.ignore({ log: true }));
 

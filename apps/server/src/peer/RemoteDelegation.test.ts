@@ -121,6 +121,7 @@ interface BoxThread {
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
+  readonly newerRuns: Ref.Ref<number>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
   readonly laterError: Ref.Ref<string | null>;
@@ -134,7 +135,7 @@ interface BoxThread {
   readonly executedModel: Ref.Ref<string | null>;
   /** The run each wait asked for, in order. */
   readonly waitedFor: Ref.Ref<ReadonlyArray<RunId | undefined>>;
-  readonly beforeRunOnlyWait: Ref.Ref<Effect.Effect<void>>;
+  readonly beforeInterrupt: Ref.Ref<Effect.Effect<void>>;
   readonly legacyWait: Ref.Ref<boolean>;
   /** The thread's run ends with a task of its own still running, whose result wakes it again. */
   readonly nested: Ref.Ref<boolean>;
@@ -185,6 +186,7 @@ const makeBoxThread = Effect.gen(function* () {
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
+    newerRuns: yield* Ref.make(0),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
     laterError: yield* Ref.make<string | null>(null),
@@ -193,7 +195,7 @@ const makeBoxThread = Effect.gen(function* () {
     restart: yield* Ref.make<{ readonly of: RunId; readonly reply: string } | null>(null),
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
-    beforeRunOnlyWait: yield* Ref.make<Effect.Effect<void>>(Effect.void),
+    beforeInterrupt: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     legacyWait: yield* Ref.make(false),
     nested: yield* Ref.make(false),
     nestedWaiting: yield* Deferred.make<void>(),
@@ -302,6 +304,11 @@ const boxToolkitLayer = (thread: BoxThread) => {
               ? []
               : [
                   runOf(status),
+                  ...Array.from({ length: yield* Ref.get(thread.newerRuns) }, (_, index) => ({
+                    ...runOf("completed"),
+                    id: RunId.make(`run:newer-${index}`),
+                    ordinal: index + 2,
+                  })),
                   ...(sent.length === 0
                     ? []
                     : [
@@ -348,9 +355,6 @@ const boxToolkitLayer = (thread: BoxThread) => {
     waitForThread: (input) =>
       Effect.gen(function* () {
         yield* Ref.update(thread.waitedFor, (seen) => [...seen, input.runId]);
-        if (input.runId !== undefined && input.untilDelegatedWorkSettled !== true) {
-          yield* Ref.getAndSet(thread.beforeRunOnlyWait, Effect.void).pipe(Effect.flatten);
-        }
         // A thread with no run has nothing to wait for.
         if (yield* Ref.get(thread.runless)) {
           return { threadId: input.threadId, run: null, timedOut: false };
@@ -557,9 +561,31 @@ const boxToolkitLayer = (thread: BoxThread) => {
         };
       }),
     interruptThread: (input) =>
-      recordStop(input.commandId, "interrupt").pipe(
-        Effect.as({ type: "interrupt_requested", run: runOf("running") } as never),
-      ),
+      Effect.gen(function* () {
+        yield* recordStop(input.commandId, "interrupt");
+        yield* Ref.getAndSet(thread.beforeInterrupt, Effect.void).pipe(Effect.flatten);
+        if (yield* Ref.get(thread.missingRun)) {
+          return yield* new ThreadManagement.ThreadManagementRunNotFoundError({
+            threadId: input.threadId,
+            runId: input.runId ?? runId,
+          });
+        }
+        const status = yield* Ref.get(thread.status);
+        if (status === "queued") {
+          yield* Ref.set(thread.status, "cancelled");
+          return {
+            type: "interrupt_requested",
+            run: runOf(status),
+            dispatch: {
+              storedEvents: [{ event: { type: "run.updated", payload: runOf("cancelled") } }],
+            },
+          } as const as never;
+        }
+        if (status === "completed" || status === "cancelled") {
+          return { type: "already_terminal", run: { ...runOf(status), status } } as const;
+        }
+        return { type: "interrupt_requested", run: runOf(status) } as const as never;
+      }),
     dispatch: (command) =>
       command.type === "thread.stop"
         ? recordStop(command.commandId, "thread.stop").pipe(
@@ -2716,6 +2742,7 @@ it.effect.each(
       !failed &&
       outcome !== "legacy terminal root" &&
       outcome !== "runless" &&
+      outcome !== "run gone" &&
       outcome !== "implicit proof run gone";
     const claim = { id: "claim-recovery", host: "nomad" as const, holder: "laptop" };
     const makePlacement = (recovering: boolean) =>
@@ -2788,7 +2815,7 @@ it.effect.each(
             yield* Ref.set(thread.missingRun, true);
           }
         } else if (outcome === "direct cancel") {
-          yield* Ref.set(thread.status, "cancelled");
+          yield* Ref.set(thread.status, "queued");
           const cancelled = yield* a.call("task_cancel", { taskId });
           expect(cancelled.structuredContent).toEqual({ taskId, status: "cancel_requested" });
         } else if (outcome === "run gone with descendants") {
@@ -3246,7 +3273,7 @@ it.effect("retries persisting Stop proof without repeating the peer transport ca
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each(["running", "settled"] as const)(
+it.effect.each(["running", "settled", "purged"] as const)(
   "retries direct cancel proof persistence for a %s task without another peer Stop",
   (initial) =>
     Effect.gen(function* () {
@@ -3264,12 +3291,12 @@ it.effect.each(["running", "settled"] as const)(
             offers,
             linking,
             Effect.never,
-            auditPlacement(),
+            initial === "purged" ? Layer.empty : auditPlacement(),
           );
           yield* linkTo(before.links, b, "full-access");
           yield* seedParent(before);
           const { taskId } = yield* delegateToBox(before);
-          if (initial === "settled") {
+          if (initial !== "running") {
             yield* before.threads.dispatch({
               type: "delegated_task.remote.complete",
               commandId: CommandId.make("command:finish-before-direct-cancel"),
@@ -3293,10 +3320,12 @@ it.effect.each(["running", "settled"] as const)(
         offers,
         linking,
         Effect.void,
-        auditPlacement({
-          releasePersistedClaim: (_, proof) =>
-            Deferred.succeed(released, proof.confirmedStopped).pipe(Effect.as(true)),
-        }),
+        initial === "purged"
+          ? Layer.empty
+          : auditPlacement({
+              releasePersistedClaim: (_, proof) =>
+                Deferred.succeed(released, proof.confirmedStopped).pipe(Effect.as(true)),
+            }),
         {
           onPeerStop: (input) => stops.push(input),
           beforeDispatch: (command) =>
@@ -3318,13 +3347,19 @@ it.effect.each(["running", "settled"] as const)(
       expect(writes).toBe(1);
       expect(stops).toEqual([expect.objectContaining({ stop: true })]);
       expect(yield* Deferred.isDone(released)).toBe(false);
+      if (initial === "purged") {
+        const sql = Context.get(database, SqlClient.SqlClient);
+        yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = ${taskId}`;
+      }
       yield* Queue.offer(retries.retry, undefined);
       expect((yield* Fiber.join(cancel)).structuredContent).toEqual({
         taskId,
         status: initial === "running" ? "cancel_requested" : "completed",
       });
-      expect(yield* Deferred.await(released)).toBe(true);
-      yield* claimCleared(a, taskId);
+      if (initial !== "purged") {
+        expect(yield* Deferred.await(released)).toBe(true);
+        yield* claimCleared(a, taskId);
+      }
       expect(writes).toBe(2);
       expect(stops).toHaveLength(1);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -3439,7 +3474,7 @@ it.effect("a stale run_not_found cannot acknowledge a newer whole-thread Stop", 
     });
     yield* Ref.set(thread.status, "queued");
     yield* Ref.set(
-      thread.beforeRunOnlyWait,
+      thread.beforeInterrupt,
       Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(missing))),
     );
     yield* Deferred.succeed(begin, undefined);
@@ -3461,6 +3496,62 @@ it.effect("a stale run_not_found cannot acknowledge a newer whole-thread Stop", 
     ]);
     expect(stops[1]?.runId).toBeUndefined();
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["old terminal", "old missing", "queued then completed"] as const)(
+  "releases the workload unconfirmed after a run-scoped Stop: %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const database = yield* Layer.build(SqlitePersistence.layerMemory);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const begin = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<boolean>();
+      const stops: Record<string, unknown>[] = [];
+      const a = yield* makeLaptop(
+        database,
+        offers,
+        undefined,
+        Deferred.await(begin),
+        auditPlacement({
+          releasePersistedClaim: (_, proof) =>
+            Deferred.succeed(released, proof.confirmedStopped).pipe(Effect.as(true)),
+        }),
+        { onPeerStop: (input) => stops.push(input) },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const { taskId } = yield* delegateToBox(a);
+      yield* Ref.set(thread.nested, true);
+      if (scenario === "queued then completed") {
+        yield* Ref.set(thread.status, "queued");
+        yield* Ref.set(thread.beforeInterrupt, Ref.set(thread.status, "completed"));
+        expect((yield* a.call("task_cancel", { taskId })).structuredContent).toEqual({
+          taskId,
+          status: "cancel_requested",
+        });
+      } else {
+        yield* Ref.set(thread.status, "completed");
+        yield* Ref.set(thread.newerRuns, 50);
+        yield* Ref.set(thread.missingRun, scenario === "old missing");
+        yield* a.threads.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make("command:cancel-old-root"),
+          parentThreadId,
+          taskId,
+          status: "cancelled",
+          result: "Cancelled locally.",
+        });
+      }
+      yield* Deferred.succeed(begin, undefined);
+      expect(yield* Deferred.await(released)).toBe(false);
+      yield* claimCleared(a, taskId);
+      expect(stops).toEqual([expect.objectContaining({ runId: boxRunId })]);
+      expect(stops[0]?.stop).not.toBe(true);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each(["legacy release", "Stop event wins startup"] as const)(
