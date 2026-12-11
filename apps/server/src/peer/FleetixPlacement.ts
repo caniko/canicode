@@ -4,10 +4,14 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { forkParked } from "../serverActivation.ts";
+import { readJson } from "../persistence/ThreadRetention.ts";
 
 export const FleetixComputeHost = Schema.Literals(["atlas", "nomad"]);
 export type FleetixComputeHost = typeof FleetixComputeHost.Type;
@@ -40,7 +44,7 @@ const ComputeClaim = Schema.Struct({
 export type FleetixActiveClaim = typeof ComputeClaim.Type;
 
 const ReleaseResponse = Schema.Struct({
-  outcome: Schema.String,
+  outcome: Schema.Literals(["released", "reconciling"]),
 });
 
 const reply = <S extends Schema.Top>(data: S) =>
@@ -240,6 +244,7 @@ export interface FleetixClaimHandle {
 
 interface ClaimInput {
   readonly targetHost: FleetixComputeHost;
+  readonly parentThreadId: string;
   readonly project?: string | undefined;
   readonly holder: string;
   readonly idempotencyKey: string;
@@ -272,14 +277,10 @@ export class FleetixPlacement extends Context.Service<
   }
 >()("t3/peer/FleetixPlacement") {}
 
-const isReleasedOutcome = (outcome: string) => {
-  const normalized = outcome.trim().toLowerCase().replaceAll("_", "");
-  return normalized === "released" || normalized === "alreadyreleased";
-};
-
 const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const env = yield* HostProcess.Environment;
+  const sql = yield* SqlClient.SqlClient;
   const flag = env.CANICODE_FLEETIX_PLACEMENT?.trim().toLowerCase();
   const enabled = flag === "1" || flag === "true";
   const command = env.CANICODE_FLEETIX_CANIX_BIN?.trim() || "canix";
@@ -397,7 +398,7 @@ const make = Effect.gen(function* () {
       if (Option.isNone(decoded)) {
         return yield* Effect.fail("Invalid Fleetix release response.");
       }
-      if (confirmedStopped && !isReleasedOutcome(decoded.value.data.outcome)) {
+      if (confirmedStopped && decoded.value.data.outcome === "reconciling") {
         yield* Effect.logWarning("fleetix-placement.release-reconciling", {
           claimId: claim.id,
           host: claim.host,
@@ -410,6 +411,41 @@ const make = Effect.gen(function* () {
       Effect.logWarning("fleetix-placement.release-failed", error).pipe(Effect.as(false)),
     ),
   );
+
+  const releaseJournaledClaim = Effect.fn("FleetixPlacement.releaseJournaledClaim")(
+    function* (claim: FleetixActiveClaim, confirmedStopped: boolean) {
+      if (!(yield* releaseClaim(claim, confirmedStopped))) return false;
+      yield* sql`DELETE FROM fleetix_claim_journal WHERE claim_id = ${claim.id}`;
+      return true;
+    },
+    Effect.catch((cause) =>
+      Effect.logWarning("fleetix-placement.release-journal-failed", cause).pipe(Effect.as(false)),
+    ),
+  );
+
+  const ownedByTask = sql`EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_subagents AS task
+    WHERE task.thread_id = journal.parent_thread_id
+      AND ${readJson(sql, "task.payload_json", "$.remoteChild.fleetixClaim.id")} = journal.claim_id
+  )`;
+  const recovering = new Set<string>();
+  if (enabled) {
+    // Take the snapshot before accepting new admissions. Rows claimed by a task are
+    // recovered by its follower; orphaned launches require Hub reconciliation.
+    const pending = yield* sql<FleetixActiveClaim & { readonly confirmedStopped: number }>`
+      SELECT claim_id AS id, host, holder, confirmed_stopped AS "confirmedStopped"
+      FROM fleetix_claim_journal AS journal WHERE NOT ${ownedByTask}
+    `;
+    for (const claim of pending) {
+      recovering.add(claim.id);
+      yield* forkParked(
+        releaseJournaledClaim(claim, claim.confirmedStopped === 1).pipe(
+          Effect.repeat({ schedule: Schedule.spaced("5 seconds"), while: (ack) => !ack }),
+          Effect.tap(() => Effect.sync(() => recovering.delete(claim.id))),
+        ),
+      );
+    }
+  }
 
   const terminalHeartbeatRejection =
     /\b(claim_?fenced|claim_?not_?found|claim_?expired|already_?released)\b|\bclaim\s+(?:was\s+|is\s+)?(?:fenced|not found|expired|already released)\b/i;
@@ -535,11 +571,23 @@ const make = Effect.gen(function* () {
   const finalizeManagedClaim = (state: ManagedClaimState) =>
     Fiber.interrupt(state.pulse).pipe(
       Effect.andThen(
-        Effect.suspend(() => {
+        Effect.gen(function* () {
           const action = state.finalizeAction();
-          if (action === "handoff") return Effect.void;
-          return releaseClaim(state.claim, action === "release-confirmed").pipe(Effect.asVoid);
-        }),
+          if (action === "handoff") return;
+          // A same-key retry may have since recorded this claim on a task.
+          const pending = yield* sql`
+            SELECT 1 FROM fleetix_claim_journal AS journal
+            WHERE claim_id = ${state.claim.id} AND NOT ${ownedByTask}
+          `;
+          if (pending.length === 0) return;
+          const confirmedStopped = action === "release-confirmed";
+          if (confirmedStopped) {
+            yield* sql`
+              UPDATE fleetix_claim_journal SET confirmed_stopped = 1 WHERE claim_id = ${state.claim.id}
+            `;
+          }
+          yield* releaseJournaledClaim(state.claim, confirmedStopped);
+        }).pipe(Effect.ignore({ log: true })),
       ),
     );
 
@@ -573,8 +621,21 @@ const make = Effect.gen(function* () {
         const decoded = decodeClaim(stdout);
         if (Option.isNone(decoded)) return yield* busy("Invalid Fleetix claim response.");
         const claim = decoded.value.data;
+        if (recovering.has(claim.id)) return yield* busy("Hub is still reconciling this claim.");
+        yield* sql`
+          INSERT INTO fleetix_claim_journal (claim_id, parent_thread_id, host, holder)
+          VALUES (${claim.id}, ${input.parentThreadId}, ${claim.host}, ${claim.holder})
+          ON CONFLICT(claim_id) DO NOTHING
+        `.pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("fleetix-placement.admission-journal-failed", cause).pipe(
+              Effect.andThen(releaseClaim(claim, false)),
+            ),
+          ),
+          Effect.mapError(() => busy("Unable to record the granted Fleetix claim.")),
+        );
         if (claim.host !== targetHost) {
-          yield* releaseClaim(claim, false);
+          yield* releaseJournaledClaim(claim, false);
           return yield* busy(`Hub granted ${claim.host} instead.`);
         }
         return yield* startManagedClaim(claim, {
@@ -616,7 +677,7 @@ const make = Effect.gen(function* () {
     options: { readonly confirmedStopped: boolean },
   ) {
     if (!enabled) return false;
-    return yield* releaseClaim(claim, options.confirmedStopped);
+    return yield* releaseJournaledClaim(claim, options.confirmedStopped);
   });
 
   return FleetixPlacement.of({

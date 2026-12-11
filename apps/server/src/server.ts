@@ -1032,12 +1032,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(
-    RemoteDelegation.layer.pipe(
-      Layer.provide(ProjectionStoreV2.layer),
-      Layer.provide(FleetixPlacement.layer.pipe(Layer.provide(ProcessRunner.layer))),
-    ),
-  ),
+  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
@@ -1061,17 +1056,12 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(PreviewBrowser.layer),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
-    Layer.mergeAll(
-      PeerForwarding.layer.pipe(
-        Layer.provide(FleetixPlacement.layer.pipe(Layer.provide(ProcessRunner.layer))),
-      ),
-      PeerThreadRelay.layer,
-      PeerClientPairing.layer,
-    ).pipe(
+    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
       Layer.provideMerge(PeerMcpClient.layer),
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
+  Layer.provide(FleetixPlacement.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provide(
     SpeechService.layer.pipe(
       Layer.provide(layerServerSettings),

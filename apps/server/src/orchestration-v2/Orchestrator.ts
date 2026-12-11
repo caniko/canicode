@@ -11333,6 +11333,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const remoteStopOwed = (
+    remote: OrchestrationV2RemoteTaskChild,
+  ): OrchestrationV2RemoteTaskChild => ({
+    ...remote,
+    stoppedThere: false,
+    stopUnavailable: undefined,
+    stopCount: (remote.stopCount ?? 0) + 1,
+  });
+
   /**
    * Completes a task that ran in a linked environment: the parent half of
    * `finalizeAppOwnedSubagent`, with the result its thread there ended with.
@@ -11384,7 +11393,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const observed = command.stoppedThere;
     const remoteChild =
       observed === undefined
-        ? remote
+        ? command.status === "interrupted"
+          ? remoteStopOwed(remote)
+          : remote
         : {
             ...remote,
             ...(observed === "unreachable"
@@ -11400,9 +11411,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   },
                 }),
           };
-    // The first result stands; a repeated follower report records nothing, which
-    // the dispatcher refuses. A stop there after the result is still recorded, but
-    // a run that ended by itself does not settle a stop the task here still owes.
+    // The first result stands. A natural run ending cannot settle a Stop still owed.
     if (task.result !== null) {
       // A Stop or cancel here that lost the race to the result still owes its stop.
       if (observed === undefined) {
@@ -11591,12 +11600,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: {
         ...task,
-        remoteChild: {
-          ...remoteChild,
-          stoppedThere: false,
-          stopUnavailable: undefined,
-          stopCount: (remoteChild.stopCount ?? 0) + 1,
-        },
+        remoteChild: remoteStopOwed(remoteChild),
         updatedAt: now,
       },
     });
@@ -17702,6 +17706,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
+          // A proof bound to an older Stop must let the follower move to the newer one.
+          (command.type === "delegated_task.remote.complete" &&
+            (command.stoppedThere === "stopped" || command.stoppedThere === "unreachable")) ||
           command.type === "subagent.stop" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||

@@ -1,6 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -12,6 +13,8 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as Digest from "effect/crypto/Digest";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -197,6 +200,7 @@ const claim = {
 };
 const input = {
   targetHost: "nomad" as const,
+  parentThreadId: "parent",
   holder: claim.holder,
   idempotencyKey: "request",
   project: "phemus",
@@ -226,6 +230,7 @@ const releaseUnconfirmed = [
 const fixture = (
   env: NodeJS.ProcessEnv,
   options?: {
+    readonly database?: Context.Context<SqlClient.SqlClient>;
     readonly grant?: ProcessRunner.ProcessRunOutput;
     readonly statusData?: unknown;
     readonly firstReleaseResult?: ProcessRunner.ProcessRunOutput;
@@ -239,45 +244,46 @@ const fixture = (
     let heartbeats = 0;
     let releases = 0;
     const pulsed = yield* Deferred.make<void>();
-    const placement = yield* FleetixPlacement.pipe(
-      Effect.provide(
-        layer.pipe(
-          Layer.provide(
-            Layer.merge(
-              Layer.succeed(HostProcess.Environment, env),
-              Layer.succeed(ProcessRunner.ProcessRunner, {
-                run: (call) =>
-                  Effect.gen(function* () {
-                    calls.push(call);
-                    switch (call.args[4]) {
-                      case "status":
-                        return output(options?.statusData ?? snapshot);
-                      case "claim":
-                        return options?.grant ?? output(claim);
-                      case "heartbeat": {
-                        heartbeats += 1;
-                        if (heartbeats >= 2) yield* Deferred.succeed(pulsed, undefined);
-                        const reply =
-                          typeof options?.heartbeatResult === "function"
-                            ? options.heartbeatResult(heartbeats)
-                            : options?.heartbeatResult;
-                        return reply ?? output(claim);
-                      }
-                      case "release":
-                        return (
-                          (++releases === 1 ? options?.firstReleaseResult : undefined) ??
-                          output({ outcome: "released" })
-                        );
-                      default:
-                        return yield* Effect.die(new Error("Unexpected command"));
+    const database = options?.database ?? (yield* Layer.build(Sqlite.layerMemory));
+    const services = yield* Layer.build(
+      layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            Layer.succeed(HostProcess.Environment, env),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: (call) =>
+                Effect.gen(function* () {
+                  calls.push(call);
+                  switch (call.args[4]) {
+                    case "status":
+                      return output(options?.statusData ?? snapshot);
+                    case "claim":
+                      return options?.grant ?? output(claim);
+                    case "heartbeat": {
+                      heartbeats += 1;
+                      if (heartbeats >= 2) yield* Deferred.succeed(pulsed, undefined);
+                      const reply =
+                        typeof options?.heartbeatResult === "function"
+                          ? options.heartbeatResult(heartbeats)
+                          : options?.heartbeatResult;
+                      return reply ?? output(claim);
                     }
-                  }),
-              }),
-            ),
+                    case "release":
+                      return (
+                        (++releases === 1 ? options?.firstReleaseResult : undefined) ??
+                        output({ outcome: "released" })
+                      );
+                    default:
+                      return yield* Effect.die(new Error("Unexpected command"));
+                  }
+                }),
+            }),
           ),
         ),
+        Layer.provide(Layer.succeedContext(database)),
       ),
     );
+    const placement = Context.get(services, FleetixPlacement);
     return { placement, calls, pulsed };
   });
 
@@ -437,6 +443,59 @@ it.effect("releases a mismatched grant unconfirmed before failing admission", ()
   }),
 );
 
+it.effect.each([
+  { outcome: "released", accepted: true },
+  { outcome: "reconciling", accepted: true },
+  { outcome: "already_released", accepted: false },
+  { outcome: "error", accepted: false },
+  { outcome: "future_outcome", accepted: false },
+  { outcome: " RELEASED ", accepted: false },
+])("only accepts documented Hub release outcomes: $outcome", ({ outcome, accepted }) =>
+  Effect.gen(function* () {
+    const { placement } = yield* fixture(
+      { CANICODE_FLEETIX_PLACEMENT: "1" },
+      { firstReleaseResult: output({ outcome }) },
+    );
+    expect(yield* placement.releasePersistedClaim(claim, { confirmedStopped: true })).toBe(
+      accepted,
+    );
+  }),
+);
+
+it.effect("retains a failed finalizer release across restart until the Hub acknowledges it", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const saved = sql`SELECT confirmed_stopped FROM fleetix_claim_journal`;
+    const env = { CANICODE_FLEETIX_PLACEMENT: "1" };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { placement, calls } = yield* fixture(env, {
+          database,
+          firstReleaseResult: output({ outcome: "error" }),
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const handle = Option.getOrThrow(yield* placement.acquireClaim(input));
+            yield* handle.markRunning();
+            handle.confirmStopped();
+          }),
+        );
+        expect(calls.at(-1)?.args).toEqual(releaseConfirmed);
+        expect(yield* saved).toEqual([{ confirmed_stopped: 1 }]);
+      }),
+    );
+
+    const recovered = yield* fixture(env, { database, firstReleaseResult: output(null, 1) });
+    yield* TestClock.adjust("0 seconds");
+    expect(recovered.calls.map(({ args }) => args)).toEqual([releaseConfirmed]);
+    expect(yield* saved).toEqual([{ confirmed_stopped: 1 }]);
+    yield* TestClock.adjust("5 seconds");
+    expect(recovered.calls.map(({ args }) => args)).toEqual([releaseConfirmed, releaseConfirmed]);
+    expect(yield* saved).toEqual([]);
+  }),
+);
+
 it.effect("hands off persisted live claims unfenced on shutdown and drops lost leases on resume", () =>
   Effect.gen(function* () {
     // Unpersisted claim interrupted before launch: release unconfirmed.
@@ -548,6 +607,7 @@ it.effect("PeerForwarding.links attaches advisory Fleetix placement and skips re
           }),
         ),
       ),
+      Layer.provide(Sqlite.layerMemory),
     );
     const forwarding = yield* PeerForwarding.PeerForwarding.pipe(
       Effect.provide(

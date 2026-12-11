@@ -22,6 +22,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -39,6 +40,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ExitCode } from "effect/process/ChildProcessSpawner";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
@@ -57,6 +59,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -71,6 +74,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as FleetixPlacement from "./FleetixPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
@@ -129,6 +133,7 @@ interface BoxThread {
   readonly executedModel: Ref.Ref<string | null>;
   /** The run each wait asked for, in order. */
   readonly waitedFor: Ref.Ref<ReadonlyArray<RunId | undefined>>;
+  readonly beforeRunOnlyWait: Ref.Ref<Effect.Effect<void>>;
   /** The thread's run ends with a task of its own still running, whose result wakes it again. */
   readonly nested: Ref.Ref<boolean>;
   /** Completed once a wait there blocks on that task. */
@@ -186,6 +191,7 @@ const makeBoxThread = Effect.gen(function* () {
     restart: yield* Ref.make<{ readonly of: RunId; readonly reply: string } | null>(null),
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
+    beforeRunOnlyWait: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     nested: yield* Ref.make(false),
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
@@ -339,6 +345,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
     waitForThread: (input) =>
       Effect.gen(function* () {
         yield* Ref.update(thread.waitedFor, (seen) => [...seen, input.runId]);
+        if (input.runId !== undefined && input.untilDelegatedWorkSettled !== true) {
+          yield* Ref.getAndSet(thread.beforeRunOnlyWait, Effect.void).pipe(Effect.flatten);
+        }
         // A thread with no run has nothing to wait for.
         if (yield* Ref.get(thread.runless)) {
           return { threadId: input.threadId, run: null, timedOut: false };
@@ -782,6 +791,13 @@ const makeLaptop = (
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
   placement: Layer.Layer<FleetixPlacement.FleetixPlacement> | typeof Layer.empty = Layer.empty,
+  hooks?: {
+    readonly beforeDispatch?: (
+      command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
+    ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
+    readonly beforeRecoveryScan?: Effect.Effect<void>;
+    readonly onPeerStop?: (input: Record<string, unknown>) => void;
+  },
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -820,11 +836,48 @@ const makeLaptop = (
                   ...threads,
                   getThreadEventSequence: (threadId: ThreadId) =>
                     beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                  dispatch: (command) =>
+                    (hooks?.beforeDispatch?.(command) ?? Effect.void).pipe(
+                      Effect.andThen(threads.dispatch(command)),
+                    ),
                 };
               }),
             ),
           ),
-          Layer.provideMerge(PeerForwarding.layer),
+          Layer.provide(
+            Layer.effect(
+              ProjectionStore.ProjectionStoreV2,
+              Effect.gen(function* () {
+                const store = yield* ProjectionStore.ProjectionStoreV2;
+                return {
+                  ...store,
+                  getOpenRemoteDelegatedTasks: (hooks?.beforeRecoveryScan ?? Effect.void).pipe(
+                    Effect.andThen(store.getOpenRemoteDelegatedTasks),
+                  ),
+                };
+              }),
+            ),
+          ),
+          Layer.provideMerge(
+            PeerForwarding.layer.pipe(
+              Layer.provide(
+                Layer.effect(
+                  PeerMcpClient.PeerMcpClient,
+                  Effect.gen(function* () {
+                    const peer = yield* PeerMcpClient.PeerMcpClient;
+                    return PeerMcpClient.PeerMcpClient.of({
+                      call: (input) =>
+                        Effect.suspend(() => {
+                          if (input.tool === "t3_thread_interrupt")
+                            hooks?.onPeerStop?.(input.arguments);
+                          return peer.call(input);
+                        }),
+                    });
+                  }),
+                ),
+              ),
+            ),
+          ),
           Layer.provide(
             Layer.mock(ProjectService.ProjectService)({
               // A cold enrichment cache: the project itself reports no identity yet.
@@ -1183,7 +1236,9 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
           mode: "steer",
         });
         expect(busySteerWhileOpen.isError).toBe(true);
-        expect(JSON.stringify(busySteerWhileOpen.content)).toContain("No Fleetix capacity on nomad");
+        expect(JSON.stringify(busySteerWhileOpen.content)).toContain(
+          "No Fleetix capacity on nomad",
+        );
         forceBusy = false;
         yield* Ref.set(thread.status, "completed");
         yield* Deferred.succeed(thread.finished, undefined);
@@ -1339,7 +1394,11 @@ it.effect(
 
         // Across a restart (empty in-memory retry cache), retrying a persisted follow-up send
         // must detect recorded.replayed and detach the duplicate claim scope without releasing it.
-        const followClaim = { id: "claim-followup-restart", host: "nomad" as const, holder: "laptop" };
+        const followClaim = {
+          id: "claim-followup-restart",
+          host: "nomad" as const,
+          holder: "laptop",
+        };
         const followShutdown = yield* Deferred.make<"handoff" | "released">();
         const followResumedRelease = yield* Deferred.make<boolean>();
         let detachedReplayHandles = 0;
@@ -2696,7 +2755,10 @@ it.effect.each(
             result: "Cancelled locally.",
           });
           if (outcome === "thread gone") yield* Ref.set(thread.gone, true);
-          else yield* Ref.set(thread.missingRun, true);
+          else {
+            yield* Ref.set(thread.status, "queued");
+            yield* Ref.set(thread.missingRun, true);
+          }
         } else if (outcome === "direct cancel") {
           yield* Ref.set(thread.status, "cancelled");
           const cancelled = yield* a.call("task_cancel", { taskId });
@@ -2867,7 +2929,7 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       });
       // The thread there is stopped as Stop does, for each task, and the first keeps its result.
       const task = yield* stoppedThere(a, delegated.taskId);
-      expect(yield* stoppedThere(a, followUpId, null)).toMatchObject({ status: "interrupted" });
+      expect(yield* stoppedThere(a, followUpId)).toMatchObject({ status: "interrupted" });
       expect((yield* Ref.get(thread.stops)).toSorted()).toEqual([
         "delegated-tasks",
         "delegated-tasks",
@@ -2883,7 +2945,7 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
         commandId: CommandId.make("command:stop:laptop-parent-again"),
       });
       expect(yield* stoppedThere(a, delegated.taskId, 2)).toMatchObject({ status: "completed" });
-      expect(yield* stoppedThere(a, followUpId, 1)).toMatchObject({ status: "interrupted" });
+      expect(yield* stoppedThere(a, followUpId, 2)).toMatchObject({ status: "interrupted" });
       expect(yield* Ref.get(thread.interrupted)).toBe(4);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -3051,4 +3113,353 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const savedFleetixClaim = { id: "claim-audit", host: "nomad" as const, holder: "laptop" };
+const savedFleetixHandle = {
+  claim: savedFleetixClaim,
+  markRunning: () => Effect.void,
+  markPersisted: () => {},
+  detach: () => {},
+  confirmStopped: () => {},
+};
+const auditPlacement = (overrides: Partial<FleetixPlacement.FleetixPlacement["Service"]> = {}) =>
+  Layer.succeed(FleetixPlacement.FleetixPlacement, {
+    enabled: Effect.succeed(true),
+    resolveTargetHost: () => Effect.succeedSome(savedFleetixClaim.host),
+    resolveProjectKey: () => Effect.succeed("phemus"),
+    rankLinks: () => Effect.succeed([]),
+    acquireClaim: () => Effect.succeedSome(savedFleetixHandle),
+    resumeClaim: () => Effect.succeedNone,
+    releasePersistedClaim: () => Effect.succeed(true),
+    ...overrides,
+  });
+
+it.effect("retries persisting Stop proof without repeating the peer transport call", () =>
+  Effect.gen(function* () {
+    const stops: Record<string, unknown>[] = [];
+    const thread = yield* makeBoxThread;
+    const b = yield* serveBox(thread);
+    const database = yield* Layer.build(SqlitePersistence.layerMemory);
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const begin = yield* Deferred.make<void>();
+    const retries = yield* steppedRetries;
+    let writes = 0;
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      Deferred.await(begin),
+      auditPlacement(),
+      {
+        onPeerStop: (input) => stops.push(input),
+        beforeDispatch: (command) =>
+          command.type === "delegated_task.remote.complete" &&
+          command.stoppedThere === "stopped" &&
+          ++writes === 1
+            ? Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Injected stop-proof write failure",
+                }),
+              )
+            : Effect.void,
+      },
+    ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+    yield* linkTo(a.links, b, "full-access");
+    yield* seedParent(a);
+    const { taskId } = yield* delegateToBox(a);
+    yield* a.threads.stopDelegatedTasks({
+      threadId: parentThreadId,
+      commandId: CommandId.make("command:proof-write-retry"),
+    });
+    yield* Ref.set(thread.status, "interrupted");
+    yield* Deferred.succeed(thread.finished, undefined);
+    yield* Deferred.succeed(begin, undefined);
+    yield* Queue.take(retries.failed);
+    expect(writes).toBe(1);
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toMatchObject({ stop: true });
+
+    yield* Queue.offer(retries.retry, undefined);
+    yield* claimCleared(a, taskId);
+    expect(writes).toBe(2);
+    expect(stops).toHaveLength(1);
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a stale run_not_found cannot acknowledge a newer whole-thread Stop", () =>
+  Effect.gen(function* () {
+    const stops: Record<string, unknown>[] = [];
+    const thread = yield* makeBoxThread;
+    const b = yield* serveBox(thread);
+    const database = yield* Layer.build(SqlitePersistence.layerMemory);
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const begin = yield* Deferred.make<void>();
+    const waiting = yield* Deferred.make<void>();
+    const missing = yield* Deferred.make<void>();
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      Deferred.await(begin),
+      auditPlacement(),
+      { onPeerStop: (input) => stops.push(input) },
+    );
+    yield* linkTo(a.links, b, "full-access");
+    yield* seedParent(a);
+    const { taskId } = yield* delegateToBox(a);
+    yield* a.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:cancel-run-before-stop"),
+      parentThreadId,
+      taskId,
+      status: "cancelled",
+      result: "Cancelled locally.",
+    });
+    yield* Ref.set(thread.status, "queued");
+    yield* Ref.set(
+      thread.beforeRunOnlyWait,
+      Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(missing))),
+    );
+    yield* Deferred.succeed(begin, undefined);
+    yield* Deferred.await(waiting);
+    expect(stops).toEqual([expect.objectContaining({ runId: boxRunId })]);
+
+    yield* a.threads.stopDelegatedTasks({
+      threadId: parentThreadId,
+      commandId: CommandId.make("command:newer-whole-thread-stop"),
+    });
+    yield* Ref.set(thread.missingRun, true);
+    yield* Ref.set(thread.status, "interrupted");
+    yield* Deferred.succeed(thread.finished, undefined);
+    yield* Deferred.succeed(missing, undefined);
+    yield* claimCleared(a, taskId);
+    expect(stops).toEqual([
+      expect.objectContaining({ runId: boxRunId }),
+      expect.objectContaining({ stop: true }),
+    ]);
+    expect(stops[1]?.runId).toBeUndefined();
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["legacy release", "Stop event wins startup"] as const)(
+  "recovers saved Fleetix obligations: %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const database = yield* Layer.build(SqlitePersistence.layerMemory);
+      const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const taskId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(
+            database,
+            offers,
+            linking,
+            Effect.never,
+            auditPlacement(),
+          );
+          yield* linkTo(before.links, b, "full-access");
+          yield* seedParent(before);
+          const { taskId } = yield* delegateToBox(before);
+          if (scenario === "legacy release") {
+            const {
+              subagents: [task],
+            } = yield* before.threads.getThreadRecords(parentThreadId, ["subagents"], {
+              subagentIds: [taskId],
+            });
+            const now = yield* DateTime.now;
+            yield* before.sink.write({
+              commandId: CommandId.make("command:seed-legacy-stop"),
+              events: [
+                {
+                  id: EventId.make("event:seed-legacy-stop"),
+                  type: "subagent.updated",
+                  threadId: parentThreadId,
+                  nodeId: taskId,
+                  driver: task!.driver,
+                  occurredAt: now,
+                  payload: {
+                    ...task!,
+                    status: "cancelled",
+                    result: "Cancelled by a previous version.",
+                    completedAt: now,
+                    updatedAt: now,
+                    remoteChild: { ...task!.remoteChild!, stoppedThere: true },
+                  },
+                },
+              ],
+            });
+          }
+          return taskId;
+        }),
+      );
+
+      const scanning = yield* Deferred.make<void>();
+      const finishScan = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<boolean>();
+      let resumes = 0;
+      let renewing = false;
+      const after = yield* makeLaptop(
+        database,
+        offers,
+        linking,
+        Effect.void,
+        auditPlacement({
+          resumeClaim: (claim) =>
+            Effect.gen(function* () {
+              resumes++;
+              renewing = true;
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  renewing = false;
+                }),
+              );
+              return Option.some({
+                ...savedFleetixHandle,
+                claim,
+                detach: () => {
+                  renewing = false;
+                },
+              });
+            }),
+          releasePersistedClaim: (_, proof) =>
+            Deferred.succeed(released, proof.confirmedStopped).pipe(Effect.as(true)),
+        }),
+        {
+          beforeRecoveryScan: Deferred.succeed(scanning, undefined).pipe(
+            Effect.andThen(Deferred.await(finishScan)),
+          ),
+        },
+      );
+      yield* after.remote.start();
+      yield* Deferred.await(scanning);
+      if (scenario === "Stop event wins startup") {
+        yield* Ref.set(thread.holdFirstStop, true);
+        yield* after.threads.stopDelegatedTasks({
+          threadId: parentThreadId,
+          commandId: CommandId.make("command:stop-during-startup"),
+        });
+        yield* Deferred.await(thread.stopStarted);
+        expect(resumes).toBe(1);
+        expect(renewing).toBe(true);
+        yield* Deferred.succeed(finishScan, undefined);
+        yield* Ref.set(thread.status, "interrupted");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* Deferred.succeed(thread.releaseStop, undefined);
+        expect(yield* Deferred.await(released)).toBe(true);
+        expect(resumes).toBe(1);
+        expect(renewing).toBe(false);
+      } else {
+        yield* Deferred.succeed(finishScan, undefined);
+        expect(yield* Deferred.await(released)).toBe(false);
+        expect(resumes).toBe(0);
+        expect(yield* Ref.get(thread.stops)).toEqual([]);
+      }
+      yield* claimCleared(after, taskId);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "recovers a Fleetix claim for a peer follow-up that launched but could not be recorded",
+  () =>
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const database = yield* Layer.build(SqlitePersistence.layerMemory);
+      const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const releases = yield* Queue.unbounded<ReadonlyArray<string>>();
+      let claims = 0;
+      const placement = (ack: boolean) =>
+        FleetixPlacement.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeedContext(database),
+              Layer.succeed(HostProcess.Environment, {
+                CANICODE_FLEETIX_PLACEMENT: "1",
+                CANICODE_FLEETIX_HOST_MAP: `${box.environmentId}=nomad`,
+                CANICODE_FLEETIX_PROJECT_MAP: "app=phemus",
+              }),
+              Layer.succeed(ProcessRunner.ProcessRunner, {
+                run: ({ args }) =>
+                  Effect.gen(function* () {
+                    const release = args[4] === "release";
+                    if (release) yield* Queue.offer(releases, args.slice(5));
+                    const id = args[4] === "claim" ? `claim-${++claims}` : args[5];
+                    return {
+                      code: ExitCode(release && !ack ? 1 : 0),
+                      stdout: JSON.stringify({
+                        schemaVersion: 1,
+                        ok: true,
+                        data: release ? { outcome: "reconciling" } : { ...savedFleetixClaim, id },
+                      }),
+                      stderr: "",
+                      timedOut: false,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    };
+                  }),
+              }),
+            ),
+          ),
+          Layer.orDie,
+        );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(
+            database,
+            offers,
+            linking,
+            Effect.void,
+            placement(false),
+            {
+              beforeDispatch: (command) =>
+                command.type === "delegated_task.remote.request" &&
+                command.task === "Unrecorded follow-up"
+                  ? Effect.fail(
+                      new Orchestrator.OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: "Injected follow-up recording failure",
+                      }),
+                    )
+                  : Effect.void,
+            },
+          );
+          yield* linkTo(before.links, b, "full-access");
+          yield* seedParent(before);
+          const delegated = yield* delegateToBox(before);
+          const failed = yield* before.call("t3_thread_send", {
+            environmentId: box.environmentId,
+            threadId: delegated.remoteChild.threadId,
+            message: "Unrecorded follow-up",
+          });
+          expect(failed.isError).toBe(true);
+          expect(JSON.stringify(failed.content)).toContain("its task was not recorded");
+          expect(yield* Ref.get(thread.sent)).toEqual(["Unrecorded follow-up"]);
+          expect(yield* before.projections.getOpenRemoteDelegatedTasks).toEqual([
+            { parentThreadId, taskId: delegated.taskId },
+          ]);
+        }),
+      );
+      expect(yield* Queue.take(releases)).toEqual(["claim-2", "--holder", "laptop"]);
+      const after = yield* makeLaptop(database, offers, linking, Effect.void, placement(true));
+      yield* after.remote.start();
+      expect(yield* Queue.take(releases)).toEqual(["claim-2", "--holder", "laptop"]);
+      expect(claims).toBe(2);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
