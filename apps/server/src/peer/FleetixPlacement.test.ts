@@ -228,6 +228,7 @@ const fixture = (
   options?: {
     readonly grant?: ProcessRunner.ProcessRunOutput;
     readonly statusData?: unknown;
+    readonly firstReleaseResult?: ProcessRunner.ProcessRunOutput;
     readonly heartbeatResult?:
       | ProcessRunner.ProcessRunOutput
       | ((attempt: number) => ProcessRunner.ProcessRunOutput);
@@ -236,6 +237,7 @@ const fixture = (
   Effect.gen(function* () {
     const calls: ProcessRunner.ProcessRunInput[] = [];
     let heartbeats = 0;
+    let releases = 0;
     const pulsed = yield* Deferred.make<void>();
     const placement = yield* FleetixPlacement.pipe(
       Effect.provide(
@@ -262,7 +264,10 @@ const fixture = (
                         return reply ?? output(claim);
                       }
                       case "release":
-                        return output({ outcome: "released" });
+                        return (
+                          (++releases === 1 ? options?.firstReleaseResult : undefined) ??
+                          output({ outcome: "released" })
+                        );
                       default:
                         return yield* Effect.die(new Error("Unexpected command"));
                     }
@@ -448,7 +453,10 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
     expect(unpersisted.calls[1]?.args).toEqual(releaseUnconfirmed);
 
     // Persisted live claim interrupted on coordinator shutdown: do NOT fence/release it!
-    const persisted = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
+    const persisted = yield* fixture(
+      { CANICODE_FLEETIX_PLACEMENT: "1" },
+      { firstReleaseResult: output(null, 1) },
+    );
     const acquired2 = yield* Deferred.make<void>();
     const fiber2 = yield* Effect.scoped(
       Effect.gen(function* () {
@@ -462,15 +470,24 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
     yield* Fiber.interrupt(fiber2);
     expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim"]);
 
-    // Successful resume renews and releases confirmed-stopped on clean completion.
+    // Closing a resumed claim only stops its pulse; the saved task owns release and its retry.
     yield* Effect.scoped(
       Effect.gen(function* () {
         const resumed = Option.getOrThrow(yield* persisted.placement.resumeClaim(claim));
         resumed.confirmStopped();
       }),
     );
-    expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim", "heartbeat", "release"]);
-    expect(persisted.calls[2]?.args).toEqual(releaseConfirmed);
+    expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim", "heartbeat"]);
+    expect(
+      yield* persisted.placement.releasePersistedClaim(claim, { confirmedStopped: true }),
+    ).toBe(false);
+    expect(
+      yield* persisted.placement.releasePersistedClaim(claim, { confirmedStopped: true }),
+    ).toBe(true);
+    expect(persisted.calls.slice(2).map(({ args }) => args)).toEqual([
+      releaseConfirmed,
+      releaseConfirmed,
+    ]);
 
     // Lost/fenced claim on resume returns Option.none() without beating or releasing it.
     const lost = yield* fixture(
@@ -497,18 +514,12 @@ it.effect("hands off persisted live claims unfenced on shutdown and drops lost l
     );
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const resumed = Option.getOrThrow(yield* transient.placement.resumeClaim(claim));
+        expect(yield* transient.placement.resumeClaim(claim)).not.toEqual(Option.none());
         yield* TestClock.adjust("10 seconds");
         yield* Deferred.await(transient.pulsed);
-        resumed.confirmStopped();
       }),
     );
-    expect(transient.calls.map(({ args }) => args[4])).toEqual([
-      "heartbeat",
-      "heartbeat",
-      "release",
-    ]);
-    expect(transient.calls[2]?.args).toEqual(releaseConfirmed);
+    expect(transient.calls.map(({ args }) => args[4])).toEqual(["heartbeat", "heartbeat"]);
 
     // detach() stops pulse without releasing the shared claim.
     const detached = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });

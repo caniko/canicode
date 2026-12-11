@@ -208,6 +208,14 @@ it.effect.each([
         yield* sql`UPDATE orchestration_v2_projection_subagents
           SET payload_json = json_set(payload_json, '$.remoteChild.stoppedThere', json('true'))
           WHERE subagent_id = 'remote-task'`;
+        yield* sql`UPDATE orchestration_v2_projection_subagents
+          SET payload_json = json_set(payload_json, '$.remoteChild.fleetixClaim',
+            json('{"id":"claim-1","host":"nomad","holder":"test","confirmedStopped":true}'))
+          WHERE subagent_id = 'remote-task'`;
+        assert.equal(yield* maintenance.hardDelete(parent), 0);
+        yield* sql`UPDATE orchestration_v2_projection_subagents
+          SET payload_json = json_remove(payload_json, '$.remoteChild.fleetixClaim')
+          WHERE subagent_id = 'remote-task'`;
         yield* sql`UPDATE orchestration_v2_projection_threads SET fork_run_ids_json = '[malformed' WHERE thread_id = ${child}`;
         assert.equal(yield* maintenance.hardDelete(parent), 0);
         yield* sql`UPDATE orchestration_v2_projection_threads SET fork_run_ids_json = NULL WHERE thread_id = ${child}`;

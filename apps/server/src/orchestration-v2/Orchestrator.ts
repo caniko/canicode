@@ -763,6 +763,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "delegated_task.request":
     case "delegated_task.remote.request":
     case "delegated_task.remote.complete":
+    case "delegated_task.remote.claim-released":
     case "delegated_task.remote.stop":
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
@@ -11366,13 +11367,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
-    const task = parentProjection.subagents.find(
-      (candidate) =>
-        candidate.id === command.taskId &&
-        candidate.origin === "app_owned" &&
-        candidate.remoteChild !== undefined,
-    );
-    if (task === undefined) {
+    const task = parentProjection.subagents.find((candidate) => candidate.id === command.taskId);
+    const remote = task?.origin === "app_owned" ? task.remoteChild : undefined;
+    if (task === undefined || remote === undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -11380,31 +11377,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
-      command.stoppedThere === "stopped" &&
-      (command.stopCount ?? 0) !== (task.remoteChild?.stopCount ?? 0)
+      (command.stoppedThere === "stopped" || command.stoppedThere === "unreachable") &&
+      (command.stopCount ?? 0) !== (remote.stopCount ?? 0)
     )
       return;
+    const observed = command.stoppedThere;
     const remoteChild =
-      command.stoppedThere === undefined
-        ? task.remoteChild
-        : { ...task.remoteChild!, stoppedThere: true };
+      observed === undefined
+        ? remote
+        : {
+            ...remote,
+            ...(observed === "unreachable"
+              ? { stopUnavailable: true }
+              : { stoppedThere: true, stopUnavailable: undefined }),
+            ...(remote.fleetixClaim === undefined
+              ? {}
+              : {
+                  fleetixClaim: {
+                    ...remote.fleetixClaim,
+                    confirmedStopped:
+                      observed !== "unreachable" || remote.fleetixClaim.confirmedStopped === true,
+                  },
+                }),
+          };
     // The first result stands; a repeated follower report records nothing, which
     // the dispatcher refuses. A stop there after the result is still recorded, but
     // a run that ended by itself does not settle a stop the task here still owes.
     if (task.result !== null) {
       // A Stop or cancel here that lost the race to the result still owes its stop.
-      if (command.stoppedThere === undefined) {
-        return yield* emitRemoteStopOwed(events, command, task, task.remoteChild!);
+      if (observed === undefined) {
+        return yield* emitRemoteStopOwed(events, command, task, remote);
       }
       const owesStop =
         task.status === "cancelled" ||
         task.status === "interrupted" ||
-        task.remoteChild?.stoppedThere === false;
-      if (
-        task.remoteChild?.stoppedThere === true ||
-        (owesStop && command.stoppedThere !== "stopped")
-      )
-        return;
+        remote.stoppedThere === false;
+      if (remote.stoppedThere === true || (owesStop && observed === "ran-out")) return;
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -11493,6 +11501,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const dispatchRemoteClaimReleased = Effect.fn("orchestrationV2.dispatch.remoteClaimReleased")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "delegated_task.remote.claim-released" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { subagents } = yield* projectionStore
+        .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
+        .pipe(mapDispatchError(command));
+      const task = subagents[0];
+      if (task?.remoteChild?.fleetixClaim?.id !== command.claimId) return;
+      const { fleetixClaim: _, ...remoteChild } = task.remoteChild;
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "subagent.updated",
+        threadId: command.parentThreadId,
+        ...(task.runId === null ? {} : { runId: task.runId }),
+        nodeId: task.id,
+        driver: task.driver,
+        occurredAt: now,
+        payload: { ...task, remoteChild, updatedAt: now },
+      });
+    },
+  );
+
   /**
    * Owes a stop to the thread there of a remote task that already has its
    * result. Only `remoteChild.stoppedThere` changes, so the result and its
@@ -11556,6 +11594,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         remoteChild: {
           ...remoteChild,
           stoppedThere: false,
+          stopUnavailable: undefined,
           stopCount: (remoteChild.stopCount ?? 0) + 1,
         },
         updatedAt: now,
@@ -17486,6 +17525,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "delegated_task.remote.complete":
         yield* dispatchRemoteDelegatedTaskComplete(command, events);
+        break;
+      case "delegated_task.remote.claim-released":
+        yield* dispatchRemoteClaimReleased(command, events);
         break;
       case "delegated_task.remote.stop":
         yield* dispatchRemoteDelegatedTaskStop(command, events);

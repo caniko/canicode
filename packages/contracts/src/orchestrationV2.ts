@@ -1094,23 +1094,26 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   /** The run there that carries the task; absent on tasks recorded before it was kept. */
   runId: Schema.optional(RunId),
   /**
-   * Nothing is left to stop there: a stop reached it, was refused for good, or the thread
-   * or link is gone. A run ending there by itself sets it too, unless the task here was
-   * cancelled or stopped and still owes a stop, which its follower keeps sending across
-   * restarts. `false`: a Stop here owes one to a task that already had its result.
+   * Nothing is left to stop there: the workload ended or a stop reached it.
+   * A run ending by itself does not satisfy a concurrent cancel or Stop.
+   * `false`: a Stop here owes one to a task that already had its result.
    */
   stoppedThere: Schema.optional(Schema.Boolean),
+  /** The peer could not be reached via this link for a definitive stop. A new Stop can retry. */
+  stopUnavailable: Schema.optional(Schema.Boolean),
   /**
    * Stops asked for here once the task had its result. The count names the
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
-  /** Active Fleetix Hub claim acquired for this remote task so restarts keep renewing and release it. */
+  /** Kept until the Hub acknowledges release. */
   fleetixClaim: Schema.optional(
     Schema.Struct({
       id: Schema.NonEmptyString,
       host: Schema.Literals(["atlas", "nomad"]),
       holder: Schema.NonEmptyString,
+      /** Absent while held; otherwise release with this terminal-proof flag. */
+      confirmedStopped: Schema.optional(Schema.Boolean),
     }),
   ),
 });
@@ -4176,14 +4179,19 @@ const OrchestrationV2InternalCommand = Schema.Union([
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
     /**
-     * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
-     * sets `remoteChild.stoppedThere` on a task this report completes. On a task already
-     * cancelled or stopped here only `stopped` does, since a run that ended by itself leaves
-     * the stop owed for whatever follows it.
+     * `ran-out` does not settle a concurrent cancel or Stop; `stopped` does.
+     * `unreachable` ends automatic Stop attempts without claiming terminal proof.
      */
-    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
+    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped", "unreachable"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.remote.claim-released"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    claimId: Schema.NonEmptyString,
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on

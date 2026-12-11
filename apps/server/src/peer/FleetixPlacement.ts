@@ -1,7 +1,6 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -462,7 +461,7 @@ const make = Effect.gen(function* () {
     readonly claim: FleetixActiveClaim;
     readonly pulse: Fiber.Fiber<never>;
     readonly handle: FleetixClaimHandle;
-    readonly finalizeAction: (exit: Exit.Exit<unknown, unknown>) => "handoff" | "release-confirmed" | "release-unconfirmed";
+    readonly finalizeAction: () => "handoff" | "release-confirmed" | "release-unconfirmed";
   }
 
   const startManagedClaim = Effect.fn("FleetixPlacement.startManagedClaim")(function* (
@@ -521,26 +520,23 @@ const make = Effect.gen(function* () {
       claim,
       pulse,
       handle,
-      finalizeAction: (exit) => {
+      finalizeAction: () => {
         closed = true;
-        if (detached) return "handoff";
+        // The task row owns release once persisted, even on a clean scope exit.
+        if (detached || persisted) return "handoff";
         if (stopped) {
           return runningConfirmed ? "release-confirmed" : "release-unconfirmed";
-        }
-        // Leave a persisted live claim unfenced during coordinator shutdown so restart can renew it.
-        if (persisted && Exit.hasInterrupts(exit)) {
-          return "handoff";
         }
         return "release-unconfirmed";
       },
     };
   });
 
-  const finalizeManagedClaim = (state: ManagedClaimState, exit: Exit.Exit<unknown, unknown>) =>
+  const finalizeManagedClaim = (state: ManagedClaimState) =>
     Fiber.interrupt(state.pulse).pipe(
       Effect.andThen(
         Effect.suspend(() => {
-          const action = state.finalizeAction(exit);
+          const action = state.finalizeAction();
           if (action === "handoff") return Effect.void;
           return releaseClaim(state.claim, action === "release-confirmed").pipe(Effect.asVoid);
         }),

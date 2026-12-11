@@ -137,6 +137,7 @@ interface BoxThread {
   readonly nestedSettled: Deferred.Deferred<void>;
   /** Waiting there fails with this, as a thread deleted there does. */
   readonly gone: Ref.Ref<boolean>;
+  readonly missingRun: Ref.Ref<boolean>;
   readonly interrupted: Ref.Ref<number>;
   /** What each interrupt or stop there did, once per command id. */
   readonly stops: Ref.Ref<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>;
@@ -189,6 +190,7 @@ const makeBoxThread = Effect.gen(function* () {
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
     gone: yield* Ref.make(false),
+    missingRun: yield* Ref.make(false),
     interrupted: yield* Ref.make(0),
     stops: yield* Ref.make<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>([]),
     runless: yield* Ref.make(false),
@@ -345,6 +347,12 @@ const boxToolkitLayer = (thread: BoxThread) => {
           return yield* new ThreadManagement.ThreadManagementThreadNotFoundError({
             projectId: boxProject,
             threadId: input.threadId,
+          });
+        }
+        if (input.runId !== undefined && (yield* Ref.get(thread.missingRun))) {
+          return yield* new ThreadManagement.ThreadManagementRunNotFoundError({
+            threadId: input.threadId,
+            runId: input.runId,
           });
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
@@ -1101,7 +1109,8 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
           resolveProjectKey: () => Effect.succeed("phemus"),
           rankLinks: () => Effect.succeed([]),
           resumeClaim: () => Effect.succeedNone,
-          releasePersistedClaim: () => Effect.succeed(true),
+          releasePersistedClaim: (_, { confirmedStopped }) =>
+            Deferred.succeed(released, confirmedStopped).pipe(Effect.as(true)),
           acquireClaim: ({ targetHost, idempotencyKey }) =>
             forceBusy
               ? Effect.fail(
@@ -1115,8 +1124,10 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
                   Effect.sync(() => {
                     acquisitions++;
                     claimKeys.push(idempotencyKey);
-                    let confirmedStopped = false;
-                    let detached = false;
+                    let handedOff = false;
+                    const handoff = () => {
+                      handedOff = true;
+                    };
                     return {
                       handle: Option.some({
                         claim,
@@ -1124,21 +1135,15 @@ it.effect.each(["busy", "launch failed", "completed"] as const)(
                           Effect.sync(() => {
                             runningMarks++;
                           }),
-                        markPersisted: () => {},
-                        detach: () => {
-                          detached = true;
-                        },
-                        confirmStopped: () => {
-                          confirmedStopped = true;
-                        },
+                        markPersisted: handoff,
+                        detach: handoff,
+                        confirmStopped: () => {},
                       }),
-                      state: () => ({ confirmedStopped, detached }),
+                      isHandedOff: () => handedOff,
                     };
                   }),
-                  ({ state }) => {
-                    const { confirmedStopped, detached } = state();
-                    return detached ? Effect.void : Deferred.succeed(released, confirmedStopped);
-                  },
+                  ({ isHandedOff }) =>
+                    isHandedOff() ? Effect.void : Deferred.succeed(released, false),
                 ).pipe(Effect.map(({ handle }) => handle)),
         });
         const a = yield* makeLaptop(database, offers, undefined, Effect.void, placement);
@@ -1248,7 +1253,11 @@ it.effect(
               ),
             resolveProjectKey: () => Effect.succeed("phemus"),
             rankLinks: () => Effect.succeed([]),
-            releasePersistedClaim: () => Effect.succeed(true),
+            releasePersistedClaim: (_, { confirmedStopped }) =>
+              (releaseTarget
+                ? Deferred.succeed(releaseTarget, confirmedStopped)
+                : Effect.void
+              ).pipe(Effect.as(true)),
             acquireClaim: () =>
               Effect.acquireRelease(
                 Effect.sync(() => {
@@ -1282,26 +1291,16 @@ it.effect(
                 },
               ).pipe(Effect.map(({ handle }) => handle)),
             resumeClaim: (saved) =>
-              Effect.acquireRelease(
-                Effect.sync(() => {
-                  resumedIds.push(saved.id);
-                  let confirmedStopped = false;
-                  return {
-                    handle: Option.some({
-                      claim: saved,
-                      markRunning: () => Effect.void,
-                      markPersisted: () => {},
-                      detach: () => {},
-                      confirmStopped: () => {
-                        confirmedStopped = true;
-                      },
-                    }),
-                    isConfirmed: () => confirmedStopped,
-                  };
-                }),
-                ({ isConfirmed }) =>
-                  releaseTarget ? Deferred.succeed(releaseTarget, isConfirmed()) : Effect.void,
-              ).pipe(Effect.map(({ handle }) => handle)),
+              Effect.sync(() => {
+                resumedIds.push(saved.id);
+                return Option.some({
+                  claim: saved,
+                  markRunning: () => Effect.void,
+                  markPersisted: () => {},
+                  detach: () => {},
+                  confirmStopped: () => {},
+                });
+              }),
           });
 
         // Start a remote task, then shut down the coordinator before the remote child finishes.
@@ -1356,7 +1355,11 @@ it.effect(
               ),
             resolveProjectKey: () => Effect.succeed("phemus"),
             rankLinks: () => Effect.succeed([]),
-            releasePersistedClaim: () => Effect.succeed(true),
+            releasePersistedClaim: (_, { confirmedStopped }) =>
+              (releaseTarget
+                ? Deferred.succeed(releaseTarget, confirmedStopped)
+                : Effect.void
+              ).pipe(Effect.as(true)),
             acquireClaim: () =>
               Effect.acquireRelease(
                 Effect.sync(() => {
@@ -1395,25 +1398,13 @@ it.effect(
                 },
               ).pipe(Effect.map(({ handle }) => handle)),
             resumeClaim: (saved) =>
-              Effect.acquireRelease(
-                Effect.sync(() => {
-                  let confirmedStopped = false;
-                  return {
-                    handle: Option.some({
-                      claim: saved,
-                      markRunning: () => Effect.void,
-                      markPersisted: () => {},
-                      detach: () => {},
-                      confirmStopped: () => {
-                        confirmedStopped = true;
-                      },
-                    }),
-                    isConfirmed: () => confirmedStopped,
-                  };
-                }),
-                ({ isConfirmed }) =>
-                  releaseTarget ? Deferred.succeed(releaseTarget, isConfirmed()) : Effect.void,
-              ).pipe(Effect.map(({ handle }) => handle)),
+              Effect.succeedSome({
+                claim: saved,
+                markRunning: () => Effect.void,
+                markPersisted: () => {},
+                detach: () => {},
+                confirmStopped: () => {},
+              }),
           });
 
         const firstFollowUp = yield* Effect.scoped(
@@ -1522,7 +1513,6 @@ it.effect(
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const released = yield* Deferred.make<boolean>();
         const persistedReleases: Array<boolean> = [];
         const claim = { id: "claim-cancel-wait", host: "nomad" as const, holder: "laptop" };
         const placement = Layer.succeed(FleetixPlacement.FleetixPlacement, {
@@ -1539,24 +1529,13 @@ it.effect(
               return true;
             }),
           acquireClaim: () =>
-            Effect.acquireRelease(
-              Effect.sync(() => {
-                let confirmedStopped = false;
-                return {
-                  handle: Option.some({
-                    claim,
-                    markRunning: () => Effect.void,
-                    markPersisted: () => {},
-                    detach: () => {},
-                    confirmStopped: () => {
-                      confirmedStopped = true;
-                    },
-                  }),
-                  isConfirmed: () => confirmedStopped,
-                };
-              }),
-              ({ isConfirmed }) => Deferred.succeed(released, isConfirmed()),
-            ).pipe(Effect.map(({ handle }) => handle)),
+            Effect.succeedSome({
+              claim,
+              markRunning: () => Effect.void,
+              markPersisted: () => {},
+              detach: () => {},
+              confirmStopped: () => {},
+            }),
           resumeClaim: () => Effect.succeedNone,
         });
 
@@ -1575,7 +1554,6 @@ it.effect(
         // Neither immediate persisted release nor follower scope release may confirm stop yet,
         // and the cancelled task must stay open for restart claim renewal until terminal proof.
         expect(persistedReleases).toEqual([]);
-        expect(yield* Deferred.isDone(released)).toBe(false);
         expect(
           (yield* a.projections.getOpenRemoteDelegatedTasks).some(
             (open) => open.taskId === delegated.taskId,
@@ -1585,7 +1563,8 @@ it.effect(
         // Once the remote thread actually reaches a terminal state, the follower confirms stop.
         yield* Ref.set(thread.status, "interrupted");
         yield* Deferred.succeed(thread.finished, undefined);
-        expect(yield* Deferred.await(released)).toBe(true);
+        yield* claimCleared(a, delegated.taskId);
+        expect(persistedReleases).toEqual([true]);
         expect(
           (yield* a.projections.getOpenRemoteDelegatedTasks).some(
             (open) => open.taskId === delegated.taskId,
@@ -2614,6 +2593,170 @@ const steppedRetries = Effect.gen(function* () {
   );
   return { failed, retry, schedule };
 });
+
+const claimCleared = (env: Effect.Success<ReturnType<typeof makeLaptop>>, taskId: NodeId) =>
+  env.orchestrator
+    .streamStoredEventsFrom({
+      threadId: parentThreadId,
+      afterSequence: 0,
+      eventType: "subagent.updated",
+    })
+    .pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "subagent.updated" &&
+          event.payload.id === taskId &&
+          event.payload.result !== null &&
+          event.payload.remoteChild?.fleetixClaim === undefined,
+      ),
+      Stream.runHead,
+    );
+
+it.effect.each(
+  (["revoked", "thread gone", "run gone", "direct cancel", "terminal", "runless"] as const).flatMap(
+    (outcome) => [
+      { outcome, initial: "disabled placement" },
+      { outcome, initial: "no Hub ack" },
+    ],
+  ),
+)("recovers $outcome claim release after $initial", ({ outcome, initial }) =>
+  Effect.gen(function* () {
+    const disabled = initial === "disabled placement";
+    const thread = yield* makeBoxThread;
+    const b = yield* serveBox(thread);
+    const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+    const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const begin = yield* Deferred.make<void>();
+    const attempted = yield* Deferred.make<void>();
+    const pending = yield* steppedRetries;
+    const ack = yield* Deferred.make<void>();
+    const releases = yield* Queue.unbounded<{ id: string; confirmedStopped: boolean }>();
+    const gone = outcome === "thread gone" || outcome === "run gone";
+    const confirmedStopped = outcome !== "revoked";
+    const claim = { id: "claim-recovery", host: "nomad" as const, holder: "laptop" };
+    const makePlacement = (recovering: boolean) =>
+      Layer.succeed(FleetixPlacement.FleetixPlacement, {
+        enabled:
+          recovering || !disabled
+            ? Effect.succeed(true)
+            : Deferred.isDone(begin).pipe(
+                Effect.tap((started) =>
+                  started ? Deferred.succeed(attempted, undefined) : Effect.void,
+                ),
+                Effect.map((started) => !started),
+              ),
+        resolveTargetHost: () => Effect.succeedSome(claim.host),
+        resolveProjectKey: () => Effect.succeed("phemus"),
+        rankLinks: () => Effect.succeed([]),
+        acquireClaim: () =>
+          Effect.succeedSome({
+            claim,
+            markRunning: () => Effect.void,
+            markPersisted: () => {},
+            detach: () => {},
+            confirmStopped: () => {},
+          }),
+        resumeClaim: () => Effect.die("A pending release must not renew its claim"),
+        releasePersistedClaim: (saved, proof) =>
+          Queue.offer(releases, { id: saved.id, ...proof }).pipe(
+            Effect.andThen(recovering ? Deferred.await(ack) : Effect.void),
+            Effect.as(recovering),
+          ),
+      });
+    const expectedRelease = { id: claim.id, confirmedStopped };
+    const expectedStatus =
+      gone || outcome === "direct cancel" ? "cancelled" : confirmedStopped ? "completed" : "failed";
+    const read = (env: Effect.Success<ReturnType<typeof makeLaptop>>, taskId: NodeId) =>
+      env.orchestrator
+        .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
+        .pipe(Effect.map(({ subagents }) => subagents[0]));
+    const { taskId, result, waits, stops } = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* makeLaptop(
+          database,
+          offers,
+          linking,
+          Deferred.await(begin),
+          makePlacement(false),
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        if (outcome === "runless") yield* Ref.set(thread.runless, true);
+        const { taskId } = yield* delegateToBox(a);
+        if (gone) {
+          yield* a.threads.dispatch({
+            type: "delegated_task.remote.complete",
+            commandId: CommandId.make("command:cancel-before-peer-lookup"),
+            parentThreadId,
+            taskId,
+            status: "cancelled",
+            result: "Cancelled locally.",
+          });
+          if (outcome === "thread gone") yield* Ref.set(thread.gone, true);
+          else yield* Ref.set(thread.missingRun, true);
+        } else if (outcome === "direct cancel") {
+          yield* Ref.set(thread.status, "cancelled");
+          const cancelled = yield* a.call("task_cancel", { taskId });
+          expect(cancelled.structuredContent).toEqual({ taskId, status: "cancel_requested" });
+        } else if (outcome === "revoked") {
+          const [session] = yield* b.linkedSessions;
+          yield* b.auth.revokeSession(session!.sessionId);
+        } else {
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+        }
+        yield* Deferred.succeed(begin, undefined);
+        if (disabled) {
+          yield* Deferred.await(attempted);
+          expect(yield* Queue.size(releases)).toBe(0);
+        } else {
+          expect(yield* Queue.take(releases)).toEqual(expectedRelease);
+          yield* Queue.take(pending.failed);
+        }
+        const { length: waits } = yield* Ref.get(thread.waitedFor);
+        const stops = yield* Ref.get(thread.stops);
+        if (!disabled) {
+          yield* Queue.offer(pending.retry, undefined);
+          expect(yield* Queue.take(releases)).toEqual(expectedRelease);
+          yield* Queue.take(pending.failed);
+          expect(yield* Ref.get(thread.waitedFor)).toHaveLength(waits);
+          expect(yield* Ref.get(thread.stops)).toEqual(stops);
+        }
+        const task = yield* read(a, taskId);
+        expect(task).toMatchObject({
+          status: expectedStatus,
+          remoteChild: { fleetixClaim: { ...claim, confirmedStopped } },
+        });
+        expect(task?.remoteChild?.stoppedThere === true).toBe(confirmedStopped);
+        if (outcome === "revoked") {
+          expect(task?.result).toContain("revoked");
+          yield* SubscriptionRef.changes(offers).pipe(
+            Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
+            Stream.runHead,
+          );
+        }
+        expect(yield* a.projections.getOpenRemoteDelegatedTasks).toEqual([
+          { parentThreadId, taskId },
+        ]);
+        return { taskId, result: task?.result, waits, stops };
+      }).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, pending.schedule)),
+    );
+    const after = yield* makeLaptop(database, offers, linking, Effect.void, makePlacement(true));
+    yield* after.remote.start();
+    expect(yield* Queue.take(releases)).toEqual(expectedRelease);
+    expect((yield* read(after, taskId))?.remoteChild?.fleetixClaim).toMatchObject(claim);
+    yield* Deferred.succeed(ack, undefined);
+    yield* claimCleared(after, taskId);
+    expect(yield* read(after, taskId)).toMatchObject({ status: expectedStatus, result });
+    expect((yield* read(after, taskId))?.remoteChild?.fleetixClaim).toBeUndefined();
+    expect(yield* after.projections.getOpenRemoteDelegatedTasks).toEqual([]);
+    expect(yield* Ref.get(thread.waitedFor)).toHaveLength(waits);
+    expect(yield* Ref.get(thread.stops)).toEqual(stops);
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("a follower that keeps hitting defects fails the task and wakes the parent", () =>
   Effect.scoped(
