@@ -1823,6 +1823,57 @@ it.effect(
           },
         },
       });
+      for (const target of [threadId, childId]) {
+        const requestId = `paperclip-drain:operator-request:${target}`;
+        const turnItemId = TurnItemId.make(`item:${requestId}`);
+        const createdAt = yield* DateTime.now;
+        const expiresAt = DateTime.formatIso(DateTime.add(createdAt, { seconds: 1 }));
+        const record = {
+          type: "operator_request.record",
+          threadId: target,
+          turnItemId,
+        } as const;
+        const request = {
+          threadId: target,
+          turnItemId,
+          requestId,
+          kind: "custom",
+          privilege: "user",
+          title: "Confirm the next step",
+          waitPolicy: { mode: "async" },
+          status: "pending",
+          createdAt: DateTime.formatIso(createdAt),
+          updatedAt: DateTime.formatIso(createdAt),
+          expiresAt,
+        } as const;
+        yield* orchestrator.dispatch({
+          ...record,
+          commandId: CommandId.make(`record:${requestId}`),
+          request,
+        });
+        assert.include(yield* readDrain, {
+          drained: false,
+          liveFamilyThreadCount: target === childId ? 1 : 0,
+          pendingBackgroundTaskCount: 0,
+        });
+        yield* orchestrator.dispatch({
+          ...record,
+          commandId: CommandId.make(`resolve:${requestId}`),
+          request: { ...request, status: "submitted" },
+        });
+        assert.include(yield* readDrain, { drained: true, liveFamilyThreadCount: 0 });
+
+        const expiringId = TurnItemId.make(`item:${requestId}:expiring`);
+        yield* orchestrator.dispatch({
+          ...record,
+          turnItemId: expiringId,
+          commandId: CommandId.make(`expire:${requestId}`),
+          request: { ...request, turnItemId: expiringId, requestId: `${requestId}:expiring` },
+        });
+        assert.isFalse((yield* readDrain).drained);
+        yield* TestClock.adjust("1 second");
+        assert.include(yield* readDrain, { drained: true, liveFamilyThreadCount: 0 });
+      }
       yield* send(childId, "Child remains active", "start_immediately");
       assert.include(yield* readDrain, {
         pendingBackgroundTaskCount: 0,

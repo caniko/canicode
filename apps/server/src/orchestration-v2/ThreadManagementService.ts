@@ -15,6 +15,7 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  isOperatorRequestDue,
   MessageId,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
@@ -895,6 +896,7 @@ const make = Effect.gen(function* () {
       "compaction",
       "subagent",
       "dynamic_tool",
+      "operator_request",
     ],
     turnItemStatuses: ["pending", "running", "waiting"],
   } as const satisfies ProjectionRecordFilter;
@@ -931,6 +933,7 @@ const make = Effect.gen(function* () {
 
   const readDrainLiveness = Effect.fnUntraced(function* (
     projection: ProjectionRecords<(typeof drainFields)[number]>,
+    nowMillis: number,
   ) {
     const sql = yield* SqlClient.SqlClient;
     const { thread, runs, turnItems, providerThreads, providerTurns, subagents } = projection;
@@ -955,6 +958,11 @@ const make = Effect.gen(function* () {
           return (
             item.status === "pending" &&
             (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+          );
+        }
+        if (item.type === "operator_request") {
+          return (
+            !hidden && item.status === "waiting" && !isOperatorRequestDue(item.request, nowMillis)
           );
         }
         return item.type !== "dynamic_tool" || !isPersistentToolInput(item.input);
@@ -1020,7 +1028,11 @@ const make = Effect.gen(function* () {
 
             const { thread, runs } = projection;
             const admittedRun = runs.find((run) => run.id === input.admittedRunId);
-            const { live, pendingBackgroundTaskCount } = yield* readDrainLiveness(projection);
+            const nowMillis = yield* Clock.currentTimeMillis;
+            const { live, pendingBackgroundTaskCount } = yield* readDrainLiveness(
+              projection,
+              nowMillis,
+            );
             // Archive and soft delete change visibility before their outbox work settles.
             const family = yield* sql<{ thread_id: ThreadId }>`
               SELECT thread_id FROM orchestration_v2_projection_threads
@@ -1034,7 +1046,7 @@ const make = Effect.gen(function* () {
                 drainFields,
                 drainFilter,
               );
-              if ((yield* readDrainLiveness(member)).live) liveFamilyThreadCount++;
+              if ((yield* readDrainLiveness(member, nowMillis)).live) liveFamilyThreadCount++;
             }
             return {
               threadExists: true,
