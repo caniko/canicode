@@ -1109,6 +1109,7 @@ const make = Effect.gen(function* () {
     stoppedThere: "ran-out" | "ran-out-unconfirmed" | "stopped" | "unreachable" | undefined,
     stopCount?: number,
     executedModel?: string,
+    stopRequest?: { readonly runId?: RunId },
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads.dispatch({
@@ -1121,6 +1122,7 @@ const make = Effect.gen(function* () {
       ...(stoppedThere === undefined ? {} : { stoppedThere }),
       ...(stopCount === undefined ? {} : { stopCount }),
       ...(executedModel === undefined ? {} : { executedModel }),
+      ...(stopRequest === undefined ? {} : { stopRequest }),
     });
   });
 
@@ -1171,10 +1173,9 @@ const make = Effect.gen(function* () {
     remote: OrchestrationV2RemoteTaskChild,
     key: string,
     reason?: string,
-    options?: { readonly stopFollowUps?: boolean },
   ): Effect.Effect<StopOutcome, OrchestratorMcpFailure> => {
     const runId = remote.runId;
-    if (runId === undefined || options?.stopFollowUps === true) {
+    if (runId === undefined) {
       return stopThere(scope, remote, key, reason);
     }
     return forwarding
@@ -1453,11 +1454,16 @@ const make = Effect.gen(function* () {
     const attempt = Effect.gen(function* () {
       if (task.result !== null) {
         const count = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
-        // Named for its run too: a follow-up task shares the thread there and counts its own stops.
+        const stopRunId =
+          remote.stoppedThere === false
+            ? remote.stopRunId
+            : task.status === "interrupted"
+              ? undefined
+              : remote.runId;
+        // Follow-up tasks sharing this peer thread each count their own Stops.
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
-        const stopOutcome = yield* stopTaskThere(scope, remote, key, undefined, {
-          stopFollowUps: remote.stoppedThere === false || task.status === "interrupted",
-        }).pipe(
+        const stopRemote = stopRunId === remote.runId ? remote : { ...remote, runId: stopRunId };
+        const stopOutcome = yield* stopTaskThere(scope, stopRemote, key).pipe(
           Effect.catchIf(isModeRefusal, (error) =>
             Effect.logWarning("A linked environment refused to stop a delegated task", {
               taskId,
@@ -1475,9 +1481,7 @@ const make = Effect.gen(function* () {
           observed = stopOutcome.queuedCancelled ? "stopped" : "unreachable";
         } else if (claim !== undefined) {
           // Even after a write-mode refusal, the read-only wait can prove the workload ended.
-          const state = yield* confirmRemoteTerminal(scope, remote, FOLLOW_WAIT_MS, {
-            wholeThread: stopOutcome.kind !== "run",
-          });
+          const state = yield* confirmRemoteTerminal(scope, stopRemote, FOLLOW_WAIT_MS);
           if (state === "running") return "continue" as FollowStep;
           observed = state === "terminal" ? "stopped" : "unreachable";
         }
@@ -1736,25 +1740,23 @@ const make = Effect.gen(function* () {
             ? stopTaskThere(there, remote, key, reason)
             : stopThere(there, remote, key, reason);
         yield* stopEffect.pipe(
-          Effect.flatMap((outcome) =>
-            outcome.kind === "run" && remote.stoppedThere === false
-              ? Effect.undefined
-              : observeStop(outcome),
-          ),
+          Effect.flatMap(observeStop),
           Effect.catchIf(peerThreadMissing, () => Effect.succeed("stopped" as const)),
           Effect.tap((observed) =>
-            observed === undefined
-              ? Effect.void
-              : persistProof(
-                  complete(
-                    task.threadId,
-                    task.id,
-                    terminalStatus(task.status),
-                    task.result!,
-                    observed,
-                    remote.stopCount,
-                  ),
-                ),
+            persistProof(
+              complete(
+                task.threadId,
+                task.id,
+                terminalStatus(task.status),
+                task.result!,
+                observed,
+                remote.stopCount,
+                undefined,
+                task.status === "cancelled" && remote.runId !== undefined
+                  ? { runId: remote.runId }
+                  : {},
+              ),
+            ),
           ),
           Effect.ignoreCause({ log: true }),
         );
@@ -1789,8 +1791,10 @@ const make = Effect.gen(function* () {
           : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
         observed,
         remote.stopCount,
+        undefined,
+        remote.runId === undefined ? {} : { runId: remote.runId },
       );
-      yield* (observed === undefined ? record : persistProof(record)).pipe(
+      yield* persistProof(record).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("remote-delegation.cancel-record-failed", { taskId: task.id, cause }),
         ),

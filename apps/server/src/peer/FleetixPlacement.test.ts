@@ -641,20 +641,17 @@ it.effect.each(["journal DELETE", "task clearance"] as const)(
       );
       const release = placement.releasePersistedClaim(claim, { confirmedStopped: true }, clearTask);
       const saved = sql`SELECT claim_id FROM fleetix_claim_journal`;
-      if (failure === "journal DELETE") expect(yield* release).toBe(false);
+      if (failure === "journal DELETE") expect(yield* release).toBe(true);
       else expect(yield* Effect.flip(release)).toBe("task write failed");
       expect(calls.at(-1)?.args).toEqual(releaseConfirmed);
-      expect(yield* saved).toEqual(failure === "journal DELETE" ? [{ claim_id: claim.id }] : []);
+      expect(yield* saved).toEqual([{ claim_id: claim.id }]);
       yield* Deferred.succeed(finishGrant, undefined);
       expect(yield* Fiber.join(retry)).toMatchObject({ _tag: "FleetixPlacementBusyError" });
       if (failure === "journal DELETE") {
         yield* sql`DROP TRIGGER reject_claim_delete`;
+        yield* TestClock.adjust("5 seconds");
       } else {
-        yield* sql`ALTER TABLE fleetix_claim_journal RENAME TO journal_unavailable`;
-      }
-      expect(yield* release).toBe(true);
-      if (failure === "task clearance") {
-        yield* sql`ALTER TABLE journal_unavailable RENAME TO fleetix_claim_journal`;
+        expect(yield* release).toBe(true);
       }
       expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
         releaseConfirmed,
@@ -662,6 +659,71 @@ it.effect.each(["journal DELETE", "task clearance"] as const)(
       expect(yield* saved).toEqual([]);
       expect(clearAttempts).toBe(failure === "task clearance" ? 2 : 1);
     }),
+);
+
+it.effect("restores the Hub acknowledgement fence until the saved task claim is cleared", () =>
+  Effect.gen(function* () {
+    const database = yield* Layer.build(Sqlite.layerMemory);
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const env = { CANICODE_FLEETIX_PLACEMENT: "1" };
+    const task = sql`SELECT json_extract(payload_json, '$.remoteChild.fleetixClaim.id') AS claim
+      FROM orchestration_v2_projection_subagents WHERE subagent_id = 'remote-task'`;
+    const journal = sql`SELECT hub_acknowledged FROM fleetix_claim_journal`;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { placement, calls } = yield* fixture(env, { database });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const handle = Option.getOrThrow(yield* placement.acquireClaim(input));
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_subagents
+                (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+              VALUES ('remote-task', ${input.parentThreadId}, 'parent-node', 'remote', 'app_owned',
+                'completed', '2026-01-01', ${JSON.stringify({ remoteChild: { fleetixClaim: claim } })})
+            `;
+            handle.markPersisted();
+          }),
+        );
+        expect(
+          yield* placement
+            .releasePersistedClaim(
+              claim,
+              { confirmedStopped: true },
+              Effect.fail("task write failed"),
+            )
+            .pipe(Effect.flip),
+        ).toBe("task write failed");
+        expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
+          releaseConfirmed,
+        ]);
+        expect(yield* task).toEqual([{ claim: claim.id }]);
+        expect(yield* journal).toEqual([{ hub_acknowledged: 1 }]);
+      }),
+    );
+
+    const { placement, calls } = yield* fixture(env, { database });
+    expect(yield* Effect.scoped(placement.acquireClaim(input)).pipe(Effect.flip)).toMatchObject({
+      reason: "Hub is still reconciling this claim.",
+    });
+    expect(yield* task).toEqual([{ claim: claim.id }]);
+    expect(yield* journal).toEqual([{ hub_acknowledged: 1 }]);
+    const clearTask = sql`
+      UPDATE orchestration_v2_projection_subagents
+      SET payload_json = json_remove(payload_json, '$.remoteChild.fleetixClaim')
+      WHERE subagent_id = 'remote-task'
+    `.pipe(Effect.asVoid);
+    expect(
+      yield* placement.releasePersistedClaim(claim, { confirmedStopped: false }, clearTask),
+    ).toBe(true);
+    expect(yield* task).toEqual([{ claim: null }]);
+    expect(yield* journal).toEqual([]);
+    yield* Effect.scoped(
+      placement
+        .acquireClaim(input)
+        .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrThrow(handle).detach()))),
+    );
+    expect(calls.filter(({ args }) => args[4] === "release")).toEqual([]);
+  }),
 );
 
 it.effect.each(["owner lookup after failed INSERT", "proof UPDATE"] as const)(

@@ -1101,9 +1101,11 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   stoppedThere: Schema.optional(Schema.Boolean),
   /** Automatic following ended without proof that the peer stopped. A new Stop can retry. */
   stopUnavailable: Schema.optional(Schema.Boolean),
+  /** A pending Stop scoped to this run rather than the whole peer thread. */
+  stopRunId: Schema.optional(RunId),
   /**
-   * Stops asked for here once the task had its result. The count names the
-   * one owed, so each reaches the thread there once however often it is sent.
+   * Generation of the latest Stop request. A report for an older generation
+   * cannot settle it.
    */
   stopCount: Schema.optional(NonNegativeInt),
   /** Kept until the Hub acknowledges release. */
@@ -4188,6 +4190,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     ),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /** A direct Stop request, with its observation if one is already available. */
+    stopRequest: Schema.optional(Schema.Struct({ runId: Schema.optional(RunId) })),
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.claim-released"),

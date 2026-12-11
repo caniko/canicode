@@ -2961,12 +2961,11 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-/** Waits until the task here records that the `stopCount`th Stop after its result reached there. */
+/** Waits until the peer Stop for this generation is recorded. */
 const stoppedThere = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   taskId: NodeId,
-  // `null` for a cancel's stop, which carries no count.
-  stopCount: number | null = 1,
+  stopCount = 1,
 ) =>
   laptopEnv.orchestrator
     .streamStoredEventsFrom({
@@ -2980,7 +2979,7 @@ const stoppedThere = (
           stored.event.type === "subagent.updated" &&
           stored.event.payload.id === taskId &&
           stored.event.payload.remoteChild?.stoppedThere === true &&
-          stored.event.payload.remoteChild.stopCount === (stopCount ?? undefined),
+          stored.event.payload.remoteChild.stopCount === stopCount,
       ),
       Stream.runHead,
       Effect.map((stored) =>
@@ -3206,7 +3205,7 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       yield* after.remote.start();
       yield* Deferred.await(thread.interruptedOnce);
       // Once the stop is recorded, nothing is owed there any more.
-      yield* stoppedThere(after, delegated.taskId, null);
+      yield* stoppedThere(after, delegated.taskId);
       expect(yield* after.projections.getOpenRemoteDelegatedTasks).toEqual([]);
       expect(yield* Ref.get(thread.stops)).toEqual(["interrupt"]);
       // The result here is still the cancel's.
@@ -3408,6 +3407,116 @@ it.effect.each(["running", "settled", "unconfirmed", "purged", "parent purged"] 
       expect(writes).toBe(2);
       expect(stops).toHaveLength(1);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a run-scoped cancel stays scoped when completion wins the local write", () =>
+  Effect.gen(function* () {
+    const thread = yield* makeBoxThread;
+    const b = yield* serveBox(thread);
+    const database = yield* Layer.build(SqlitePersistence.layerMemory);
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const following = yield* Deferred.make<void>();
+    const resumeFollower = yield* Deferred.make<void>();
+    const writingCancel = yield* Deferred.make<void>();
+    const writeCancel = yield* Deferred.make<void>();
+    const stops: Record<string, unknown>[] = [];
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      Deferred.succeed(following, undefined).pipe(Effect.andThen(Deferred.await(resumeFollower))),
+      auditPlacement(),
+      {
+        onPeerStop: (input) => stops.push(input),
+        beforeDispatch: (command) =>
+          command.type === "delegated_task.remote.complete" && command.status === "cancelled"
+            ? Deferred.succeed(writingCancel, undefined).pipe(
+                Effect.andThen(Deferred.await(writeCancel)),
+              )
+            : Effect.void,
+      },
+    );
+    yield* linkTo(a.links, b, "full-access");
+    yield* seedParent(a);
+    const { taskId } = yield* delegateToBox(a);
+    yield* Deferred.await(following);
+    const cancel = yield* a.call("task_cancel", { taskId }).pipe(Effect.forkScoped);
+    yield* Deferred.await(writingCancel);
+    expect(stops).toEqual([expect.objectContaining({ runId: boxRunId })]);
+    yield* Ref.set(thread.status, "completed");
+    yield* Deferred.succeed(thread.finished, undefined);
+    yield* a.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:completion-won-cancel-race"),
+      parentThreadId,
+      taskId,
+      status: "completed",
+      result: "Done before the cancel write.",
+      stoppedThere: "ran-out",
+    });
+    yield* Deferred.succeed(writeCancel, undefined);
+    expect((yield* Fiber.join(cancel)).structuredContent).toEqual({
+      taskId,
+      status: "cancel_requested",
+    });
+    yield* Deferred.succeed(resumeFollower, undefined);
+    const cleared = yield* claimCleared(a, taskId);
+    expect(Option.getOrThrow(cleared).event).toMatchObject({
+      payload: { status: "completed", result: "Done before the cancel write." },
+    });
+    expect(stops).toHaveLength(2);
+    for (const stop of stops) {
+      expect(stop.runId).toBe(boxRunId);
+      expect(stop.stop).not.toBe(true);
+    }
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a direct Stop during release backoff discards a saved result's old proof", () =>
+  Effect.gen(function* () {
+    const thread = yield* makeBoxThread;
+    const b = yield* serveBox(thread);
+    const database = yield* Layer.build(SqlitePersistence.layerMemory);
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const retries = yield* steppedRetries;
+    const releases: boolean[] = [];
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      Effect.void,
+      auditPlacement({
+        releasePersistedClaim: (_, proof) =>
+          Effect.sync(() => {
+            releases.push(proof.confirmedStopped);
+            return releases.length > 1;
+          }),
+      }),
+    ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+    yield* linkTo(a.links, b, "full-access");
+    yield* seedParent(a);
+    const { taskId } = yield* delegateToBox(a);
+    yield* Ref.set(thread.status, "completed");
+    yield* Deferred.succeed(thread.finished, undefined);
+    yield* Queue.take(retries.failed);
+    expect(releases).toEqual([true]);
+
+    yield* Ref.set(thread.missingRun, "implicit");
+    expect((yield* a.call("task_cancel", { taskId })).structuredContent).toEqual({
+      taskId,
+      status: "completed",
+    });
+    yield* Queue.offer(retries.retry, undefined);
+    const cleared = yield* claimCleared(a, taskId);
+    expect(Option.getOrThrow(cleared).event).toMatchObject({
+      payload: { status: "completed", remoteChild: { stopCount: 1, stopUnavailable: true } },
+    });
+    expect(releases).toEqual([true, false]);
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a new Stop during release backoff renews once and discards the old stop proof", () =>

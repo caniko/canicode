@@ -11335,10 +11335,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const remoteStopOwed = (
     remote: OrchestrationV2RemoteTaskChild,
+    stopRunId?: RunId,
   ): OrchestrationV2RemoteTaskChild => ({
     ...remote,
     stoppedThere: false,
     stopUnavailable: undefined,
+    stopRunId,
     stopCount: (remote.stopCount ?? 0) + 1,
     ...(remote.fleetixClaim === undefined
       ? {}
@@ -11397,40 +11399,58 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Delegated task ${command.taskId} is not a remote task of thread ${command.parentThreadId}.`,
       });
     }
-    if (stopObservation && (command.stopCount ?? 0) !== (remote.stopCount ?? 0)) return;
+    if (
+      (stopObservation || command.stopRequest !== undefined) &&
+      (command.stopCount ?? 0) !== (remote.stopCount ?? 0)
+    ) {
+      return;
+    }
+    if (
+      command.stopRequest?.runId !== undefined &&
+      remote.stoppedThere === false &&
+      remote.stopRunId === undefined &&
+      remote.stopUnavailable !== true
+    ) {
+      return;
+    }
+    const stopTarget =
+      command.stopRequest === undefined
+        ? remote
+        : remoteStopOwed(remote, command.stopRequest.runId);
     const observed = command.stoppedThere;
     const ranOut = observed === "ran-out" || observed === "ran-out-unconfirmed";
     const confirmedStopped = observed === "ran-out" || observed === "stopped";
     const remoteChild =
       observed === undefined
-        ? command.status === "interrupted"
+        ? command.stopRequest === undefined &&
+          (task.result !== null || command.status === "interrupted")
           ? remoteStopOwed(remote)
-          : remote
+          : stopTarget
         : {
-            ...remote,
+            ...stopTarget,
             ...(confirmedStopped
               ? { stoppedThere: true, stopUnavailable: undefined }
               : { stopUnavailable: true }),
-            ...(remote.fleetixClaim === undefined
+            ...(stopTarget.fleetixClaim === undefined
               ? {}
               : {
                   fleetixClaim: {
-                    ...remote.fleetixClaim,
-                    confirmedStopped: confirmedStopped || remote.fleetixClaim.confirmedStopped === true,
+                    ...stopTarget.fleetixClaim,
+                    confirmedStopped:
+                      confirmedStopped || stopTarget.fleetixClaim.confirmedStopped === true,
                   },
                 }),
           };
     // The first result stands. A natural run ending cannot settle a Stop still owed.
     if (task.result !== null) {
-      // A Stop or cancel here that lost the race to the result still owes its stop.
       if (observed === undefined) {
-        return yield* emitRemoteStopOwed(events, command, task, remote);
+        return yield* writeRemoteStopOwed(events, command, task, remoteChild);
       }
       const owesStop =
         task.status === "cancelled" ||
         task.status === "interrupted" ||
         remote.stoppedThere === false;
-      if (remote.stoppedThere === true || (owesStop && ranOut)) return;
+      if (stopTarget.stoppedThere === true || (owesStop && ranOut)) return;
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -11584,10 +11604,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Delegated task ${command.taskId} is not a finished remote task of thread ${command.parentThreadId}.`,
       });
     }
-    yield* emitRemoteStopOwed(events, command, task, task.remoteChild);
+    yield* writeRemoteStopOwed(events, command, task, remoteStopOwed(task.remoteChild));
   });
 
-  const emitRemoteStopOwed = Effect.fn("orchestrationV2.dispatch.remoteStopOwed")(function* (
+  const writeRemoteStopOwed = Effect.fn("orchestrationV2.dispatch.remoteStopOwed")(function* (
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     command: Extract<
       OrchestrationV2InternalCommand,
@@ -11609,7 +11629,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: {
         ...task,
-        remoteChild: remoteStopOwed(remoteChild),
+        remoteChild,
         updatedAt: now,
       },
     });

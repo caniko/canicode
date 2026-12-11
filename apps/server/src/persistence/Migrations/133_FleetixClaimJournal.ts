@@ -9,7 +9,8 @@ export default Effect.gen(function* () {
       parent_thread_id TEXT NOT NULL,
       host TEXT NOT NULL CHECK (host IN ('atlas', 'nomad')),
       holder TEXT NOT NULL,
-      confirmed_stopped INTEGER NOT NULL DEFAULT 0
+      confirmed_stopped INTEGER NOT NULL DEFAULT 0,
+      hub_acknowledged INTEGER NOT NULL DEFAULT 0
     )
   `;
 });
