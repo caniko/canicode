@@ -323,6 +323,55 @@ describe("OperatorRequests", () => {
     }),
   );
 
+  it.effect("keeps the drain obligation until a transiently failed fallback wake commits", () =>
+    Effect.gen(function* () {
+      const deciding = yield* Deferred.make<void>();
+      const commitDecision = yield* Deferred.make<void>();
+      const retrying = yield* Deferred.make<void>();
+      const commitWake = yield* Deferred.make<void>();
+      let wakeAttempts = 0;
+      const { service, cards, created } = yield* fixture({}, (command) =>
+        Effect.gen(function* () {
+          if (command.wake !== undefined) {
+            if (++wakeAttempts === 1) {
+              return yield* new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+              });
+            }
+            yield* Deferred.succeed(retrying, undefined);
+            yield* Deferred.await(commitWake);
+          } else if (command.request.status === "submitted" && command.wakeOnly !== true) {
+            yield* Deferred.succeed(deciding, undefined);
+            yield* Deferred.await(commitDecision);
+          }
+        }),
+      );
+      const requestId = "retry-fallback";
+      const waiting = yield* service
+        .create({ ...input, threadId, requestId, waitPolicy: { mode: "sync" } })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(created);
+      const decision = yield* service
+        .resolve({ requestId, status: "submitted" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(deciding);
+      waiting.interruptUnsafe();
+      yield* Deferred.succeed(commitDecision, undefined);
+      const answered = yield* Fiber.join(decision);
+      yield* Effect.raceFirst(
+        Deferred.await(retrying),
+        Fiber.await(waiting).pipe(Effect.andThen(Effect.die("fallback wake was not retried"))),
+      );
+      const turnItemId = answered.turnItemId!;
+      const pendingDuringRetry = cards.get(turnItemId)?.fallbackWakePending;
+      yield* Deferred.succeed(commitWake, undefined);
+      yield* Fiber.await(waiting);
+      expect(pendingDuringRetry).toBe(true);
+      expect(cards.get(turnItemId)?.fallbackWakePending).toBeUndefined();
+    }),
+  );
+
   it.effect.each(["disconnect", "startup"])("demotes an unanswered sync card on %s", (source) =>
     Effect.gen(function* () {
       const { service, created, reopen } = yield* fixture();

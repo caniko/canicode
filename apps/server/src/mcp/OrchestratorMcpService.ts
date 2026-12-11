@@ -4229,9 +4229,9 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const status = result.run === null ? "idle" : runOutcome(result.run);
+      const exactRunTimedOut = result.timedOut && input.runId !== undefined;
       const needsInput =
-        result.timedOut &&
-        input.runId !== undefined &&
+        exactRunTimedOut &&
         result.run !== null &&
         (yield* runWaitNeedsInput(
           target.thread.projectId,
@@ -4274,7 +4274,7 @@ const make = Effect.gen(function* () {
         runId: result.run?.id ?? null,
         status,
         timedOut: result.timedOut,
-        ...(needsInput ? { needsInput: true } : {}),
+        ...(exactRunTimedOut ? { needsInput } : {}),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}

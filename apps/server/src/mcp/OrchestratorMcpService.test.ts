@@ -4435,10 +4435,13 @@ describe("OrchestratorMcpService thread lookup", () => {
         const blocking = yield* read();
         assert.equal(blocking.thread.pendingRequestCount, 1);
         assert.notMatch(JSON.stringify(blocking), /private-card|Private card/);
+        const latest = yield* mcp.waitForThread(client, { threadId: bareId, timeoutMs: 15_000 });
+        assert.isTrue(latest.timedOut);
+        assert.notProperty(latest, "needsInput");
         const runless = yield* wait();
         assert.isTrue(runless.timedOut);
-        assert.notProperty(runless, "needsInput");
-        assert.notProperty(yield* wait(queuedRunId), "needsInput");
+        assert.isFalse(runless.needsInput);
+        assert.isFalse((yield* wait(queuedRunId)).needsInput);
 
         cardRunId = runId;
         const bound = yield* wait();
@@ -4451,7 +4454,7 @@ describe("OrchestratorMcpService thread lookup", () => {
 
         request = { ...sync, waitPolicy: { mode: "async" } };
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "async");
-        assert.notProperty(yield* wait(), "needsInput", "async");
+        assert.isFalse((yield* wait()).needsInput, "async");
         const published = yield* Deferred.make<void>();
         const fs = yield* FileSystem.FileSystem;
         const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-request-" });
@@ -4504,7 +4507,7 @@ describe("OrchestratorMcpService thread lookup", () => {
         request = sync;
         yield* TestClock.adjust("1 second");
         assert.equal((yield* read()).thread.pendingRequestCount, 0, "expired before cleanup");
-        assert.notProperty(yield* wait(), "needsInput", "expired before cleanup");
+        assert.isFalse((yield* wait()).needsInput, "expired before cleanup");
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

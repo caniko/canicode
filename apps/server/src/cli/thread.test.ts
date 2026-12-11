@@ -869,8 +869,8 @@ it.effect("--wait ignores a runless card and follows the sent run to its continu
     const continuation = RunId.make("run-2");
     const { tools, calls } = scriptedTools({
       t3_thread_wait: [
-        { threadId, runId, status: "running", timedOut: true },
-        { threadId, runId, status: "running", timedOut: true },
+        { threadId, runId, status: "running", timedOut: true, needsInput: false },
+        { threadId, runId, status: "running", timedOut: true, needsInput: false },
         { threadId, runId: continuation, status: "failed", timedOut: false },
       ],
       t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
@@ -879,15 +879,36 @@ it.effect("--wait ignores a runless card and follows the sent run to its continu
     const outcome = yield* waitForRun(tools, threadId, runId);
 
     assert.deepStrictEqual(outcome, { type: "ended", runId: continuation, status: "failed" });
-    assert.deepStrictEqual(
-      calls.filter((entry) => entry.tool === "t3_thread_wait").map((entry) => entry.args),
-      [
-        { threadId, runId, timeoutMs: 15_000 },
-        { threadId, runId, timeoutMs: 15_000 },
-        { threadId, runId, timeoutMs: 15_000 },
-      ],
-    );
+    assert.deepStrictEqual(calls, [
+      { tool: "t3_thread_wait", args: { threadId, runId, timeoutMs: 15_000 } },
+      { tool: "t3_thread_wait", args: { threadId, runId, timeoutMs: 15_000 } },
+      { tool: "t3_thread_wait", args: { threadId, runId, timeoutMs: 15_000 } },
+    ]);
   }),
+);
+
+it.effect.each([false, true])(
+  "--wait rejects an older server that omits needsInput on an exact-run timeout (follow wakes: %s)",
+  (followWakes) =>
+    Effect.gen(function* () {
+      const completed = { threadId, runId, status: "completed", timedOut: false };
+      const { tools, calls } = scriptedTools({
+        t3_thread_wait: [
+          ...(followWakes ? [completed] : []),
+          { threadId, runId, status: followWakes ? "completed" : "running", timedOut: true },
+          completed,
+        ],
+        t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+      });
+
+      const error = yield* waitForRun(tools, threadId, runId, followWakes).pipe(Effect.flip);
+
+      assert.match(error.message, /server does not support run-scoped input signaling.*Update/);
+      assert.deepStrictEqual(
+        calls.map(({ tool }) => tool),
+        ["t3_thread_wait", ...(followWakes ? ["t3_thread_wait"] : [])],
+      );
+    }),
 );
 
 /** The reads that ask whether a run after `runId` holds a message someone sent. */
@@ -997,7 +1018,7 @@ it.effect(
       const { tools } = scriptedTools({
         t3_thread_wait: [
           { threadId, runId, status: "completed", timedOut: false },
-          { threadId, runId, status: "completed", timedOut: true },
+          { threadId, runId, status: "completed", timedOut: true, needsInput: false },
           // The work ended, and the run it wakes is not recorded yet.
           {
             threadId,

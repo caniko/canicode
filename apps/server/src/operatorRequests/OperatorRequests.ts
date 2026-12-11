@@ -380,23 +380,30 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     fallbackWakePending?: true,
   ) {
     if (record.threadId !== undefined && record.turnItemId !== undefined) {
-      const { sequence } = yield* orchestrator
-        .dispatch({
-          type: "operator_request.record",
-          commandId: CommandId.make(
-            `operator-request:${record.requestId}:${yield* random.uuidV4()}`,
-          ),
-          threadId: record.threadId,
-          turnItemId: record.turnItemId,
-          request: record,
-          ...(wake === undefined ? {} : { wake }),
-          ...(wakeOnly === undefined ? {} : { wakeOnly }),
-          ...(fallbackWakePending === undefined ? {} : { fallbackWakePending }),
-        })
-        .pipe(
-          Effect.onError(() => cleanupRejectedReceipt),
-          Effect.mapError(storeFailure),
-        );
+      const dispatch = orchestrator.dispatch({
+        type: "operator_request.record",
+        commandId: CommandId.make(`operator-request:${record.requestId}:${yield* random.uuidV4()}`),
+        threadId: record.threadId,
+        turnItemId: record.turnItemId,
+        request: record,
+        ...(wake === undefined ? {} : { wake }),
+        ...(wakeOnly === undefined ? {} : { wakeOnly }),
+        ...(fallbackWakePending === undefined ? {} : { fallbackWakePending }),
+      });
+      const commitWake = wakeOnly === true && wake !== undefined;
+      const { sequence } = yield* (
+        commitWake
+          ? dispatch.pipe(
+              Effect.retry({
+                times: 1,
+                while: (error) => error._tag === "OrchestratorDispatchError",
+              }),
+            )
+          : dispatch
+      ).pipe(
+        Effect.onError(() => cleanupRejectedReceipt),
+        Effect.mapError(storeFailure),
+      );
       return {
         record: yield* find({ threadId: record.threadId, turnItemId: record.turnItemId }),
         sequence,
@@ -855,20 +862,13 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                   const abandoned = waiters.get(requestId);
                   if (abandoned === undefined) return;
                   waiters.delete(requestId);
-                  const current = yield* find(
-                    { requestId, threadId: record.threadId },
-                    record.threadId === undefined ? scope : undefined,
-                  );
                   if (abandoned.fallback !== undefined) {
-                    yield* abandoned.fallback.pipe(
-                      Effect.catch((error) =>
-                        Effect.logWarning("Could not wake abandoned operator request", {
-                          requestId,
-                          error,
-                        }).pipe(Effect.andThen(persist(current, undefined, undefined, true))),
-                      ),
-                    );
+                    yield* abandoned.fallback;
                   } else {
+                    const current = yield* find(
+                      { requestId, threadId: record.threadId },
+                      record.threadId === undefined ? scope : undefined,
+                    );
                     yield* demote(current);
                   }
                 }).pipe(

@@ -842,16 +842,28 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
   followWakes = false,
 ) {
   const waitSlice = (timeoutMs: number, untilDelegatedWorkSettled?: true) =>
-    tools.call(
-      "t3_thread_wait",
-      {
-        threadId,
-        runId,
-        timeoutMs,
-        ...(untilDelegatedWorkSettled ? { untilDelegatedWorkSettled } : {}),
-      },
-      OrchestratorMcpThreadWaitResult,
-    );
+    tools
+      .call(
+        "t3_thread_wait",
+        {
+          threadId,
+          runId,
+          timeoutMs,
+          ...(untilDelegatedWorkSettled ? { untilDelegatedWorkSettled } : {}),
+        },
+        OrchestratorMcpThreadWaitResult,
+      )
+      .pipe(
+        Effect.filterOrFail(
+          (waited) => !waited.timedOut || waited.needsInput !== undefined,
+          () =>
+            new ThreadToolFailedError({
+              tool: "t3_thread_wait",
+              detail:
+                "This T3 Code server does not support run-scoped input signaling. Update the server, then retry.",
+            }),
+        ),
+      );
   const ended = (waited: OrchestratorMcpThreadWaitResult) =>
     ({
       type: "ended",
