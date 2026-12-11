@@ -413,12 +413,13 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     return orchestrator.dispatch(command).pipe(Effect.asVoid);
   };
 
-  const retryWake = {
-    schedule: Schedule.exponential("100 millis").pipe(
-      Schedule.modifyDelay(({ duration }) =>
-        Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-      ),
+  const retryDelay = Schedule.exponential("100 millis").pipe(
+    Schedule.modifyDelay(({ duration }) =>
+      Effect.succeed(Duration.min(duration, Duration.seconds(30))),
     ),
+  );
+  const retryWake = {
+    schedule: retryDelay,
     while: (error: OrchestratorV2Error) =>
       error._tag === "OrchestratorDispatchError" || error._tag === "OrchestratorProjectionError",
   };
@@ -458,6 +459,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     fallbackWakePending?: true,
   ) {
     if (record.threadId !== undefined && record.turnItemId !== undefined) {
+      const limit = fallbackWakePending === true ? yield* DispatchModeLimit : undefined;
       const dispatch = orchestrator.dispatch({
         type: "operator_request.record",
         commandId: CommandId.make(`operator-request:${record.requestId}:${yield* random.uuidV4()}`),
@@ -466,6 +468,14 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         request: record,
         ...(wake === undefined ? {} : { wake }),
         ...(fallbackWakePending === undefined ? {} : { fallbackWakePending }),
+        ...(limit === undefined
+          ? {}
+          : {
+              fallbackWakeModeLimit: {
+                runtimeMode: limit.runtimeMode,
+                interactionMode: limit.interactionMode,
+              },
+            }),
       });
       return yield* dispatch.pipe(
         Effect.onError(() => cleanupRejectedReceipt),
@@ -960,11 +970,31 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                       Effect.provideService(DispatchModeLimit, abandoned.fallback.limit),
                     );
                   } else {
-                    const current = yield* find(
+                    const demoteCurrent = find(
                       { requestId, threadId: record.threadId },
                       record.threadId === undefined ? scope : undefined,
+                    ).pipe(Effect.flatMap(demote));
+                    yield* demoteCurrent.pipe(
+                      Effect.catchIf(
+                        (error) => error.reason === "storage_failed",
+                        () =>
+                          locks.withLock(requestId, Effect.uninterruptible(demoteCurrent)).pipe(
+                            Effect.retry({
+                              schedule: retryDelay,
+                              while: (error) => error.reason === "storage_failed",
+                            }),
+                            Effect.delay("100 millis"),
+                            Effect.catch((error) =>
+                              Effect.logWarning("Could not demote abandoned operator request", {
+                                requestId,
+                                error,
+                              }),
+                            ),
+                            Effect.interruptible,
+                            Effect.forkIn(serviceScope),
+                          ),
+                      ),
                     );
-                    yield* demote(current);
                   }
                 }).pipe(
                   Effect.catch((error) =>
@@ -1073,8 +1103,11 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     .pipe(Effect.mapError(storeFailure));
   for (const card of startupCards) {
     const record = { ...card.request, threadId: card.threadId, turnItemId: card.id };
-    if (card.fallbackWakePending === true) yield* deliverFallback(record);
-    else yield* demote(record);
+    if (card.fallbackWakePending === true) {
+      yield* deliverFallback(record).pipe(
+        Effect.provideService(DispatchModeLimit, card.fallbackWakeModeLimit),
+      );
+    } else yield* demote(record);
   }
   for (const { record } of standalone.values()) yield* demote(record);
 

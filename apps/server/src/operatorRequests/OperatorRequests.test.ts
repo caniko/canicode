@@ -512,6 +512,44 @@ describe("OperatorRequests", () => {
     }),
   );
 
+  it.effect("demotes an orphaned sync card after both post-create and cleanup reads fail", () =>
+    Effect.gen(function* () {
+      const demoted = yield* Deferred.make<void>();
+      let remainingFailures = 0;
+      const { service } = yield* fixture(
+        {},
+        undefined,
+        undefined,
+        (command) =>
+          command.request.demotedToAsync === true
+            ? Deferred.succeed(demoted, undefined).pipe(Effect.asVoid)
+            : Effect.sync(() => {
+                remainingFailures = 2;
+              }),
+        () =>
+          Effect.suspend(() => {
+            if (remainingFailures === 0) return Effect.void;
+            remainingFailures--;
+            return Effect.fail(new ProjectionStoreReadError({ threadId }));
+          }),
+      );
+      const requestId = "sync-double-read-failure";
+      expect(
+        yield* service
+          .create({ ...input, threadId, requestId, waitPolicy: { mode: "sync" } })
+          .pipe(Effect.flip),
+      ).toMatchObject({ reason: "storage_failed" });
+      expect(remainingFailures).toBe(0);
+      expect((yield* service.status({ requestId })).demotedToAsync).toBeUndefined();
+      yield* TestClock.adjust("100 millis");
+      yield* Deferred.await(demoted);
+      expect(yield* service.status({ requestId })).toMatchObject({
+        status: "pending",
+        demotedToAsync: true,
+      });
+    }),
+  );
+
   it.effect("persists and returns sync expiry before the wait timeout", () =>
     Effect.gen(function* () {
       const { service, commands, created } = yield* fixture();

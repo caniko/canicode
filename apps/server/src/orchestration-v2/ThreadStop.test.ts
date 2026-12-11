@@ -46,12 +46,14 @@ import * as ServerSettings from "../serverSettings.ts";
 import { CLAUDE_PROVIDER } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { OrchestrationEffectRequestV2 } from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Paperclip from "./PaperclipDispatchPolicy.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -83,6 +85,9 @@ const makeLayerTest = (
   wrapProjectionStore?: (
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape,
+  wrapProjectStore?: (
+    store: ProjectStore.ProjectStoreV2["Service"],
+  ) => ProjectStore.ProjectStoreV2["Service"],
 ) =>
   ThreadManagementService.layer.pipe(
     Layer.provideMerge(
@@ -116,6 +121,7 @@ const makeLayerTest = (
             databaseLayer: layerDatabase,
             runEffectWorker: false,
             ...(wrapProjectionStore === undefined ? {} : { wrapProjectionStore }),
+            ...(wrapProjectStore === undefined ? {} : { wrapProjectStore }),
           },
         ),
       ),
@@ -1603,23 +1609,39 @@ it.effect("a sync answer before create's reread clears the Paperclip drain block
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each(["disconnect", "startup"] as const)(
-  "retries a durable operator wake after projection read failures on %s",
+it.effect.each(["disconnect", "startup", "project read", "project missing"] as const)(
+  "settles a durable operator wake with the correct receipt on %s",
   (source) => {
     const threadId = ThreadId.make(`thread:wake-replay:${source}`);
     const turnItemId = TurnItemId.make(`item:wake-replay:${source}`);
     const requestId = `wake-replay:${source}`;
     let remainingFailures = 0;
-    const layer = makeLayerTest((store) => ({
-      ...store,
-      getTurnItem: (input) =>
-        Effect.suspend(() => {
-          if (input.itemId !== turnItemId || remainingFailures === 0)
-            return store.getTurnItem(input);
-          remainingFailures--;
-          return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
-        }),
-    }));
+    let failProjectRead = false;
+    const layer = makeLayerTest(
+      (store) => ({
+        ...store,
+        getTurnItem: (input) =>
+          Effect.suspend(() => {
+            if (input.itemId !== turnItemId || remainingFailures === 0)
+              return store.getTurnItem(input);
+            remainingFailures--;
+            return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+          }),
+      }),
+      source === "project read" || source === "project missing"
+        ? (store) => ({
+            ...store,
+            get: (projectId, options) =>
+              Effect.suspend(() => {
+                if (!failProjectRead) return store.get(projectId, options);
+                failProjectRead = false;
+                return Effect.fail(
+                  new ProjectStore.ProjectStoreV2Error({ operation: "get", cause: "Read failed" }),
+                );
+              }),
+          })
+        : undefined,
+    );
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projection = yield* ProjectionStore.ProjectionStoreV2;
@@ -1627,9 +1649,37 @@ it.effect.each(["disconnect", "startup"] as const)(
       const fs = yield* FileSystem.FileSystem;
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wake-replay-" });
       yield* createThread(threadId);
+      if (source === "project read") {
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const workspaceRoot = yield* checkpointWorkspace("wake-replay-project");
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const projectId = ProjectId.make("project:thread-stop");
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt: at,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          sequence: 1,
+          eventId: EventId.make("event:wake-replay-project:created"),
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "Wake replay project",
+            workspaceRoot,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: at,
+            updatedAt: at,
+          },
+        });
+      }
       const published = yield* Deferred.make<void>();
       const reread = yield* Deferred.make<void>();
       const attempts = yield* Queue.unbounded<{ commandId: CommandId; committed: boolean }>();
+      const acknowledged = yield* Deferred.make<void>();
       const open = makeOperatorRequests({
         stateDir,
         desktop: { getUid: () => 1000 },
@@ -1638,7 +1688,9 @@ it.effect.each(["disconnect", "startup"] as const)(
           dispatch: (command) => {
             const dispatch = orchestrator.dispatch(command);
             if (command.type !== "operator_request.record") return dispatch;
-            if (command.wakeOnly === true && command.wake !== undefined) {
+            if (command.wakeOnly === true) {
+              if (command.wake === undefined)
+                return dispatch.pipe(Effect.tap(() => Deferred.succeed(acknowledged, undefined)));
               return dispatch.pipe(
                 Effect.onExit((exit) =>
                   Queue.offer(attempts, {
@@ -1697,12 +1749,30 @@ it.effect.each(["disconnect", "startup"] as const)(
           },
           fallbackWakePending: true,
         });
-        remainingFailures = 2;
+        remainingFailures = source === "startup" ? 2 : 0;
+        failProjectRead = source === "project read";
         yield* open;
       }
 
       const { commandId, committed } = yield* Queue.take(attempts);
       assert.isFalse(committed);
+      if (source === "project missing") {
+        yield* Deferred.await(acknowledged);
+        assert.equal(
+          Option.getOrThrow(yield* receipts.getByCommandId(commandId)).status,
+          "rejected",
+        );
+        assert.deepEqual(
+          yield* projection.listOperatorRequests({
+            threadId,
+            includePendingFallbackWakes: true,
+          }),
+          [],
+        );
+        const messageId = MessageId.make(`message:operator-request:${requestId}`);
+        assert.isFalse((yield* projection.getMessagesById(threadId, [messageId])).has(messageId));
+        return;
+      }
       assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
       const pendingWakes = projection.listOperatorRequests({
         threadId,
@@ -1711,9 +1781,11 @@ it.effect.each(["disconnect", "startup"] as const)(
       assert.isTrue((yield* pendingWakes)[0]?.fallbackWakePending);
 
       yield* TestClock.adjust("100 millis");
-      assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: false });
-      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
-      yield* TestClock.adjust("200 millis");
+      if (source !== "project read") {
+        assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: false });
+        assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+        yield* TestClock.adjust("200 millis");
+      }
       assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: true });
       assert.equal(Option.getOrThrow(yield* receipts.getByCommandId(commandId)).status, "accepted");
       assert.deepEqual(yield* pendingWakes, []);
@@ -1722,8 +1794,110 @@ it.effect.each(["disconnect", "startup"] as const)(
         (yield* projection.getMessagesById(threadId, [messageId])).get(messageId)?.text,
         `Operator request ${requestId} was submitted.`,
       );
-    }).pipe(Effect.provide(Layer.mergeAll(layer, NodeServices.layer, NodeCrypto.layer)));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layer,
+          ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    );
   },
+);
+
+it.effect.each(["runtime", "interaction"] as const)(
+  "suppresses a startup fallback when the thread's %s mode was raised after the answer",
+  (mode) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wake-mode-limit-" });
+      const threadId = ThreadId.make(`thread:wake-mode-limit:${mode}`);
+      const requestId = `wake-mode-limit:${mode}`;
+      const limit = { runtimeMode: "approval-required", interactionMode: "plan" } as const;
+      yield* createThread(threadId);
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("wake-mode-limit:lower-runtime"),
+        threadId,
+        runtimeMode: limit.runtimeMode,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make("wake-mode-limit:lower-interaction"),
+        threadId,
+        interactionMode: limit.interactionMode,
+      });
+      const published = yield* Deferred.make<void>();
+      const reread = yield* Deferred.make<void>();
+      const settled = yield* Deferred.make<void>();
+      const options = { stateDir, projection, desktop: { getUid: () => 1000 } };
+      const requests = yield* makeOperatorRequests({
+        ...options,
+        orchestrator: {
+          dispatch: (command) =>
+            orchestrator
+              .dispatch(command)
+              .pipe(
+                Effect.tap(() =>
+                  command.type === "operator_request.record" && command.request.status === "pending"
+                    ? Deferred.succeed(published, undefined).pipe(
+                        Effect.andThen(Deferred.await(reread)),
+                      )
+                    : Effect.void,
+                ),
+              ),
+        },
+      });
+      const waiting = yield* requests
+        .create({
+          threadId,
+          requestId,
+          title: "Confirm the next step",
+          kind: "custom",
+          privilege: "user",
+          waitPolicy: { mode: "sync" },
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.gen(function* () {
+        yield* Deferred.await(published);
+        yield* requests
+          .resolve({ requestId, threadId, status: "submitted" })
+          .pipe(Effect.provideService(DispatchModeLimit, limit));
+        const lookup = { threadId, includePendingFallbackWakes: true } as const;
+        assert.equal((yield* projection.listOperatorRequests(lookup)).length, 1);
+        const command = { commandId: CommandId.make("wake-mode-limit:raise"), threadId };
+        yield* orchestrator.dispatch(
+          mode === "runtime"
+            ? { ...command, type: "thread.runtime-mode.set", runtimeMode: "full-access" }
+            : { ...command, type: "thread.interaction-mode.set", interactionMode: "default" },
+        );
+        // A fresh service recovers from the stored card, not the original waiter's context.
+        yield* makeOperatorRequests({
+          ...options,
+          orchestrator: {
+            dispatch: (command) =>
+              orchestrator
+                .dispatch(command)
+                .pipe(
+                  Effect.tap(() =>
+                    command.type === "operator_request.record" && command.wakeOnly === true
+                      ? Deferred.succeed(settled, undefined)
+                      : Effect.void,
+                  ),
+                ),
+          },
+        });
+        yield* Deferred.await(settled);
+        assert.deepEqual(yield* projection.listOperatorRequests(lookup), []);
+        const messageId = MessageId.make(`message:operator-request:${requestId}`);
+        assert.isFalse((yield* projection.getMessagesById(threadId, [messageId])).has(messageId));
+      }).pipe(Effect.ensuring(Deferred.succeed(reread, undefined)));
+      assert.equal((yield* Fiber.join(waiting)).status, "submitted");
+    }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect.each(["checkpoint.capture", "attachment.cleanup"] as const)(

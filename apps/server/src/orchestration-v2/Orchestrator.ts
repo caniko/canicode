@@ -222,7 +222,11 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
-import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
+import {
+  isRuntimePolicyAboveCeilingError,
+  RuntimePolicyResolveError,
+  RuntimePolicyV2,
+} from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -376,13 +380,20 @@ function runtimePolicyCeilingCause(error: unknown) {
 }
 
 const isProjectionStoreReadError = Schema.is(ProjectionStoreReadError);
+const isRuntimePolicyResolveError = Schema.is(RuntimePolicyResolveError);
+const isProjectStoreError = Schema.is(ProjectStore.ProjectStoreV2Error);
 
-function isDispatchProjectionReadFailure(error: unknown) {
+function isDispatchReadFailure(error: unknown) {
   let current = error;
   while (isOrchestratorDispatchError(current) || isOrchestratorProjectionError(current)) {
     current = current.cause;
   }
-  return isProjectionStoreReadError(current);
+  return (
+    isProjectionStoreReadError(current) ||
+    (isRuntimePolicyResolveError(current) &&
+      isProjectStoreError(current.cause) &&
+      current.cause.operation === "get")
+  );
 }
 
 export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError<OrchestratorRuntimeModeAboveCeilingError>()(
@@ -12500,7 +12511,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !(yield* stopReachedRun(command, threadId, existing.runId))
           )
             yield* wakeThread();
-          const { fallbackWakePending: _, ...settled } = existing;
+          const { fallbackWakePending: _, fallbackWakeModeLimit: _limit, ...settled } = existing;
           const now = yield* DateTime.now;
           yield* emit(
             events,
@@ -12576,7 +12587,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(nodeId === null ? {} : { nodeId }),
           },
           ...(command.fallbackWakePending === true && terminal && request.status !== "expired"
-            ? { fallbackWakePending: true as const }
+            ? {
+                fallbackWakePending: true as const,
+                ...(command.fallbackWakeModeLimit === undefined
+                  ? {}
+                  : { fallbackWakeModeLimit: command.fallbackWakeModeLimit }),
+              }
             : {}),
           id: turnItemId,
           threadId,
@@ -12616,7 +12632,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const decidedAt = DateTime.formatIso(input.now);
       for (const item of turnItems) {
         if (input.scopedRunId !== undefined && item.runId !== input.scopedRunId) continue;
-        const { fallbackWakePending, ...card } = item;
+        const { fallbackWakePending, fallbackWakeModeLimit: _limit, ...card } = item;
         if (fallbackWakePending !== true && isOperatorRequestTerminalStatus(card.request.status))
           continue;
         const status = isOperatorRequestDue(card.request, DateTime.toEpochMillis(input.now))
@@ -18316,7 +18332,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
           }
           // A failed read is not a decision. A retry must be able to plan again with the same ID.
-          if (isDispatchProjectionReadFailure(cause)) return yield* cause;
+          if (isDispatchReadFailure(cause)) return yield* cause;
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
             .commitRejectedCommand({
