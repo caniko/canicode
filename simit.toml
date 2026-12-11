@@ -9,8 +9,12 @@ nix_builds = [
   ".#checks.x86_64-darwin.formatting",
 ]
 runner = "ubuntu-latest"
-workflow_templates = { ".github/workflows/canicode-guardrails.yml" = ".simit/workflows/canicode-guardrails.yml.in", ".github/workflows/canicode-windows.yml" = ".simit/workflows/canicode-windows.yml.in" }
 workflow_variables = { rust_version = "1.98.1" }
+
+[ci.workflow_templates]
+".github/workflows/canicode-guardrails.yml" = ".simit/workflows/canicode-guardrails.yml.in"
+".github/workflows/canicode-windows.yml" = ".simit/workflows/canicode-windows.yml.in"
+".github/workflows/upstream-watch.yml" = ".simit/workflows/upstream-watch.yml.in"
 
 [ci.nix_build]
 only = true
@@ -36,7 +40,15 @@ packages = [
   "release-bundle",
 ]
 dev_shells = ["default", "ci"]
-checks = ["formatting", "pre-commit", "banned-endpoints", "mobile-contract", "piying-features", "zero-bloat", "zero-egress"]
+checks = [
+  "formatting",
+  "pre-commit",
+  "banned-endpoints",
+  "mobile-contract",
+  "piying-features",
+  "zero-bloat",
+  "zero-egress",
+]
 top_level = ["nixosModules", "homeManagerModules"]
 
 [release.github]
