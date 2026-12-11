@@ -79,47 +79,57 @@ const adapter = {
   openSession: () => Effect.die("Runs here never reach a provider"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
-const layerTest = ThreadManagementService.layer.pipe(
-  Layer.provideMerge(
-    Layer.mergeAll(
-      layerDatabase,
-      WorktreeSetupTracker.layer,
-      ProjectionStore.layer.pipe(
-        Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDatabase),
-      ),
-      EventStore.layer.pipe(Layer.provide(layerDatabase)),
-      EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
-      SqliteMaint.layer.pipe(Layer.provide(layerDatabase)),
-      ProjectionMaintenance.layerFromMaintenance.pipe(
-        Layer.provide(ProjectionStore.layer),
-        Layer.provide(SqliteMaint.layer),
-        Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDatabase),
-      ),
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "thread-stop" },
-        ProviderAdapterRegistry.layerFromAdapters([
-          adapter,
+const makeLayerTest = (
+  wrapProjectionStore?: (
+    store: ProjectionStore.ProjectionStoreV2Shape,
+  ) => ProjectionStore.ProjectionStoreV2Shape,
+) =>
+  ThreadManagementService.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        layerDatabase,
+        WorktreeSetupTracker.layer,
+        ProjectionStore.layer.pipe(
+          Layer.provide(NodeCrypto.layerDigest),
+          Layer.provide(layerDatabase),
+        ),
+        EventStore.layer.pipe(Layer.provide(layerDatabase)),
+        EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+        SqliteMaint.layer.pipe(Layer.provide(layerDatabase)),
+        ProjectionMaintenance.layerFromMaintenance.pipe(
+          Layer.provide(ProjectionStore.layer),
+          Layer.provide(SqliteMaint.layer),
+          Layer.provide(NodeCrypto.layerDigest),
+          Layer.provide(layerDatabase),
+        ),
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "thread-stop" },
+          ProviderAdapterRegistry.layerFromAdapters([
+            adapter,
+            {
+              ...adapter,
+              instanceId: paperclipSelection.instanceId,
+              driver: ProviderDriverKind.make("antigravity"),
+            },
+          ]),
           {
-            ...adapter,
-            instanceId: paperclipSelection.instanceId,
-            driver: ProviderDriverKind.make("antigravity"),
+            databaseLayer: layerDatabase,
+            runEffectWorker: false,
+            ...(wrapProjectionStore === undefined ? {} : { wrapProjectionStore }),
           },
-        ]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
+        ),
       ),
     ),
-  ),
-  Layer.provideMerge(
-    ServerSettings.layerTest({
-      providerInstances: {
-        [paperclipSelection.instanceId]: { driver: "antigravity", enabled: true },
-      },
-    }),
-  ),
-  Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-);
+    Layer.provideMerge(
+      ServerSettings.layerTest({
+        providerInstances: {
+          [paperclipSelection.instanceId]: { driver: "antigravity", enabled: true },
+        },
+      }),
+    ),
+    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+  );
+const layerTest = makeLayerTest();
 
 const encodeEffectRequest = Schema.encodeSync(Schema.fromJsonString(OrchestrationEffectRequestV2));
 
@@ -1591,6 +1601,129 @@ it.effect("a sync answer before create's reread clears the Paperclip drain block
     assert.deepEqual(yield* Fiber.join(waiting), answer);
     assert.isTrue((yield* readDrain).drained);
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each(["disconnect", "startup"] as const)(
+  "retries a durable operator wake after projection read failures on %s",
+  (source) => {
+    const threadId = ThreadId.make(`thread:wake-replay:${source}`);
+    const turnItemId = TurnItemId.make(`item:wake-replay:${source}`);
+    const requestId = `wake-replay:${source}`;
+    let remainingFailures = 0;
+    const layer = makeLayerTest((store) => ({
+      ...store,
+      getTurnItem: (input) =>
+        Effect.suspend(() => {
+          if (input.itemId !== turnItemId || remainingFailures === 0)
+            return store.getTurnItem(input);
+          remainingFailures--;
+          return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+        }),
+    }));
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wake-replay-" });
+      yield* createThread(threadId);
+      const published = yield* Deferred.make<void>();
+      const reread = yield* Deferred.make<void>();
+      const attempts = yield* Queue.unbounded<{ commandId: CommandId; committed: boolean }>();
+      const open = makeOperatorRequests({
+        stateDir,
+        desktop: { getUid: () => 1000 },
+        projection,
+        orchestrator: {
+          dispatch: (command) => {
+            const dispatch = orchestrator.dispatch(command);
+            if (command.type !== "operator_request.record") return dispatch;
+            if (command.wakeOnly === true && command.wake !== undefined) {
+              return dispatch.pipe(
+                Effect.onExit((exit) =>
+                  Queue.offer(attempts, {
+                    commandId: command.commandId,
+                    committed: Exit.isSuccess(exit),
+                  }),
+                ),
+              );
+            }
+            return command.request.status !== "pending"
+              ? dispatch
+              : dispatch.pipe(
+                  Effect.tap(() =>
+                    Deferred.succeed(published, undefined).pipe(
+                      Effect.andThen(Deferred.await(reread)),
+                    ),
+                  ),
+                );
+          },
+        },
+      });
+      const input = {
+        threadId,
+        turnItemId,
+        requestId,
+        title: "Confirm the next step",
+        kind: "custom",
+        privilege: "user",
+        waitPolicy: { mode: "sync" },
+      } as const;
+      if (source === "disconnect") {
+        const requests = yield* open;
+        const waiting = yield* requests.create(input).pipe(Effect.forkChild);
+        yield* Deferred.await(published);
+        waiting.interruptUnsafe();
+        yield* requests.resolve({ requestId, threadId, status: "submitted" });
+        remainingFailures = 2;
+        yield* Deferred.succeed(reread, undefined);
+        yield* Fiber.await(waiting);
+      } else {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const command = { type: "operator_request.record", threadId, turnItemId } as const;
+        const pending = { ...input, status: "pending", createdAt: now, updatedAt: now } as const;
+        yield* orchestrator.dispatch({
+          ...command,
+          commandId: CommandId.make("wake-replay:publish"),
+          request: pending,
+        });
+        yield* orchestrator.dispatch({
+          ...command,
+          commandId: CommandId.make("wake-replay:resolve"),
+          request: {
+            ...pending,
+            status: "submitted",
+            receipt: { status: "submitted", decidedAt: now, decidedVia: "external" },
+          },
+          fallbackWakePending: true,
+        });
+        remainingFailures = 2;
+        yield* open;
+      }
+
+      const { commandId, committed } = yield* Queue.take(attempts);
+      assert.isFalse(committed);
+      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+      const pendingWakes = projection.listOperatorRequests({
+        threadId,
+        includePendingFallbackWakes: true,
+      });
+      assert.isTrue((yield* pendingWakes)[0]?.fallbackWakePending);
+
+      yield* TestClock.adjust("100 millis");
+      assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: false });
+      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+      yield* TestClock.adjust("200 millis");
+      assert.deepEqual(yield* Queue.take(attempts), { commandId, committed: true });
+      assert.equal(Option.getOrThrow(yield* receipts.getByCommandId(commandId)).status, "accepted");
+      assert.deepEqual(yield* pendingWakes, []);
+      const messageId = MessageId.make(`message:operator-request:${requestId}`);
+      assert.equal(
+        (yield* projection.getMessagesById(threadId, [messageId])).get(messageId)?.text,
+        `Operator request ${requestId} was submitted.`,
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(layer, NodeServices.layer, NodeCrypto.layer)));
+  },
 );
 
 it.effect.each(["checkpoint.capture", "attachment.cleanup"] as const)(

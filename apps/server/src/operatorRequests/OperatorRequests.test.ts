@@ -10,6 +10,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import { describe, expect, it } from "@effect/vitest";
 import * as TestClock from "effect/testing/TestClock";
@@ -40,6 +41,7 @@ function fixture(
   beforeCommit: (command: Command) => Effect.Effect<void, OrchestratorDispatchError> = () =>
     Effect.void,
   afterExternalLookup: (externalId: string) => Effect.Effect<void> = () => Effect.void,
+  afterCommit: (command: Command) => Effect.Effect<void> = () => Effect.void,
 ) {
   return Effect.gen(function* () {
     const created = yield* Deferred.make<void>();
@@ -99,6 +101,7 @@ function fixture(
               updatedAt: now,
             });
             yield* Deferred.succeed(created, undefined);
+            yield* afterCommit(command);
             return { sequence: commands.length, storedEvents: [] };
           }),
       },
@@ -323,53 +326,57 @@ describe("OperatorRequests", () => {
     }),
   );
 
-  it.effect("keeps the drain obligation until a transiently failed fallback wake commits", () =>
-    Effect.gen(function* () {
-      const deciding = yield* Deferred.make<void>();
-      const commitDecision = yield* Deferred.make<void>();
-      const retrying = yield* Deferred.make<void>();
-      const commitWake = yield* Deferred.make<void>();
-      let wakeAttempts = 0;
-      const { service, cards, created } = yield* fixture({}, (command) =>
-        Effect.gen(function* () {
-          if (command.wake !== undefined) {
-            if (++wakeAttempts === 1) {
-              return yield* new OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-              });
+  it.effect.each(["disconnect", "acknowledgement failure"] as const)(
+    "delivers the fallback after a terminal create reread on %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const published = yield* Deferred.make<void>();
+        const reread = yield* Deferred.make<void>();
+        const woken = yield* Deferred.make<void>();
+        const { service, commands, cards } = yield* fixture(
+          {},
+          (command) =>
+            command.wakeOnly === true && command.wake === undefined
+              ? Effect.fail(
+                  new OrchestratorDispatchError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                  }),
+                )
+              : Effect.void,
+          undefined,
+          (command) => {
+            if (command.request.status === "pending") {
+              return Deferred.succeed(published, undefined).pipe(
+                Effect.andThen(Deferred.await(reread)),
+              );
             }
-            yield* Deferred.succeed(retrying, undefined);
-            yield* Deferred.await(commitWake);
-          } else if (command.request.status === "submitted" && command.wakeOnly !== true) {
-            yield* Deferred.succeed(deciding, undefined);
-            yield* Deferred.await(commitDecision);
-          }
-        }),
-      );
-      const requestId = "retry-fallback";
-      const waiting = yield* service
-        .create({ ...input, threadId, requestId, waitPolicy: { mode: "sync" } })
-        .pipe(Effect.forkChild);
-      yield* Deferred.await(created);
-      const decision = yield* service
-        .resolve({ requestId, status: "submitted" })
-        .pipe(Effect.forkChild);
-      yield* Deferred.await(deciding);
-      waiting.interruptUnsafe();
-      yield* Deferred.succeed(commitDecision, undefined);
-      const answered = yield* Fiber.join(decision);
-      yield* Effect.raceFirst(
-        Deferred.await(retrying),
-        Fiber.await(waiting).pipe(Effect.andThen(Effect.die("fallback wake was not retried"))),
-      );
-      const turnItemId = answered.turnItemId!;
-      const pendingDuringRetry = cards.get(turnItemId)?.fallbackWakePending;
-      yield* Deferred.succeed(commitWake, undefined);
-      yield* Fiber.await(waiting);
-      expect(pendingDuringRetry).toBe(true);
-      expect(cards.get(turnItemId)?.fallbackWakePending).toBeUndefined();
-    }),
+            return command.wake === undefined
+              ? Effect.void
+              : Deferred.succeed(woken, undefined).pipe(Effect.asVoid);
+          },
+        );
+        const requestId = "terminal-reread";
+        const waiting = yield* service
+          .create({ ...input, threadId, requestId, waitPolicy: { mode: "sync" } })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(published);
+        if (outcome === "disconnect") waiting.interruptUnsafe();
+        const answer = yield* service
+          .resolve({ requestId, status: "submitted" })
+          .pipe(Effect.ensuring(Deferred.succeed(reread, undefined)));
+        const exit = yield* Fiber.await(waiting);
+        if (outcome === "acknowledgement failure") {
+          expect(exit).toMatchObject({ _tag: "Failure" });
+        } else {
+          expect(Exit.hasInterrupts(exit)).toBe(true);
+        }
+        yield* Deferred.await(woken);
+        expect(
+          commands.filter((command) => command.wakeOnly === true).map((command) => !!command.wake),
+        ).toEqual(outcome === "disconnect" ? [true] : [false, true]);
+        expect(cards.get(answer.turnItemId!)?.fallbackWakePending).toBeUndefined();
+      }),
   );
 
   it.effect.each(["disconnect", "startup"])("demotes an unanswered sync card on %s", (source) =>

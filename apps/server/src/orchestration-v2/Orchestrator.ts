@@ -201,6 +201,7 @@ import {
   emptyProjection,
   threadShellFromProjection,
   ProjectionStoreV2,
+  ProjectionStoreReadError,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
@@ -372,6 +373,16 @@ function runtimePolicyCeilingCause(error: unknown) {
   let current = error;
   while (isOrchestratorDispatchError(current)) current = current.cause;
   return isRuntimePolicyAboveCeilingError(current) ? current : undefined;
+}
+
+const isProjectionStoreReadError = Schema.is(ProjectionStoreReadError);
+
+function isDispatchProjectionReadFailure(error: unknown) {
+  let current = error;
+  while (isOrchestratorDispatchError(current) || isOrchestratorProjectionError(current)) {
+    current = current.cause;
+  }
+  return isProjectionStoreReadError(current);
 }
 
 export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError<OrchestratorRuntimeModeAboveCeilingError>()(
@@ -18304,6 +18315,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               organization,
             });
           }
+          // A failed read is not a decision. A retry must be able to plan again with the same ID.
+          if (isDispatchProjectionReadFailure(cause)) return yield* cause;
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
             .commitRejectedCommand({
@@ -18325,6 +18338,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
+          if (
+            command.type === "operator_request.record" &&
+            command.wakeOnly === true &&
+            receipt.status === "rejected"
+          ) {
+            return yield* new OrchestratorCommandRejectedError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            });
+          }
           if (
             command.type === "queued-run.edit" &&
             receipt.status === "rejected" &&
