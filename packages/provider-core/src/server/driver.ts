@@ -55,6 +55,12 @@ export type ProviderWorkspaceSnapshot = ServerProvider &
     readonly workspaceModels?: ServerProviderWorkspaceSnapshot["models"];
     /** The directory's catalog could not be read, so keep the models found before. */
     readonly workspaceModelsPending?: boolean;
+    /** Invoked by ProviderRegistry only when this workspace snapshot is actually published. */
+    readonly onPublish?: () => void;
+    /** True when the scan was invalidated while in flight and must be discarded without publishing. */
+    readonly discardStale?: boolean;
+    /** Provenance token (physical cwd + workspace env/backend + account generation) for retention scoping. */
+    readonly workspaceProvenanceKey?: string | undefined;
   };
 
 /** Signing in to the model providers behind an agent that has its own login command. */
@@ -150,6 +156,11 @@ export interface ProviderInstance {
    * requested. The stream must end when the instance is torn down.
    */
   readonly workspaceRescans?: Stream.Stream<string>;
+  /** Reports when a cached workspace snapshot's resolved physical cwd or direnv state changed, or `"timedOut"` when provenance verification stalled. */
+  readonly isWorkspaceSnapshotStale?: (
+    cwd: string,
+    options?: { readonly publishedProvenanceKey?: string | undefined },
+  ) => Effect.Effect<boolean | "timedOut">;
   readonly refreshModels?: () => Effect.Effect<void, ProviderDriverError>;
   readonly invalidateCaches?: Effect.Effect<void>;
   /** Moves a long-lived service onto a newly updated binary before its version is read back. */

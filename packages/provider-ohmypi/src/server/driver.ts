@@ -19,7 +19,11 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  providerInstanceEnvironmentOverrides,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   type ProviderMaintenanceCapabilities,
@@ -62,7 +66,11 @@ import {
 } from "./management.ts";
 import { ompMaintenance } from "./maintenance.ts";
 import { toAcpRegistrySettings } from "./registrySettings.ts";
-import { makeOmpSessionFiles, ompAgentDir } from "./sessionFiles.ts";
+import {
+  applyOmpPinnedProfile,
+  makeOmpSessionFiles,
+  resolveOmpPinnedProfile,
+} from "./sessionFiles.ts";
 import { OMP_SKILL_PREFIXES } from "./skills.ts";
 import { makeOhMyPiTextGeneration } from "./textGeneration.ts";
 import {
@@ -160,11 +168,49 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
       supportsSubagentStop: orchestrationAdapter.supportsSubagentStop,
     };
 
-    const installation: ProviderMaintenanceCapabilities = ompMaintenance({
-      executable: effectiveConfig.binaryPath || "omp",
-      env: processEnvironment,
-      spawner,
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const windows = platform === "win32";
+    const fallbackHome = Option.getOrUndefined(
+      yield* Effect.serviceOption(HostProcess.HomeDirectory),
+    );
+    const instanceEnv = providerInstanceEnvironmentOverrides(
+      environment,
+      processEnvironment,
+      platform,
+    );
+    const unwoundHostEnv = () =>
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: hostEnvironment,
+        isWindows: windows,
+        delta: {},
+        ...(instanceEnv === undefined ? {} : { instanceEnv }),
+      }).env;
+    // Pin profile selectors and session data root once for the provider instance while keeping PATH live.
+    const pinnedProfile = yield* resolveOmpPinnedProfile(unwoundHostEnv(), path, {
+      platform,
+      isWindows: windows,
+      fallbackHome,
+      fileSystem,
     });
+    const hostProfileEnv = () => {
+      const env = unwoundHostEnv();
+      applyOmpPinnedProfile(env, pinnedProfile, windows, true);
+      return env;
+    };
+    const sessionFiles =
+      pinnedProfile.sessionsDataRoot === undefined
+        ? undefined
+        : makeOmpSessionFiles({ fileSystem, path, agentDir: pinnedProfile.sessionsDataRoot });
+
+    const resolveInstallation = (): ProviderMaintenanceCapabilities =>
+      ompMaintenance({
+        executable: effectiveConfig.binaryPath || "omp",
+        env: hostProfileEnv(),
+        spawner,
+      });
     const provideSpawner = <A, E, R>(
       effect: Effect.Effect<A, E, R | ChildProcessSpawner.ChildProcessSpawner>,
     ) => effect.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
@@ -199,7 +245,7 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
       instanceId,
       settings: registrySettings,
       cwd,
-      environment: processEnvironment,
+      environment: hostProfileEnv(),
       skillPrefixes: OMP_SKILL_PREFIXES,
     });
 
@@ -225,26 +271,24 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
     const allSessionsCache = yield* Ref.make<
       { readonly expiresAt: number; readonly listing: OmpAllSessionsListing } | undefined
     >(undefined);
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const agentDir = ompAgentDir(processEnvironment, path);
-    const sessionFiles =
-      agentDir === undefined ? undefined : makeOmpSessionFiles({ fileSystem, path, agentDir });
 
     // The login service and the snapshot depend on each other: sign-in refreshes the snapshot,
     // and the snapshot reads which providers are signed in.
     let refreshSnapshot: Effect.Effect<void> = Effect.void;
     const login = yield* makeOmpLogin({
       instanceId,
-      resolveSpawn: catalog.resolve(registrySettings, host.paths.cwd, processEnvironment).pipe(
-        Effect.map(({ spawn }) => ({
-          command: spawn.command,
-          env: spawn.env ?? processEnvironment,
-          cwd: host.paths.cwd,
-        })),
-        Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError),
-        Effect.provideService(Scope.Scope, instanceScope),
-      ),
+      resolveSpawn: Effect.suspend(() => {
+        const env = hostProfileEnv();
+        return catalog.resolve(registrySettings, host.paths.cwd, env).pipe(
+          Effect.map(({ spawn }) => ({
+            command: spawn.command,
+            env: spawn.env ?? env,
+            cwd: host.paths.cwd,
+          })),
+          Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError),
+          Effect.provideService(Scope.Scope, instanceScope),
+        );
+      }),
       // A probe takes seconds; the login result must not wait for it.
       onCredentialsChanged: clearLiveState.pipe(
         Effect.andThen(liveSnapshotSemaphore.withPermit(invalidateEnrichmentCache)),
@@ -258,16 +302,18 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
       Effect.provideService(SecureRandom.SecureRandom, random),
     );
     const textGeneration = yield* makeOhMyPiTextGeneration({
-      resolveSpawn: (cwd) =>
-        catalog.resolve(registrySettings, cwd, processEnvironment).pipe(
+      resolveSpawn: (cwd) => {
+        const env = hostProfileEnv();
+        return catalog.resolve(registrySettings, cwd, env).pipe(
           Effect.map(({ spawn }) => ({
             command: spawn.command,
-            env: spawn.env ?? processEnvironment,
+            env: spawn.env ?? env,
             cwd,
           })),
           Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError),
           Effect.provideService(Scope.Scope, instanceScope),
-        ),
+        );
+      },
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
     const mcp = yield* makeOmpMcp({
       instanceId,
@@ -285,13 +331,14 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
             ),
           );
         }
+        const env = hostProfileEnv();
         const { spawn } = yield* catalog
-          .resolve(registrySettings, runCwd, processEnvironment)
+          .resolve(registrySettings, runCwd, env)
           .pipe(
             Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError),
             Effect.provideService(Scope.Scope, instanceScope),
           );
-        return { command: spawn.command, env: spawn.env ?? processEnvironment, cwd: runCwd };
+        return { command: spawn.command, env: spawn.env ?? env, cwd: runCwd };
       }),
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -313,9 +360,9 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
       };
     });
 
-    const readInstall = probeOhMyPiInstall(effectiveConfig, processEnvironment).pipe(
-      provideSpawner,
-    );
+    const readInstall = Effect.suspend(() =>
+      probeOhMyPiInstall(effectiveConfig, hostProfileEnv()),
+    ).pipe(provideSpawner);
     const readSignedIn = login.listProviders.pipe(
       Effect.timeoutOption(SIGNED_IN_READ_TIMEOUT_MS),
       Effect.map((providers) =>
@@ -443,7 +490,7 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
     });
 
     const withVersionAdvisory = (provider: ServerProvider, enableProviderUpdateChecks: boolean) =>
-      enrichProviderSnapshotWithVersionAdvisory(provider, installation, {
+      enrichProviderSnapshotWithVersionAdvisory(provider, resolveInstallation(), {
         enableProviderUpdateChecks,
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -452,7 +499,7 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<OhMyPiSettings>>({
-      resolveMaintenance: () => Effect.succeed(installation),
+      resolveMaintenance: () => Effect.sync(resolveInstallation),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

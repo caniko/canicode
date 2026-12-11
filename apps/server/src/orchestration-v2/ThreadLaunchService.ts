@@ -12,6 +12,7 @@ import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
+  type OrchestrationV2PaperclipPolicy,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
@@ -26,6 +27,7 @@ import {
   TaskFolderError,
   TextGenerationError,
   ThreadId,
+  type ThreadTag,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -50,6 +52,7 @@ import {
   formatGeneratedBranchName,
   isTemporaryWorktreeBranch,
 } from "@t3tools/shared/git";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -69,6 +72,8 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import * as Paperclip from "./PaperclipDispatchPolicy.ts";
+import { ProviderAdapterRegistryV2, resolveDriverKind } from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -108,6 +113,7 @@ export interface ThreadLaunchInput {
   readonly reuseExistingThread?: boolean;
   readonly projectId: ProjectId;
   readonly title: string;
+  readonly tags?: ReadonlyArray<ThreadTag>;
   readonly generateTitle?: boolean;
   /** The caller chose `title`, so a first message keeps it. */
   readonly titleRenamed?: boolean;
@@ -129,6 +135,7 @@ export interface ThreadLaunchInput {
   readonly creationSource: OrchestrationV2CreationSource;
   /** The linked environment this launch is for, if one asked for it. */
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
+  readonly paperclipPolicy?: OrchestrationV2PaperclipPolicy;
   /** The parent there, when that environment's agent delegated this as a task. */
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
@@ -318,6 +325,7 @@ function failureDetail(error: unknown): string {
 
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const projectWrites = yield* ProjectService.ProjectWriteLock;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const terminals = yield* TerminalManager.TerminalManager;
@@ -325,6 +333,7 @@ const make = Effect.gen(function* () {
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const providerAdapters = yield* ProviderAdapterRegistryV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -1560,8 +1569,32 @@ const make = Effect.gen(function* () {
           yield* validateReusableThread(input, candidateThreadId);
         }
 
+        const admission = input.paperclipPolicy;
+        if (
+          admission !== undefined &&
+          (candidateThreadId !== admission.rootThreadId ||
+            input.projectId !== admission.projectId ||
+            input.workspaceStrategy.type !== "root" ||
+            input.reuseExistingThread === true ||
+            input.importedNativeThread !== undefined ||
+            !modelSelectionsEqual(input.modelSelection, admission.primary) ||
+            !Paperclip.allowedPrimary(input.modelSelection, {
+              driverKind: yield* resolveDriverKind(
+                providerAdapters,
+                input.modelSelection.instanceId,
+              ),
+            }))
+        ) {
+          return yield* mapError(
+            input,
+            "create-thread",
+            candidateThreadId,
+          )("A Paperclip launch must match the admitted thread.");
+        }
         const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
-          input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
+          input.paperclipPolicy === undefined &&
+          input.workspaceStrategy.type === "root" &&
+          Option.isNone(launchReceipt)
             ? Option.match(
                 yield* managedFolders
                   .folderForThread({
@@ -1602,7 +1635,9 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage.outputSchema === undefined
                   ? {}
                   : { outputSchema: input.initialMessage.outputSchema }),
-                ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
+                ...(input.generateTitle === true && admission === undefined
+                  ? { titleSeed: input.title }
+                  : {}),
               };
         const claimDispatch =
           input.reuseExistingThread === true
@@ -1618,7 +1653,10 @@ const make = Effect.gen(function* () {
                 threadId: candidateThreadId,
                 projectId: input.projectId,
                 title: input.title,
-                ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
+                ...(input.tags === undefined ? {} : { tags: input.tags }),
+                ...(input.titleRenamed === true || admission !== undefined
+                  ? { titleRenamed: true }
+                  : {}),
                 modelSelection: input.modelSelection,
                 runtimeMode: input.runtimeMode,
                 interactionMode: input.interactionMode,
@@ -1631,17 +1669,20 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { importedNativeThread: input.importedNativeThread }),
                 ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
+                ...(input.paperclipPolicy === undefined
+                  ? {}
+                  : { paperclipPolicy: input.paperclipPolicy }),
                 ...(input.delegatedFrom === undefined
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
-                ...(initialMessage === undefined
+                ...(initialMessage === undefined || admission !== undefined
                   ? {}
                   : { initialMessage: { ...initialMessage, workspaceStrategy } }),
               });
-        const claimed = yield* claimDispatch.pipe(
+        const dispatchClaim = claimDispatch.pipe(
           Effect.mapError(
             mapError(
               input,
@@ -1650,6 +1691,28 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
+        const claimed = yield* admission === undefined
+          ? dispatchClaim
+          : projectWrites.withLock(
+              input.projectId,
+              Effect.gen(function* () {
+                // Missing-folder repair takes the same lock through its preflight and commit.
+                const current = yield* projects
+                  .getById(input.projectId)
+                  .pipe(Effect.mapError(mapError(input, "resolve-project", candidateThreadId)));
+                if (
+                  Option.isNone(current) ||
+                  !(yield* Paperclip.matchesCheckout(admission, current.value))
+                ) {
+                  return yield* mapError(
+                    input,
+                    "resolve-project",
+                    candidateThreadId,
+                  )("A Paperclip launch must match the admitted thread and checkout.");
+                }
+                return yield* dispatchClaim;
+              }),
+            );
         const threadId =
           claimed.storedEvents.find((stored) => stored.event.type.startsWith("thread."))?.event
             .threadId ?? candidateThreadId;
@@ -1659,15 +1722,39 @@ const make = Effect.gen(function* () {
         if (committedThread?.projectId !== input.projectId) {
           return yield* mapError(input, "resolve-project", threadId)("Project identity changed.");
         }
+        const committedPolicy = committedThread.paperclipPolicy;
+        if (
+          admission !== undefined &&
+          (threadId !== admission.rootThreadId ||
+            committedThread.worktreePath !== null ||
+            committedPolicy === undefined ||
+            committedPolicy.rootThreadId !== threadId ||
+            committedPolicy.projectId !== admission.projectId ||
+            committedPolicy.projectUpdatedAt !== admission.projectUpdatedAt ||
+            committedPolicy.workspaceRoot !== admission.workspaceRoot ||
+            !modelSelectionsEqual(committedPolicy.primary, admission.primary) ||
+            !Paperclip.allowedThreadSelection(committedThread, input.modelSelection, {
+              driverKind: yield* resolveDriverKind(
+                providerAdapters,
+                input.modelSelection.instanceId,
+              ),
+            }) ||
+            !modelSelectionsEqual(committedThread.modelSelection, admission.primary))
+        ) {
+          return yield* mapError(
+            input,
+            "create-thread",
+            threadId,
+          )("A Paperclip launch retry must match the admitted thread.");
+        }
         let runId: RunId | null = null;
         let messageSequence: number | undefined;
         let messageWasAlreadyAccepted = false;
         if (initialMessage !== undefined) {
-          // A new thread's claim carries its first message. A reused thread, or a replayed
-          // claim that carried none, takes it in a command of its own.
+          // A Paperclip launch sends only after reading back the committed admission.
           let accepted = claimed;
           if (!claimed.storedEvents.some((stored) => stored.event.type === "run.created")) {
-            const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
+            const messageCommandId = Paperclip.initialMessageCommandId(input.commandId);
             const messageReceipt = yield* readReceipt(input, messageCommandId);
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);
             accepted = yield* threads
@@ -1682,6 +1769,10 @@ const make = Effect.gen(function* () {
                 creationSource: input.creationSource,
               })
               .pipe(
+                Effect.provideService(
+                  Paperclip.AuthorizedMessageThread,
+                  admission === undefined ? undefined : committedPolicy?.rootThreadId,
+                ),
                 // An agent's launch can land on a thread that a replay, or a concurrent
                 // launch with the same key, created with broader modes. The orchestrator
                 // refuses the message under the thread's lock; the user's own clients
@@ -1836,7 +1927,7 @@ const make = Effect.gen(function* () {
   const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
-    const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId);
+    const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId, input.runId);
     const { runs } = yield* threads
       .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
       .pipe(
@@ -1946,4 +2037,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ThreadLaunchService, make);
+export const layer = Layer.effect(ThreadLaunchService, make).pipe(
+  Layer.provide(ProjectService.layerWriteLock),
+);

@@ -1,4 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- Kernel realpath(3) resolves `..` inside symlink targets on POSIX without lexical folding.
+import * as NodeFS from "node:fs";
+import * as NodeUtil from "node:util";
 
 import {
   type ChatAttachment,
@@ -72,6 +74,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -96,6 +99,13 @@ import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpB
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import {
+  WorkspaceEnvironmentService,
+  redactWorkspaceEnvironmentDiagnostic,
+  workspaceBaselineFingerprint,
+  type WorkspaceEnvironmentDelta,
+  type WorkspaceEnvironmentResolution,
+} from "@t3tools/provider-core/server/workspaceEnvironment";
 import {
   applyAcpAgentTerminalUpdate,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
@@ -282,6 +292,7 @@ export interface AcpAdapterV2RuntimeInput {
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
+  readonly workspaceEnvironmentDelta?: WorkspaceEnvironmentDelta;
   readonly resumeSessionId?: string;
   readonly interruptPromptOnCancel?: boolean;
   readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
@@ -464,6 +475,7 @@ type AcpPromptOutcomeCheck = (
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpAdapterV2Flavor {
+  readonly consumesWorkspaceEnvironment?: boolean;
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -501,6 +513,7 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
+  readonly refreshRunMcpOnTurnStart?: true;
   /**
    * The agent has no tool search of its own, so T3 lists optional tools on demand.
    * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that freeze tools per turn.
@@ -1051,6 +1064,7 @@ export interface AcpAdapterV2Options {
   readonly selfInvocation: SelfInvocation;
   readonly clientTerminals?: {
     readonly environment?: NodeJS.ProcessEnv;
+    readonly instanceEnvironment?: NodeJS.ProcessEnv;
     readonly shellCommands?: boolean;
   };
   readonly nativeLogging?: (threadId: ThreadId) => AcpAdapterV2NativeLogging;
@@ -1082,6 +1096,8 @@ export interface AcpAdapterV2Options {
     }) => Effect.Effect<void>;
   };
 }
+
+const nativeRealpath = NodeUtil.promisify(NodeFS.realpath.native);
 
 export const AcpProviderCapabilitiesV2 = {
   sessions: {
@@ -1369,6 +1385,7 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapterV2.writeAcpMcpCallLauncher"
 function acpUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   resolveCommand: (server: string, command: string) => string,
+  canicodeHome: string | undefined,
 ): ReadonlyArray<EffectAcpSchema.McpServer> {
   return servers.map((server) =>
     server.transport.type === "stdio"
@@ -1377,9 +1394,10 @@ function acpUserMcpServers(
           name: server.name,
           command: resolveCommand(server.name, server.transport.command),
           args: [...server.transport.args],
-          env: Object.entries(mcpServerVariableRecord(server.transport.env)).map(
-            ([name, value]) => ({ name, value }),
-          ),
+          env: Object.entries({
+            ...mcpServerVariableRecord(server.transport.env),
+            ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
+          }).map(([name, value]) => ({ name, value })),
         }
       : {
           type: "http" as const,
@@ -1399,15 +1417,23 @@ export function acpMcpContext(
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
+  canicodeHome?: string,
 ): AcpMcpContext {
   if (session === undefined) {
-    return { servers: [], acpServers: [], httpServers: [] };
+    return {
+      servers: [],
+      acpServers: [],
+      httpServers: [],
+      ...(canicodeHome === undefined
+        ? {}
+        : { processEnvironment: { CANICODE_HOME: canicodeHome } }),
+    };
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand, canicodeHome);
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const gatewayPrefix = `${session.endpoint}/up/`;
@@ -1418,6 +1444,7 @@ export function acpMcpContext(
     ...acpUserMcpServers(
       sourceServers.filter((server) => !isRouted(server)),
       resolveCommand,
+      canicodeHome,
     ),
     ...sourceServers.filter(isRouted).map((server) => ({
       name: server.name,
@@ -1430,6 +1457,7 @@ export function acpMcpContext(
           value: server.transport.type === "http" ? server.transport.url : "",
         },
         { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+        ...(canicodeHome === undefined ? [] : [{ name: "CANICODE_HOME", value: canicodeHome }]),
       ],
     })),
   ];
@@ -1444,6 +1472,7 @@ export function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          ...(canicodeHome === undefined ? [] : [{ name: "CANICODE_HOME", value: canicodeHome }]),
           ...(bridgeToolExposure === undefined
             ? []
             : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]),
@@ -1478,6 +1507,7 @@ export function acpMcpContext(
       // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
       // because this package cannot reach apps/server).
       T3CODE_THREAD_ID: session.threadId,
+      ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
       T3_ACP_MCP_ENDPOINT: session.endpoint,
       T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
       T3_ACP_MCP_NODE: self.command,
@@ -2031,6 +2061,13 @@ function selectAutoApprovedPermissionOption(
     selectPermissionOptionId(request, "accept") ??
     selectPermissionOptionId(request, "acceptForSession")
   );
+}
+
+export function acpUserInputResponseAnswers({
+  decision,
+  answers,
+}: Pick<ProviderAdapter.ProviderAdapterV2RuntimeRequestResponseInput, "decision" | "answers">) {
+  return decision === "cancel" || decision === "decline" ? null : (answers ?? null);
 }
 
 const ACP_MAX_ASSISTANT_IMAGES = 16;
@@ -2821,6 +2858,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
+  const workspaceEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkspaceEnvironmentService),
+  );
+  const shouldResolveWorkspaceEnvironment =
+    workspaceEnvironment !== undefined && flavor.consumesWorkspaceEnvironment === true;
+  const path = yield* Path.Path;
   // Absolute paths for the user's stdio servers; one not found is sent as typed.
   // Each server's own env (a PATH of its own, say) applies to finding its command.
   const resolveCommands = (session: McpProviderSession.McpProviderSessionConfig | undefined) =>
@@ -2841,23 +2884,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
-  const readMcpContext = (threadId: ThreadId | null) =>
-    threadId === null
-      ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-        )
-      : Effect.gen(function* () {
-          const session = yield* mcpSessions.read(threadId);
-          const commands = yield* resolveCommands(session);
-          return acpMcpContext(
-            session,
-            self,
-            flavor.mcpOverHttp,
-            flavor.deferMcpTools,
-            callLauncher,
-            (server, command) => commands.get(server) ?? command,
-          );
-        });
+  const readMcpContext = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+    const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
+    const commands = yield* resolveCommands(session);
+    return acpMcpContext(
+      session,
+      self,
+      flavor.mcpOverHttp,
+      flavor.deferMcpTools,
+      callLauncher,
+      (server, command) => commands.get(server) ?? command,
+      host.paths.baseDir,
+    );
+  });
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 
@@ -2885,6 +2924,98 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
+        const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
+        let activeRuntimeCwd = sessionCwd;
+        let publishRuntimeCwd: (cwd: string) => Effect.Effect<void> = () => Effect.void;
+        const canonicalTerminalCwd = Effect.fnUntraced(function* (rawTarget: string) {
+          const { root } = path.parse(rawTarget);
+          const parts = rawTarget
+            .slice(root.length)
+            .split(hostPlatform === "win32" ? /[\\/]+/ : "/");
+          const invalidCwd = (cause?: unknown) =>
+            EffectAcpErrors.AcpRequestError.internalError(
+              "Could not resolve the ACP terminal working directory.",
+              undefined,
+              { cause },
+            );
+          const kernelRealPath = (target: string, fallbackOnEnoent = false) =>
+            Effect.tryPromise({
+              try: () =>
+                fallbackOnEnoent
+                  ? nativeRealpath(target).catch((cause: unknown) => {
+                      if (
+                        typeof cause === "object" &&
+                        cause !== null &&
+                        "code" in cause &&
+                        (cause as NodeJS.ErrnoException).code === "ENOENT"
+                      ) {
+                        return target;
+                      }
+                      throw cause;
+                    })
+                  : nativeRealpath(target),
+              catch: invalidCwd,
+            });
+          let cwd = root;
+          // Resolve each component with kernel realpath(3) so `..` inside symlink targets is not folded lexically.
+          for (const [index, part] of parts.entries()) {
+            if (!part || part === ".") continue;
+            if (part === "..") {
+              cwd = path.dirname(cwd);
+              continue;
+            }
+            const candidate = path.join(cwd, part);
+            if (index < parts.length - 1) {
+              const info = yield* fileSystem.stat(candidate).pipe(Effect.mapError(invalidCwd));
+              if (info.type !== "Directory") return yield* invalidCwd();
+              cwd = yield* kernelRealPath(candidate);
+            } else {
+              cwd = yield* kernelRealPath(candidate, true);
+            }
+          }
+          return cwd;
+        });
+        const canonicalCwd = (cwd: string) =>
+          canonicalTerminalCwd(path.isAbsolute(cwd) ? cwd : `${process.cwd()}${path.sep}${cwd}`);
+        type RuntimeWorkspace = {
+          readonly cwd: string;
+          readonly baselineGeneration: string;
+          readonly delta: WorkspaceEnvironmentDelta | undefined;
+        };
+        const resolveWorkspaceDelta = Effect.fnUntraced(function* (cwd: string) {
+          if (
+            !shouldResolveWorkspaceEnvironment ||
+            input.runtimePolicy.maxRuntimeMode !== undefined ||
+            input.runtimePolicy.disableNativeSubagents === true
+          ) {
+            return { baselineGeneration: "", delta: undefined };
+          }
+          const baselineGeneration = workspaceBaselineFingerprint(
+            hostEnvironment,
+            hostPlatform === "win32",
+          );
+          const resolution = yield* Effect.suspend(() =>
+            workspaceEnvironment.resolve({ cwd, baselineGeneration }),
+          ).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterrupts(cause),
+              () =>
+                Effect.succeed<WorkspaceEnvironmentResolution>({
+                  status: "error",
+                  cwd,
+                  baselineGeneration,
+                  reason: "Workspace environment probe failed",
+                }),
+            ),
+          );
+          if (resolution.status === "ready") {
+            return { baselineGeneration, delta: resolution.delta };
+          }
+          yield* (resolution.status === "absent" ? Effect.logDebug : Effect.logWarning)(
+            redactWorkspaceEnvironmentDiagnostic(resolution),
+          );
+          return { baselineGeneration, delta: undefined };
+        });
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??
           (input.initialNativeThreadId === undefined ? 2 : undefined);
@@ -2961,8 +3092,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           options.clientTerminals === undefined
             ? undefined
             : yield* makeAcpClientTerminals({
-                defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
+                defaultCwd: sessionCwd,
+                canicodeHome: host.paths.baseDir,
                 environment: options.clientTerminals.environment,
+                instanceEnvironment: options.clientTerminals.instanceEnvironment,
                 shellCommands: options.clientTerminals.shellCommands,
                 environmentForSession: (sessionId) => {
                   const remembered = terminalEnvironmentBySessionId.get(sessionId);
@@ -3275,6 +3408,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           Effect.tap((generation) => Ref.set(runtimeCallbackGeneration, generation)),
         );
         const runtimeCallbackPermit = yield* Semaphore.make(1);
+        const terminalProbePermit = yield* Semaphore.make(4);
         const runtimeTransitionPermit = yield* Semaphore.make(1);
         const nativeResponseAcknowledgements = yield* Ref.make(
           new Map<
@@ -3907,12 +4041,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeGeneration: number,
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
+          cwd: string,
+          workspaceEnvironmentDelta: WorkspaceEnvironmentDelta | undefined,
           resumeSessionId?: string,
           onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterV2RuntimeInput => {
           return {
-            cwd: input.runtimePolicy.cwd ?? process.cwd(),
+            cwd,
             runtimePolicy: input.runtimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}
@@ -3923,6 +4059,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
+            ...(shouldResolveWorkspaceEnvironment && flavor.consumesWorkspaceEnvironment === true
+              ? { workspaceEnvironmentDelta: workspaceEnvironmentDelta ?? {} }
+              : {}),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
@@ -9616,12 +9755,70 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }),
         );
 
+        const guardTerminalGeneration = Effect.fnUntraced(function* (runtimeGeneration: number) {
+          if ((yield* Ref.get(runtimeCallbackGeneration)) !== runtimeGeneration) {
+            return yield* EffectAcpErrors.AcpRequestError.internalError(
+              "The ACP runtime has been replaced.",
+            );
+          }
+        });
         const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+          runtimeGeneration: number,
+          workspace: RuntimeWorkspace,
         ) {
           if (clientTerminals === undefined) return;
+          const admitTerminalSpawn = <A, E, R>(spawn: Effect.Effect<A, E, R>) =>
+            runtimeCallbackPermit.withPermit(
+              guardTerminalGeneration(runtimeGeneration).pipe(
+                Effect.andThen(guardClientTerminalCreate),
+                Effect.andThen(spawn),
+              ),
+            );
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            Effect.gen(function* () {
+              yield* guardTerminalGeneration(runtimeGeneration);
+              yield* guardClientTerminalCreate;
+              if (!shouldResolveWorkspaceEnvironment) {
+                return yield* clientTerminals.create(request, undefined, admitTerminalSpawn);
+              }
+              const targetCwd =
+                request.cwd == null
+                  ? workspace.cwd
+                  : yield* canonicalTerminalCwd(
+                      path.isAbsolute(request.cwd)
+                        ? request.cwd
+                        : `${workspace.cwd}${path.sep}${request.cwd}`,
+                    );
+              const delta =
+                targetCwd === workspace.cwd &&
+                workspaceBaselineFingerprint(hostEnvironment, hostPlatform === "win32") ===
+                  workspace.baselineGeneration
+                  ? workspace.delta
+                  : yield* clientTerminals.checkCapacity.pipe(
+                      Effect.andThen(
+                        // Interrupting the ACP request does not stop the resolver's subprocess.
+                        terminalProbePermit.withPermit(
+                          guardTerminalGeneration(runtimeGeneration).pipe(
+                            Effect.andThen(guardClientTerminalCreate),
+                            Effect.andThen(clientTerminals.checkCapacity),
+                            Effect.andThen(
+                              Effect.uninterruptible(
+                                resolveWorkspaceDelta(targetCwd).pipe(
+                                  Effect.map((result) => result.delta),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+              return yield* clientTerminals.create(
+                { ...request, cwd: targetCwd },
+                delta ?? {},
+                admitTerminalSpawn,
+              );
+            }),
           );
           yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
           yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
@@ -9689,6 +9886,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const wireAcpRuntimeHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
           handlerGeneration: number,
+          workspace: RuntimeWorkspace,
           handlerOptions: {
             readonly sessionUpdates?: boolean;
             readonly terminals?: boolean;
@@ -9718,8 +9916,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           return Effect.void;
                         })
                       : Effect.void,
-                  flavor.onSessionEvent?.(event, input.runtimePolicy.cwd ?? process.cwd()) ??
-                    Effect.void,
+                  flavor.onSessionEvent?.(event, workspace.cwd) ?? Effect.void,
                 ),
               ).pipe(Effect.asVoid);
             }),
@@ -9736,16 +9933,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
           const clientFileSystem = flavor.clientFileSystem;
           if (clientFileSystem !== undefined) {
+            const callbackCwd = (policyCwd: string | null) =>
+              policyCwd !== null && policyCwd === input.runtimePolicy.cwd
+                ? workspace.cwd
+                : policyCwd;
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
-                Effect.flatMap(({ policy }) => clientFileSystem.readTextFile(request, policy.cwd)),
+                Effect.flatMap(({ policy }) =>
+                  clientFileSystem.readTextFile(request, callbackCwd(policy.cwd)),
+                ),
               ),
             );
             const writeTextFile = clientFileSystem.writeTextFile;
             if (writeTextFile !== undefined) {
               yield* targetRuntime.handleWriteTextFile((request) =>
                 clientPolicyContext.pipe(
-                  Effect.flatMap(({ policy }) => writeTextFile(request, policy.cwd)),
+                  Effect.flatMap(({ policy }) => writeTextFile(request, callbackCwd(policy.cwd))),
                 ),
               );
             }
@@ -9754,7 +9957,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* wireAcpRuntimeMcpHandlers(targetRuntime, runtimeMcpBridge);
           }
           if (handlerOptions.terminals !== false) {
-            yield* wireAcpRuntimeTerminalHandlers(targetRuntime);
+            yield* wireAcpRuntimeTerminalHandlers(targetRuntime, handlerGeneration, workspace);
           }
           if (handlerOptions.sessionUpdates !== false) {
             yield* targetRuntime.handleSessionUpdate((rawNotification) =>
@@ -10235,6 +10438,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return mcpBridge;
         });
 
+        let installedMcpAuthorization: string | undefined;
+
         const spawnAcpRuntime = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
           resumeSessionId?: string,
@@ -10246,10 +10451,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
+          const cwd = shouldResolveWorkspaceEnvironment
+            ? yield* canonicalCwd(sessionCwd)
+            : sessionCwd;
+          const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(cwd);
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
+              makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                mcpContext,
+                cwd,
+                delta,
+                resumeSessionId,
+              ),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -10258,6 +10474,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
+          installedMcpAuthorization = mcpContext.authorization;
+          return { runtimeGeneration, workspace: { cwd, baselineGeneration, delta } };
         });
 
         const startAcpRuntime = Effect.fnUntraced(function* (
@@ -10266,8 +10484,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           if (resumeSessionId !== undefined) yield* Ref.set(loadingSessionId, resumeSessionId);
           const startup = Effect.gen(function* () {
-            yield* spawnAcpRuntime(threadId, resumeSessionId);
-            yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
+            const { runtimeGeneration, workspace } = yield* spawnAcpRuntime(
+              threadId,
+              resumeSessionId,
+            );
+            activeRuntimeCwd = workspace.cwd;
+            yield* publishRuntimeCwd(workspace.cwd);
+            yield* wireAcpRuntimeHandlers(runtime, runtimeGeneration, workspace);
             return yield* runtime.start();
           });
           return yield* (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10276,8 +10499,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
 
         const restartAcpRuntime = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          yield* spawnAcpRuntime(threadId);
-          yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
+          const { runtimeGeneration, workspace } = yield* spawnAcpRuntime(threadId);
+          activeRuntimeCwd = workspace.cwd;
+          yield* publishRuntimeCwd(workspace.cwd);
+          yield* wireAcpRuntimeHandlers(runtime, runtimeGeneration, workspace);
         });
 
         const startReplacementAcpRuntime = Effect.fnUntraced(function* (
@@ -10285,6 +10510,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           commitSessionState: (
             replacement: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           ) => Effect.Effect<void>,
+          resumeSessionId?: string,
         ) {
           const previousScope = runtimeScope;
           const previousGeneration = yield* Ref.get(runtimeCallbackGeneration);
@@ -10324,6 +10550,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           let replacementMcpBridge: AcpMcpOverAcpBridge | undefined;
           const startup = Effect.gen(function* () {
             const mcpContext = yield* readMcpContext(threadId);
+            const cwd = shouldResolveWorkspaceEnvironment
+              ? yield* canonicalCwd(sessionCwd)
+              : sessionCwd;
+            const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(cwd);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
             const replacementRuntime = yield* flavor
               .makeRuntime(
@@ -10331,7 +10561,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   replacementGeneration,
                   replacementAgentRequests,
                   mcpContext,
-                  undefined,
+                  cwd,
+                  delta,
+                  resumeSessionId,
                   handleCandidateTermination,
                 ),
               )
@@ -10347,7 +10579,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
             yield* wireAcpRuntimeMcpHandlers(replacementRuntime, replacementMcpBridge);
             const started = yield* replacementRuntime.start();
-            return { replacementRuntime, started };
+            return {
+              replacementRuntime,
+              started,
+              mcpContext,
+              workspace: { cwd, baselineGeneration, delta },
+            };
           });
           const replacementExit = yield* Effect.exit(
             (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -10372,6 +10609,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* wireAcpRuntimeHandlers(
                     replacementExit.value.replacementRuntime,
                     replacementGeneration,
+                    replacementExit.value.workspace,
                     {
                       sessionUpdates: false,
                       terminals: false,
@@ -10393,13 +10631,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   runtime = replacementExit.value.replacementRuntime;
                   runtimeScope = replacementScope;
                   runtimeMcpBridge = replacementMcpBridge;
+                  installedMcpAuthorization = replacementExit.value.mcpContext.authorization;
                   openAgentRequests = replacementAgentRequests;
+                  activeRuntimeCwd = replacementExit.value.workspace.cwd;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
+                  yield* publishRuntimeCwd(replacementExit.value.workspace.cwd);
                   prepareTerminalEnvironment(
-                    yield* readMcpContext(threadId),
+                    replacementExit.value.mcpContext,
                     replacementExit.value.started.sessionId,
                   );
-                  yield* wireAcpRuntimeTerminalHandlers(replacementExit.value.replacementRuntime);
+                  yield* wireAcpRuntimeTerminalHandlers(
+                    replacementExit.value.replacementRuntime,
+                    replacementGeneration,
+                    replacementExit.value.workspace,
+                  );
                   yield* commitSessionState(replacementExit.value.started);
                   while (true) {
                     const buffered = stagedSessionUpdates.splice(0, stagedSessionUpdates.length);
@@ -10452,53 +10697,59 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return replacementExit.value.started;
         });
 
-        const commitReplacementSession = Effect.fn("AcpAdapterV2.commitReplacementSession")(
+        const commitReplacementProcess = Effect.fn("AcpAdapterV2.commitReplacementProcess")(
           function* (
             threadId: ThreadId | null,
             candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           ) {
-            rememberTerminalEnvironment(candidate.sessionId, yield* readMcpContext(threadId));
+            const mcpContext = yield* readMcpContext(threadId);
+            rememberTerminalEnvironment(candidate.sessionId, mcpContext);
             yield* Ref.set(runtimeRestartRequired, false);
             yield* reportStartupPhase(undefined);
             yield* Ref.set(activeSessionId, candidate.sessionId);
             yield* setActiveSessionSetup(candidate);
             yield* Ref.set(activeSelection, null);
             yield* Ref.set(activeInteractionMode, null);
-            yield* Ref.set(promptInstructionStates, new Map());
-            yield* Ref.set(promptRuntimeInstructions, new Map());
-            yield* Ref.set(deliveredAppContext, new Map());
-            yield* Ref.set(compactionMarkers, new Map());
-            yield* Ref.set(completedCompactionIds, new Set());
-            yield* Ref.set(snapshot, emptySnapshotState());
             yield* endReleasedTools("failed");
-            yield* continuationPermit.withPermit(
-              Effect.gen(function* () {
-                yield* Ref.update(continuationGeneration, (value) => value + 1);
-                yield* Ref.set(stoppedRunQuarantine, false);
-                yield* Ref.set(wakeBuffer, []);
-                yield* Ref.set(wakeReports, noWakeReports);
-                yield* Ref.set(continuationRequested, false);
-                yield* Ref.set(runningBackgroundTaskIds, new Set());
-                yield* Ref.set(detachedBackgroundCommands, new Map());
-                yield* Ref.set(detachedUnawaitedTools, new Map());
-                yield* Ref.set(endedBackgroundTaskIds, new Set());
-                yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
-                yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
-                const previousCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
-                if (previousCarryover !== null) {
-                  yield* Effect.forEach(
-                    previousCarryover.subagents,
-                    stopSubagentTranscriptFollower,
-                    { discard: true },
-                  );
-                }
-                yield* stopIdleOutlivingSubagents();
-                yield* Ref.set(suppressPostSettleMonitorPrompt, false);
-                yield* Ref.set(lastTurnRoute, null);
-              }),
-            );
           },
         );
+
+        const commitNewSession = Effect.fn("AcpAdapterV2.commitNewSession")(function* (
+          threadId: ThreadId | null,
+          candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+        ) {
+          yield* commitReplacementProcess(threadId, candidate);
+          yield* Ref.set(promptInstructionStates, new Map());
+          yield* Ref.set(promptRuntimeInstructions, new Map());
+          yield* Ref.set(deliveredAppContext, new Map());
+          yield* Ref.set(compactionMarkers, new Map());
+          yield* Ref.set(completedCompactionIds, new Set());
+          yield* Ref.set(snapshot, emptySnapshotState());
+          yield* continuationPermit.withPermit(
+            Effect.gen(function* () {
+              yield* Ref.update(continuationGeneration, (value) => value + 1);
+              yield* Ref.set(stoppedRunQuarantine, false);
+              yield* Ref.set(wakeBuffer, []);
+              yield* Ref.set(wakeReports, noWakeReports);
+              yield* Ref.set(continuationRequested, false);
+              yield* Ref.set(runningBackgroundTaskIds, new Set());
+              yield* Ref.set(detachedBackgroundCommands, new Map());
+              yield* Ref.set(detachedUnawaitedTools, new Map());
+              yield* Ref.set(endedBackgroundTaskIds, new Set());
+              yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
+              yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
+              const previousCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
+              if (previousCarryover !== null) {
+                yield* Effect.forEach(previousCarryover.subagents, stopSubagentTranscriptFollower, {
+                  discard: true,
+                });
+              }
+              yield* stopIdleOutlivingSubagents();
+              yield* Ref.set(suppressPostSettleMonitorPrompt, false);
+              yield* Ref.set(lastTurnRoute, null);
+            }),
+          );
+        });
 
         // Read before the session exists: its own config updates replace what the client showed.
         const unsetOptionDefaults = yield* flavor.unsetOptionDefaults ?? Effect.succeed([]);
@@ -10570,14 +10821,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
             yield* reportStartupPhase("resume");
-            return canLoadSession
-              ? yield* runtime.loadSession(sessionId, activationOptions)
-              : yield* runtime.resumeSession(sessionId, activationOptions);
+            return canResumeSession && !canLoadSession
+              ? yield* runtime.resumeSession(sessionId, activationOptions)
+              : yield* runtime.loadSession(sessionId, activationOptions);
           }).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
             Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
           );
-          rememberTerminalEnvironment(activated.sessionId, yield* readMcpContext(threadId));
+          rememberTerminalEnvironment(activated.sessionId, mcpContext);
           return activated;
         });
 
@@ -10609,6 +10860,45 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         });
 
+        const normalizeSelectionOption = (
+          selection: NonNullable<ModelSelection["options"]>[number],
+        ) =>
+          selection.value === ACP_EMPTY_OPTION_VALUE
+            ? { ...selection, value: "" }
+            : selection.value === ACP_LITERAL_EMPTY_OPTION_VALUE
+              ? { ...selection, value: ACP_EMPTY_OPTION_VALUE }
+              : selection;
+
+        const requiredSelection = (
+          selection: ModelSelection,
+          policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+        ): AcpSessionRuntime.AcpRequiredSelection | undefined =>
+          policy.requireExactModelSelection === true
+            ? {
+                model: flavor.resolveModelId?.(selection) ?? selection.model,
+                options: selection.options?.map(normalizeSelectionOption) ?? [],
+              }
+            : undefined;
+
+        const checkExactSelection = Effect.fnUntraced(function* (
+          required: AcpSessionRuntime.AcpRequiredSelection | undefined,
+        ) {
+          if (required === undefined) return;
+          const error = AcpSessionRuntime.exactSelectionError(
+            yield* runtime.getConfigOptions,
+            required,
+          );
+          if (error !== undefined) return yield* error;
+        });
+
+        const strictPromptOptions = (
+          turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+          selection = turn.modelSelection,
+        ) => {
+          const required = requiredSelection(selection, turn.runtimePolicy);
+          return required === undefined ? {} : { requiredSelection: required };
+        };
+
         const configureSession = Effect.fnUntraced(function* (
           startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           modelSelection: ModelSelection,
@@ -10617,6 +10907,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           yield* Ref.set(activeSelection, null);
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
+          const required = requiredSelection(modelSelection, runtimePolicy);
           // Invalid params is the agent refusing the value, and the runtime
           // raises the same code when the session's model option does not offer
           // it. Other failures, such as sign-in or a lost connection, keep their
@@ -10738,13 +11029,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 return [];
               }
               if (!withinCeiling(selection)) return [];
-              return [
-                selection.value === ACP_EMPTY_OPTION_VALUE
-                  ? { ...selection, value: "" }
-                  : selection.value === ACP_LITERAL_EMPTY_OPTION_VALUE
-                    ? { ...selection, value: ACP_EMPTY_OPTION_VALUE }
-                    : selection,
-              ];
+              return [normalizeSelectionOption(selection)];
             },
           );
           const availableConfigIds = new Set(configOptions.map((option) => option.id));
@@ -10757,45 +11042,55 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const configSelections = hasNativeConfigWithSyntheticModeId
             ? optionSelections
             : optionSelections.filter((selection) => selection.id !== ACP_SESSION_MODE_OPTION_ID);
-          // Probe descriptors union models; skip options absent from the live session and use agent defaults.
-          const unsupportedConfigIds = configSelections
-            .map((selection) => selection.id)
-            .filter((id) => !availableConfigIds.has(id));
-          if (unsupportedConfigIds.length > 0) {
-            yield* Effect.logWarning(
-              "ACP session does not expose requested configuration option(s)",
-              {
-                driver,
-                sessionId: startResult.sessionId,
-                optionIds: unsupportedConfigIds,
-              },
-            );
-          }
+          const unsupportedConfigIds: string[] = [];
           for (const selection of configSelections) {
-            if (!availableConfigIds.has(selection.id)) continue;
-            // Advertised values union models; skip per-model rejections instead of failing session open.
-            const option = configOptions.find((candidate) => candidate.id === selection.id);
-            if (
-              option !== undefined &&
-              option.type === "select" &&
-              typeof selection.value === "string"
-            ) {
+            // A preceding write can replace the catalog, including per-model choices.
+            const option = (
+              required === undefined ? configOptions : yield* runtime.getConfigOptions
+            ).find((candidate) => candidate.id === selection.id);
+            if (option === undefined) {
+              if (required !== undefined) {
+                return yield* rejectedModel(
+                  EffectAcpErrors.AcpRequestError.invalidParams(
+                    `The ACP session did not advertise required option '${selection.id}'.`,
+                  ),
+                );
+              }
+              unsupportedConfigIds.push(selection.id);
+              continue;
+            }
+            if (option.type === "select" && typeof selection.value === "string") {
               const advertisedValues = option.options.flatMap((entry) =>
                 "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
               );
-              if (!advertisedValues.includes(selection.value)) continue;
+              if (!advertisedValues.includes(selection.value)) {
+                if (required !== undefined) {
+                  return yield* rejectedModel(
+                    EffectAcpErrors.AcpRequestError.invalidParams(
+                      `The ACP session did not advertise the required value for option '${selection.id}'.`,
+                    ),
+                  );
+                }
+                continue;
+              }
             }
             yield* runtime.setConfigOption(selection.id, selection.value).pipe(
               Effect.catchTags({
                 AcpRequestError: (error) =>
-                  error.code === -32602
+                  error.code === -32602 && required === undefined
                     ? Effect.logWarning("ACP session rejected a configuration option value", {
                         optionId: selection.id,
                         value: selection.value,
                         detail: error.message,
                       })
-                    : Effect.fail(error),
+                    : Effect.fail(rejectedModel(error)),
               }),
+            );
+          }
+          if (unsupportedConfigIds.length > 0) {
+            yield* Effect.logWarning(
+              "ACP session does not expose requested configuration option(s)",
+              { driver, sessionId: startResult.sessionId, optionIds: unsupportedConfigIds },
             );
           }
           // An option such as a provider switch can change which models the agent offers.
@@ -10901,6 +11196,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           }
           yield* validateModelSelection(modelSelection);
+          yield* checkExactSelection(required).pipe(Effect.mapError(rejectedModel));
           yield* Ref.set(configuredModes, yield* readModes);
           yield* Ref.set(configuredRuntimeMode, runtimePolicy.runtimeMode);
           yield* publishSessionConfiguration(runtime);
@@ -10920,7 +11216,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           driver,
           providerInstanceId: options.instanceId,
           status: "ready",
-          cwd: input.runtimePolicy.cwd ?? process.cwd(),
+          cwd: activeRuntimeCwd,
           model: input.modelSelection.model,
           capabilities: {
             ...capabilities,
@@ -10938,6 +11234,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           updatedAt: createdAt,
           lastError: null,
         };
+        publishRuntimeCwd = Effect.fnUntraced(function* (cwd: string) {
+          if (providerSession.cwd === cwd) return;
+          const updatedAt = yield* DateTime.now;
+          providerSession = { ...providerSession, cwd, updatedAt };
+          yield* emitProviderEvent({ type: "provider_session.updated", driver, providerSession });
+        });
         // Config options can first offer a model after setup, e.g. when a
         // session/load response arrives after replay idle. Upgrade-only: a
         // later partial config update must not revoke the switch mid-session.
@@ -12177,17 +12479,48 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 reason: "previous_turn_active",
               });
             }
+            if (
+              turnInput.runtimePolicy.disableNativeSubagents === true &&
+              input.runtimePolicy.disableNativeSubagents !== true
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: "The ACP runtime was not opened with native subagents disabled.",
+              });
+            }
             useProviderThreadIdentity(turnInput.providerThread);
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
-            const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
-              turnInput.threadId,
-            );
-            const needsSessionActivation =
-              (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
-            if (needsSessionActivation) {
-              const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
+            const refreshMcp =
+              flavor.refreshRunMcpOnTurnStart === true
+                ? turnInput.refreshRunMcpCredential
+                : undefined;
+            if (refreshMcp !== undefined) yield* refreshMcp;
+            // Session activation alone cannot replace a process's inherited bearer or ACP bridge.
+            const mcpChanged =
+              refreshMcp !== undefined &&
+              (yield* mcpSessions.read(turnInput.threadId))?.authorizationHeader !==
+                installedMcpAuthorization;
+            const restarted =
+              !mcpChanged && (yield* restartRuntimeAfterTeardownIfRequired(turnInput.threadId));
+            const alreadyActive = (yield* Ref.get(activeSessionId)) === requestedSessionId;
+            if (!alreadyActive || restarted || mcpChanged) {
+              const activated = mcpChanged
+                ? yield* startReplacementAcpRuntime(
+                    turnInput.threadId,
+                    Effect.fnUntraced(function* (candidate) {
+                      if (!alreadyActive || candidate.sessionId !== requestedSessionId) {
+                        return yield* commitNewSession(turnInput.threadId, candidate);
+                      }
+                      yield* commitReplacementProcess(turnInput.threadId, candidate);
+                      if (candidate.startupReplaysHistory === true) {
+                        yield* Ref.set(snapshot, emptySnapshotState());
+                      }
+                    }),
+                    requestedSessionId,
+                  )
+                : yield* activateSession(requestedSessionId, turnInput.threadId);
               yield* Ref.set(activeSessionId, activated.sessionId);
               yield* Ref.set(loadingSessionId, null);
               yield* setActiveSessionSetup(activated);
@@ -12555,6 +12888,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const promptOptions = {
               dispatched: context.promptDispatched,
               released: context.foregroundIdle,
+              ...strictPromptOptions(turnInput),
             };
             context.promptSentAt = yield* Clock.currentTimeMillis;
             if (promptInactivityTimeoutMillis !== undefined) {
@@ -12588,8 +12922,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
                       superseded,
                     )
-                  : Deferred.succeed(context.promptDispatched, undefined).pipe(
-                      Effect.andThen(compactSession.compact(runtime, requestedSessionId)),
+                  : checkExactSelection(promptOptions.requiredSelection).pipe(
+                      Effect.andThen(Deferred.succeed(context.promptDispatched, undefined)),
+                      Effect.andThen(() => compactSession.compact(runtime, requestedSessionId)),
                       Effect.as({
                         stopReason: "end_turn",
                       } satisfies EffectAcpSchema.PromptResponse),
@@ -12766,6 +13101,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // Once the open prompt has settled, the steer goes out as a plain prompt.
                   const steerMeta = previousPromptSettled ? undefined : flavor.steerPromptMeta;
                   const trackedSteer = pendingSteer;
+                  const strict = strictPromptOptions(context.input, turnInput.modelSelection);
                   const runPromptAttempt = Effect.fnUntraced(function* (
                     payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
                   ) {
@@ -12773,6 +13109,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       return yield* runtime.prompt(payload, {
                         dispatched,
                         released: releasedForSteer,
+                        ...strict,
                       });
                     }
                     const attempt = yield* Deferred.make<void, never>();
@@ -12782,7 +13119,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       Effect.forkIn(sessionScope),
                     );
                     return yield* runtime
-                      .prompt(payload, { dispatched: attempt, released: releasedForSteer })
+                      .prompt(payload, {
+                        dispatched: attempt,
+                        released: releasedForSteer,
+                        ...strict,
+                      })
                       .pipe(
                         Effect.ensuring(
                           Deferred.isDone(attempt).pipe(
@@ -13102,7 +13443,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     itemIdentityVersion = 2;
                     prepareTerminalEnvironment(yield* readMcpContext(threadInput.threadId));
                     yield* startReplacementAcpRuntime(threadInput.threadId, (candidate) =>
-                      commitReplacementSession(threadInput.threadId, candidate),
+                      commitNewSession(threadInput.threadId, candidate),
                     ).pipe(
                       Effect.tapError(() =>
                         Effect.sync(() => {
@@ -13295,10 +13636,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     detail: `ACP turn ${turnInput.providerTurnId} is not active`,
                   });
                 }
-                const response = yield* runtime.request("_session/steering", {
-                  sessionId: context.nativeThreadId,
-                  prompt: blocks,
-                });
+                const response = yield* runtime.request(
+                  "_session/steering",
+                  { sessionId: context.nativeThreadId, prompt: blocks },
+                  strictPromptOptions(context.input, turnInput.modelSelection),
+                );
                 const outcome = decodeAcpSteeringOutcome(response);
                 if (Option.isNone(outcome) || outcome.value.outcome !== "injected") {
                   const reason = Option.isSome(outcome) ? outcome.value.reason : undefined;
@@ -13366,6 +13708,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     : appContextEntries.map(formatAcpAppContextEntry).join("\n");
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
+              yield* checkExactSelection(
+                requiredSelection(
+                  turnInput.modelSelection ?? context.input.modelSelection,
+                  context.input.runtimePolicy,
+                ),
+              );
               const steerId = yield* steering.send(
                 runtime,
                 context.nativeThreadId,
@@ -13912,7 +14260,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   const settled =
                     pending.type === "user_input"
-                      ? yield* Deferred.succeed(pending.answers, requestInput.answers ?? null)
+                      ? yield* Deferred.succeed(
+                          pending.answers,
+                          acpUserInputResponseAnswers(requestInput),
+                        )
                       : requestInput.decision === undefined
                         ? yield* new ProviderAdapter.ProviderAdapterProtocolError({
                             driver,
@@ -14033,7 +14384,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const replacement = yield* startReplacementAcpRuntime(
                     rollbackInput.providerThread.appThreadId,
                     (candidate) =>
-                      commitReplacementSession(rollbackInput.providerThread.appThreadId, candidate),
+                      commitNewSession(rollbackInput.providerThread.appThreadId, candidate),
                   ).pipe(Effect.retry({ times: 1 }));
                   const now = yield* DateTime.now;
                   return {

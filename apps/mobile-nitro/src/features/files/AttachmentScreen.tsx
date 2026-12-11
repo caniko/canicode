@@ -28,8 +28,14 @@ import { Markdown } from "../markdown/Markdown.tsx";
 import { AudioFilePreview } from "./AudioFilePreview.tsx";
 import { DelimitedFilePreview } from "./DelimitedFilePreview.tsx";
 import { EpubFilePreview } from "./EpubFilePreview.tsx";
-import { ExternalFilePreview, FittedImage, urlMenuItems } from "./FilePreviews.tsx";
+import {
+  ExternalFilePreview,
+  FittedImage,
+  RawFileDownload,
+  urlMenuItems,
+} from "./FilePreviews.tsx";
 import { PdfFilePreview } from "./PdfFilePreview.tsx";
+import { attachmentJxlDownload, rawFileDownloadMenuItems } from "./rawJxlDownload.ts";
 import { SourceView } from "./SourceView.tsx";
 import { SvgFilePreview } from "./SvgFilePreview.tsx";
 import { VideoFilePreview } from "./VideoFilePreview.tsx";
@@ -73,17 +79,21 @@ export function ThreadAttachmentScreen() {
   const locale = useFormattingLocale();
   const params = useRoute().params as DetailRoutes["ThreadAttachment"];
   const { attachment } = params;
-  const url = useAssetUrl(params.environmentId, {
-    _tag: "attachment",
-    attachmentId: attachment.id,
-    fileName: attachment.name,
-    mimeType: attachment.mimeType,
-    disposition: "inline",
-  });
+  const download = attachmentJxlDownload(attachment);
+  const url = useAssetUrl(
+    params.environmentId,
+    download ?? {
+      _tag: "attachment",
+      attachmentId: attachment.id,
+      fileName: attachment.name,
+      mimeType: attachment.mimeType,
+      disposition: "inline",
+    },
+  );
   const kind = filePreviewKind({ name: attachment.name, mimeType: attachment.mimeType });
   const isSvg = /\.svg$/i.test(attachment.name) || attachment.mimeType === "image/svg+xml";
   const isZip = isZipFile({ name: attachment.name, mimeType: attachment.mimeType });
-  const textual = kind === "text" || kind === "markdown" || isSvg;
+  const textual = download === null && (kind === "text" || kind === "markdown" || isSvg);
   const subtitle =
     attachment.sizeBytes > 0
       ? m(msg`Attachment · ${{ size: formatAttachmentSize(attachment.sizeBytes, m, locale) }}`)
@@ -113,13 +123,15 @@ export function ThreadAttachmentScreen() {
             title={{ text: attachment.name, subtitle }}
             menu={{
               title: m(msg("File actions")),
-              items: urlMenuItems(url, m, {
-                name: attachment.name,
-                mimeType: attachment.mimeType,
-              }),
+              items:
+                download !== null
+                  ? rawFileDownloadMenuItems(url, m)
+                  : urlMenuItems(url, m, { name: attachment.name, mimeType: attachment.mimeType }),
             }}
           />
-          {isZip ? (
+          {download !== null ? (
+            <RawFileDownload url={url} />
+          ) : isZip ? (
             <ZipArchiveView name={attachment.name} url={url} sizeBytes={attachment.sizeBytes} />
           ) : kind === "image" ? (
             <FittedImage url={url} />

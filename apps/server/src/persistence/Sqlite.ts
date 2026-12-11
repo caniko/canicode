@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
@@ -64,7 +65,7 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
   yield* runMigrations();
 }, Effect.scoped);
 
-const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
+const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>, inMemory = false) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -82,9 +83,7 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       yield* sql`PRAGMA synchronous = NORMAL;`;
       // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
-      // Keep statement journals and sort spills off the disk.
-      // Large statements and open savepoints can increase peak memory use.
-      yield* sql`PRAGMA temp_store = MEMORY;`;
+      if (inMemory) yield* sql`PRAGMA temp_store = MEMORY;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
       yield* migrate;
@@ -104,6 +103,13 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const env = yield* HostProcess.Environment;
+    const configuredReaders = env.T3CODE_SQLITE_READERS?.trim();
+    const parsedReaders = configuredReaders ? Number(configuredReaders) : NaN;
+    const readerCount =
+      Number.isSafeInteger(parsedReaders) && parsedReaders >= 0
+        ? Math.min(16, parsedReaders)
+        : undefined;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
     return Layer.provideMerge(
@@ -111,6 +117,7 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
       NodeSqliteClient.layer({
         filename: dbPath,
         readerWorker: true,
+        ...(readerCount !== undefined ? { readerCount } : {}),
         // A slow disk then delays writes instead of freezing every client.
         writerWorker: true,
         spanAttributes: {
@@ -135,7 +142,7 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
 export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
 export const layerMemory = Layer.provideMerge(
-  layerSetup,
+  makeLayerSetup(runMigrations(), true),
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 

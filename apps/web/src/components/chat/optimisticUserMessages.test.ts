@@ -1,11 +1,13 @@
 import { MessageId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { AtomRegistry } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ChatMessage } from "../../types";
 import {
   applyOptimisticUserMessagesAction,
   dropOptimisticHandoff,
   emptyOptimisticUserMessages,
+  loadedHandoffMessageIdsAtom,
   reconcileOptimisticUserMessages,
 } from "./optimisticUserMessages";
 
@@ -76,5 +78,45 @@ describe("optimistic user messages", () => {
       ids(),
     );
     expect(applyOptimisticUserMessagesAction(state, threadA, [message("a2")])).toBe(state);
+  });
+
+  it("limits simultaneous preview loads across handoffs before giving up blob URLs", async () => {
+    const arrivals = Array.from({ length: 6 }, () => Promise.withResolvers<EventTarget>());
+    let started = 0;
+    vi.stubGlobal(
+      "Image",
+      class extends EventTarget {
+        set src(url: string) {
+          if (url) arrivals[started++]!.resolve(this);
+        }
+      },
+    );
+    using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const registry = AtomRegistry.make();
+    try {
+      const atom = loadedHandoffMessageIdsAtom(
+        JSON.stringify([
+          ["first", ["a", "b", "c"], ["blob:first"]],
+          ["second", ["d", "e", "f"], ["blob:second"]],
+        ]),
+      );
+      const done = Promise.withResolvers<void>();
+      registry.subscribe(atom, (ids) => {
+        if (ids.length === 2) done.resolve();
+      });
+
+      const batch = await Promise.all(arrivals.slice(0, 3).map((arrival) => arrival.promise));
+      expect(started).toBe(3);
+      expect(revoke).not.toHaveBeenCalled();
+      for (const image of batch) image.dispatchEvent(new Event("load"));
+      for (const arrival of arrivals.slice(3)) {
+        (await arrival.promise).dispatchEvent(new Event("load"));
+      }
+      await done.promise;
+      expect(revoke.mock.calls.flat().toSorted()).toEqual(["blob:first", "blob:second"]);
+    } finally {
+      registry.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 });

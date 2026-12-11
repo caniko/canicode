@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import { vi } from "vite-plus/test";
 
 import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
+import { runNodeAcpMcpStdioBridge } from "./acpMcpStdio.ts";
 
 function makeHarness(
   responder: (request: Request) => Promise<Response> | Response,
@@ -17,12 +18,14 @@ function makeHarness(
   const bridge = runAcpMcpStdioBridge({
     endpoint: "http://127.0.0.1:1/mcp",
     authorization: "Bearer bridge-test",
+    toolExposure: "deferred-proxy",
     input,
-    output: {
-      write: (chunk: string) => {
-        written.push(chunk);
+    output: new NodeStream.Writable({
+      write(chunk, _encoding, done) {
+        written.push(String(chunk));
+        done();
       },
-    },
+    }),
     fetchImplementation: async (_url, init) => {
       const request = new Request("http://127.0.0.1:1/mcp", init);
       requests.push({ headers: request.headers, body: String(init?.body ?? "") });
@@ -129,8 +132,12 @@ describe("AcpMcpStdioBridge", () => {
   it.effect("forwards requests and replays the session id and protocol version", () =>
     Effect.gen(function* () {
       const { input, written, requests, bridge } = makeHarness((request) => {
-        const body = JSON.parse(String(requests.at(-1)?.body ?? "{}")) as { id?: number };
+        const body = JSON.parse(String(requests.at(-1)?.body ?? "{}")) as {
+          id?: number;
+          method?: string;
+        };
         void request;
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -146,6 +153,7 @@ describe("AcpMcpStdioBridge", () => {
       const fiber = yield* Effect.forkChild(bridge);
 
       input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })}\n`);
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\r`);
       input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
       input.end();
       yield* Fiber.join(fiber);
@@ -154,8 +162,15 @@ describe("AcpMcpStdioBridge", () => {
       expect(JSON.parse(written[0]!)).toMatchObject({ id: 1 });
       expect(JSON.parse(written[1]!)).toMatchObject({ id: 2, result: { ok: true } });
       expect(requests[0]?.headers.get("authorization")).toBe("Bearer bridge-test");
-      expect(requests[1]?.headers.get("mcp-session-id")).toBe("session-42");
-      expect(requests[1]?.headers.get("mcp-protocol-version")).toBe("2025-06-18");
+      expect(requests[0]?.headers.get("t3-tool-exposure")).toBe("deferred-proxy");
+      expect(requests.slice(1).map(({ body }) => JSON.parse(body).method)).toEqual([
+        "notifications/initialized",
+        "tools/list",
+      ]);
+      for (const { headers } of requests.slice(1)) {
+        expect(headers.get("mcp-session-id")).toBe("session-42");
+        expect(headers.get("mcp-protocol-version")).toBe("2025-06-18");
+      }
     }),
   );
 
@@ -183,6 +198,45 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  it("backpressures both HTTP calls and stdout while the client is not reading", async () => {
+    const atCapacity = Promise.withResolvers<void>();
+    const firstWrite = Promise.withResolvers<() => void>();
+    const writes: unknown[] = [];
+    let started = 0;
+    const bridge = runNodeAcpMcpStdioBridge({
+      endpoint: "http://127.0.0.1:1/mcp",
+      authorization: "Bearer bridge-test",
+      input: NodeStream.Readable.from([
+        Array.from(
+          { length: 65 },
+          (_, id) => `${JSON.stringify({ id, method: "tools/list" })}\n`,
+        ).join(""),
+      ]),
+      output: new NodeStream.Writable({
+        highWaterMark: 1,
+        write(chunk, _encoding, done) {
+          writes.push(JSON.parse(String(chunk)));
+          if (writes.length === 1) firstWrite.resolve(done);
+          else done();
+        },
+      }),
+      fetchImplementation: async (_url, init) => {
+        if (++started === 63) atCapacity.resolve();
+        return Response.json({ id: JSON.parse(String(init?.body)).id, result: {} });
+      },
+    });
+    const [release] = await Promise.all([firstWrite.promise, atCapacity.promise]);
+    try {
+      expect(started).toBe(63);
+      expect(writes).toEqual([{ id: 0, result: {} }]);
+    } finally {
+      release();
+    }
+    await bridge;
+    expect(writes).toHaveLength(65);
+    expect(writes).toContainEqual({ id: 64, result: {} });
+  });
+
   it.effect("forwards SSE messages before the HTTP response closes", () =>
     Effect.gen(function* () {
       let resolveResponseController!: (
@@ -204,12 +258,13 @@ describe("AcpMcpStdioBridge", () => {
           endpoint: "http://127.0.0.1:1/mcp",
           authorization: "Bearer bridge-test",
           input,
-          output: {
-            write: (chunk) => {
-              written.push(chunk);
+          output: new NodeStream.Writable({
+            write(chunk, _encoding, done) {
+              written.push(String(chunk));
               firstWrite?.();
+              done();
             },
-          },
+          }),
           fetchImplementation: async () =>
             new Response(
               new ReadableStream<Uint8Array>({
@@ -226,9 +281,11 @@ describe("AcpMcpStdioBridge", () => {
       const responseController = yield* Effect.promise(() => responseControllerReady);
       responseController.enqueue(
         new TextEncoder().encode(
-          'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n',
+          'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\r',
         ),
       );
+      responseController.enqueue(new TextEncoder().encode("\n\r"));
+      responseController.enqueue(new TextEncoder().encode("\n"));
       yield* Effect.promise(() => firstWritten);
       expect(JSON.parse(written[0]!)).toMatchObject({ method: "notifications/progress" });
 
@@ -242,13 +299,14 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
-  it.effect("forwards client responses while an SSE request is still open", () =>
+  it.effect("forwards client responses when all regular HTTP slots are occupied", () =>
     Effect.gen(function* () {
       let responseController: ReadableStreamDefaultController<Uint8Array> | undefined;
       let serverRequestWritten: (() => void) | undefined;
       const serverRequestReachedClient = new Promise<void>((resolve) => {
         serverRequestWritten = resolve;
       });
+      const releaseCalls = Promise.withResolvers<void>();
       const input = new NodeStream.PassThrough();
       const written: Array<string> = [];
       const fiber = yield* Effect.forkChild(
@@ -256,12 +314,14 @@ describe("AcpMcpStdioBridge", () => {
           endpoint: "http://127.0.0.1:1/mcp",
           authorization: "Bearer bridge-test",
           input,
-          output: {
-            write: (chunk) => {
-              written.push(chunk);
-              if (JSON.parse(chunk).id === "server-request-1") serverRequestWritten?.();
+          output: new NodeStream.Writable({
+            write(chunk, _encoding, done) {
+              const line = String(chunk);
+              written.push(line);
+              if (JSON.parse(line).id === "server-request-1") serverRequestWritten?.();
+              done();
             },
-          },
+          }),
           fetchImplementation: async (_url, init) => {
             const body = JSON.parse(String(init?.body ?? "{}")) as {
               readonly id?: unknown;
@@ -283,7 +343,12 @@ describe("AcpMcpStdioBridge", () => {
                 { headers: { "content-type": "text/event-stream" } },
               );
             }
+            if (body.method === "tools/list") {
+              await releaseCalls.promise;
+              return new Response(null, { status: 202 });
+            }
             expect(body).toMatchObject({ id: "server-request-1", result: { action: "accept" } });
+            releaseCalls.resolve();
             responseController?.enqueue(
               new TextEncoder().encode('data: {"jsonrpc":"2.0","id":7,"result":{}}\n\n'),
             );
@@ -295,13 +360,16 @@ describe("AcpMcpStdioBridge", () => {
 
       input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call" })}\n`);
       yield* Effect.promise(() => serverRequestReachedClient);
+      for (let id = 100; id < 163; id++) {
+        input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" })}\n`);
+      }
       input.write(
         `${JSON.stringify({ jsonrpc: "2.0", id: "server-request-1", result: { action: "accept" } })}\n`,
       );
       input.end();
       yield* Fiber.join(fiber);
 
-      expect(written.map((line) => JSON.parse(line).id)).toEqual(["server-request-1", 7]);
+      expect(written.map((line) => JSON.parse(line).id)).toEqual(["server-request-1", 162, 7]);
     }),
   );
 

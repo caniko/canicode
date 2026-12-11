@@ -25,6 +25,11 @@ export interface PrefetchedHttpResponse {
   readonly contentType: string;
 }
 
+export interface CacheUploadResponse {
+  readonly status: number;
+  readonly body: string;
+}
+
 /** A home-screen quick action / launcher shortcut item. */
 export interface AppShortcutItem {
   readonly id: string;
@@ -110,6 +115,15 @@ export declare class T3Platform extends HybridObject {
     contentType: string,
     onProgress: (fraction: number) => void,
   ): Promise<number>;
+
+  /** Like {@linkcode uploadCacheFile}, but reads at most 64 KiB of a successful response body. */
+  uploadCacheFileWithResponse(
+    id: string,
+    url: string,
+    path: string,
+    contentType: string,
+    onProgress: (fraction: number) => void,
+  ): Promise<CacheUploadResponse>;
 
   /** Aborts the upload started with `id`; its promise rejects. Unknown ids are fine. */
   cancelUpload(id: string): void;

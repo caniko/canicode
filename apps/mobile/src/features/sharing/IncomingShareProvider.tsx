@@ -363,6 +363,7 @@ export const incomingShareImports = makeIncomingShareImports({
   selectAttachments: (share, environmentId) =>
     selectIncomingShareAttachmentsForServer({
       attachments: share.attachments,
+      allowNormalizedJxl: Platform.OS === "android",
       serverConfig: appAtomRegistry.get(
         serverEnvironment.configValueAtom(EnvironmentId.make(environmentId)),
       ),

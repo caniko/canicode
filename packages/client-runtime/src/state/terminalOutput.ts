@@ -305,20 +305,17 @@ function resetOutput(
 // screen and input modes the still-running program negotiated.
 const CLEAR_TERMINAL_TEXT = "\u001b[H\u001b[2J\u001b[3J";
 
-/** Earlier output stays retained so a replay from the start restores those modes. */
+/** Keep mode-setting output through erases when it fits in the bounded replay. */
 function clearOutput(
   current: TerminalOutputState,
   maxBufferBytes: number,
   pendingControlSequence = "",
 ): TerminalOutputState {
   const data = CLEAR_TERMINAL_TEXT + pendingControlSequence;
-  // The erase rides over the budget: trimming here would evict the output that set those modes.
-  const cleared = appendOutput(
+  const cleared = appendRetainedOutput(
     { ...current, pendingSnapshotSequenceState: undefined },
     data,
-    maxBufferBytes <= 0
-      ? maxBufferBytes
-      : Math.max(maxBufferBytes, current.retainedBytes + textEncoder.encode(data).byteLength),
+    maxBufferBytes <= 0 ? maxBufferBytes : Math.max(2 * maxBufferBytes, CLEAR_TERMINAL_TEXT.length),
   );
   return { ...cleared, textStartOffset: cleared.nextOffset };
 }

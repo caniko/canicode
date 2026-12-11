@@ -28,6 +28,7 @@ import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
+const FILE_DATABASE_PRAGMAS = "PRAGMA cache_size = -8000; PRAGMA temp_store = FILE;";
 
 export interface SqliteClientConfig {
   readonly filename: string;
@@ -35,6 +36,8 @@ export interface SqliteClientConfig {
   readonly spanAttributes?: Record<string, unknown> | undefined;
   /** Ignored for in-memory databases, which cannot share a second connection. */
   readonly readerWorker?: boolean | undefined;
+  /** Number of lazy WAL readers when readerWorker is enabled. Zero routes reads to the writer. */
+  readonly readerCount?: number | undefined;
   /** Runs the writer and WAL checkpoints off the event loop. Ignored for in-memory databases. */
   readonly writerWorker?: boolean | undefined;
 }
@@ -214,6 +217,7 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  next.exec(${JSON.stringify(FILE_DATABASE_PRAGMAS)});
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -352,7 +356,7 @@ const failedWith = (
 const endsReadTransaction = (sql: string) => /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test(sql);
 
 // WAL readers run concurrently; one worker serialized every read behind the slowest transaction.
-const READER_POOL_SIZE = 4;
+const DEFAULT_READER_POOL_SIZE = 2;
 const READER_STARTUP_TIMEOUT = Duration.seconds(10);
 const READER_RETRY_DELAY = Duration.seconds(1);
 const READER_RETRY_MAX_DELAY = Duration.minutes(1);
@@ -812,6 +816,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
           }),
       }).pipe(Effect.orDie),
     );
+    if (isFileDatabase) {
+      yield* Effect.try({
+        try: () => db.exec(FILE_DATABASE_PRAGMAS),
+        catch: (cause) => failed(cause, "Failed to configure database", "open"),
+      });
+    }
     const statementReaderCache = new WeakMap<NodeSqlite.StatementSync, boolean>();
     const hasRows = (statement: NodeSqlite.StatementSync): boolean => {
       const cached = statementReaderCache.get(statement);
@@ -950,10 +960,17 @@ const make = Effect.fn("makeWithDatabase")(function* (
       );
     }
   }
+  const MAX_READER_POOL_SIZE = 16;
+  const resolvedReaderCount =
+    options.readerCount === undefined
+      ? DEFAULT_READER_POOL_SIZE
+      : Number.isSafeInteger(options.readerCount) && options.readerCount >= 0
+        ? Math.min(MAX_READER_POOL_SIZE, options.readerCount)
+        : DEFAULT_READER_POOL_SIZE;
   const readerPool = { unavailable: false };
   const readers =
     options.readerWorker && isFileDatabase
-      ? yield* Effect.forEach(Array.from({ length: READER_POOL_SIZE }), () =>
+      ? yield* Effect.forEach(Array.from({ length: resolvedReaderCount }), () =>
           Effect.map(
             Effect.all([makeReader(options.filename, readerPool), Semaphore.make(1)]),
             ([acquire, lock]) => ({

@@ -39,6 +39,7 @@ import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
 import com.margelo.nitro.renderer.AndroidHost
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
 import java.net.URI
 import java.nio.ByteBuffer
@@ -204,39 +205,88 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     path: String,
     contentType: String,
     onProgress: Callback<(fraction: Double) -> Unit>,
-  ): Promise<Double> =
-    Promise.async {
-      val file = cacheFile(path)
-      val total = file.length().coerceAtLeast(1L)
-      val body = object : RequestBody() {
-        override fun contentType() = contentType.toMediaTypeOrNull()
-        override fun contentLength() = file.length()
-        override fun writeTo(sink: BufferedSink) {
-          var sent = 0L
-          file.source().use { source ->
-            val buffer = okio.Buffer()
-            while (true) {
-              val read = source.read(buffer, 16_384L)
-              if (read == -1L) break
-              sink.write(buffer, read)
-              sent += read
-              onProgress.callAndForget((sent.toDouble() / total.toDouble()).coerceIn(0.0, 1.0))
-            }
+  ): Promise<Double> = startUpload(id) { upload ->
+    uploadCacheFile(upload, url, path, contentType, onProgress) { it.code.toDouble() }
+  }
+
+  override fun uploadCacheFileWithResponse(
+    id: String,
+    url: String,
+    path: String,
+    contentType: String,
+    onProgress: Callback<(fraction: Double) -> Unit>,
+  ): Promise<CacheUploadResponse> = startUpload(id) { upload ->
+    uploadCacheFile(upload, url, path, contentType, onProgress, normalizedUploadClient) { response ->
+      val source = if (response.isSuccessful) response.body?.source() else null
+      val limit = 64 * 1024L
+      check(source?.request(limit + 1) != true) { "Upload response exceeds 64 KiB" }
+      CacheUploadResponse(response.code.toDouble(), source?.readUtf8() ?: "")
+    }
+  }
+
+  private class PendingUpload {
+    private var cancelled = false
+    private var call: Call? = null
+
+    fun register(call: Call) = synchronized(this) {
+      if (cancelled) throw IOException("Canceled")
+      this.call = call
+    }
+
+    fun cancel() = synchronized(this) {
+      cancelled = true
+      call?.cancel()
+    }
+  }
+
+  private fun <T> startUpload(id: String, transfer: (PendingUpload) -> T): Promise<T> {
+    val upload = PendingUpload()
+    check(activeUploads.putIfAbsent(id, upload) == null) { "Upload already active" }
+    return Promise.async {
+      try {
+        transfer(upload)
+      } finally {
+        activeUploads.remove(id, upload)
+      }
+    }
+  }
+
+  private fun <T> uploadCacheFile(
+    upload: PendingUpload,
+    url: String,
+    path: String,
+    contentType: String,
+    onProgress: Callback<(fraction: Double) -> Unit>,
+    client: OkHttpClient = uploadClient,
+    readResponse: (okhttp3.Response) -> T,
+  ): T {
+    val file = cacheFile(path)
+    val total = file.length().coerceAtLeast(1L)
+    val body = object : RequestBody() {
+      override fun contentType() = contentType.toMediaTypeOrNull()
+      override fun contentLength() = file.length()
+      override fun writeTo(sink: BufferedSink) {
+        var sent = 0L
+        file.source().use { source ->
+          val buffer = okio.Buffer()
+          while (true) {
+            val read = source.read(buffer, 16_384L)
+            if (read == -1L) break
+            sink.write(buffer, read)
+            sent += read
+            onProgress.callAndForget((sent.toDouble() / total.toDouble()).coerceIn(0.0, 1.0))
           }
         }
       }
-      val request = Request.Builder().url(url).post(body).build()
-      val call = uploadClient.newCall(request)
-      activeUploads[id] = call
-      try {
-        call.execute().use { response -> response.code.toDouble() }
-      } finally {
-        activeUploads.remove(id, call)
-      }
     }
+    val request = Request.Builder().url(url).post(body).build()
+    val call = client.newCall(request)
+    upload.register(call)
+    return call.execute().use(readResponse)
+  }
 
   override fun cancelUpload(id: String) {
-    activeUploads.remove(id)?.cancel()
+    activeUploads[id]?.cancel()
   }
 
   override fun appVersion(): String {
@@ -567,7 +617,9 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     private val DIGESTS = setOf("MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val uploadClient = OkHttpClient()
-    private val activeUploads = ConcurrentHashMap<String, Call>()
+    // The response waits for both a decoder slot and normalization.
+    private val normalizedUploadClient = uploadClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+    private val activeUploads = ConcurrentHashMap<String, PendingUpload>()
     private val requestSeq = AtomicInteger(0)
     @Volatile private var cachedPushToken: String? = null
 

@@ -1,14 +1,19 @@
 import {
+  NORMALIZED_IMAGE_UPLOAD_MAX_BYTES,
+  NormalizedAttachmentUploadResponse,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   WS_METHODS,
   type AttachmentCreateUploadUrlInput,
   type AttachmentCreateUploadUrlResult,
   type AttachmentDeleteInput,
+  type ChatImageAttachment,
+  type ExecutionEnvironmentCapabilities,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import { mFallback, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -119,7 +124,11 @@ export function deletePendingAttachmentUpload<E>(input: {
 }
 
 export type AttachmentUploadCycleResult =
-  | { readonly status: "uploaded"; readonly attachmentId: string }
+  | {
+      readonly status: "uploaded";
+      readonly attachmentId: string;
+      readonly descriptor?: ChatImageAttachment;
+    }
   | {
       readonly status: "failed";
       readonly step: "mint" | "resolve-url" | "transfer";
@@ -140,7 +149,7 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
   readonly upload: AttachmentCreateUploadUrlInput;
   readonly resolveUploadUrl: (relativeUrl: string) => string | null;
   /** Sends the bytes; interrupting it aborts the transfer. */
-  readonly transport: (url: string) => Effect.Effect<void, TE>;
+  readonly transport: (url: string) => Effect.Effect<void | ChatImageAttachment, TE>;
 }): Effect.Effect<AttachmentUploadCycleResult> {
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
@@ -171,7 +180,27 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
             });
           }
           return input.transport(url).pipe(
-            Effect.as<AttachmentUploadCycleResult>({ status: "uploaded", attachmentId }),
+            Effect.map((descriptor): AttachmentUploadCycleResult => {
+              const accepted =
+                descriptor !== undefined
+                  ? descriptor.id === attachmentId
+                  : input.upload.type !== "normalized-image";
+              if (!accepted) {
+                return {
+                  status: "failed",
+                  step: "transfer",
+                  attachmentId,
+                  error: new Error(
+                    descriptor
+                      ? "Upload response does not match the minted attachment."
+                      : "Normalized upload did not return an image descriptor.",
+                  ),
+                };
+              }
+              return descriptor
+                ? { status: "uploaded", attachmentId, descriptor }
+                : { status: "uploaded", attachmentId };
+            }),
             Effect.catch((error) =>
               Effect.succeed<AttachmentUploadCycleResult>({
                 status: "failed",
@@ -196,6 +225,28 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
       );
     }),
   ).pipe(Effect.withSpan("Attachments.runUploadCycle"));
+}
+
+export function normalizedJxlUploadLimit(
+  capabilities: Pick<ExecutionEnvironmentCapabilities, "normalizedImageUploads"> | undefined,
+): number | undefined {
+  const upload = capabilities?.normalizedImageUploads;
+  return upload?.mimeTypes.includes("image/jxl")
+    ? Math.min(upload.maxUploadBytes, NORMALIZED_IMAGE_UPLOAD_MAX_BYTES)
+    : undefined;
+}
+
+const decodeNormalizedUpload = Schema.decodeUnknownSync(
+  Schema.fromJsonString(NormalizedAttachmentUploadResponse),
+);
+
+export function parseNormalizedImageUpload(status: number, body: string): ChatImageAttachment {
+  if (status !== 200) throw new Error(`Normalized upload failed (${status}).`);
+  const { attachment } = decodeNormalizedUpload(body);
+  if (attachment.mimeType !== "image/png" || !attachment.name.endsWith(".png")) {
+    throw new Error("Normalized upload did not return a PNG.");
+  }
+  return attachment;
 }
 
 /**

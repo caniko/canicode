@@ -16,6 +16,7 @@ import {
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
+import { isJxlImageFile, prepareImageForAttachment } from "~/lib/imageCompression";
 import {
   applyThreadHistoryPage,
   applyThreadStreamItem,
@@ -185,31 +186,64 @@ export const guestAttachmentUrl = (shareId: string, attachmentId: string) =>
 export const guestMediaUrl = (shareId: string, path: string) =>
   `${GUEST_MEDIA_ROUTE}?${GUEST_SHARE_PARAM}=${encodeURIComponent(shareId)}&path=${encodeURIComponent(path)}`;
 
-/**
- * Why these files cannot go with one message, or null. The server checks the same limits; this
- * only says so before the upload.
- */
-export function guestFilesProblem(
-  files: ReadonlyArray<Pick<File, "type" | "size">>,
+export async function prepareGuestFiles(
+  existing: ReadonlyArray<Pick<File, "size">>,
+  added: ReadonlyArray<File>,
   resolve: MessageResolver = m,
-): string | null {
-  if (files.length > GUEST_MESSAGE_MAX_ATTACHMENTS) {
-    return resolve(
-      msg`Attach up to ${{ count: GUEST_MESSAGE_MAX_ATTACHMENTS }} files to a message.`,
-    );
+): Promise<{ files: File[]; problem: null } | { problem: string }> {
+  if (existing.length + added.length > GUEST_MESSAGE_MAX_ATTACHMENTS) {
+    return {
+      problem: resolve(
+        msg`Attach up to ${{ count: GUEST_MESSAGE_MAX_ATTACHMENTS }} files to a message.`,
+      ),
+    };
   }
-  if (files.reduce((total, file) => total + file.size, 0) > GUEST_MESSAGE_MAX_ATTACHMENT_BYTES) {
-    return resolve(msg("Attached files can total up to 10 MB per message."));
-  }
+  const files = added.map((file) => ({ file, jxl: isJxlImageFile(file) }));
   const unsupported = files.some(
-    (file) =>
+    ({ file, jxl }) =>
       file.size === 0 ||
-      (file.type.toLowerCase().startsWith("image/") &&
+      (!jxl &&
+        file.type.toLowerCase().startsWith("image/") &&
         !isProviderSendTurnSupportedImageMimeType(file.type)),
   );
-  return unsupported
-    ? resolve(msg("This file cannot be attached. Images must be PNG, JPEG, GIF, or WebP."))
-    : null;
+  if (unsupported) {
+    return {
+      problem: resolve(
+        msg("This file cannot be attached. Images must be PNG, JPEG, JPEG XL, GIF, or WebP."),
+      ),
+    };
+  }
+  let remaining = GUEST_MESSAGE_MAX_ATTACHMENT_BYTES;
+  for (const file of existing) remaining -= file.size;
+  for (const { file, jxl } of files) if (!jxl) remaining -= file.size;
+  if (remaining < 0)
+    return { problem: resolve(msg("Attached files can total up to 10 MB per message.")) };
+
+  const prepared: File[] = [];
+  for (const { file, jxl } of files) {
+    if (!jxl) {
+      prepared.push(file);
+      continue;
+    }
+    if (remaining === 0)
+      return { problem: resolve(msg("Attached files can total up to 10 MB per message.")) };
+    const result = await prepareImageForAttachment(file, remaining).catch(
+      () => ({ ok: false, reason: "unreadable" }) as const,
+    );
+    if (!result.ok) {
+      return {
+        problem:
+          result.reason === "unreadable"
+            ? resolve(msg`'${{ name: file.name }}' could not be read as an image.`)
+            : resolve(
+                msg`'${{ name: file.name }}' is too large to attach, even after compression.`,
+              ),
+      };
+    }
+    remaining -= result.file.size;
+    prepared.push(result.file);
+  }
+  return { files: prepared, problem: null };
 }
 
 /**

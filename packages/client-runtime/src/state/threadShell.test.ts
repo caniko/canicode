@@ -64,6 +64,26 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
 }
 
 describe("v2 thread shell lists", () => {
+  it("keeps list tags current while the thread is running", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const runId = RunId.make("paperclip-run");
+    const raw = {
+      ...v2ThreadShell,
+      status: "running" as const,
+      activeRunId: runId,
+      latestRunId: runId,
+    };
+    const snapshot = { ...v2ShellSnapshot, threads: [raw] };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const dispose = registry.mount(threads.quietThreadShellsAtom);
+    expect(registry.get(threads.quietThreadShellsAtom)[0]?.tags).toBeUndefined();
+    const tagged = { ...raw, tags: ["paperclip"] };
+    registry.set(snapshotAtom(environmentId), { ...snapshot, threads: [tagged] });
+    expect(registry.get(threads.quietThreadShellsAtom)[0]?.tags).toEqual(["paperclip"]);
+    dispose();
+    registry.dispose();
+  });
+
   it("updates cached point and list reads on connection loss and recovery without changing runtime", () => {
     const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
       environmentId,

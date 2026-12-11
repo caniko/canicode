@@ -608,6 +608,125 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   );
 
   it.live.skipIf(windowsHost)(
+    "does not let an older failing Claude refresh overwrite a newer account switch published by usage refresh",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixtures = yield* makeTildeProviderFixtures();
+        const accountConfigPath = path.join(fixtures.claudeHomePath, ".claude.json");
+        yield* fs.writeFileString(
+          accountConfigPath,
+          JSON.stringify({ oauthAccount: { organizationUuid: "org-a" } }),
+        );
+
+        let fullProbeMode: "account-a" | "block-then-reject" = "account-a";
+        let expectUsageRefresh = false;
+        let releaseBlockedFullProbe: (() => void) | undefined;
+        let blockedFullProbeStartedResolve: (() => void) | undefined;
+        const blockedFullProbeStarted = new Promise<void>((resolve) => {
+          blockedFullProbeStartedResolve = resolve;
+        });
+
+        const claudeId = ProviderInstanceId.make("claude_stale_reject_race");
+        const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(() => {
+          const isUsageOnly = expectUsageRefresh;
+          return {
+            close: () => {},
+            initializationResult: async () => {
+              if (isUsageOnly) {
+                return {
+                  commands: [],
+                  account: {
+                    email: "account-b@example.com",
+                    subscriptionType: "pro",
+                    tokenSource: "oauth",
+                  },
+                };
+              }
+              if (fullProbeMode === "block-then-reject") {
+                if (releaseBlockedFullProbe === undefined) {
+                  const gate = new Promise<void>((resolve) => {
+                    releaseBlockedFullProbe = resolve;
+                  });
+                  blockedFullProbeStartedResolve?.();
+                  await gate;
+                  throw new Error("stale old-account probe failed");
+                }
+                // Second retry attempt after invalidation also fails, simulating an interrupted old refresh.
+                throw new Error("retry after switch failed");
+              }
+              return {
+                commands: [{ name: "last-good", description: "", argumentHint: "" }],
+                account: {
+                  email: "account-a@example.com",
+                  subscriptionType: "pro",
+                  tokenSource: "oauth",
+                },
+              };
+            },
+            usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+              rate_limits_available: true,
+              rate_limits: {
+                five_hour: {
+                  utilization: isUsageOnly ? 42 : 12,
+                  resets_at: "2026-07-18T14:39:00Z",
+                },
+              },
+            }),
+          } as unknown as ReturnType<typeof ClaudeSdk.query>;
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+
+        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [claudeId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              usageAccess: "allowed",
+              config: makeClaudeConfig({
+                enabled: true,
+                binaryPath: fixtures.claudeBinaryPath,
+                homePath: fixtures.claudeHomePath,
+              }),
+            },
+          },
+        });
+        const claude = (yield* registry.getInstance(claudeId))!;
+        const initial = yield* claude.snapshot.refresh;
+        expect(initial.auth.email).toBe("account-a@example.com");
+        expect(initial.auth.workspaceId).toBe("org-a");
+
+        // Start a refresh for account A that blocks mid-probe.
+        yield* claude.invalidateCaches ?? Effect.void;
+        fullProbeMode = "block-then-reject";
+        const staleRefreshFiber = yield* Effect.forkScoped(claude.snapshot.refresh);
+        yield* Effect.promise(() => blockedFullProbeStarted);
+
+        // Concurrently switch accounts and publish account B via usage refresh.
+        yield* fs.writeFileString(
+          accountConfigPath,
+          JSON.stringify({ oauthAccount: { organizationUuid: "org-b" } }),
+        );
+        expectUsageRefresh = true;
+        yield* claude.snapshot.refreshUsage!;
+        expectUsageRefresh = false;
+        const afterSwitch = yield* claude.snapshot.getSnapshot;
+        expect(afterSwitch.auth.email).toBe("account-b@example.com");
+        expect(afterSwitch.auth.workspaceId).toBe("org-b");
+
+        // Now let the older refresh reject; it must NOT overwrite account B with warning/unknown or account A.
+        releaseBlockedFullProbe!();
+        yield* Fiber.join(staleRefreshFiber);
+        const finalSnapshot = yield* claude.snapshot.getSnapshot;
+        expect(finalSnapshot.status).toBe("ready");
+        expect(finalSnapshot.auth.email).toBe("account-b@example.com");
+        expect(finalSnapshot.auth.workspaceId).toBe("org-b");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
     "reads the local Claude organization only after granting usage access, without enabling resets",
     () =>
       Effect.gen(function* () {

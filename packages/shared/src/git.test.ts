@@ -5,9 +5,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyGitStatusStreamEvent,
   formatGeneratedBranchName,
+  hasWorktreeConfigExtension,
   isBareGitConfig,
   isTemporaryWorktreeBranch,
   normalizeGitRemoteUrl,
+  parseCoreWorktreeFromGitConfig,
   parseGitRemoteRepository,
   parseOriginUrlFromGitConfig,
   resolveAutoFeatureBranchName,
@@ -142,6 +144,36 @@ describe("isBareGitConfig", () => {
     }
     expect(isBareGitConfig("[core]\nbare = 2\nbare = 0\n")).toBe(false);
     expect(isBareGitConfig("[core]\nbare = false\nbare = -2\n")).toBe(true);
+  });
+});
+
+describe("parseCoreWorktreeFromGitConfig", () => {
+  it("reads core.worktree including Git escapes, quoted edge whitespace, and inline headers", () => {
+    expect(parseCoreWorktreeFromGitConfig("[core]\n\tworktree = /srv/app\n")).toBe("/srv/app");
+    expect(
+      parseCoreWorktreeFromGitConfig('[core] worktree = "/srv/my app" # trailing comment\n'),
+    ).toBe("/srv/my app");
+    expect(parseCoreWorktreeFromGitConfig('[core]\n\tworktree = " /srv/a\\tb " # padded\n')).toBe(
+      " /srv/a\tb ",
+    );
+    expect(parseCoreWorktreeFromGitConfig("[core]\n\tworktree = \u00a0rel/wt\u2028dir\n")).toBe(
+      "\u00a0rel/wt\u2028dir",
+    );
+    expect(parseCoreWorktreeFromGitConfig("[core]\n\tworktree = /old\n\tworktree = /new\n")).toBe(
+      "/new",
+    );
+    expect(parseCoreWorktreeFromGitConfig("[other]\n\tworktree = /ignored\n")).toBeNull();
+    expect(parseCoreWorktreeFromGitConfig("[core]\n\tbare = false\n")).toBeNull();
+  });
+});
+
+describe("hasWorktreeConfigExtension", () => {
+  it("detects extensions.worktreeConfig with Git boolean semantics", () => {
+    expect(hasWorktreeConfigExtension("[extensions]\n\tworktreeConfig = true\n")).toBe(true);
+    expect(hasWorktreeConfigExtension("[extensions]\n\tworktreeConfig = yes\n")).toBe(true);
+    expect(hasWorktreeConfigExtension("[extensions]\n\tworktreeConfig\n")).toBe(true);
+    expect(hasWorktreeConfigExtension("[extensions]\n\tworktreeConfig = false\n")).toBe(false);
+    expect(hasWorktreeConfigExtension("[core]\n\tbare = false\n")).toBe(false);
   });
 });
 

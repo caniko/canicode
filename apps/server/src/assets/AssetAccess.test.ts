@@ -232,6 +232,7 @@ describe("AssetAccess", () => {
       const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-media-outside-" });
       for (const [name, mimeType] of [
         ["screenshot.png", "image/png"],
+        ["screenshot.jxl", "image/jxl"],
         ["recording.mp4", "video/mp4"],
         ["recording.webm", "video/webm"],
         ["report.html", "text/html"],
@@ -1489,77 +1490,90 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("serves a host's credentialed media through that host's driver", () => {
-    const fetched: Array<{
-      url: string;
-      headers: Readonly<Record<string, string>>;
-      repository?: string;
-    }> = [];
-    const url = "https://github.com/owner/repo/blob/main/docs/shot.png";
-    const media = sourceControlDefinitions.mediaUrl(url)!;
-    const layerDrivers = Layer.succeed(BuiltInDrivers.SourceControlDrivers, [
-      {
-        driver: { kind: media.definition.kind, definition: media.definition },
-        instance: fakeSourceControlDriverInstance(media.definition.kind, {
-          pullRequests: null,
-          fetchMedia: (request) =>
-            Effect.sync(() => {
-              fetched.push(request);
-              return HttpClientResponse.fromWeb(
-                HttpClientRequest.get(request.url),
-                new Response("bytes", { status: 206, headers: { "content-length": "5" } }),
-              );
-            }),
-        }),
-      },
-    ]);
-    // Clients that predate `repository` get the checkout's.
-    const layerIdentities = Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
-      resolve: () =>
-        Effect.succeed({
-          canonicalKey: "github.com/owner/repo",
-          locator: { source: "git-remote", remoteName: "origin", remoteUrl: "" },
-          provider: media.definition.kind,
-          owner: "owner",
-          name: "repo",
-        }),
-    });
-    return Effect.gen(function* () {
-      const decodeAssetCreateUrlInput = Schema.decodeEffect(AssetCreateUrlInput);
-
-      // Every client and server release spells the resource this way on the wire.
-      const { resource } = yield* decodeAssetCreateUrlInput({
-        resource: { _tag: "github-media", cwd: "/repo", url },
-      });
-      const issued = yield* issueAssetUrl({ resource });
-      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-      const separator = suffix.indexOf("/");
-      const asset = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
-      expect(asset).toEqual({
-        kind: "source-control-media",
-        url: media.fetchUrl,
-        cwd: "/repo",
-        expiresAt: issued.expiresAt,
-      });
-      if (asset?.kind !== "source-control-media") return;
-
-      const response = yield* sourceControlMediaResponse(asset, {
-        range: "bytes=0-4",
-        cookie: "session",
-      });
-      expect(fetched).toEqual([
-        { url: media.fetchUrl, headers: { range: "bytes=0-4" }, repository: "owner/repo" },
+  it.effect.each([
+    ["png", "image/png"],
+    ["jxl", "image/jxl"],
+  ] as const)(
+    "serves credentialed %s media through that host's driver",
+    ([extension, mimeType]) => {
+      const fetched: Array<{
+        url: string;
+        headers: Readonly<Record<string, string>>;
+        repository?: string;
+      }> = [];
+      const url = `https://github.com/owner/repo/blob/main/docs/shot.${extension}`;
+      const media = sourceControlDefinitions.mediaUrl(url)!;
+      const layerDrivers = Layer.succeed(BuiltInDrivers.SourceControlDrivers, [
+        {
+          driver: { kind: media.definition.kind, definition: media.definition },
+          instance: fakeSourceControlDriverInstance(media.definition.kind, {
+            pullRequests: null,
+            fetchMedia: (request) =>
+              Effect.sync(() => {
+                fetched.push(request);
+                return HttpClientResponse.fromWeb(
+                  HttpClientRequest.get(request.url),
+                  new Response("bytes", {
+                    status: 206,
+                    headers: {
+                      "content-length": "5",
+                      ...(extension === "jxl"
+                        ? { "content-type": "application/octet-stream" }
+                        : {}),
+                    },
+                  }),
+                );
+              }),
+          }),
+        },
       ]);
-      expect(response.status).toBe(206);
-      // The upstream sent no type, so it comes from the file name the host gave the media.
-      expect(response.headers["content-type"]).toBe("image/png");
-      expect(response.headers["content-length"]).toBe("5");
+      // Clients that predate `repository` get the checkout's.
+      const layerIdentities = Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+        resolve: () =>
+          Effect.succeed({
+            canonicalKey: "github.com/owner/repo",
+            locator: { source: "git-remote", remoteName: "origin", remoteUrl: "" },
+            provider: media.definition.kind,
+            owner: "owner",
+            name: "repo",
+          }),
+      });
+      return Effect.gen(function* () {
+        const decodeAssetCreateUrlInput = Schema.decodeEffect(AssetCreateUrlInput);
 
-      // A pull request's own repository wins over the checkout it is shown in.
-      yield* sourceControlMediaResponse({ ...asset, repository: "enterprise/private" }, {});
-      expect(fetched.at(-1)?.repository).toBe("enterprise/private");
-    }).pipe(Effect.provide(Layer.mergeAll(layerTest, layerDrivers, layerIdentities)));
-  });
+        // Every client and server release spells the resource this way on the wire.
+        const { resource } = yield* decodeAssetCreateUrlInput({
+          resource: { _tag: "github-media", cwd: "/repo", url },
+        });
+        const issued = yield* issueAssetUrl({ resource });
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        const asset = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+        expect(asset).toEqual({
+          kind: "source-control-media",
+          url: media.fetchUrl,
+          cwd: "/repo",
+          expiresAt: issued.expiresAt,
+        });
+        if (asset?.kind !== "source-control-media") return;
+
+        const response = yield* sourceControlMediaResponse(asset, {
+          range: "bytes=0-4",
+          cookie: "session",
+        });
+        expect(fetched).toEqual([
+          { url: media.fetchUrl, headers: { range: "bytes=0-4" }, repository: "owner/repo" },
+        ]);
+        expect(response.status).toBe(206);
+        expect(response.headers["content-type"]).toBe(mimeType);
+        expect(response.headers["content-length"]).toBe("5");
+
+        // A pull request's own repository wins over the checkout it is shown in.
+        yield* sourceControlMediaResponse({ ...asset, repository: "enterprise/private" }, {});
+        expect(fetched.at(-1)?.repository).toBe("enterprise/private");
+      }).pipe(Effect.provide(Layer.mergeAll(layerTest, layerDrivers, layerIdentities)));
+    },
+  );
 
   it.effect("refuses media no host keeps behind a credential, without echoing the URL", () =>
     Effect.gen(function* () {

@@ -6,11 +6,14 @@ import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.t
 import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 export type ProviderOrchestrationAdapterInfrastructure =
   | ClaudeAdapterV2.ClaudeAgentSdkQueryRunner
   | CodexAdapterV2.CodexAppServerClientFactory
-  | IdAllocator.IdAllocatorV2;
+  | IdAllocator.IdAllocatorV2
+  | WorkspaceEnvironment.WorkspaceEnvironmentService;
 
 // Subagent threads created before short ids keep their stored id when an adapter resumes them.
 export const layerIdAllocator = Layer.unwrap(
@@ -36,4 +39,11 @@ export const layer = Layer.mergeAll(
   CodexAdapterV2.layerAppServerClientFactory,
   layerIdAllocator,
   ProviderContinuationRequests.layer,
+  Layer.unwrap(
+    HostProcess.Environment.pipe(
+      Effect.map((hostEnvironment) =>
+        WorkspaceEnvironment.layerWorkspaceEnvironment({ hostEnvironment }),
+      ),
+    ),
+  ),
 );

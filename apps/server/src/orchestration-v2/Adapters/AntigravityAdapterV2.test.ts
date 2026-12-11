@@ -96,6 +96,58 @@ function permissionRequest(
 }
 
 describe("AntigravityAdapterV2 flavor", () => {
+  it("denies native child launches even in full-access on a Paperclip turn", () => {
+    const request = permissionRequest("native-child", []);
+    const policy = {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: "/checkout",
+    } as const;
+    for (const title of [
+      "Run invoke_subagent",
+      "Run start_subagent?",
+      "Running define_subagent?",
+      "Running swarm",
+      "Run run_workflow?",
+      "Running schedule",
+      "schedule",
+    ]) {
+      const launch = { ...request, toolCall: { ...request.toolCall, title } };
+      assert.equal(
+        flavor.permissionDisposition?.({ ...policy, disableNativeSubagents: true }, launch),
+        "deny",
+      );
+      assert.notEqual(flavor.permissionDisposition?.(policy, launch), "deny");
+    }
+  });
+
+  it("uses structured swarm operations rather than their display titles", () => {
+    const policy = {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: "/checkout",
+      disableNativeSubagents: true,
+    } as const;
+    const request = permissionRequest("swarm-operation", []);
+    for (const [swarm, title, rawInput, disposition] of [
+      [{ tool: "swarm", action: "add" }, "Add swarm worker @researcher", {}, "deny"],
+      [{ tool: "post_message" }, "Post to #research", {}, "deny"],
+      [{ tool: "read_board" }, "Read swarm board", {}, "allow"],
+      [{ tool: "swarm_wait" }, "Wait for swarm board", {}, "allow"],
+      [{ tool: "swarm" }, "Run swarm?", { action: "status" }, "allow"],
+      [{ tool: "swarm", action: "models" }, "Running swarm", {}, "allow"],
+    ] as const) {
+      assert.equal(
+        flavor.permissionDisposition?.(policy, {
+          ...request,
+          toolCall: { ...request.toolCall, title, rawInput, _meta: { antigravity: { swarm } } },
+        }),
+        disposition,
+        title,
+      );
+    }
+  });
+
   it("keeps a successful subagent launch running until the parent turn becomes idle", () => {
     const batch = flavor.extractSubagentUpdate?.({
       toolCallId: "trajectory:4",
@@ -175,11 +227,12 @@ const layerSession = Layer.mergeAll(
 
 describe("AntigravityAdapterV2 compaction", () => {
   it.live.each([
-    { nativeGoals: true, compact: false },
-    { nativeGoals: false, compact: true },
+    { nativeGoals: true, compact: false, drift: false },
+    { nativeGoals: false, compact: true, drift: false },
+    { nativeGoals: false, compact: true, drift: true },
   ])(
-    "negotiates native goals ($nativeGoals) and advertised compaction ($compact)",
-    ({ nativeGoals, compact }) =>
+    "negotiates goals ($nativeGoals), compaction ($compact), and exact selection (drift: $drift)",
+    ({ nativeGoals, compact, drift }) =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const fileSystem = yield* FileSystem.FileSystem;
@@ -198,6 +251,9 @@ describe("AntigravityAdapterV2 compaction", () => {
           readonly names: ReadonlyArray<string>;
           readonly cwd: string;
         } | null>(null);
+        const spawnedRuntime = yield* Ref.make<
+          AcpSessionRuntime.AcpSessionRuntime["Service"] | null
+        >(null);
         const adapter = yield* makeAntigravityAdapterV2({
           instanceId,
           selfInvocation: yield* resolveSelfInvocation(),
@@ -211,12 +267,14 @@ describe("AntigravityAdapterV2 compaction", () => {
                 cwd: input.cwd,
                 env: {
                   T3_ACP_ANTIGRAVITY: "1",
+                  ...(drift ? { T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL: "1" } : {}),
                   T3_ACP_AVAILABLE_COMMANDS: compact ? "compact" : "",
                   T3_ACP_REQUEST_LOG_PATH: requestLog,
                 },
               },
             }).pipe(
               Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.tap((runtime) => Ref.set(spawnedRuntime, runtime)),
               Effect.map((runtime) => ({
                 ...runtime,
                 drainEvents: Deferred.succeed(startupMilestone, undefined).pipe(
@@ -243,11 +301,16 @@ describe("AntigravityAdapterV2 compaction", () => {
               : Effect.void,
         });
         const threadId = ThreadId.make("thread-antigravity-compaction");
-        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const modelSelection = {
+          instanceId,
+          model: "gemini-test-low",
+          ...(drift ? { options: [{ id: "thought_level", value: "high" }] } : {}),
+        };
         const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: process.cwd(),
+          requireExactModelSelection: drift,
         });
         const opening = yield* adapter
           .openSession({
@@ -273,6 +336,11 @@ describe("AntigravityAdapterV2 compaction", () => {
           modelSelection,
           runtimePolicy,
         });
+        if (drift) {
+          const runtime = yield* Ref.get(spawnedRuntime);
+          if (runtime === null) return yield* Effect.die("Missing ACP runtime");
+          yield* runtime.setConfigOption("thought_level", "low");
+        }
         const turnInput = makeTurnInput({
           threadId,
           providerThread,
@@ -288,14 +356,20 @@ describe("AntigravityAdapterV2 compaction", () => {
             Stream.takeUntil((event) => event.type === "turn.terminal"),
             Stream.runCollect,
           );
-          assert.isTrue(
-            events.some(
-              (event) =>
-                event.type === "turn_item.updated" &&
-                event.turnItem.type === "compaction" &&
-                event.turnItem.status === "completed",
-            ),
-          );
+          if (drift) {
+            assert.isTrue(
+              events.some((event) => event.type === "turn.terminal" && event.status === "failed"),
+            );
+          } else {
+            assert.isTrue(
+              events.some(
+                (event) =>
+                  event.type === "turn_item.updated" &&
+                  event.turnItem.type === "compaction" &&
+                  event.turnItem.status === "completed",
+              ),
+            );
+          }
         } else {
           const error = yield* compactThread!(turnInput).pipe(Effect.flip);
           assert.instanceOf(error, ProviderAdapter.ProviderAdapterTurnStartError);
@@ -307,7 +381,8 @@ describe("AntigravityAdapterV2 compaction", () => {
           .map((line) => JSON.parse(line) as { method?: string; params?: { prompt?: unknown } })
           .filter((request) => request.method === "session/prompt")
           .map((request) => request.params?.prompt);
-        assert.deepEqual(prompts, compact ? [[{ type: "text", text: "/compact" }]] : []);
+        assert.deepEqual(prompts, compact && !drift ? [[{ type: "text", text: "/compact" }]] : []);
+        if (drift) return;
 
         const goalEvents = yield* session.events.pipe(
           Stream.takeUntil((event) => event.type === "turn.terminal"),
@@ -364,6 +439,11 @@ describe("AntigravityAdapterV2 profile MCP wait", () => {
       const runtime = yield* flavor.makeRuntime({
         cwd: profileDirectory,
         mcpServers: [],
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: profileDirectory,
+        },
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
       const dispatched = yield* Deferred.make<void>();
       const prompt = yield* Effect.forkChild(runtime.prompt({ prompt: [] }, { dispatched }), {

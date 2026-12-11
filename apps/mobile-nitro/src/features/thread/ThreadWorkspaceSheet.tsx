@@ -1,21 +1,34 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import {
-  isAtomCommandInterrupted,
+  buildHomeProjectScopes,
+  findHomeProjectScope,
+} from "@t3tools/client-runtime/state/home-project-scopes";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { ProjectId } from "@t3tools/contracts";
+import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ProjectId } from "@t3tools/contracts";
+import {
+  buildThreadWorkspaceMoveCatalog,
+  isThreadEligibleForWorkspaceMove,
+  isThreadIdleForWorkspaceMove,
+  type ThreadWorkspaceMoveSelection,
+} from "@t3tools/client-runtime/thread-workspace-move";
 import { msg } from "gt-i18n";
-import { useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
+import mesloRegular from "../../assets/fonts/MesloLGS-NF-Regular.ttf";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
+import type { SheetStackNavigationOptions } from "../../navigation/createSheetStackNavigator.tsx";
+import { showChatsList } from "../../navigation/rootNavigation.ts";
+import { useOptionalSplitView } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { readPreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
@@ -26,12 +39,18 @@ import {
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { impactHaptic } from "../../ui/uikit.ts";
-import { type MissingWorkspaceState, useCanMoveThreadWorkspace } from "./useThreadWorkspace.ts";
+import { dismissKeyboard, impactHaptic } from "../../ui/uikit.ts";
+import { requestRevealHomeThread, saveHomeListFilters } from "../home/home-list-filters.ts";
+import {
+  failedThreadWorkspaceMoves,
+  type MissingWorkspaceState,
+  useCanMoveThreadWorkspace,
+} from "./useThreadWorkspace.ts";
 
 export function MissingWorkspaceCard(props: {
   readonly thread: EnvironmentThreadShell;
@@ -42,11 +61,7 @@ export function MissingWorkspaceCard(props: {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const permitted = useCanMoveThreadWorkspace(thread.environmentId);
-  const canMove =
-    permitted &&
-    thread.archivedAt === null &&
-    thread.lineage.relationshipToParent !== "subagent" &&
-    threadCanStartHandoff(thread.handoff);
+  const canMove = permitted && isThreadEligibleForWorkspaceMove(thread);
 
   return (
     <View
@@ -101,183 +116,427 @@ export function MissingWorkspaceCard(props: {
   );
 }
 
-/** apps/mobile's ThreadWorkspaceSheet: moves a thread to another project or scratch workspace. */
+function WorkspaceBadge({ label }: { readonly label: string }) {
+  const theme = useTheme();
+  return (
+    <View
+      layout={{ alignSelf: "flex-start", paddingHorizontal: 8, paddingVertical: 3 }}
+      style={{ background: theme.subtle, cornerRadius: 10 }}
+    >
+      <Text fontSize={12} color={theme.secondary}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function DestinationRow(props: {
+  readonly leading: ReactNode;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly badge?: string | undefined;
+  readonly path?: boolean;
+  readonly selected: boolean;
+  readonly onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={props.onPress}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+      }}
+    >
+      {props.leading}
+      <View layout={{ flex: 1, gap: 3 }}>
+        <Text fontSize={15} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
+          {props.title}
+        </Text>
+        <Text
+          {...(props.path ? { font: mesloRegular } : {})}
+          fontSize={12}
+          color={theme.secondary}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {props.subtitle}
+        </Text>
+        {props.badge ? <WorkspaceBadge label={props.badge} /> : null}
+      </View>
+      <Icon
+        name={props.selected ? "checkmark.circle.fill" : "circle"}
+        size={20}
+        color={props.selected ? theme.primary : theme.iconMuted}
+      />
+    </Pressable>
+  );
+}
+
+function WorkspaceEmptyState(props: { readonly title: string; readonly detail: string }) {
+  const theme = useTheme();
+  return (
+    <GroupedSection>
+      <View layout={{ padding: 16, gap: 6 }}>
+        <Text fontSize={15} fontWeight="semibold" color={theme.foreground}>
+          {props.title}
+        </Text>
+        <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+          {props.detail}
+        </Text>
+      </View>
+    </GroupedSection>
+  );
+}
+
 export function ThreadWorkspaceSheet() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const split = useOptionalSplitView();
   const focused = useIsFocused();
   const params = useRoute().params as DetailRoutes["ThreadWorkspace"];
   const { environmentId, threadId, mode } = params;
   const thread = useAtomValue(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
   const current = useAtomValue(projectAtomOrNone(environmentId, thread?.projectId));
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
-  const projects = allProjects.filter(
-    (project) =>
-      project.environmentId === environmentId &&
-      project.archivedAt == null &&
-      !project.isScratch &&
-      (project.id !== thread?.projectId || thread.worktreePath !== null),
+  const attemptKey = `${environmentId}:${threadId}`;
+  const [failure, setFailure] = useState(() => {
+    const attempt = failedThreadWorkspaceMoves.get(attemptKey);
+    return mode === "scratch" && attempt?.target !== "scratch" ? undefined : attempt;
+  });
+  const [selection, setSelection] = useState<ThreadWorkspaceMoveSelection | null>(
+    () => failure?.target ?? null,
   );
-  const [selection, setSelection] = useState<ProjectId | "scratch" | null>(null);
+  const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const [movedProject, setMovedProject] = useState<ProjectId | null>(null);
+  const retryTarget = failure?.target ?? null;
+  useLayoutEffect(
+    () =>
+      navigation.addListener("beforeRemove", (event) => {
+        if (inFlight.current) event.preventDefault();
+      }),
+    [navigation],
+  );
+  useLayoutEffect(() => {
+    const options = {
+      dismissable: !pending,
+      onAndroidBackPress: pending ? () => undefined : undefined,
+    } satisfies SheetStackNavigationOptions;
+    navigation.setOptions(options);
+  }, [navigation, pending]);
   const source = thread?.worktreePath ?? current?.workspaceRoot;
+  const noProject = m(msg("No project"));
+  const title =
+    mode === "scratch" ? m(msg("Continue without project")) : m(msg("Move thread to project"));
+  const catalog = buildThreadWorkspaceMoveCatalog({
+    environmentId,
+    threads: thread ? [thread] : [],
+    projects: allProjects,
+    query,
+    retryTarget,
+    scratchSearchTerms: [noProject],
+  });
+  const selected = mode === "scratch" ? "scratch" : selection;
+  const selectionVisible =
+    selection === "scratch"
+      ? catalog.showScratch
+      : catalog.projects.some(({ project }) => project.id === selection);
+  const eligible = thread != null && isThreadEligibleForWorkspaceMove(thread);
+  const idle = thread != null && isThreadIdleForWorkspaceMove(thread);
+  const canSubmit = eligible && idle && (mode === "scratch" || selectionVisible);
+  const error = pending
+    ? null
+    : eligible && !idle
+      ? m(msg("Finish or stop the thread's current work before moving it."))
+      : (failure?.error ?? null);
+  const isRetry = canSubmit && failure !== undefined && retryTarget === selected;
 
-  const submit = async () => {
+  const close = () => {
+    if (!inFlight.current && focused && navigation.isFocused()) navigation.goBack();
+  };
+  const showInProject = (projectId: ProjectId) => {
+    const scopes = buildHomeProjectScopes(
+      {
+        projects: allProjects,
+        environmentId,
+        projectGroupingMode: readPreferences().projectGroupingMode,
+      },
+      m,
+    );
+    const scope = findHomeProjectScope(scopes, `${environmentId}:${projectId}`);
+    if (scope !== null) {
+      saveHomeListFilters({ environmentId, projectKey: scope.key });
+      requestRevealHomeThread({ environmentId, threadId });
+    }
+    const rootRoute: string | undefined = navigation.getState().routes[0]?.name;
+    if (rootRoute === "Chats") {
+      if (split !== null && !split.isCollapsed) {
+        close();
+        split.showSidebar();
+      } else {
+        navigation.popToTop();
+      }
+    } else {
+      close();
+      showChatsList();
+    }
+  };
+
+  const submit = async (destination: ThreadWorkspaceMoveSelection | null) => {
+    if (destination === null || inFlight.current || !eligible || !idle || movedProject !== null) {
+      return;
+    }
+    const fail = (error: string) => {
+      const attempt = { target: destination, error };
+      failedThreadWorkspaceMoves.set(attemptKey, attempt);
+      setFailure(attempt);
+    };
     const target =
-      mode === "scratch" || selection === "scratch"
+      destination === "scratch"
         ? ({ type: "scratch" } as const)
-        : selection === null
-          ? null
-          : ({ type: "project", projectId: selection } as const);
-    if (target === null || pending) return;
+        : ({ type: "project", projectId: destination } as const);
+    dismissKeyboard();
     impactHaptic();
+    inFlight.current = true;
     setPending(true);
-    setError(null);
     const result = await runAtomCommand(
       appAtomRegistry,
       projectEnvironment.moveThreadWorkspace,
       { environmentId, input: { threadId, target } },
       { reportFailure: false },
     );
+    inFlight.current = false;
     setPending(false);
     if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) return;
-      setError(
+      fail(
         errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
           mNow(msg("Could not change the workspace.")),
       );
       return;
     }
-    if (focused) navigation.goBack();
+    failedThreadWorkspaceMoves.delete(attemptKey);
+    setFailure(undefined);
+    if (target.type === "project") setMovedProject(result.value.projectId);
+    else close();
   };
 
+  const submitFromSearch = (submittedQuery: string) => {
+    if (inFlight.current) return;
+    if (submittedQuery !== query) setQuery(submittedQuery);
+    const submittedCatalog = buildThreadWorkspaceMoveCatalog({
+      environmentId,
+      threads: thread ? [thread] : [],
+      projects: allProjects,
+      query: submittedQuery,
+      retryTarget,
+      scratchSearchTerms: [noProject],
+    });
+    if (selection !== null) {
+      const submittedSelectionVisible =
+        selection === "scratch"
+          ? submittedCatalog.showScratch
+          : submittedCatalog.projects.some(({ project }) => project.id === selection);
+      if (submittedSelectionVisible) {
+        void submit(selection);
+        return;
+      }
+    }
+    if (submittedCatalog.filteredCount === 1) {
+      const destination = submittedCatalog.projects[0]?.project.id ?? "scratch";
+      setSelection(destination);
+      if (selection === null) void submit(destination);
+    }
+  };
+
+  if (movedProject !== null) {
+    return (
+      <View layout={{ flex: 1 }} style={{ background: theme.sheet }}>
+        <NavigationBar title={{ text: title }} />
+        <ScrollPage
+          gap={16}
+          paddingTop={16}
+          paddingBottom={24}
+          paddingHorizontal={20}
+          background={theme.sheet}
+        >
+          <Text fontSize={15} fontWeight="semibold" color={theme.foreground}>
+            {m(msg("Thread moved"))}
+          </Text>
+          <Button
+            label={m(msg("Show in project"))}
+            tone="primary"
+            fullWidth
+            onPress={() => showInProject(movedProject)}
+          />
+          <Button label={m(msg("Done"))} tone="text" fullWidth onPress={close} />
+        </ScrollPage>
+      </View>
+    );
+  }
+
   return (
-    <ScrollPage
-      gap={16}
-      paddingTop={16}
-      paddingBottom={24}
-      paddingHorizontal={20}
-      background={theme.sheet}
-    >
-      <Text key="intro" fontSize={14} color={theme.secondary} numberOfLines={0}>
-        {mode === "scratch"
-          ? m(msg("This thread will continue in an empty folder. Its conversation stays here."))
-          : m(msg("The conversation stays with the thread. Files stay in their current folder."))}
-      </Text>
-      {mode === "project" && source ? (
-        <View key="source" layout={{ gap: 4 }}>
-          <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
-            {m(msg("Current folder"))}
-          </Text>
-          <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-            {source}
-          </Text>
-        </View>
-      ) : null}
-      {mode === "project" ? (
-        <GroupedSection key="choices">
-          {projects.map((project) => {
-            const selected = selection === project.id;
-            return (
-              <Pressable
-                key={project.id}
-                onPress={() => {
-                  if (!pending) setSelection(project.id);
-                }}
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 12,
-                  paddingLeft: 14,
-                  paddingRight: 14,
-                  paddingTop: 12,
-                  paddingBottom: 12,
-                }}
-              >
-                <ProjectFavicon
-                  environmentId={project.environmentId}
-                  faviconPath={project.faviconPath}
-                  projectIcon={project.projectIcon}
-                  projectTitle={project.title}
-                  size={20}
-                  workspaceRoot={project.workspaceRoot}
-                />
-                <View layout={{ flex: 1, gap: 2 }}>
+    <View layout={{ flex: 1 }} style={{ background: theme.sheet }}>
+      <NavigationBar
+        title={{ text: title }}
+        {...(mode === "project" && thread && (catalog.totalEligibleCount > 1 || query !== "")
+          ? {
+              search: {
+                placeholder: m(msg("Search projects…")),
+                onChange: setQuery,
+                onSubmit: submitFromSearch,
+              },
+            }
+          : {})}
+      />
+      <ScrollPage
+        gap={16}
+        paddingTop={16}
+        paddingBottom={24}
+        paddingHorizontal={20}
+        background={theme.sheet}
+      >
+        <Text key="intro" fontSize={14} color={theme.secondary} numberOfLines={0}>
+          {mode === "scratch"
+            ? m(msg("This thread will continue in an empty folder. Its conversation stays here."))
+            : m(msg("The conversation stays with the thread. Files stay in their current folder."))}
+        </Text>
+        {mode === "project" && thread ? (
+          <GroupedSection key="source">
+            <View layout={{ gap: 8, padding: 14 }}>
+              <Text fontSize={12} color={theme.secondary}>
+                {m(msg("Current folder"))}
+              </Text>
+              <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                {current && !current.isScratch ? (
+                  <ProjectFavicon
+                    environmentId={current.environmentId}
+                    faviconPath={current.faviconPath}
+                    projectIcon={current.projectIcon}
+                    projectTitle={current.title}
+                    size={28}
+                    workspaceRoot={current.workspaceRoot}
+                  />
+                ) : (
+                  <Icon name="folder" size={28} color={theme.iconMuted} />
+                )}
+                <View layout={{ flex: 1, gap: 3 }}>
                   <Text
                     fontSize={15}
                     fontWeight="medium"
                     color={theme.foreground}
                     numberOfLines={1}
                   >
-                    {project.title}
+                    {current && !current.isScratch ? current.title : noProject}
                   </Text>
-                  <Text
-                    fontSize={12}
-                    color={theme.secondary}
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                  >
-                    {project.workspaceRoot}
-                  </Text>
+                  {source ? (
+                    <Text
+                      font={mesloRegular}
+                      fontSize={12}
+                      color={theme.secondary}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                    >
+                      {source}
+                    </Text>
+                  ) : null}
                 </View>
-                <Icon
-                  name={selected ? "checkmark.circle.fill" : "circle"}
-                  size={20}
-                  color={selected ? theme.primary : theme.iconMuted}
+                {thread.worktreePath !== null && !current?.isScratch ? (
+                  <WorkspaceBadge label={m(msg("Worktree"))} />
+                ) : null}
+              </View>
+            </View>
+          </GroupedSection>
+        ) : null}
+        {mode === "project" && thread ? (
+          catalog.totalEligibleCount === 0 ? (
+            <WorkspaceEmptyState
+              key="empty"
+              title={m(msg("No other projects"))}
+              detail={m(msg("Add another project in this environment to move this thread."))}
+            />
+          ) : catalog.filteredCount === 0 ? (
+            <WorkspaceEmptyState
+              key="no-results"
+              title={m(msg("No matching projects"))}
+              detail={m(msg("Try a different name or folder path."))}
+            />
+          ) : (
+            <GroupedSection key="choices">
+              {catalog.projects.map(({ project, isRetryTarget, isReturnToRoot }) => (
+                <DestinationRow
+                  key={project.id}
+                  leading={
+                    <ProjectFavicon
+                      environmentId={project.environmentId}
+                      faviconPath={project.faviconPath}
+                      projectIcon={project.projectIcon}
+                      projectTitle={project.title}
+                      size={28}
+                      workspaceRoot={project.workspaceRoot}
+                    />
+                  }
+                  title={project.title}
+                  subtitle={project.workspaceRoot}
+                  path
+                  badge={
+                    isRetryTarget
+                      ? m(msg("Retry"))
+                      : isReturnToRoot
+                        ? m(msg("Return to project root"))
+                        : undefined
+                  }
+                  selected={selection === project.id}
+                  onPress={() => {
+                    if (!pending) setSelection(project.id);
+                  }}
                 />
-              </Pressable>
-            );
-          })}
-          {!current?.isScratch ? (
-            <Pressable
-              key="scratch"
-              onPress={() => {
-                if (!pending) setSelection("scratch");
-              }}
-              layout={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 12,
-                paddingLeft: 14,
-                paddingRight: 14,
-                paddingTop: 12,
-                paddingBottom: 12,
-              }}
-            >
-              <Icon name="folder" size={20} color={theme.iconMuted} />
-              <Text fontSize={15} fontWeight="medium" color={theme.foreground} layout={{ flex: 1 }}>
-                {m(msg("No project"))}
-              </Text>
-              <Icon
-                name={selection === "scratch" ? "checkmark.circle.fill" : "circle"}
-                size={20}
-                color={selection === "scratch" ? theme.primary : theme.iconMuted}
-              />
-            </Pressable>
-          ) : null}
-        </GroupedSection>
-      ) : null}
-      {error === null ? null : (
-        <Text key="error" fontSize={14} color={theme.danger} numberOfLines={0}>
-          {error}
-        </Text>
-      )}
-      <Button
-        key="submit"
-        label={
-          pending
-            ? m(msg("Working…"))
-            : mode === "scratch"
-              ? m(msg("Continue"))
-              : m(msg("Move thread"))
-        }
-        tone="primary"
-        fullWidth
-        disabled={pending || (mode === "project" && selection === null)}
-        onPress={() => void submit()}
-      />
-    </ScrollPage>
+              ))}
+              {catalog.showScratch ? (
+                <DestinationRow
+                  key="scratch"
+                  leading={<Icon name="folder" size={28} color={theme.iconMuted} />}
+                  title={noProject}
+                  subtitle={m(msg("Continue in an empty folder"))}
+                  badge={catalog.isScratchRetryTarget ? m(msg("Retry")) : undefined}
+                  selected={selection === "scratch"}
+                  onPress={() => {
+                    if (!pending) setSelection("scratch");
+                  }}
+                />
+              ) : null}
+            </GroupedSection>
+          )
+        ) : null}
+        {error === null ? null : (
+          <Text key="error" fontSize={14} color={theme.danger} numberOfLines={0}>
+            {error}
+          </Text>
+        )}
+        <Button
+          key="submit"
+          label={
+            pending
+              ? m(msg("Working…"))
+              : isRetry
+                ? m(msg("Retry"))
+                : mode === "scratch"
+                  ? m(msg("Continue"))
+                  : m(msg("Move thread"))
+          }
+          tone="primary"
+          fullWidth
+          disabled={pending || !canSubmit}
+          onPress={() => {
+            if (canSubmit) void submit(selected);
+          }}
+        />
+      </ScrollPage>
+    </View>
   );
 }

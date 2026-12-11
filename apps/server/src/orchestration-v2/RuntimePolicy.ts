@@ -152,6 +152,18 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        const paperclip = input.thread.paperclipPolicy;
+        if (paperclip !== undefined) {
+          return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+            interactionMode: input.thread.interactionMode,
+            cwd: paperclip.workspaceRoot,
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+            disableNativeSubagents: true,
+            requireExactModelSelection: true,
+            workspace: { folders: [], extraRoots: [] },
+          });
+        }
         const cwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(
@@ -215,7 +227,9 @@ export function layerWithOverride(
             Effect.map((policy) =>
               ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
                 ...policy,
-                ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
+                ...(override.cwd === undefined || input.thread.paperclipPolicy !== undefined
+                  ? {}
+                  : { cwd: override.cwd }),
                 ...(override.approvalPolicy === undefined
                   ? {}
                   : { approvalPolicy: override.approvalPolicy }),

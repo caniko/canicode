@@ -4,6 +4,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProviderInstanceId,
+  ProjectId,
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
@@ -433,6 +434,31 @@ it.effect.each([
     Effect.map((outcome) => expect(outcome).toBe(expected)),
     Effect.provide(linkedProbeServer),
   ),
+);
+
+it.effect("never forwards a signed Paperclip admission to a linked environment", () =>
+  Effect.gen(function* () {
+    const admitted: McpInvocationContext.McpInvocationScope = {
+      ...fullAccessClient,
+      paperclipAdmission: {
+        action: "start",
+        projectId: ProjectId.make("project:test"),
+        projectUpdatedAt: "revision",
+        workspaceRoot: "/checkout",
+        primary: {
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "high" }],
+        },
+        requestId: "test-request",
+        expiresAt: 123,
+      },
+    };
+    expect(yield* call("starts_threads", admitted, { environmentId: box })).toBe(
+      "capability_denied",
+    );
+    expect(yield* call("starts_threads", admitted, { environmentId: here })).toBe("here");
+  }).pipe(Effect.provide(linkedProbeServer)),
 );
 
 it.effect("runs two history reads at a time, so a burst leaves SQLite readers for the UI", () =>

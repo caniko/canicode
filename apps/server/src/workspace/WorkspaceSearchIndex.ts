@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as LayerMap from "effect/LayerMap";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -57,7 +58,8 @@ const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
 const WORKSPACE_INDEX_SCAN_TIMEOUT = "15 seconds";
 const WORKSPACE_INDEX_SCAN_TIMEOUT_MS = 15_000;
 const PASSIVE_REFRESH_INTERVAL_MS = 60_000;
-export const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
+export const WORKSPACE_INDEX_IDLE_TTL = "5 minutes";
+const WORKSPACE_INDEX_MAX_IDLE = 4;
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
 const GIT_GREP_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -1622,10 +1624,55 @@ export const layer = (key: string) => {
   return Layer.effect(WorkspaceSearchIndex, make(cwd, variant));
 };
 
-export class WorkspaceSearchIndexMap extends LayerMap.Service<WorkspaceSearchIndexMap>()(
-  "t3/workspace/WorkspaceSearchIndexMap",
-  {
-    lookup: layer,
-    idleTimeToLive: WORKSPACE_INDEX_IDLE_TTL,
-  },
-) {}
+type IndexMap = Pick<
+  LayerMap.LayerMap<string, WorkspaceSearchIndex, WorkspaceSearchIndexCreateFailed>,
+  "rcMap" | "invalidate" | "get"
+>;
+
+const makeIndexMap = Effect.fn("WorkspaceSearchIndexMap.make")(function* () {
+  const indexes = yield* LayerMap.make(layer, { idleTimeToLive: WORKSPACE_INDEX_IDLE_TTL });
+  const lastReleased = new WeakMap<object, number>();
+  let releaseOrder = 0;
+  const pruneIdle = Effect.fn("WorkspaceSearchIndexMap.pruneIdle")(function* (releasedKey: string) {
+    const { rcMap } = indexes;
+    if (rcMap.state._tag === "Open") {
+      for (const [key, entry] of rcMap.state.map) {
+        if (key === releasedKey && entry.refCount === 0) {
+          lastReleased.set(entry, ++releaseOrder);
+          break;
+        }
+      }
+    }
+    while (rcMap.state._tag === "Open") {
+      let count = 0;
+      let oldestKey: string | undefined;
+      let oldestOrder = Infinity;
+      for (const [key, entry] of rcMap.state.map) {
+        if (entry.refCount !== 0) continue;
+        count += 1;
+        const order = lastReleased.get(entry) ?? 0;
+        if (order < oldestOrder) {
+          oldestOrder = order;
+          oldestKey = key;
+        }
+      }
+      if (count <= WORKSPACE_INDEX_MAX_IDLE || oldestKey === undefined) return;
+      yield* RcMap.invalidate(rcMap, oldestKey);
+    }
+  });
+  return {
+    rcMap: indexes.rcMap,
+    invalidate: indexes.invalidate,
+    get: (key: string) =>
+      Layer.effectContext(
+        // Scope finalizers run in reverse order: the RcMap releases the borrower first.
+        Effect.addFinalizer(() => pruneIdle(key)).pipe(Effect.andThen(indexes.contextEffect(key))),
+      ),
+  };
+});
+
+export class WorkspaceSearchIndexMap extends Context.Service<WorkspaceSearchIndexMap, IndexMap>()(
+  "t3/workspace/WorkspaceSearchIndex/WorkspaceSearchIndexMap",
+) {
+  static readonly layer = Layer.effect(WorkspaceSearchIndexMap, makeIndexMap());
+}

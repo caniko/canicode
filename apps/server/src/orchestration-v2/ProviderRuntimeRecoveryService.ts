@@ -294,13 +294,15 @@ export const make = Effect.gen(function* () {
           item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
         ),
       );
+      const dismissOnly = projection.thread.paperclipPolicy != null;
       // The lost provider callback cannot resume; persisted questions can be
       // answered by a new user message in threads that accept messages.
       const questions = pendingRequests.filter((request) => {
         const item = questionItems.get(request.id);
         return (
           request.kind === "user_input" &&
-          request.responseCapability.type === "live" &&
+          (request.responseCapability.type === "live" ||
+            (dismissOnly && request.responseCapability.type === "message")) &&
           item?.nodeId === request.nodeId &&
           item.questions.length > 0 &&
           item.questions.every((question) => question.question.trim().length > 0) &&
@@ -314,7 +316,12 @@ export const make = Effect.gen(function* () {
           recoveredRequestIds.has(request.id) ||
           (request.responseCapability.type === "message" &&
             (request.kind !== "user_input" ||
-              questionItems.get(request.id)?.nodeId === request.nodeId)),
+              questionItems.get(request.id)?.nodeId === request.nodeId)) ||
+          (dismissOnly &&
+            request.kind === "user_input" &&
+            request.responseCapability.type === "not_resumable" &&
+            questionItems.get(request.id)?.nodeId === request.nodeId &&
+            questionItems.get(request.id)?.responseMode === "message"),
       );
       const messageRequestIds = new Set(messageRequests.map((request) => request.id));
       const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
@@ -670,8 +677,30 @@ export const make = Effect.gen(function* () {
           threadId: projection.thread.id,
           nodeId: question.nodeId,
           occurredAt: now,
-          payload: { ...question, responseCapability: { type: "message" } },
+          payload: {
+            ...question,
+            responseCapability: dismissOnly
+              ? {
+                  type: "not_resumable",
+                  reason: "A recovered Paperclip question can only be dismissed without an answer.",
+                }
+              : { type: "message" },
+          },
         });
+        if (dismissOnly) {
+          const item = questionItems.get(question.id);
+          if (item !== undefined && item.responseMode !== "message") {
+            events.push({
+              id: yield* allocateEventId(),
+              type: "turn-item.updated",
+              threadId: projection.thread.id,
+              ...(item.runId === null ? {} : { runId: item.runId }),
+              nodeId: question.nodeId,
+              occurredAt: now,
+              payload: { ...item, responseMode: "message", updatedAt: now },
+            });
+          }
+        }
       }
       for (const request of requests) {
         events.push({
@@ -778,6 +807,7 @@ export const make = Effect.gen(function* () {
             !isAppOwnedDelegationItem(candidate) &&
             // A link card waits on the user, not the run, and answers by message.
             candidate.type !== "link_request" &&
+            candidate.type !== "operator_request" &&
             // So does a feedback card, answered from what it recorded.
             candidate.type !== "feedback_request" &&
             candidate.type !== "handoff_request" &&

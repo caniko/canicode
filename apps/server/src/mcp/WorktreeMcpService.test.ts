@@ -62,6 +62,7 @@ interface ThreadFixture {
   readonly worktreePath?: string | null;
   readonly archivedAt?: string | null;
   readonly deletedAt?: string | null;
+  readonly paperclipPolicy?: OrchestrationV2ThreadProjection["thread"]["paperclipPolicy"];
 }
 
 const makeProjection = (overrides: ThreadFixture = {}): OrchestrationV2ThreadProjection =>
@@ -405,6 +406,29 @@ describe("t3_worktree_handoff", () => {
         _tag: "WorktreeMcpFailure",
         code: "already_in_worktree",
       });
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    });
+  });
+
+  it.effect("cannot move a pinned Paperclip thread into a worktree", () => {
+    const harness = makeHarness({
+      thread: {
+        paperclipPolicy: {
+          rootThreadId: threadId,
+          projectId,
+          workspaceRoot,
+          projectUpdatedAt: "test-revision",
+          primary: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/paperclip" }));
+      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "invalid_request" });
       expect(harness.createWorktree).not.toHaveBeenCalled();
     });
   });

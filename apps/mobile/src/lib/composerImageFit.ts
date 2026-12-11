@@ -2,6 +2,7 @@ import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
 import {
   downscalableImageMimeType,
   fitImageAttachmentSize,
+  IMAGE_ATTACHMENT_MAX_EDGE,
 } from "@t3tools/client-runtime/image-attachment-size";
 import {
   IMAGE_DIMENSIONS_HEADER_BYTES,
@@ -11,6 +12,66 @@ import { estimateBase64ByteSize } from "./base64";
 
 const PHOTO_JPEG_QUALITY = 0.85;
 const MAX_BYTE_LIMIT_SHRINKS = 3;
+
+const JXL_CONTAINER_SIGNATURE = [0, 0, 0, 12, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a];
+
+export function isJxlBytes(bytes: Uint8Array): boolean {
+  return (
+    (bytes[0] === 0xff && bytes[1] === 0x0a) ||
+    JXL_CONTAINER_SIGNATURE.every((byte, index) => bytes[index] === byte)
+  );
+}
+
+export function isJxlSource(
+  mimeType: string | null | undefined,
+  ...names: ReadonlyArray<string | null | undefined>
+): boolean {
+  return (
+    mimeType?.split(";", 1)[0]?.trim().toLowerCase() === "image/jxl" ||
+    names.some(
+      (name) => name !== undefined && name !== null && /\.jxl(?:[?#].*)?$/i.test(name.trim()),
+    )
+  );
+}
+
+/** ImageIO probes dimensions before decoding; never hand JXL to ImageManipulator. */
+export async function withNormalizedJxl<T>(
+  uri: string,
+  name: string,
+  consume: (image: { uri: string; name: string; mimeType: "image/jpeg" }) => Promise<T>,
+): Promise<T | null> {
+  // This helper also runs in draft-model tests outside React Native; load native APIs at use.
+  const { Platform } = await import("react-native");
+  if (Platform.OS !== "ios") return null;
+  let renderedUri: string;
+  try {
+    const { requireNativeModule } = await import("expo");
+    const native = requireNativeModule<{
+      normalizeJpegXL(uri: string, maxEdge: number, maxBytes: number): Promise<string>;
+    }>("T3NativeControls");
+    renderedUri = await native.normalizeJpegXL(
+      uri,
+      IMAGE_ATTACHMENT_MAX_EDGE,
+      PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+    );
+  } catch {
+    return null;
+  }
+  try {
+    return await consume({
+      uri: renderedUri,
+      name: `${name.replace(/\.[^.]+$/, "")}.jpg`,
+      mimeType: "image/jpeg",
+    });
+  } finally {
+    try {
+      const { File } = await import("expo-file-system");
+      new File(renderedUri).delete();
+    } catch (error) {
+      console.warn("[composer-images] could not remove temporary JPEG XL render", error);
+    }
+  }
+}
 
 function shrinkToByteLimit(
   size: { readonly width: number; readonly height: number },

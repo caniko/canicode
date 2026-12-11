@@ -3,8 +3,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   getProjectFaviconCacheKey,
   isProjectFaviconFallbackUrl,
+  isProjectFaviconPath,
   PROJECT_FAVICON_FALLBACK_MARKER,
 } from "./projectFavicon.ts";
+
+it("excludes JPEG XL from favicon selection", () => {
+  expect(isProjectFaviconPath("favicon.JXL")).toBe(false);
+  expect(isProjectFaviconPath("favicon.png")).toBe(true);
+});
 
 describe("isProjectFaviconFallbackUrl", () => {
   it.each([

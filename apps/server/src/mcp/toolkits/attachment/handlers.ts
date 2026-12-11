@@ -52,9 +52,11 @@ export const layer = McpToolAccess.toLayer(
               McpInvocationContext.pendingUploadOwner(scope),
             );
             const { origin } = scope;
-            return origin === undefined
-              ? result
-              : { ...result, uploadUrl: `${origin}${result.relativeUrl}` };
+            return {
+              ...result,
+              ...(origin === undefined ? {} : { uploadUrl: `${origin}${result.relativeUrl}` }),
+              uploadResponseStatus: input.upload.type === "normalized-image" ? 200 : 204,
+            } as const;
           }),
         { linkedCallers: "allowed" },
       ),

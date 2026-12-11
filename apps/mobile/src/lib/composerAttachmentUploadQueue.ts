@@ -1,5 +1,8 @@
 import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import {
+  clampFileAttachmentUploadBytes,
+  normalizedJxlUploadLimit,
+} from "@t3tools/client-runtime/state/attachments";
 import type { AttachmentUploadStatus } from "@t3tools/client-runtime/state/attachment-uploads";
 import { msg } from "gt-react-native";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -58,7 +61,10 @@ export function composerDraftEnvironmentId(
 
 type UploadServerConfig = {
   readonly environment: {
-    readonly capabilities: Pick<ServerConfig["environment"]["capabilities"], "fileAttachments">;
+    readonly capabilities: Pick<
+      ServerConfig["environment"]["capabilities"],
+      "fileAttachments" | "normalizedImageUploads"
+    >;
   };
 };
 
@@ -67,6 +73,10 @@ export function canUploadComposerAttachment(
   config: UploadServerConfig | null | undefined,
 ): boolean {
   const capabilities = config?.environment.capabilities;
+  if (attachment.type === "image" && attachment.mimeType === "image/jxl") {
+    const limit = normalizedJxlUploadLimit(capabilities);
+    return limit !== undefined && attachment.sizeBytes > 0 && attachment.sizeBytes <= limit;
+  }
   return (
     capabilities !== undefined &&
     (attachment.type === "image" ||

@@ -74,6 +74,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  disableNativeSubagents: Schema.optional(Schema.Boolean),
+  requireExactModelSelection: Schema.optional(Schema.Boolean),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -393,6 +395,8 @@ export class ProviderAdapterForkThreadError extends Schema.TaggedError<ProviderA
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     cause: Schema.optional(Schema.Defect()),
+    /** Deterministic rejection (e.g. incompatible profile) that should fall back without retries. */
+    nonRetryable: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -606,6 +610,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  /** Run inside the adapter's turn-start lock, before installing credentials or sending a prompt. */
+  readonly refreshRunMcpCredential?: Effect.Effect<void, ProviderAdapterProtocolError>;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
     readonly text: string;
@@ -693,6 +699,7 @@ export interface ProviderAdapterV2RollbackThreadInput {
 export interface ProviderAdapterV2ForkThreadInput {
   readonly sourceProviderThread: OrchestrationV2ProviderThread;
   readonly sourceProviderTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  readonly sourceCwd?: string | null;
   readonly providerTurnId?: ProviderTurnId;
   /** The message that started the run `providerTurnId` belongs to. */
   readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;

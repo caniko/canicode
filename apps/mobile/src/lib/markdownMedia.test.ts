@@ -1,8 +1,10 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { resolveMarkdownMediaPreview } from "./markdownMedia";
+import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "./markdownMedia";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
+
+vi.mock("./rawJxlPreview", () => ({ supportsRawJxlPreview: false }));
 
 const input = {
   environmentId: EnvironmentId.make("environment-1"),
@@ -11,6 +13,14 @@ const input = {
 };
 
 describe("resolveMarkdownMediaPreview", () => {
+  it("routes an Android workspace JPEG XL embed to the file viewer rather than the image gallery", () => {
+    const href = "./art.JXL";
+    expect(resolveMarkdownMediaPreview(href, { ...input, imageEmbed: true })).toMatchObject({
+      kind: "file",
+      source: { kind: "document", name: "art.JXL", resource: { _tag: "media-file" } },
+    });
+    expect(markdownFileEmbedLabel(href, { ...input, captured: true }, true)).toBe("art.JXL");
+  });
   it("provides extensionless image actions only for image embeds", () => {
     const href = "https://cdn.example.com/render?id=42";
     expect(resolveMarkdownMediaPreview(href, input)).toBeNull();

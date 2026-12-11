@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
 
 const state = vi.hoisted(() => ({
@@ -24,7 +25,7 @@ const state = vi.hoisted(() => ({
   metadata: vi.fn(),
   runtime: vi.fn(),
   interaction: vi.fn(),
-  prepare: vi.fn(),
+  prepare: vi.fn<typeof prepareTurnAttachments>(),
   checkout: vi.fn(),
   // Delivery runs commands as Effects; tests steer them with the settled results the mocks return.
   command: (Effect: typeof import("effect/Effect"), settle: (input: unknown) => unknown) => ({
@@ -181,6 +182,7 @@ vi.mock("./use-composer-drafts", async () => {
 
 import { appAtomRegistry } from "./atom-registry";
 import { environmentSession } from "./session";
+import { getComposerDraftSnapshot, replaceComposerDraftAttachments } from "./use-composer-drafts";
 import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
@@ -383,6 +385,48 @@ describe("queued task whose launch reply is lost", () => {
         ...creation,
       },
     });
+
+  it("preserves a completed normalization in the open task editor even with matching upload ids", async () => {
+    setOperateGrant("secondary", true);
+    const task = queuedTask();
+    const descriptor = {
+      type: "image",
+      id: "canonical",
+      name: "art.png",
+      mimeType: "image/png",
+      sizeBytes: 400,
+    } as const;
+    const jxl = {
+      id: "local",
+      type: "image",
+      name: "art.jxl",
+      mimeType: "image/jxl",
+      sizeBytes: 11,
+      previewUri: "file:///art.jxl",
+      fileUri: "file:///art.jxl",
+      uploadedAttachmentId: descriptor.id,
+      uploadEnvironmentId: task.environmentId,
+    } as const;
+    const queued = { ...task, attachments: [jxl] };
+    const editorKey = `pending-task:${queued.messageId}`;
+    vi.mocked(getComposerDraftSnapshot).mockReturnValueOnce({
+      ...getComposerDraftSnapshot(editorKey),
+      attachments: [jxl],
+    });
+    const canonical = { ...jxl, uploadedDescriptor: descriptor };
+    state.prepare.mockImplementationOnce((input) =>
+      Effect.gen(function* () {
+        appAtomRegistry.set(editingQueuedMessageIdsAtom, { [queued.messageId]: true });
+        expect(yield* input.persistUploadedReferences!([canonical])).toBe("abandon");
+        return { status: "abandoned" } as const;
+      }),
+    );
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(replaceComposerDraftAttachments).toHaveBeenCalledWith(editorKey, [canonical]);
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([queued]);
+  });
 
   /** The server creates the thread, but the launch reply is lost; the thread then shows up. */
   async function loseLaunchReply(queued: QueuedThreadMessage, edit?: string): Promise<void> {

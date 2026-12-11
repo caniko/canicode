@@ -33,6 +33,11 @@ import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import {
+  hasWorktreeConfigExtension,
+  isBareGitConfig,
+  parseCoreWorktreeFromGitConfig,
+} from "@t3tools/shared/git";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -40,6 +45,7 @@ import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
 import type {
   ProviderUsageInstance,
   TranscriptUsageFormat,
@@ -58,6 +64,30 @@ import {
 } from "./usageAggregation.ts";
 import { createOverrideRateTable, parseRateTable, type RateTable } from "./usagePricing.ts";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import {
+  parseGitfileTarget,
+  resolveGitDirectoryPointer,
+  resolveGitFilePointer,
+  stripGitMetadataTrailingNewlines,
+} from "../project/worktreeContainer.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { ChildProcessSpawner } from "effect/process";
+import {
+  anchorResolvedExecutablePath,
+  readBoundedRegularFileDetailed,
+  resolveCommandPath,
+  resolvePhysicalDirectoryPath,
+} from "@t3tools/shared/shell";
+import {
+  anchorClaudeHomeInEnvironment,
+  anchorClaudeHomePath,
+  claudeEnvValue,
+  claudeUnwoundHomeDirectory,
+  hasCwdDependentClaudeConfigDir,
+  isCwdDependentClaudePath,
+  resolveClaudeProfileDir,
+} from "../provider/Drivers/ClaudeHome.ts";
 import {
   DESKTOP_HOST_SCOPE_ENV,
   hashCacheDiscriminator,
@@ -88,6 +118,15 @@ const MTIME_SLACK_MS = 36 * 60 * 60 * 1000;
 const MAX_HOURLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const STALE_TEMP_DIRECTORY_MS = 60 * 60 * 1000;
+
+// Only unwind host DIRENV_DIFF for drivers whose launchers also unwind host direnv, so usage roots
+// stay aligned with each launcher's profile resolution.
+const UNWOUND_HOST_USAGE_DRIVERS: ReadonlySet<string> = new Set([
+  "claudeAgent",
+  "pi",
+  "ohmypi",
+  "antigravity",
+]);
 
 const TRANSCRIPT_READ_CONCURRENCY = 4;
 const TRANSCRIPT_DIR_CONCURRENCY = 4;
@@ -598,6 +637,31 @@ export const make = Effect.gen(function* () {
       entries.push([defaultId, { driver: driver.driverKind }]);
     }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
+    const platform = yield* HostProcess.Platform;
+    const isWindows = platform === "win32";
+    const unwoundDriver = UNWOUND_HOST_USAGE_DRIVERS.has(driver.driverKind);
+    const usageHostEnvironment = unwoundDriver
+      ? anchorClaudeHomeInEnvironment(
+          composeWorkspaceConsumerEnv({
+            kind: "provider",
+            baseEnv: hostEnvironment,
+            isWindows,
+            delta: {},
+          }).env,
+          platform,
+          path,
+        )
+      : hostEnvironment;
+    const fallbackHome = yield* HostProcess.HomeDirectory;
+    const rawUsageHomeDirectory = unwoundDriver
+      ? claudeUnwoundHomeDirectory(hostEnvironment, usageHostEnvironment, fallbackHome, isWindows)
+      : fallbackHome;
+    // S336: Anchor cwd-relative host HOME/USERPROFILE before expanding `~` in instance overrides
+    // so usage discovery searches the exact same profile tree as Claude launch.
+    const usageHomeDirectory =
+      unwoundDriver && isCwdDependentClaudePath(rawUsageHomeDirectory, isWindows)
+        ? anchorClaudeHomePath(rawUsageHomeDirectory, platform, path)
+        : rawUsageHomeDirectory;
     return yield* Effect.forEach(
       entries.filter(
         ([, instance]) =>
@@ -612,8 +676,8 @@ export const make = Effect.gen(function* () {
           config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
           environment: yield* mergeProviderInstanceEnvironment(
             instance.environment,
-            hostEnvironment,
-          ),
+            usageHostEnvironment,
+          ).pipe(Effect.provideService(HostProcess.HomeDirectory, usageHomeDirectory)),
           configured: Object.hasOwn(settings.providerInstances, id),
         };
         return instanceConfig;
@@ -621,10 +685,1206 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const projectStoreOption = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const existingProcessRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+  const childProcessSpawnerOption = yield* Effect.serviceOption(
+    ChildProcessSpawner.ChildProcessSpawner,
+  );
+  const gitMetadataProcessRunner = Option.isSome(existingProcessRunner)
+    ? existingProcessRunner.value
+    : Option.isSome(childProcessSpawnerOption)
+      ? yield* ProcessRunner.make().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            childProcessSpawnerOption.value,
+          ),
+        )
+      : undefined;
+  const blockedUsageGitFiles = new Map<string, number>();
+  const MAX_USAGE_GIT_FILE_BYTES = 16 * 1024;
+  const USAGE_GIT_FILE_DEADLINE_MS = 750;
+  const USAGE_BLOCKED_GIT_FILE_RETRY_MS = 60_000;
+  const MAX_USAGE_BLOCKED_GIT_FILES = 256;
+  const MAX_USAGE_LINKED_WORKTREE_ENTRIES = 64;
+
+  const posixHostHelperEnv = composeWorkspaceConsumerEnv({
+    kind: "provider",
+    baseEnv: hostEnvironment,
+    isWindows: false,
+    delta: {},
+  }).env;
+  const resolvePinnedPosixCat = yield* Effect.cached(
+    Effect.gen(function* () {
+      const resolved = yield* resolveCommandPath("cat", { env: posixHostHelperEnv }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.orElseSucceed(() => null),
+      );
+      if (resolved !== null) {
+        return anchorResolvedExecutablePath(resolved, "linux");
+      }
+      return (yield* fileSystem.exists("/bin/cat").pipe(Effect.orElseSucceed(() => false)))
+        ? "/bin/cat"
+        : undefined;
+    }),
+  );
+
+  const USAGE_GIT_DISCOVERY_DEADLINE_MS = 1_500;
+  // Incomplete discovery retains prior roots. Project-list generations fence old scans
+  // even when a removed project had no cache entry to tombstone.
+  let nextClaudeExpansionGeneration = 0;
+  const latestProjectListGenerationByInstance = new Map<string, number>();
+  const knownClaudeExpandedDirsByInstance = new Map<
+    string,
+    Map<
+      string,
+      {
+        readonly dirs: ReadonlyArray<{ readonly dir: string }> | null;
+        readonly generation: number;
+      }
+    >
+  >();
+  // R65 + R66 + R67: Track the highest scan generation that positively verified each
+  // `(projectKey, dirKey)` across BOTH complete and incomplete scans (bounded across instances,
+  // projects, and directories, and pruned on complete scans) so stale rejections never drop or
+  // prune newly verified roots and changed/removed instance keys never leak unboundedly.
+  const MAX_CLAUDE_EXPANSION_INSTANCES = 128;
+  const MAX_VERIFIED_DIRS_PER_PROJECT = 256;
+  const verifiedClaudeDirGenerationByInstance = new Map<string, Map<string, Map<string, number>>>();
+  const touchClaudeInstanceCacheKey = (instanceCacheKey: string) => {
+    const known = knownClaudeExpandedDirsByInstance.get(instanceCacheKey);
+    if (known !== undefined) {
+      knownClaudeExpandedDirsByInstance.delete(instanceCacheKey);
+      knownClaudeExpandedDirsByInstance.set(instanceCacheKey, known);
+    }
+    const verified = verifiedClaudeDirGenerationByInstance.get(instanceCacheKey);
+    if (verified !== undefined) {
+      verifiedClaudeDirGenerationByInstance.delete(instanceCacheKey);
+      verifiedClaudeDirGenerationByInstance.set(instanceCacheKey, verified);
+    }
+    const listGen = latestProjectListGenerationByInstance.get(instanceCacheKey);
+    if (listGen !== undefined) {
+      latestProjectListGenerationByInstance.delete(instanceCacheKey);
+      latestProjectListGenerationByInstance.set(instanceCacheKey, listGen);
+    }
+    while (knownClaudeExpandedDirsByInstance.size > MAX_CLAUDE_EXPANSION_INSTANCES) {
+      const oldest = knownClaudeExpandedDirsByInstance.keys().next();
+      if (oldest.done) break;
+      knownClaudeExpandedDirsByInstance.delete(oldest.value);
+      verifiedClaudeDirGenerationByInstance.delete(oldest.value);
+      latestProjectListGenerationByInstance.delete(oldest.value);
+    }
+    while (verifiedClaudeDirGenerationByInstance.size > MAX_CLAUDE_EXPANSION_INSTANCES) {
+      const oldest = verifiedClaudeDirGenerationByInstance.keys().next();
+      if (oldest.done) break;
+      verifiedClaudeDirGenerationByInstance.delete(oldest.value);
+      knownClaudeExpandedDirsByInstance.delete(oldest.value);
+      latestProjectListGenerationByInstance.delete(oldest.value);
+    }
+    while (latestProjectListGenerationByInstance.size > MAX_CLAUDE_EXPANSION_INSTANCES) {
+      const oldest = latestProjectListGenerationByInstance.keys().next();
+      if (oldest.done) break;
+      latestProjectListGenerationByInstance.delete(oldest.value);
+      knownClaudeExpandedDirsByInstance.delete(oldest.value);
+      verifiedClaudeDirGenerationByInstance.delete(oldest.value);
+    }
+  };
+  const isRejectionSupersededByNewerVerification = (
+    instanceCacheKey: string,
+    projectKey: string,
+    dirKey: string,
+    generation: number,
+  ): boolean => {
+    const verifiedGeneration = verifiedClaudeDirGenerationByInstance
+      .get(instanceCacheKey)
+      ?.get(projectKey)
+      ?.get(dirKey);
+    return verifiedGeneration !== undefined && verifiedGeneration > generation;
+  };
+  const recordVerifiedClaudeProjectDirs = (
+    instanceCacheKey: string,
+    projectKey: string,
+    dirs: ReadonlyArray<{ readonly dir: string }>,
+    generation: number,
+    isWindows: boolean,
+  ) => {
+    if ((latestProjectListGenerationByInstance.get(instanceCacheKey) ?? Infinity) > generation)
+      return;
+    if (dirs.length === 0) return;
+    let byProject = verifiedClaudeDirGenerationByInstance.get(instanceCacheKey);
+    if (byProject === undefined) {
+      byProject = new Map();
+      verifiedClaudeDirGenerationByInstance.set(instanceCacheKey, byProject);
+    }
+    let byDir = byProject.get(projectKey);
+    if (byDir === undefined) {
+      byDir = new Map();
+    } else {
+      byProject.delete(projectKey);
+    }
+    for (const entry of dirs) {
+      const key = isWindows ? entry.dir.toLowerCase() : entry.dir;
+      const prev = byDir.get(key) ?? 0;
+      const nextGen = generation > prev ? generation : prev;
+      byDir.delete(key);
+      byDir.set(key, nextGen);
+      if (byDir.size > MAX_VERIFIED_DIRS_PER_PROJECT) {
+        const oldestDir = byDir.keys().next();
+        if (!oldestDir.done) byDir.delete(oldestDir.value);
+      }
+    }
+    byProject.set(projectKey, byDir);
+    if (byProject.size > 256) {
+      const oldest = byProject.keys().next();
+      if (!oldest.done) byProject.delete(oldest.value);
+    }
+    touchClaudeInstanceCacheKey(instanceCacheKey);
+  };
+  const setClaudeProjectExpansion = (
+    instanceCacheKey: string,
+    byProject: Map<
+      string,
+      {
+        readonly dirs: ReadonlyArray<{ readonly dir: string }> | null;
+        readonly generation: number;
+      }
+    >,
+    projectKey: string,
+    dirs: ReadonlyArray<{ readonly dir: string }> | null,
+    generation: number,
+    isWindows: boolean,
+  ) => {
+    if ((latestProjectListGenerationByInstance.get(instanceCacheKey) ?? Infinity) > generation)
+      return;
+    const existing = byProject.get(projectKey);
+    if (existing !== undefined && existing.generation > generation) return;
+    byProject.delete(projectKey);
+    byProject.set(projectKey, { dirs, generation });
+    // R66: Prune obsolete per-root verification entries on complete scans or project eviction
+    // (preserving only currently active roots and any entries verified by a newer generation).
+    const verifiedByProject = verifiedClaudeDirGenerationByInstance.get(instanceCacheKey);
+    const verifiedByDir = verifiedByProject?.get(projectKey);
+    if (verifiedByDir !== undefined) {
+      const activeKeys =
+        dirs === null
+          ? null
+          : new Set(dirs.map((entry) => (isWindows ? entry.dir.toLowerCase() : entry.dir)));
+      for (const [dirKey, verifiedGen] of verifiedByDir) {
+        if (verifiedGen <= generation && (activeKeys === null || !activeKeys.has(dirKey))) {
+          verifiedByDir.delete(dirKey);
+        }
+      }
+      if (verifiedByDir.size === 0) {
+        verifiedByProject?.delete(projectKey);
+      }
+    }
+    if (byProject.size > 256) {
+      const oldest = byProject.keys().next();
+      if (!oldest.done) {
+        byProject.delete(oldest.value);
+        verifiedByProject?.delete(oldest.value);
+      }
+    }
+  };
+  // R63 + R65 + R66: Prune positively rejected roots from an existing cached project entry fenced by
+  // newer complete evidence for that project AND newer per-root verification from incomplete scans.
+  const pruneClaudeProjectRejectedDirs = (
+    instanceCacheKey: string,
+    byProject: Map<
+      string,
+      {
+        readonly dirs: ReadonlyArray<{ readonly dir: string }> | null;
+        readonly generation: number;
+      }
+    >,
+    projectKey: string,
+    rejectedDirKeys: ReadonlySet<string>,
+    generation: number,
+    isWindows: boolean,
+  ) => {
+    if ((latestProjectListGenerationByInstance.get(instanceCacheKey) ?? Infinity) > generation)
+      return;
+    const existing = byProject.get(projectKey);
+    if (existing === undefined || existing.dirs === null || existing.generation > generation)
+      return;
+    const retained = existing.dirs.filter((entry) => {
+      const key = isWindows ? entry.dir.toLowerCase() : entry.dir;
+      return (
+        !rejectedDirKeys.has(key) ||
+        isRejectionSupersededByNewerVerification(instanceCacheKey, projectKey, key, generation)
+      );
+    });
+    if (retained.length === existing.dirs.length) return;
+    byProject.set(projectKey, { dirs: retained, generation: existing.generation });
+  };
+  // S364 + R48 + R51: Read Git metadata files (.git, commondir, gitdir) with a strict byte limit
+  // and per-file/scan-wide deadline outside the libuv thread pool on POSIX, distinguishing timeouts
+  // from empty/missing files so linked-worktree discovery never treats a timeout as "no worktrees".
+  const readBoundedGitFile = Effect.fnUntraced(function* (
+    filePath: string,
+    isWindows: boolean,
+    deadlineMs: number = USAGE_GIT_FILE_DEADLINE_MS,
+  ): Effect.fn.Return<
+    | { readonly kind: "ok"; readonly content: string }
+    | { readonly kind: "notFound" }
+    | { readonly kind: "timedOut" }
+    | { readonly kind: "failed" }
+  > {
+    if (deadlineMs <= 0) return { kind: "timedOut" } as const;
+    const effectiveDeadlineMs = Math.min(USAGE_GIT_FILE_DEADLINE_MS, deadlineMs);
+    let remainingDeadlineMs = effectiveDeadlineMs;
+    if (!isWindows && gitMetadataProcessRunner !== undefined) {
+      const resolveStartedAt = yield* Clock.currentTimeMillis;
+      const pinnedCatOption = yield* resolvePinnedPosixCat.pipe(
+        Effect.timeoutOption(`${effectiveDeadlineMs} millis`),
+      );
+      const now = yield* Clock.currentTimeMillis;
+      remainingDeadlineMs = effectiveDeadlineMs - Math.max(0, now - resolveStartedAt);
+      if (remainingDeadlineMs <= 0 || Option.isNone(pinnedCatOption)) {
+        return { kind: "timedOut" } as const;
+      }
+      const pinnedCat = pinnedCatOption.value;
+      if (pinnedCat !== undefined) {
+        if ((blockedUsageGitFiles.get(filePath) ?? 0) > now) {
+          return { kind: "timedOut" } as const;
+        }
+        blockedUsageGitFiles.delete(filePath);
+        type BoundedGitFileResult =
+          | { readonly kind: "ok"; readonly content: string }
+          | { readonly kind: "notFound" }
+          | { readonly kind: "timedOut" }
+          | { readonly kind: "failed" };
+        return yield* gitMetadataProcessRunner
+          .run({
+            command: pinnedCat,
+            args: ["--", filePath],
+            env: posixHostHelperEnv,
+            extendEnv: false,
+            timeout: `${remainingDeadlineMs} millis`,
+            timeoutBehavior: "timedOutResult",
+            maxOutputBytes: MAX_USAGE_GIT_FILE_BYTES,
+            outputMode: "error",
+          })
+          .pipe(
+            Effect.flatMap((result): Effect.Effect<BoundedGitFileResult> => {
+              if (result.timedOut) {
+                if (blockedUsageGitFiles.size >= MAX_USAGE_BLOCKED_GIT_FILES) {
+                  blockedUsageGitFiles.delete(blockedUsageGitFiles.keys().next().value!);
+                }
+                blockedUsageGitFiles.set(filePath, now + USAGE_BLOCKED_GIT_FILE_RETRY_MS);
+                return Effect.succeed({ kind: "timedOut" });
+              }
+              if (result.stdoutTruncated) {
+                return Effect.succeed({ kind: "failed" });
+              }
+              if (result.code === 0) {
+                return Effect.succeed({ kind: "ok", content: result.stdout });
+              }
+              // R53: Distinguish a missing file (clean ENOENT) from a real I/O/permission error so
+              // transient metadata read failures never erase retained directories.
+              return fileSystem.stat(filePath).pipe(
+                Effect.match({
+                  onSuccess: (): BoundedGitFileResult => ({ kind: "failed" }),
+                  onFailure: (error): BoundedGitFileResult =>
+                    error.reason._tag === "NotFound" ? { kind: "notFound" } : { kind: "failed" },
+                }),
+                Effect.timeoutOption("100 millis"),
+                Effect.map((outcome): BoundedGitFileResult =>
+                  Option.isSome(outcome) ? outcome.value : { kind: "timedOut" },
+                ),
+              );
+            }),
+            Effect.orElseSucceed((): BoundedGitFileResult => ({ kind: "failed" })),
+          );
+      }
+    }
+    if (remainingDeadlineMs <= 0) {
+      return { kind: "timedOut" } as const;
+    }
+    // R35 + R36 + R54: Open non-blockingly (`O_RDONLY | O_NONBLOCK` on POSIX so FIFOs cannot pin a
+    // libuv worker), fstat the opened handle, read at most `MAX_USAGE_GIT_FILE_BYTES + 1` bytes,
+    // and preserve `not-found` vs `error`/`too-large`/`not-regular` so I/O failures never erase
+    // retained worktree directories.
+    return yield* Effect.promise(() =>
+      readBoundedRegularFileDetailed(filePath, MAX_USAGE_GIT_FILE_BYTES),
+    ).pipe(
+      Effect.timeoutOption(`${remainingDeadlineMs} millis`),
+      Effect.map((maybe) => {
+        if (Option.isNone(maybe)) return { kind: "timedOut" } as const;
+        switch (maybe.value.status) {
+          case "ok":
+            return { kind: "ok", content: maybe.value.content } as const;
+          case "not-found":
+            return { kind: "notFound" } as const;
+          default:
+            return { kind: "failed" } as const;
+        }
+      }),
+      Effect.orElseSucceed(() => ({ kind: "failed" }) as const),
+    );
+  });
+
+  const usageHomeDirectoryForInstance = Effect.fnUntraced(function* (
+    driverKind: string,
+    instanceEnvironment: NodeJS.ProcessEnv,
+  ) {
+    const fallbackHome = yield* HostProcess.HomeDirectory;
+    if (!UNWOUND_HOST_USAGE_DRIVERS.has(driverKind)) return fallbackHome;
+    const platform = yield* HostProcess.Platform;
+    const isWindows = platform === "win32";
+    const resolved = claudeUnwoundHomeDirectory(
+      hostEnvironment,
+      instanceEnvironment,
+      fallbackHome,
+      isWindows,
+    );
+    return isCwdDependentClaudePath(resolved, isWindows)
+      ? anchorClaudeHomePath(resolved, platform, path)
+      : resolved;
+  });
+
+  // S287: Share one directory resolver between consent prompts (`accessRequests`) and spend
+  // aggregation (`resolveTranscriptDirs`), including workspace-relative `CLAUDE_CONFIG_DIR`
+  // roots across known projects when `ProjectStore` is available.
+  const resolveUsageReaderDirectories = Effect.fnUntraced(function* <Config, R>(
+    driver: ProviderDriver<Config, unknown, R>,
+    reader: Extract<
+      NonNullable<ProviderDriver<Config, unknown, R>["usage"]>,
+      { kind: "transcripts" }
+    >,
+    instance: ProviderUsageInstance<Config>,
+    options: { readonly awaitRefresh: boolean; readonly discoveryDeadlineAtMs?: number },
+  ) {
+    const platform = yield* HostProcess.Platform;
+    const isWindows = platform === "win32";
+    const instanceHome = yield* usageHomeDirectoryForInstance(
+      driver.driverKind,
+      instance.environment,
+    );
+    const baseDirs = yield* reader
+      .directories(instance, options)
+      .pipe(Effect.provideService(HostProcess.HomeDirectory, instanceHome));
+    if (driver.driverKind !== "claudeAgent" || Option.isNone(projectStoreOption)) {
+      return { dirs: baseDirs, incomplete: false } as const;
+    }
+    const claudeHomePath =
+      typeof (instance.config as { readonly homePath?: unknown } | undefined)?.homePath === "string"
+        ? ((instance.config as { readonly homePath: string }).homePath ?? "")
+        : "";
+    if (!hasCwdDependentClaudeConfigDir(claudeHomePath, instance.environment, isWindows)) {
+      return { dirs: baseDirs, incomplete: false } as const;
+    }
+    const effectiveClaudeConfigDir =
+      claudeEnvValue(instance.environment, "CLAUDE_CONFIG_DIR", isWindows)?.trim() ?? "";
+    const instanceCacheKey = `${driver.driverKind}\0${instance.instanceId}\0${claudeHomePath}\0${instanceHome}\0${effectiveClaudeConfigDir}`;
+    const scanGeneration = ++nextClaudeExpansionGeneration;
+    // Reserve the fence before listing. An evicted reservation cannot be reacquired by its
+    // delayed owner, and a later reservation always starts at a higher generation.
+    if (!latestProjectListGenerationByInstance.has(instanceCacheKey)) {
+      latestProjectListGenerationByInstance.set(instanceCacheKey, scanGeneration);
+    }
+    touchClaudeInstanceCacheKey(instanceCacheKey);
+    const latestListGeneration = () =>
+      latestProjectListGenerationByInstance.get(instanceCacheKey) ?? Infinity;
+    const projectsOutcome = yield* projectStoreOption.value.list().pipe(Effect.result);
+    const retainedExpansion = () => {
+      const seen = new Set(
+        baseDirs.map((entry) => (isWindows ? entry.dir.toLowerCase() : entry.dir)),
+      );
+      const expanded = [...baseDirs];
+      for (const projectRecord of knownClaudeExpandedDirsByInstance
+        .get(instanceCacheKey)
+        ?.values() ?? []) {
+        if (projectRecord.dirs === null) continue;
+        for (const knownEntry of projectRecord.dirs) {
+          const key = isWindows ? knownEntry.dir.toLowerCase() : knownEntry.dir;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          expanded.push(knownEntry);
+        }
+      }
+      return { dirs: expanded, incomplete: true } as const;
+    };
+    if (projectsOutcome._tag === "Failure" || latestListGeneration() > scanGeneration) {
+      return retainedExpansion();
+    }
+    const projects = projectsOutcome.success;
+    latestProjectListGenerationByInstance.set(instanceCacheKey, scanGeneration);
+    if (projects.length === 0) {
+      const existingByProject = knownClaudeExpandedDirsByInstance.get(instanceCacheKey);
+      if (existingByProject !== undefined) {
+        for (const [cachedProjectKey, cachedRecord] of Array.from(existingByProject)) {
+          if (cachedRecord.generation <= scanGeneration) {
+            setClaudeProjectExpansion(
+              instanceCacheKey,
+              existingByProject,
+              cachedProjectKey,
+              null,
+              scanGeneration,
+              isWindows,
+            );
+          }
+        }
+      }
+      return { dirs: baseDirs, incomplete: false } as const;
+    }
+    const seen = new Set(
+      baseDirs.map((entry) => (isWindows ? entry.dir.toLowerCase() : entry.dir)),
+    );
+    const expanded = [...baseDirs];
+    // S305 + S334 + S347 + S362 + S364 + R51 + R53: Also visit linked Git worktrees of known
+    // projects (matching AgentSessionScanner) with physical cwd resolution, --separate-git-dir
+    // support, a single shared 64-entry scan budget, bounded non-blocking Git metadata reads,
+    // and per-project retention so deleted projects are evicted even under persistent truncation.
+    let discoveryIncomplete = false;
+    let currentProjectIncomplete = false;
+    const markIncomplete = () => {
+      discoveryIncomplete = true;
+      currentProjectIncomplete = true;
+    };
+    const isNotFoundError = (error: unknown): boolean =>
+      typeof error === "object" &&
+      error !== null &&
+      "reason" in error &&
+      typeof (error as { readonly reason?: unknown }).reason === "object" &&
+      (error as { readonly reason?: { readonly _tag?: unknown } | null }).reason?._tag ===
+        "NotFound";
+    // R46 + R48 + R49 + R51 + R53: Resolve symlinks to their physical directory before expanding a
+    // relative `CLAUDE_CONFIG_DIR` or traversing relative `gitdir:` metadata, enforce one shared
+    // scan-wide deadline across ALL filesystem operations, and mark non-NotFound errors incomplete.
+    const discoveryDeadlineAtMs =
+      options.discoveryDeadlineAtMs ??
+      (yield* Clock.currentTimeMillis) + USAGE_GIT_DISCOVERY_DEADLINE_MS;
+    const remainingDiscoveryBudgetMs = Effect.map(
+      Clock.currentTimeMillis,
+      (now) => discoveryDeadlineAtMs - now,
+    );
+    const withDiscoveryBudget = <A, E, R2>(
+      effect: Effect.Effect<A, E, R2>,
+      fallback: A,
+    ): Effect.Effect<A, never, R2> =>
+      remainingDiscoveryBudgetMs.pipe(
+        Effect.flatMap((budgetMs) =>
+          budgetMs <= 0
+            ? Effect.sync(() => {
+                markIncomplete();
+                return fallback;
+              })
+            : effect.pipe(
+                Effect.timeoutOption(`${budgetMs} millis`),
+                Effect.map((maybe) => {
+                  if (Option.isSome(maybe)) return maybe.value;
+                  markIncomplete();
+                  return fallback;
+                }),
+                Effect.catch((error) =>
+                  Effect.sync(() => {
+                    if (!isNotFoundError(error)) {
+                      markIncomplete();
+                    }
+                    return fallback;
+                  }),
+                ),
+              ),
+        ),
+      );
+    const beforeDiscoveryDeadline = <A, E, R2>(effect: Effect.Effect<A, E, R2>) =>
+      remainingDiscoveryBudgetMs.pipe(
+        Effect.flatMap((budgetMs) =>
+          budgetMs <= 0
+            ? Effect.undefined
+            : effect.pipe(
+                Effect.timeoutOption(`${budgetMs} millis`),
+                Effect.map(Option.getOrUndefined),
+                Effect.orElseSucceed(() => undefined),
+              ),
+        ),
+      );
+    const resolvePhysicalGitDir = (base: string, target: string) =>
+      beforeDiscoveryDeadline(
+        resolveGitDirectoryPointer(base, target, isWindows).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ),
+      );
+    let cachedByProject = knownClaudeExpandedDirsByInstance.get(instanceCacheKey);
+    if (cachedByProject === undefined) {
+      cachedByProject = new Map();
+      knownClaudeExpandedDirsByInstance.set(instanceCacheKey, cachedByProject);
+    }
+    touchClaudeInstanceCacheKey(instanceCacheKey);
+    const activeProjectKeys = new Set<string>();
+    // R55 + R61: Share discovered roots, positively rejected roots, AND incompleteness across
+    // projects pointing to the same Git common directory so failures retain only unverified roots.
+    const commonGitDirOutcomes = new Map<
+      string,
+      {
+        readonly roots: ReadonlyArray<string>;
+        readonly rejectedRoots: ReadonlyArray<string>;
+        readonly incomplete: boolean;
+      }
+    >();
+    let remainingWorktreeBudget = MAX_USAGE_LINKED_WORKTREE_ENTRIES;
+    // R66: Pre-classify projects so non-linked checkouts (including `--separate-git-dir`) claim
+    // their common Git directory BEFORE linked worktrees run, preventing a linked worktree from
+    // falling back to `dirname(commonGitDir)` when the real main checkout is a known project.
+    const preparedProjects: Array<{
+      readonly projectKey: string;
+      readonly physicalWorkspaceRoot: string;
+      readonly projectWorkspaceRoots: Array<string>;
+      readonly seenProjectRoots: Set<string>;
+      readonly addProjectWorkspaceRoot: (dir: string) => void;
+      readonly addProjectWorkspaceRootWithPhysical: (dir: string) => Effect.Effect<string>;
+      readonly commonGitDir: string | undefined;
+      readonly isLinkedWorktree: boolean;
+      readonly initialIncomplete: boolean;
+    }> = [];
+    for (const project of projects) {
+      currentProjectIncomplete = false;
+      const workspaceRoot = path.resolve(expandHomePath(project.workspaceRoot, instanceHome));
+      const projectKey = isWindows ? workspaceRoot.toLowerCase() : workspaceRoot;
+      activeProjectKeys.add(projectKey);
+      const projectWorkspaceRoots: Array<string> = [];
+      const seenProjectRoots = new Set<string>();
+      const addProjectWorkspaceRoot = (dir: string) => {
+        const normalized = path.resolve(dir);
+        const key = isWindows ? normalized.toLowerCase() : normalized;
+        if (seenProjectRoots.has(key)) return;
+        seenProjectRoots.add(key);
+        projectWorkspaceRoots.push(normalized);
+      };
+      const addProjectWorkspaceRootWithPhysical = Effect.fnUntraced(function* (dir: string) {
+        const physical = yield* withDiscoveryBudget(
+          resolvePhysicalDirectoryPath(dir, isWindows).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+          undefined,
+        );
+        if (physical === undefined) {
+          // R56: `resolvePhysicalDirectoryPath` swallows non-NotFound errors and returns
+          // `undefined`; confirm clean ENOENT before accepting a lexical fallback as complete.
+          const cleanNotFound = yield* withDiscoveryBudget(
+            fileSystem.stat(dir).pipe(
+              Effect.as(false),
+              Effect.catch((error) => Effect.succeed(isNotFoundError(error))),
+            ),
+            false,
+          );
+          if (!cleanNotFound) {
+            markIncomplete();
+          }
+          addProjectWorkspaceRoot(dir);
+          return dir;
+        }
+        addProjectWorkspaceRoot(physical);
+        return physical;
+      });
+      const physicalWorkspaceRoot = yield* addProjectWorkspaceRootWithPhysical(workspaceRoot);
+      const projectBudgetMs = yield* remainingDiscoveryBudgetMs;
+      let commonGitDir: string | undefined;
+      let isLinkedWorktree = false;
+      if (projectBudgetMs <= 0) {
+        markIncomplete();
+      } else {
+        const dotGitPath = path.join(physicalWorkspaceRoot, ".git");
+        const dotGitStat = yield* withDiscoveryBudget(fileSystem.stat(dotGitPath), undefined);
+        if (dotGitStat !== undefined) {
+          if (dotGitStat.type === "Directory") {
+            commonGitDir = dotGitPath;
+          } else if (dotGitStat.type === "File") {
+            const gitFileResult = yield* readBoundedGitFile(
+              dotGitPath,
+              isWindows,
+              yield* remainingDiscoveryBudgetMs,
+            );
+            const gitfileTarget =
+              gitFileResult.kind === "ok" ? parseGitfileTarget(gitFileResult.content) : undefined;
+            const gitDir =
+              gitfileTarget === undefined
+                ? undefined
+                : yield* resolvePhysicalGitDir(physicalWorkspaceRoot, gitfileTarget);
+            if (gitDir === undefined) {
+              markIncomplete();
+            } else {
+              const commondirResult = yield* readBoundedGitFile(
+                path.join(gitDir, "commondir"),
+                isWindows,
+                yield* remainingDiscoveryBudgetMs,
+              );
+              if (commondirResult.kind === "notFound") {
+                commonGitDir = gitDir;
+              } else if (commondirResult.kind === "ok") {
+                const target = stripGitMetadataTrailingNewlines(commondirResult.content);
+                commonGitDir =
+                  target === "" ? undefined : yield* resolvePhysicalGitDir(gitDir, target);
+                isLinkedWorktree = commonGitDir !== undefined;
+                if (!isLinkedWorktree) markIncomplete();
+              } else {
+                markIncomplete();
+              }
+            }
+          } else {
+            markIncomplete();
+          }
+        }
+      }
+      preparedProjects.push({
+        projectKey,
+        physicalWorkspaceRoot,
+        projectWorkspaceRoots,
+        seenProjectRoots,
+        addProjectWorkspaceRoot,
+        addProjectWorkspaceRootWithPhysical,
+        commonGitDir,
+        isLinkedWorktree,
+        initialIncomplete: currentProjectIncomplete,
+      });
+    }
+    const orderedProjects = [
+      ...preparedProjects.filter((entry) => !entry.isLinkedWorktree),
+      ...preparedProjects.filter((entry) => entry.isLinkedWorktree),
+    ];
+    for (const prepared of orderedProjects) {
+      const {
+        projectKey,
+        physicalWorkspaceRoot,
+        projectWorkspaceRoots,
+        addProjectWorkspaceRoot,
+        addProjectWorkspaceRootWithPhysical,
+        commonGitDir,
+        isLinkedWorktree,
+        initialIncomplete,
+      } = prepared;
+      currentProjectIncomplete = initialIncomplete;
+      const projectRejectedRoots: Array<string> = [];
+      {
+        if (commonGitDir !== undefined) {
+          const canonicalCommon = yield* withDiscoveryBudget(
+            fileSystem.realPath(commonGitDir),
+            commonGitDir,
+          );
+          const commonKey = isWindows ? canonicalCommon.toLowerCase() : canonicalCommon;
+          const cachedOutcome = commonGitDirOutcomes.get(commonKey);
+          if (cachedOutcome !== undefined) {
+            for (const sharedRoot of cachedOutcome.roots) {
+              addProjectWorkspaceRoot(sharedRoot);
+            }
+            for (const rejectedRoot of cachedOutcome.rejectedRoots) {
+              projectRejectedRoots.push(rejectedRoot);
+            }
+            if (cachedOutcome.incomplete) {
+              markIncomplete();
+            }
+          } else {
+            const commonIncompleteBefore = currentProjectIncomplete;
+            currentProjectIncomplete = false;
+            const commonRoots: Array<string> = [];
+            const commonRejectedRoots: Array<string> = [];
+            const recordCommonRoot = Effect.fnUntraced(function* (dir: string) {
+              const resolved = yield* addProjectWorkspaceRootWithPhysical(dir);
+              commonRoots.push(resolved);
+            });
+            // R61: Only include a main checkout root established by Git metadata or the known
+            // starting checkout — never assume `dirname(commonGitDir)` is a checkout just because
+            // `basename(commonGitDir) === ".git"` (e.g. `git init --separate-git-dir /srv/x/.git`).
+            if (!isLinkedWorktree) {
+              commonRoots.push(physicalWorkspaceRoot);
+            } else {
+              const configBudgetMs = yield* remainingDiscoveryBudgetMs;
+              if (configBudgetMs <= 0) {
+                markIncomplete();
+              } else {
+                const configResult = yield* readBoundedGitFile(
+                  path.join(commonGitDir, "config"),
+                  isWindows,
+                  configBudgetMs,
+                );
+                if (configResult.kind === "failed" || configResult.kind === "timedOut") {
+                  markIncomplete();
+                } else if (configResult.kind === "ok" && configResult.content.trim().length > 0) {
+                  // R63: When `extensions.worktreeConfig` is enabled, Git also reads the main
+                  // worktree's `<commonGitDir>/config.worktree`, which can move `core.bare` or
+                  // `core.worktree` out of `config`.
+                  let effectiveConfig = configResult.content;
+                  let worktreeConfigReadable = true;
+                  if (hasWorktreeConfigExtension(configResult.content)) {
+                    const wtCfgBudgetMs = yield* remainingDiscoveryBudgetMs;
+                    if (wtCfgBudgetMs <= 0) {
+                      markIncomplete();
+                      worktreeConfigReadable = false;
+                    } else {
+                      // R65: Stat `config.worktree` before reading so non-regular targets (e.g.
+                      // `/dev/null` char devices, FIFOs, dirs) and non-NotFound errors mark
+                      // discovery incomplete instead of looking like an absent/empty file.
+                      const wtCfgPath = path.join(commonGitDir, "config.worktree");
+                      const wtStatOutcome = yield* fileSystem.stat(wtCfgPath).pipe(
+                        Effect.map((info) => ({ kind: "ok" as const, info })),
+                        Effect.timeoutOption(`${wtCfgBudgetMs} millis`),
+                        Effect.map((maybe) =>
+                          Option.isSome(maybe)
+                            ? maybe.value
+                            : ({ kind: "error" as const } as const),
+                        ),
+                        Effect.catch((error) =>
+                          Effect.succeed(
+                            isNotFoundError(error)
+                              ? ({ kind: "notFound" as const } as const)
+                              : ({ kind: "error" as const } as const),
+                          ),
+                        ),
+                      );
+                      if (wtStatOutcome.kind === "error") {
+                        markIncomplete();
+                        worktreeConfigReadable = false;
+                      } else if (wtStatOutcome.kind === "ok") {
+                        if (wtStatOutcome.info.type !== "File") {
+                          markIncomplete();
+                          worktreeConfigReadable = false;
+                        } else {
+                          const readBudgetMs = yield* remainingDiscoveryBudgetMs;
+                          if (readBudgetMs <= 0) {
+                            markIncomplete();
+                            worktreeConfigReadable = false;
+                          } else {
+                            const wtCfgResult = yield* readBoundedGitFile(
+                              wtCfgPath,
+                              isWindows,
+                              readBudgetMs,
+                            );
+                            if (
+                              wtCfgResult.kind !== "ok" ||
+                              (wtCfgResult.content.length === 0 && wtStatOutcome.info.size > 0n)
+                            ) {
+                              markIncomplete();
+                              worktreeConfigReadable = false;
+                            } else if (wtCfgResult.content.trim().length > 0) {
+                              effectiveConfig = `${configResult.content}\n${wtCfgResult.content}`;
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  if (worktreeConfigReadable && !isBareGitConfig(effectiveConfig)) {
+                    const coreWorktree = parseCoreWorktreeFromGitConfig(effectiveConfig);
+                    if (coreWorktree !== null) {
+                      // R65: Resolve `core.worktree` physically without lexical `..` folding across symlinks.
+                      const rawCandidateMain = path.isAbsolute(coreWorktree)
+                        ? coreWorktree
+                        : `${commonGitDir}${path.sep}${coreWorktree}`;
+                      const candidateMain = yield* withDiscoveryBudget(
+                        resolvePhysicalDirectoryPath(rawCandidateMain, isWindows).pipe(
+                          Effect.provideService(FileSystem.FileSystem, fileSystem),
+                          Effect.provideService(Path.Path, path),
+                        ),
+                        undefined,
+                      );
+                      if (candidateMain !== undefined) {
+                        const mainDotGit = path.join(candidateMain, ".git");
+                        const mainDotGitStat = yield* withDiscoveryBudget(
+                          fileSystem.stat(mainDotGit),
+                          undefined,
+                        );
+                        if (mainDotGitStat?.type === "Directory") {
+                          const mainReal = yield* beforeDiscoveryDeadline(
+                            fileSystem.realPath(mainDotGit),
+                          );
+                          if (mainReal === undefined) {
+                            markIncomplete();
+                          } else if (
+                            (isWindows ? mainReal.toLowerCase() : mainReal) === commonKey
+                          ) {
+                            yield* recordCommonRoot(candidateMain);
+                          }
+                        } else if (mainDotGitStat?.type === "File") {
+                          const mainGitfile = yield* readBoundedGitFile(
+                            mainDotGit,
+                            isWindows,
+                            yield* remainingDiscoveryBudgetMs,
+                          );
+                          if (mainGitfile.kind !== "ok") {
+                            markIncomplete();
+                          } else {
+                            const mainTargetRaw = parseGitfileTarget(mainGitfile.content);
+                            const mainTarget =
+                              mainTargetRaw === undefined
+                                ? undefined
+                                : yield* resolvePhysicalGitDir(candidateMain, mainTargetRaw);
+                            if (mainTarget === undefined) {
+                              markIncomplete();
+                            } else if (
+                              (isWindows ? mainTarget.toLowerCase() : mainTarget) === commonKey
+                            ) {
+                              yield* recordCommonRoot(candidateMain);
+                            }
+                          }
+                        }
+                      }
+                    } else if (
+                      path.basename(commonGitDir) === ".git" &&
+                      path.basename(canonicalCommon) === ".git"
+                    ) {
+                      const candidateMain = path.dirname(canonicalCommon);
+                      const candidateDotGit = path.join(candidateMain, ".git");
+                      const [mainStat, mainDotGitStat] = yield* Effect.all([
+                        withDiscoveryBudget(fileSystem.stat(candidateMain), undefined),
+                        withDiscoveryBudget(fileSystem.stat(candidateDotGit), undefined),
+                      ]);
+                      if (mainStat?.type === "Directory" && mainDotGitStat?.type === "Directory") {
+                        const mainDotGitReal = yield* withDiscoveryBudget(
+                          fileSystem.realPath(candidateDotGit),
+                          undefined,
+                        );
+                        if (mainDotGitReal === undefined) {
+                          markIncomplete();
+                        } else if (
+                          (isWindows ? mainDotGitReal.toLowerCase() : mainDotGitReal) === commonKey
+                        ) {
+                          yield* recordCommonRoot(candidateMain);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            if (remainingWorktreeBudget > 0) {
+              if ((yield* remainingDiscoveryBudgetMs) <= 0) {
+                markIncomplete();
+              } else {
+                const worktreesMetaDir = path.join(commonGitDir, "worktrees");
+                const entries = yield* withDiscoveryBudget(
+                  fileSystem.readDirectory(worktreesMetaDir),
+                  [] as ReadonlyArray<string>,
+                );
+                const slice = entries.slice(0, remainingWorktreeBudget);
+                if (entries.length > slice.length) {
+                  markIncomplete();
+                }
+                remainingWorktreeBudget = Math.max(0, remainingWorktreeBudget - slice.length);
+                // R48 + R51 + R52 + R53 + R60 + R61: Read linked-worktree gitdir pointers with
+                // bounded concurrency and a scan-wide deadline; distinguish positively rejected
+                // backlinks (never retained on partial failure) from timeouts/errors.
+                const resolvedOutcomes = yield* Effect.forEach(
+                  slice,
+                  (entry) =>
+                    Effect.gen(function* () {
+                      const budgetMs = yield* remainingDiscoveryBudgetMs;
+                      if (budgetMs <= 0) {
+                        return { kind: "inconclusive" as const };
+                      }
+                      const entryDir = path.join(worktreesMetaDir, entry);
+                      const gitdirResult = yield* readBoundedGitFile(
+                        path.join(entryDir, "gitdir"),
+                        isWindows,
+                        budgetMs,
+                      );
+                      if (gitdirResult.kind !== "ok") {
+                        return { kind: "inconclusive" as const };
+                      }
+                      const targetDotGit = stripGitMetadataTrailingNewlines(gitdirResult.content);
+                      if (targetDotGit.length === 0) return { kind: "inconclusive" as const };
+                      // R66 + R67: Resolve worktree `gitdir` pointer physically; never treat a
+                      // missing/broken intermediate as a valid live worktree, and confirm clean
+                      // ENOENT before rejecting a missing path.
+                      const resolvedPointer = yield* beforeDiscoveryDeadline(
+                        resolveGitFilePointer(entryDir, targetDotGit, isWindows).pipe(
+                          Effect.provideService(FileSystem.FileSystem, fileSystem),
+                          Effect.provideService(Path.Path, path),
+                        ),
+                      );
+                      if (resolvedPointer === undefined) {
+                        return { kind: "inconclusive" as const };
+                      }
+                      if (resolvedPointer.kind === "missing") {
+                        const missingBudgetMs = yield* remainingDiscoveryBudgetMs;
+                        if (missingBudgetMs <= 0) {
+                          return { kind: "inconclusive" as const };
+                        }
+                        const cleanNotFound = yield* fileSystem
+                          .stat(resolvedPointer.lexicalFilePath)
+                          .pipe(
+                            Effect.as(false),
+                            Effect.timeoutOption(`${missingBudgetMs} millis`),
+                            Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : false)),
+                            Effect.catch((error) => Effect.succeed(isNotFoundError(error))),
+                          );
+                        if (!cleanNotFound) {
+                          return { kind: "inconclusive" as const };
+                        }
+                        return {
+                          kind: "rejected" as const,
+                          root: resolvedPointer.lexicalParentDir,
+                        };
+                      }
+                      const resolvedDotGit = resolvedPointer.filePath;
+                      const linkedRoot = resolvedPointer.parentDir;
+                      const backlinkBudgetMs = yield* remainingDiscoveryBudgetMs;
+                      if (backlinkBudgetMs <= 0) {
+                        return { kind: "inconclusive" as const };
+                      }
+                      const statOutcome = yield* fileSystem.stat(resolvedDotGit).pipe(
+                        Effect.map((info) => ({ kind: "ok" as const, info })),
+                        Effect.timeoutOption(`${backlinkBudgetMs} millis`),
+                        Effect.map((maybe) =>
+                          Option.isSome(maybe)
+                            ? maybe.value
+                            : ({ kind: "error" as const } as const),
+                        ),
+                        Effect.catch((error) =>
+                          Effect.succeed(
+                            isNotFoundError(error)
+                              ? ({ kind: "notFound" as const } as const)
+                              : ({ kind: "error" as const } as const),
+                          ),
+                        ),
+                      );
+                      if (statOutcome.kind === "error") {
+                        return { kind: "inconclusive" as const };
+                      }
+                      if (statOutcome.kind === "notFound" || statOutcome.info.type !== "File") {
+                        return { kind: "rejected" as const, root: linkedRoot };
+                      }
+                      const backlinkResult = yield* readBoundedGitFile(
+                        resolvedDotGit,
+                        isWindows,
+                        yield* remainingDiscoveryBudgetMs,
+                      );
+                      if (backlinkResult.kind !== "ok") {
+                        return { kind: "inconclusive" as const };
+                      }
+                      const backlinkTarget = parseGitfileTarget(backlinkResult.content);
+                      if (backlinkTarget === undefined) {
+                        return { kind: "rejected" as const, root: linkedRoot };
+                      }
+                      const [canonicalEntry, canonicalBacklink] = yield* Effect.all([
+                        beforeDiscoveryDeadline(fileSystem.realPath(entryDir)),
+                        resolvePhysicalGitDir(linkedRoot, backlinkTarget),
+                      ]);
+                      if (canonicalEntry === undefined || canonicalBacklink === undefined) {
+                        return { kind: "inconclusive" as const };
+                      }
+                      const normEntry = isWindows ? canonicalEntry.toLowerCase() : canonicalEntry;
+                      const normBacklink = isWindows
+                        ? canonicalBacklink.toLowerCase()
+                        : canonicalBacklink;
+                      if (normEntry !== normBacklink) {
+                        return { kind: "rejected" as const, root: linkedRoot };
+                      }
+                      return { kind: "accepted" as const, root: linkedRoot };
+                    }),
+                  { concurrency: 8 },
+                );
+                for (const outcome of resolvedOutcomes) {
+                  if (outcome.kind === "inconclusive") {
+                    markIncomplete();
+                  } else if (outcome.kind === "accepted") {
+                    yield* recordCommonRoot(outcome.root);
+                  } else if (outcome.kind === "rejected") {
+                    commonRejectedRoots.push(outcome.root);
+                    projectRejectedRoots.push(outcome.root);
+                    // R62: Bound `realPath` on rejected roots with the remaining scan budget so
+                    // slow mounts cannot exceed the discovery deadline, while not falsely marking
+                    // ENOENT on deleted worktrees as incomplete.
+                    const rejectedBudgetMs = yield* remainingDiscoveryBudgetMs;
+                    if (rejectedBudgetMs <= 0) {
+                      markIncomplete();
+                    } else {
+                      const realRejectedOutcome = yield* fileSystem.realPath(outcome.root).pipe(
+                        Effect.map((value) => ({ kind: "ok" as const, value })),
+                        Effect.timeoutOption(`${rejectedBudgetMs} millis`),
+                        Effect.map((maybe) =>
+                          Option.isSome(maybe)
+                            ? maybe.value
+                            : ({ kind: "timedOut" as const } as const),
+                        ),
+                        Effect.orElseSucceed(() => ({ kind: "error" as const }) as const),
+                      );
+                      if (realRejectedOutcome.kind === "timedOut") {
+                        markIncomplete();
+                      } else if (
+                        realRejectedOutcome.kind === "ok" &&
+                        realRejectedOutcome.value !== outcome.root
+                      ) {
+                        commonRejectedRoots.push(realRejectedOutcome.value);
+                        projectRejectedRoots.push(realRejectedOutcome.value);
+                      }
+                    }
+                  }
+                }
+              }
+            } else if ((yield* remainingDiscoveryBudgetMs) <= 0) {
+              markIncomplete();
+            } else {
+              const worktreesMetaDir = path.join(commonGitDir, "worktrees");
+              const entries = yield* withDiscoveryBudget(
+                fileSystem.readDirectory(worktreesMetaDir),
+                [] as ReadonlyArray<string>,
+              );
+              if (entries.length > 0) {
+                markIncomplete();
+              }
+            }
+            const commonIncomplete = currentProjectIncomplete;
+            commonGitDirOutcomes.set(commonKey, {
+              roots: commonRoots,
+              rejectedRoots: commonRejectedRoots,
+              incomplete: commonIncomplete,
+            });
+            currentProjectIncomplete = commonIncompleteBefore || commonIncomplete;
+          }
+        }
+      }
+      const projectExtraDirs: Array<{ readonly dir: string }> = [];
+      const seenProjectDirs = new Set<string>();
+      for (const root of projectWorkspaceRoots) {
+        const profileDir = resolveClaudeProfileDir({
+          homePath: claudeHomePath,
+          environment: instance.environment,
+          cwd: root,
+          fallbackHome: instanceHome,
+          platform,
+          path,
+        });
+        const projectsDir = path.resolve(profileDir, "projects");
+        const key = isWindows ? projectsDir.toLowerCase() : projectsDir;
+        if (!seenProjectDirs.has(key)) {
+          seenProjectDirs.add(key);
+          projectExtraDirs.push({ dir: projectsDir });
+        }
+        if (seen.has(key)) continue;
+        seen.add(key);
+        expanded.push({ dir: projectsDir });
+      }
+      // R65: Record every positively verified project dir at `scanGeneration` across BOTH complete
+      // and incomplete scans so an older concurrent scan's rejection cannot prune a newly verified root.
+      recordVerifiedClaudeProjectDirs(
+        instanceCacheKey,
+        projectKey,
+        projectExtraDirs,
+        scanGeneration,
+        isWindows,
+      );
+      // R62 + R63 + R64 + R65: Compute rejected dir keys and prune positively rejected roots out of
+      // `cachedByProject` on BOTH complete and incomplete scans (fenced by newer complete evidence
+      // AND newer per-root verifications for this project) so a later list failure never resurrects them.
+      const rejectedDirKeys = new Set<string>();
+      for (const rejectedRoot of projectRejectedRoots) {
+        const rejectedProfile = resolveClaudeProfileDir({
+          homePath: claudeHomePath,
+          environment: instance.environment,
+          cwd: rejectedRoot,
+          fallbackHome: instanceHome,
+          platform,
+          path,
+        });
+        const rejectedProjectsDir = path.resolve(rejectedProfile, "projects");
+        rejectedDirKeys.add(isWindows ? rejectedProjectsDir.toLowerCase() : rejectedProjectsDir);
+      }
+      if (rejectedDirKeys.size > 0) {
+        pruneClaudeProjectRejectedDirs(
+          instanceCacheKey,
+          cachedByProject,
+          projectKey,
+          rejectedDirKeys,
+          scanGeneration,
+          isWindows,
+        );
+        // R67: If any rejection from this older scan was already superseded by a newer scan's
+        // positive verification, downgrade this scan to incomplete so it merges protected cached
+        // roots into its response and never caches an undercount as settled.
+        for (const rejectedKey of rejectedDirKeys) {
+          if (
+            isRejectionSupersededByNewerVerification(
+              instanceCacheKey,
+              projectKey,
+              rejectedKey,
+              scanGeneration,
+            )
+          ) {
+            markIncomplete();
+            break;
+          }
+        }
+      }
+      if (currentProjectIncomplete) {
+        const existingRecord = cachedByProject.get(projectKey);
+        const retainedDirs =
+          existingRecord?.dirs?.filter((knownEntry) => {
+            const key = isWindows ? knownEntry.dir.toLowerCase() : knownEntry.dir;
+            return (
+              !rejectedDirKeys.has(key) ||
+              isRejectionSupersededByNewerVerification(
+                instanceCacheKey,
+                projectKey,
+                key,
+                scanGeneration,
+              )
+            );
+          }) ?? [];
+        for (const knownEntry of retainedDirs) {
+          const key = isWindows ? knownEntry.dir.toLowerCase() : knownEntry.dir;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          expanded.push(knownEntry);
+        }
+        // R67: Persist positively discovered roots from an incomplete scan into `cachedByProject`
+        // (preserving existing complete generation without overwriting newer listings or tombstones)
+        // so a subsequent `projectStore.list()` failure never forgets newly discovered roots.
+        if (
+          projectExtraDirs.length > 0 &&
+          latestListGeneration() <= scanGeneration &&
+          (existingRecord === undefined ||
+            (existingRecord.dirs !== null && existingRecord.generation <= scanGeneration))
+        ) {
+          const mergedSeen = new Set<string>();
+          const mergedDirs: Array<{ readonly dir: string }> = [];
+          for (const entry of [...projectExtraDirs, ...retainedDirs]) {
+            const key = isWindows ? entry.dir.toLowerCase() : entry.dir;
+            if (mergedSeen.has(key)) continue;
+            mergedSeen.add(key);
+            mergedDirs.push(entry);
+          }
+          cachedByProject.set(projectKey, {
+            dirs: mergedDirs,
+            generation: existingRecord?.generation ?? 0,
+          });
+        }
+      } else {
+        setClaudeProjectExpansion(
+          instanceCacheKey,
+          cachedByProject,
+          projectKey,
+          projectExtraDirs,
+          scanGeneration,
+          isWindows,
+        );
+      }
+    }
+    for (const [cachedProjectKey, cachedRecord] of Array.from(cachedByProject)) {
+      if (!activeProjectKeys.has(cachedProjectKey) && cachedRecord.generation <= scanGeneration) {
+        setClaudeProjectExpansion(
+          instanceCacheKey,
+          cachedByProject,
+          cachedProjectKey,
+          null,
+          scanGeneration,
+          isWindows,
+        );
+      }
+    }
+    if (latestListGeneration() > scanGeneration) return retainedExpansion();
+    return { dirs: expanded, incomplete: discoveryIncomplete } as const;
+  });
+
   // Enabled instances nobody has answered for yet. Finding a transcript folder only resolves paths.
   const accessRequests = Effect.fn("UsageService.accessRequests")(function* (
     settings: ServerSettingsValue,
   ) {
+    const discoveryDeadlineAtMs =
+      (yield* Clock.currentTimeMillis) + USAGE_GIT_DISCOVERY_DEADLINE_MS;
     const requests: Array<UsageAccessRequest> = [];
     for (const driver of BUILT_IN_USAGE_DRIVERS) {
       const reader = driver.usage;
@@ -632,9 +1892,10 @@ export const make = Effect.gen(function* () {
       for (const instance of yield* usageInstances(driver, settings, "unasked")) {
         const paths =
           reader.kind === "transcripts"
-            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
-                entry.refreshing ? [] : [entry.dir],
-              )
+            ? (yield* resolveUsageReaderDirectories(driver, reader, instance, {
+                awaitRefresh: false,
+                discoveryDeadlineAtMs,
+              })).dirs.flatMap((entry) => (entry.refreshing ? [] : [entry.dir]))
             : [];
         requests.push({
           instanceId: instance.instanceId,
@@ -652,19 +1913,27 @@ export const make = Effect.gen(function* () {
     retentionCutoffMs: number,
     awaitRefresh: boolean,
   ) {
+    const discoveryDeadlineAtMs =
+      (yield* Clock.currentTimeMillis) + USAGE_GIT_DISCOVERY_DEADLINE_MS;
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
+    const incompleteProviders = new Set<UsageProviderKind>();
     const seen = new Set<string>();
     const sources = yield* Effect.forEach(transcriptReaders, ({ driver, reader }) =>
       Effect.gen(function* () {
-        const directories = yield* Effect.forEach(
-          yield* usageInstances(driver, settings),
-          (instance) => reader.directories(instance, { awaitRefresh }),
+        const results = yield* Effect.forEach(yield* usageInstances(driver, settings), (instance) =>
+          resolveUsageReaderDirectories(driver, reader, instance, {
+            awaitRefresh,
+            discoveryDeadlineAtMs,
+          }),
         );
+        if (results.some((result) => result.incomplete)) {
+          incompleteProviders.add(reader.provider);
+        }
         return {
           provider: reader.provider,
           format: reader.format,
-          directories: directories.flat(),
+          directories: results.flatMap((result) => result.dirs),
         };
       }),
     );
@@ -747,7 +2016,7 @@ export const make = Effect.gen(function* () {
         });
       }
     }
-    return { dirs, pending };
+    return { dirs, pending, incompleteProviders };
   });
 
   let scanCacheLoaded = false;
@@ -1649,12 +2918,11 @@ export const make = Effect.gen(function* () {
         scannedDirs: collected.scanned,
         effectiveScannedAtMs: collected.effectiveScannedAtMs,
         fromMemory,
+        incompleteProviders: resolved.incompleteProviders,
       };
     });
-    const [{ scannedDirs, effectiveScannedAtMs, fromMemory }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : loadSavedRates],
-      { concurrency: 2 },
-    );
+    const [{ scannedDirs, effectiveScannedAtMs, fromMemory, incompleteProviders }] =
+      yield* Effect.all([collect, provisional ? Effect.void : loadSavedRates], { concurrency: 2 });
 
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
@@ -2028,8 +3296,25 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      const sourceMessage =
+      const providerDiscoveryIncomplete = incompleteProviders.has(provider);
+      const baseSourceMessage =
         message ?? (files === null ? "No transcript directory on this environment." : null);
+      const sourceMessage = providerDiscoveryIncomplete
+        ? [
+            baseSourceMessage,
+            "Linked worktree discovery was incomplete; retaining previously known directories.",
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : baseSourceMessage;
+      const baseStatus =
+        files === null && scannedFiles === 0
+          ? "missing"
+          : malformedRecords > 0
+            ? status === undefined || status === "ok"
+              ? "partial"
+              : status
+            : (status ?? "ok");
       sources.push({
         fingerprint: {
           hostId: sourceHostId ?? hostId,
@@ -2038,14 +3323,7 @@ export const make = Effect.gen(function* () {
           volumeId,
           ...(physicalSourceId === undefined ? {} : { physicalSourceId }),
         },
-        status:
-          files === null && scannedFiles === 0
-            ? "missing"
-            : malformedRecords > 0
-              ? status === undefined || status === "ok"
-                ? "partial"
-                : status
-              : (status ?? "ok"),
+        status: providerDiscoveryIncomplete && baseStatus !== "failed" ? "partial" : baseStatus,
         scannedFiles,
         skippedFiles,
         malformedRecords,
@@ -2107,10 +3385,10 @@ export const make = Effect.gen(function* () {
       effectiveScannedAtMs < startedAtMs
         ? DateTime.makeUnsafe(effectiveScannedAtMs)
         : yield* DateTime.now;
-    const finishedAtMs = yield* Clock.currentTimeMillis;
     const pendingAccessRequests = yield* accessRequests(settings).pipe(
       Effect.provideContext(readerContext),
     );
+    const finishedAtMs = yield* Clock.currentTimeMillis;
 
     const summary = {
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -2129,6 +3407,7 @@ export const make = Effect.gen(function* () {
     const isSettledSummary =
       !fromMemory &&
       !staleFileSnapshot &&
+      incompleteProviders.size === 0 &&
       scanFileCacheVersion === fileCacheVersion &&
       pendingAccessRequests.length === 0 &&
       !sources.some(

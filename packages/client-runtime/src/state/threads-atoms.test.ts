@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   EventId,
   ORCHESTRATION_V2_WS_METHODS,
+  ThreadId,
   TurnItemId,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
@@ -71,7 +72,10 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
   let opened = 0;
   let active = 0;
   const client = {
-    [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly afterSequence?: number }) =>
+    [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
+      readonly threadId: ThreadId;
+      readonly afterSequence?: number;
+    }) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const events = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
@@ -89,7 +93,14 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
           yield* Queue.offer(subscriptions, { afterSequence: input.afterSequence, events, closed });
           // Like a paging server, a fresh subscribe opens with the bounded snapshot.
           if (input.afterSequence === undefined && options?.socketSnapshot !== false) {
-            yield* Queue.offer(events, { kind: "snapshot", ...snapshot });
+            yield* Queue.offer(events, {
+              kind: "snapshot",
+              ...snapshot,
+              projection: {
+                ...snapshot.projection,
+                thread: { ...snapshot.projection.thread, id: input.threadId },
+              },
+            });
           }
           return Stream.fromQueue(events);
         }),
@@ -294,6 +305,69 @@ describe("createEnvironmentThreadStateAtoms", () => {
       expect(h.counts()).toEqual({ httpLoads: 0, diskLoads: 1, opened: 2, active: 1 });
       remount();
       yield* Deferred.await(next.closed);
+    }),
+  );
+
+  it.effect("evicts the oldest idle resume but never a mounted thread", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const active = h.stateAtom;
+      const unmountActive = h.registry.mount(active);
+      const activeSubscription = yield* Queue.take(h.subscriptions);
+      yield* Queue.offer(activeSubscription.events, { kind: "synchronized" });
+      yield* observeState(h.registry, active, (state) => state.status === "live");
+      const activeProjection = currentThread(h.registry, active);
+
+      const idle = Array.from({ length: 7 }, (_, index) =>
+        h.details.stateAtom({
+          environmentId: TARGET.environmentId,
+          threadId: ThreadId.make(`idle-${index}`),
+        }),
+      );
+      for (const atom of idle) {
+        const unmount = h.registry.mount(atom);
+        const subscription = yield* Queue.take(h.subscriptions);
+        yield* Queue.offer(subscription.events, { kind: "synchronized" });
+        yield* observeState(h.registry, atom, (state) => state.status === "live");
+        unmount();
+        yield* Deferred.await(subscription.closed);
+      }
+
+      const unmountRecent = h.registry.mount(idle[6]!);
+      const recent = yield* Queue.take(h.subscriptions);
+      expect(recent.afterSequence).toBe(7);
+      unmountRecent();
+      yield* Deferred.await(recent.closed);
+
+      const unmountOldest = h.registry.mount(idle[0]!);
+      const oldest = yield* Queue.take(h.subscriptions);
+      expect(oldest.afterSequence).toBeUndefined();
+      expect(currentThread(h.registry, active)).toBe(activeProjection);
+      unmountOldest();
+      unmountActive();
+      yield* Deferred.await(oldest.closed);
+      yield* Deferred.await(activeSubscription.closed);
+    }),
+  );
+
+  it.effect("expires an idle resume projection after ninety seconds", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const h = yield* makeHarness();
+      const unmount = h.registry.mount(h.stateAtom);
+      const subscription = yield* Queue.take(h.subscriptions);
+      yield* Queue.offer(subscription.events, { kind: "synchronized" });
+      yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
+      unmount();
+      yield* Deferred.await(subscription.closed);
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0));
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(90_010));
+
+      const remount = h.registry.mount(h.stateAtom);
+      const fresh = yield* Queue.take(h.subscriptions);
+      expect(fresh.afterSequence).toBeUndefined();
+      remount();
+      yield* Deferred.await(fresh.closed);
     }),
   );
 

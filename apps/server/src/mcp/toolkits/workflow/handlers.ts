@@ -54,6 +54,13 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
     ),
     McpToolAccess.writesOwnerWork("start or change workflow runs, or read hook paths", (input) =>
       Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.thread !== undefined && input.action !== "signal") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A provider session can only signal a workflow, not change its runs.",
+          });
+        }
         const workflows = yield* Workflows.Workflows;
         // A hook's path holds its secret, and posting to it starts a run.
         if (input.action === "hooks") {
@@ -89,9 +96,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           }
           const random = yield* SecureRandom.SecureRandom;
           const id = input.signalId ?? (yield* random.uuidV4());
-          // The server refuses a thread's call to this tool, so the caller is a client. An agent
-          // answers through the CLI, a client it names after its thread.
-          const answeredBy = (yield* McpInvocationContext.McpInvocationContext).client?.label;
+          const answeredBy = scope.thread?.threadId ?? scope.client?.label;
           const delivery = yield* workflows
             .signal(address, value, { id, ...(answeredBy === undefined ? {} : { answeredBy }) })
             .pipe(Effect.mapError(refused));
@@ -103,7 +108,6 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         if (input.action === "withdraw") {
           const runId = yield* required(input.runId, "runId");
           const wait = yield* required(input.wait, "wait");
-          const scope = yield* McpInvocationContext.McpInvocationContext;
           const by =
             scope.thread !== undefined
               ? `thread ${scope.thread.threadId}`

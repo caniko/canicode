@@ -656,7 +656,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
       );
-      const exitCode = (cwd: string) =>
+      const { dev, ino } = NodeFS.statSync(workspace, { bigint: true });
+      const exitCode = (cwd: string, expectedCwdIdentity = `inode:${dev}:${ino}`) =>
         Effect.promise(
           () =>
             new Promise<number | null>((resolve) =>
@@ -664,6 +665,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
                 command: cli,
                 args: [],
                 cwd,
+                expectedCwdIdentity,
                 env: process.env,
                 signal: new AbortController().signal,
               }).once("exit", resolve),
@@ -675,6 +677,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         `${NodeFS.realpathSync(workspace)}\n`,
       );
       assert.equal(yield* exitCode(NodePath.join(dir, "missing")), 125);
+      NodeFS.rmSync(NodePath.join(dir, "cwd"));
+      assert.equal(yield* exitCode(workspace, `inode:${dev}:${ino + 1n}`), 125);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(dir, "cwd")));
     }),
   );
 

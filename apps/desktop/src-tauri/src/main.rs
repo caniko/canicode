@@ -3,6 +3,7 @@
 mod activation;
 mod bridge;
 mod cf_access;
+mod connection_import;
 mod oauth;
 mod piying_control;
 mod server_lifecycle;
@@ -187,6 +188,14 @@ fn setup(app: &mut tauri::App) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    match connection_import::run(std::env::args_os().skip(1)) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("Connection import failed: {error}");
+            std::process::exit(1);
+        }
+    }
     tracing_subscriber::fmt::init();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {

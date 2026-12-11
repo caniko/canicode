@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -23,10 +24,16 @@ import { vi } from "vite-plus/test";
 
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
+  admissionHeader,
+  admittedLaunchTool,
+} from "../orchestration-v2/PaperclipDispatchPolicy.ts";
+import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import {
+  AdmittedLineWriter,
+  finishRun,
   launchModelSelection,
   readLatestMessages,
   resolveProject,
@@ -54,7 +61,53 @@ vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
 const threadId = ThreadId.make("thread-1");
 const runId = RunId.make("run-1");
 
-it.effect("list includes delegated threads across pages and still leaves out subagents", () =>
+it.effect.each([
+  {
+    name: "owner",
+    env: {},
+    authorization: "Bearer synthetic-token",
+    endpoint: "http://127.0.0.1:3773/mcp",
+  },
+  {
+    name: "OMP/Pi",
+    env: { T3_MCP_URL: "http://localhost:3378/mcp", T3_MCP_BEARER_TOKEN: "thread-token" },
+    authorization: "Bearer thread-token",
+    endpoint: "http://localhost:3378/mcp",
+  },
+  {
+    name: "Antigravity/ACP",
+    env: {
+      T3_ACP_MCP_ENDPOINT: "http://localhost:3379/mcp",
+      T3_ACP_MCP_AUTHORIZATION: "Bearer acp-token",
+      T3CODE_THREAD_ID: threadId,
+    },
+    authorization: "Bearer acp-token",
+    endpoint: "http://localhost:3379/mcp",
+  },
+  { name: "partial OMP/Pi credentials", env: { T3_MCP_BEARER_TOKEN: "thread-token" } },
+  { name: "partial ACP credentials", env: { T3_ACP_MCP_ENDPOINT: "http://localhost:3379/mcp" } },
+  {
+    name: "blank ACP credentials",
+    env: { T3_ACP_MCP_ENDPOINT: "http://localhost:3379/mcp", T3_ACP_MCP_AUTHORIZATION: "Bearer " },
+  },
+  {
+    name: "mixed provider credentials",
+    env: { T3_ACP_MCP_ENDPOINT: "http://localhost:3379/mcp", T3_MCP_BEARER_TOKEN: "thread-token" },
+  },
+  { name: "thread marker without credentials", env: { T3CODE_THREAD_ID: threadId } },
+  {
+    name: "create-only bridge credentials",
+    env: {
+      T3CODE_THREAD_ID: threadId,
+      CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "http://localhost:3379/mcp",
+      CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "Bearer create-only-token",
+    },
+  },
+  {
+    name: "ACP launcher marker without credentials",
+    env: { T3_ACP_MCP_CALL: "/bin/t3-acp-mcp-call" },
+  },
+])("lists threads within the CLI caller's authority ($name)", ({ env, authorization, endpoint }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -97,8 +150,12 @@ it.effect("list includes delegated threads across pages and still leaves out sub
       ...item("delegated"),
       delegatedFrom: { environmentId: "env-1", threadId: "remote", title: "Remote" },
     };
-    const subagent = { ...item("child"), parentThreadId: "root", relationshipToParent: "subagent" };
-    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+    const subagent = {
+      ...item("child"),
+      parentThreadId: "root",
+      relationshipToParent: "subagent",
+    };
+    using session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
       Effect.succeed({
         call: (tool, args) => {
           if (tool === "t3_project_list")
@@ -125,14 +182,34 @@ it.effect("list includes delegated threads across pages and still leaves out sub
         },
       }),
     );
-    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+    const list = Command.runWith(threadCommand, { version: "0.0.0" })([
       "list",
       "--project",
       projectId,
       "--json",
       "--base-dir",
       baseDir,
-    ]);
+    ]).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              T3CODE_PORT: "3773",
+              ...env,
+            },
+          }),
+        ),
+      ),
+    );
+    if (authorization === undefined) {
+      const error = yield* list.pipe(Effect.flip);
+      assert.equal(error._tag, "ThreadUsageError");
+      assert.lengthOf(session.mock.calls, 0);
+      return;
+    }
+    yield* list;
+    assert.equal(session.mock.calls[0]?.[0].authorization, authorization);
+    assert.equal(session.mock.calls[0]?.[0].endpoint, endpoint);
     const listed = JSON.parse(String((yield* TestConsole.logLines).at(-1))) as Array<{
       threadId: string;
     }>;
@@ -153,6 +230,481 @@ it.effect("list includes delegated threads across pages and still leaves out sub
   ),
 );
 
+it.effect.each([
+  { command: "start", supported: false },
+  { command: "start", supported: true },
+  { command: "start", supported: true, launchToolMissing: true },
+  { command: "start", supported: true, accepted: true },
+  { command: "send", supported: false },
+  { command: "send", supported: true },
+  { command: "send", supported: true, accepted: true },
+] as const)(
+  "handles --admission ($command, daemon support: $supported, accepted: $accepted)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const { command, supported } = scenario;
+      const accepted = "accepted" in scenario;
+      const sent = { threadId, runId, messageId: "msg-1", status: "queued", delivery: "queued" };
+      const effectiveRunId = RunId.make("run-steered");
+      const { originalRunId, ...steered } = {
+        ...sent,
+        runId: effectiveRunId,
+        originalRunId: runId,
+        status: "running",
+        delivery: "steered",
+      };
+      let promoted = false;
+      let pruned = false;
+      let expectsAdmission = true;
+      const admissionWrite = Promise.withResolvers<{ line: string; flush: () => void }>();
+      let admissionFlushed = false;
+      let requestedAdmittedWait = false;
+      const waitStarted = Promise.withResolvers<void>();
+      const finishWait = Promise.withResolvers<void>();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-admission-" });
+      yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
+      const admission = path.join(baseDir, "admission");
+      yield* fs.writeFileString(admission, "fixture-admission\n");
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const methods: string[] = [];
+      using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+        const request = JSON.parse(String(init?.body)) as {
+          id?: string;
+          method: string;
+          params?: { name: string; arguments?: { runId?: RunId } };
+        };
+        methods.push(request.params?.name ?? request.method);
+        const header = new Headers(init?.headers).get(admissionHeader);
+        if (request.method === "initialize") {
+          assert.isNull(header);
+          return Response.json(
+            { jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-06-18" } },
+            { headers: supported ? { [admissionHeader]: "v1" } : {} },
+          );
+        }
+        if (request.method === "notifications/initialized") {
+          assert.isNull(header);
+          return new Response(null, { status: 202 });
+        }
+        if (request.params?.name === "t3_project_list") {
+          assert.isNull(header);
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              structuredContent: {
+                projects: [{ id: "project-1", title: "Test", workspaceRoot: baseDir }],
+                nextCursor: null,
+              },
+            },
+          });
+        }
+        if (request.params?.name === "t3_thread_wait") {
+          assert.isNull(header);
+          const waitedRunId = request.params.arguments?.runId;
+          if (waitedRunId !== undefined) {
+            requestedAdmittedWait = true;
+            if (expectsAdmission) assert.isTrue(admissionFlushed);
+            assert.equal(waitedRunId, promoted ? effectiveRunId : runId);
+            if (expectsAdmission) {
+              waitStarted.resolve();
+              await finishWait.promise;
+            }
+          }
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              structuredContent: {
+                threadId,
+                runId: promoted ? effectiveRunId : runId,
+                status: waitedRunId === undefined ? "running" : "completed",
+                timedOut: waitedRunId === undefined,
+              },
+            },
+          });
+        }
+        if (request.params?.name === "t3_thread_read") {
+          assert.isNull(header);
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              structuredContent: {
+                thread: {
+                  threadId,
+                  projectId: "project-1",
+                  title: "Test",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  status: "completed",
+                  latestRunId: promoted ? effectiveRunId : runId,
+                  activeRunId: null,
+                  providerInstanceId: "ohmypi",
+                  model: "test",
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  linkedPullRequest: null,
+                  titleRegeneration: null,
+                  branch: null,
+                  worktreePath: null,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  runCount: 2,
+                  itemCount: 0,
+                  pendingRequestCount: 0,
+                  archived: false,
+                  settled: false,
+                  settledAt: null,
+                  snoozed: false,
+                  snoozedUntil: null,
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                  updatedAt: "2026-01-01T00:00:00.000Z",
+                },
+                recentRuns: [],
+                items: [],
+                nextPosition: null,
+                hasMore: false,
+              },
+            },
+          });
+        }
+        assert.equal(header, expectsAdmission ? "fixture-admission" : null);
+        if ("launchToolMissing" in scenario) {
+          assert.equal(request.params?.name, admittedLaunchTool);
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            error: { code: -32602, message: `Tool '${admittedLaunchTool}' not found` },
+          });
+        }
+        if (accepted) {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              structuredContent:
+                command === "start"
+                  ? { threadId, runId, projectId: "project-1" }
+                  : promoted
+                    ? {
+                        ...steered,
+                        ...(pruned ? { originalRunIdPruned: true } : { originalRunId }),
+                      }
+                    : sent,
+            },
+          });
+        }
+        return new Response(null, {
+          status: 403,
+          headers: { [admissionHeader]: "rejected" },
+        });
+      });
+      if (accepted) {
+        const run = Command.runWith(threadCommand, { version: "0.0.0" });
+        const args = [
+          command,
+          command === "start" ? "project-1" : threadId,
+          "Continue.",
+          "--base-dir",
+          baseDir,
+          "--json",
+        ];
+        if (command === "send") {
+          yield* run([...args, "--admission", admission]);
+          promoted = true;
+          yield* run([...args, "--admission", admission]);
+          pruned = true;
+          yield* run([...args, "--admission", admission]);
+          const logs = yield* TestConsole.logLines;
+          assert.deepEqual(
+            logs.map((line) => JSON.parse(String(line))),
+            [
+              { ...sent, admittedRunId: runId },
+              { ...steered, admittedRunId: runId },
+              { ...steered, admittedRunId: null },
+            ],
+          );
+        }
+
+        const offset = (yield* TestConsole.logLines).length;
+        const waitedRunId = promoted ? effectiveRunId : runId;
+        const waiting = yield* run([...args, "--admission", admission, "--wait"]).pipe(
+          Effect.provideService(AdmittedLineWriter, (line, flush) =>
+            admissionWrite.resolve({ line, flush }),
+          ),
+          Effect.forkChild,
+        );
+        const { line, flush } = yield* Effect.raceFirst(
+          Effect.promise(() => admissionWrite.promise),
+          Fiber.join(waiting).pipe(Effect.andThen(Effect.die("No admission receipt was written"))),
+        );
+        assert.deepEqual(JSON.parse(line), {
+          event: "admitted",
+          threadId,
+          runId: waitedRunId,
+          admittedRunId: pruned ? null : runId,
+        });
+        assert.isTrue(line.endsWith("\n"));
+        assert.isFalse(requestedAdmittedWait);
+        admissionFlushed = true;
+        flush();
+        yield* Effect.raceFirst(
+          Effect.promise(() => waitStarted.promise),
+          Fiber.join(waiting),
+        );
+        finishWait.resolve();
+        yield* Fiber.join(waiting);
+        const final = {
+          threadId,
+          runId: waitedRunId,
+          admittedRunId: pruned ? null : runId,
+          ...(command === "send" ? { delivery: "steered" } : {}),
+          status: "completed",
+          reply: null,
+          error: null,
+        };
+        assert.deepEqual(
+          (yield* TestConsole.logLines).slice(offset).map((line) => JSON.parse(String(line))),
+          [final],
+        );
+
+        promoted = false;
+        expectsAdmission = false;
+        yield* run([...args, "--wait"]);
+        assert.deepEqual(
+          (yield* TestConsole.logLines).slice(offset + 1).map((line) => JSON.parse(String(line))),
+          [
+            {
+              threadId,
+              runId,
+              ...(command === "send" ? { delivery: "queued" } : {}),
+              status: "completed",
+              reply: null,
+              error: null,
+            },
+          ],
+        );
+        return;
+      }
+      const outcome = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        command,
+        command === "start" ? "project-1" : threadId,
+        "Continue.",
+        "--admission",
+        admission,
+        "--base-dir",
+        baseDir,
+        "--json",
+      ]).pipe(Effect.flip);
+      const diagnostic =
+        "launchToolMissing" in scenario
+          ? `This T3 Code server has no ${admittedLaunchTool} tool. Update T3 Code, then retry.`
+          : supported
+            ? "The Canicode daemon rejected the Paperclip launch admission."
+            : "The running Canicode daemon does not enforce Paperclip launch admission.";
+      assert.equal(outcome.message, diagnostic);
+      assert.deepEqual(
+        methods,
+        !supported
+          ? ["initialize"]
+          : command === "start"
+            ? ["initialize", "notifications/initialized", "t3_project_list", admittedLaunchTool]
+            : ["initialize", "notifications/initialized", "t3_thread_send"],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);
+
+it.effect.each(["start", "send"] as const)(
+  "refuses --admission from a provider session (%s)",
+  (command) =>
+    Effect.gen(function* () {
+      using fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("unexpected request"));
+      const outcome = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        command,
+        threadId,
+        "Continue.",
+        "--admission",
+        "not-read-from-provider-context",
+      ]).pipe(Effect.flip);
+      assert.include(outcome.message, "outside a provider's scoped MCP session");
+      assert.equal(fetch.mock.calls.length, 0);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { T3_MCP_URL: "http://localhost:3378/mcp", T3_MCP_BEARER_TOKEN: "thread-token" },
+            }),
+          ),
+        ),
+      ),
+    ),
+);
+
+it.effect("tags and untags existing threads by id without starting a run", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-tag-" });
+    yield* fs.writeFileString(path.join(baseDir, ".product-identity"), "canicode\n");
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const call = vi.fn(() => Effect.succeed({ structuredContent: { sequence: 1 } }));
+    using _session = vi
+      .spyOn(McpBridge, "mcpToolSession")
+      .mockReturnValue(Effect.succeed({ call }));
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    const args = ["tag", "--base-dir", baseDir, threadId, " paperclip "];
+    yield* run(args);
+    yield* run([...args, "--remove"]);
+    assert.deepStrictEqual(call.mock.calls, [
+      ["t3_thread_organize", { threadId, action: "tag", tag: "paperclip" }],
+      ["t3_thread_organize", { threadId, action: "untag", tag: "paperclip" }],
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
+
+it.effect("moves an idle thread by project id, project path, or to No project", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-move-" });
+    const cwd = yield* fs.realPath(root);
+    const projectId = ProjectId.make("move-destination");
+    const scratch = { threadId, projectId: "scratch", cwd: "/scratch/thread-1" };
+    const project = { threadId, projectId, cwd };
+    const call = vi.fn((name: string, args: Record<string, unknown>) => {
+      if (name === "t3_project_list") {
+        return Effect.succeed({
+          structuredContent: {
+            projects: [{ id: projectId, title: "Destination", workspaceRoot: cwd }],
+            nextCursor: null,
+          },
+        });
+      }
+      if (name === "t3_thread_move" && args.threadId === threadId) {
+        if (args.projectId === projectId && args.scratch === undefined) {
+          return Effect.succeed({ structuredContent: project });
+        }
+        if (args.scratch === true && args.projectId === undefined) {
+          return Effect.succeed({ structuredContent: scratch });
+        }
+      }
+      return Effect.die(`Unexpected tool call: ${name}`);
+    });
+    using session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(Effect.succeed({ call }));
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    for (const target of [[], [projectId, "--no-project"]]) {
+      const error = yield* run(["move", threadId, ...target]).pipe(Effect.flip);
+      assert.equal(error._tag, "ThreadUsageError");
+      assert.include(error.message, "Pass either <project> or --no-project.");
+    }
+    assert.lengthOf(session.mock.calls, 0);
+
+    yield* run(["move", threadId, projectId]);
+    yield* run(["move", threadId, cwd, "--json"]);
+    yield* run(["move", threadId, "--no-project", "--json"]);
+    const logs = yield* TestConsole.logLines;
+    assert.deepEqual(logs, [
+      `Moved ${threadId} to ${projectId} (${cwd}).`,
+      JSON.stringify(project),
+      JSON.stringify(scratch),
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: { T3_MCP_URL: "http://localhost:3378/mcp", T3_MCP_BEARER_TOKEN: "thread-token" },
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect("stop reports a stop request separately from an idle thread", () =>
+  Effect.gen(function* () {
+    const queued = { threadId, runId, status: "interrupt_requested" };
+    const idle = { threadId, runId: null, status: "no_active_run" };
+    const replies = [queued, idle, idle];
+    const call = vi.fn(() => Effect.succeed({ structuredContent: replies.shift() }));
+    using _session = vi
+      .spyOn(McpBridge, "mcpToolSession")
+      .mockReturnValue(Effect.succeed({ call }));
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    yield* run(["stop", threadId]);
+    yield* run(["stop", threadId]);
+    yield* run(["stop", threadId, "--json"]);
+    assert.deepEqual(call.mock.calls, [
+      ["t3_thread_interrupt", { threadId, stop: true }],
+      ["t3_thread_interrupt", { threadId, stop: true }],
+      ["t3_thread_interrupt", { threadId, stop: true }],
+    ]);
+    const logs = yield* TestConsole.logLines;
+    assert.include(String(logs[0]), "Requested stop");
+    assert.equal(
+      String(logs[1]),
+      "No active turn to interrupt; queued messages held and descendants stopped (no_active_run).",
+    );
+    assert.deepEqual(JSON.parse(String(logs[2])), idle);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: { T3_MCP_URL: "http://localhost:3378/mcp", T3_MCP_BEARER_TOKEN: "thread-token" },
+          }),
+        ),
+      ),
+    ),
+  ),
+);
 it.effect(
   "start resolves project ids and registered aliases through absolute, relative, and home-relative paths",
   () =>
@@ -213,6 +765,7 @@ it.effect(
           port: 3_773,
         }),
       });
+      const launchedTags: unknown[] = [];
       using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
         Effect.succeed({
           call: (tool, args) => {
@@ -220,6 +773,7 @@ it.effect(
               case "t3_project_list":
                 return Effect.succeed({ structuredContent: { projects, nextCursor: null } });
               case "t3_thread_launch":
+                launchedTags.push(args.tags);
                 return Effect.succeed({
                   structuredContent: { threadId, projectId: args.projectId, runId: null },
                 });
@@ -257,6 +811,7 @@ it.effect(
           "--json",
           "--base-dir",
           baseDir,
+          ...(identifier === "~" ? ["--tag", " paperclip ", "--tag", "operations"] : []),
         ]).pipe(
           Effect.provideService(HostProcess.HomeDirectory, home),
           Effect.provideService(HostProcess.WorkingDirectory, cwd),
@@ -265,6 +820,10 @@ it.effect(
           (yield* TestConsole.logLines).at(-1),
           JSON.stringify({ threadId, projectId: expectedProjectId, runId: null }),
           identifier,
+        );
+        assert.deepStrictEqual(
+          launchedTags.at(-1),
+          identifier === "~" ? ["paperclip", "operations"] : undefined,
         );
       }
 
@@ -305,28 +864,51 @@ const scriptedTools = (script: Record<string, Array<unknown>>) => {
   return { tools: { call } satisfies ThreadTools, calls };
 };
 
-it.effect("--wait follows the sent run to its continuation's terminal status", () =>
+it.effect("--wait ignores a runless card and follows the sent run to its continuation", () =>
   Effect.gen(function* () {
     const continuation = RunId.make("run-2");
     const { tools, calls } = scriptedTools({
       t3_thread_wait: [
-        { threadId, runId, status: "running", timedOut: true },
+        { threadId, runId, status: "running", timedOut: true, needsInput: false },
+        { threadId, runId, status: "running", timedOut: true, needsInput: false },
         { threadId, runId: continuation, status: "failed", timedOut: false },
       ],
-      t3_thread_read: [{ thread: { pendingRequestCount: 0 } }],
+      t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
     });
 
     const outcome = yield* waitForRun(tools, threadId, runId);
 
     assert.deepStrictEqual(outcome, { type: "ended", runId: continuation, status: "failed" });
-    assert.deepStrictEqual(
-      calls.filter((entry) => entry.tool === "t3_thread_wait").map((entry) => entry.args),
-      [
-        { threadId, runId, timeoutMs: 15_000 },
-        { threadId, runId, timeoutMs: 15_000 },
-      ],
-    );
+    assert.deepStrictEqual(calls, [
+      { tool: "t3_thread_wait", args: { threadId, runId, timeoutMs: 15_000 } },
+      { tool: "t3_thread_wait", args: { threadId, runId, timeoutMs: 15_000 } },
+      { tool: "t3_thread_wait", args: { threadId, runId, timeoutMs: 15_000 } },
+    ]);
   }),
+);
+
+it.effect.each([false, true])(
+  "--wait rejects an older server that omits needsInput on an exact-run timeout (follow wakes: %s)",
+  (followWakes) =>
+    Effect.gen(function* () {
+      const completed = { threadId, runId, status: "completed", timedOut: false };
+      const { tools, calls } = scriptedTools({
+        t3_thread_wait: [
+          ...(followWakes ? [completed] : []),
+          { threadId, runId, status: followWakes ? "completed" : "running", timedOut: true },
+          completed,
+        ],
+        t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+      });
+
+      const error = yield* waitForRun(tools, threadId, runId, followWakes).pipe(Effect.flip);
+
+      assert.match(error.message, /server does not support run-scoped input signaling.*Update/);
+      assert.deepStrictEqual(
+        calls.map(({ tool }) => tool),
+        ["t3_thread_wait", ...(followWakes ? ["t3_thread_wait"] : [])],
+      );
+    }),
 );
 
 /** The reads that ask whether a run after `runId` holds a message someone sent. */
@@ -381,6 +963,43 @@ it.effect("--wait lasts until background work the agent waits on wakes it and th
   }),
 );
 
+it.effect.each([false, true])("prints the admitted run separately from its wake (%s)", (admitted) =>
+  Effect.gen(function* () {
+    const wakeRun = RunId.make("wake");
+    const { tools } = scriptedTools({
+      t3_thread_wait: [
+        { threadId, runId, status: "completed", timedOut: false },
+        {
+          threadId,
+          runId,
+          status: "completed",
+          timedOut: false,
+          resultRun: { runId: wakeRun, status: "completed" },
+        },
+      ],
+      t3_thread_read: [
+        ...laterRunReads(wakeRun, []),
+        { thread: {}, items: [], nextPosition: null, hasMore: false },
+      ],
+    });
+    yield* finishRun(tools, {
+      threadId,
+      runId,
+      ...(admitted ? { admittedRunId: runId } : {}),
+      followWakes: true,
+      json: true,
+    });
+    assert.deepEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      threadId,
+      runId: wakeRun,
+      ...(admitted ? { admittedRunId: runId } : {}),
+      status: "completed",
+      reply: null,
+      error: null,
+    });
+  }),
+);
+
 it.effect(
   "--wait waits out the moment between background work ending and its wake run starting",
   () =>
@@ -399,7 +1018,7 @@ it.effect(
       const { tools } = scriptedTools({
         t3_thread_wait: [
           { threadId, runId, status: "completed", timedOut: false },
-          { threadId, runId, status: "completed", timedOut: true },
+          { threadId, runId, status: "completed", timedOut: true, needsInput: false },
           // The work ended, and the run it wakes is not recorded yet.
           {
             threadId,
@@ -416,13 +1035,7 @@ it.effect(
             resultRun: { runId: wakeRun, status: "completed" },
           },
         ],
-        t3_thread_read: [
-          ownOnly,
-          { thread: { pendingRequestCount: 0 } },
-          ownOnly,
-          ...withWake("running"),
-          ...withWake("completed"),
-        ],
+        t3_thread_read: [ownOnly, ownOnly, ...withWake("running"), ...withWake("completed")],
       });
 
       const fiber = yield* Effect.forkChild(waitForRun(tools, threadId, runId, true));
@@ -436,17 +1049,19 @@ it.effect(
     }),
 );
 
-it.effect("--wait stops when the thread waits for an answer instead of polling forever", () =>
+it.effect("--wait exits 2 when the watched queued run is blocked on an answer", () =>
   Effect.gen(function* () {
     const { tools } = scriptedTools({
-      t3_thread_wait: [
-        { threadId, runId, status: "queued", timedOut: true },
-        { threadId, runId, status: "queued", timedOut: true },
-      ],
-      t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+      t3_thread_wait: [{ threadId, runId, status: "queued", timedOut: true, needsInput: true }],
     });
 
-    assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), { type: "needs_input" });
+    const error = yield* finishRun(tools, {
+      threadId,
+      runId,
+      json: false,
+      followWakes: false,
+    }).pipe(Effect.flip);
+    assert.equal(error[Runtime.errorExitCode], 2);
   }),
 );
 

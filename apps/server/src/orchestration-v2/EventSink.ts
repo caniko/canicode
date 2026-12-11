@@ -218,6 +218,7 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: {
       readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
       readonly reason: string;
+      readonly runId?: RunId;
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
@@ -247,6 +248,9 @@ export interface EventSinkV2Shape {
     { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
     EventSinkV2Error
   >;
+  readonly commitProjectBatch: (
+    inputs: ReadonlyArray<Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]>,
+  ) => Effect.Effect<void, EventSinkV2Error>;
   readonly commitRejectedProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -297,20 +301,24 @@ const layerBase: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
-    const liveEventsByType = new Map<
-      OrchestrationV2DomainEvent["type"],
-      PubSub.PubSub<OrchestrationV2StoredEvent>
-    >();
+    type LiveEventType = OrchestrationV2DomainEvent["type"] | undefined;
+    type LiveBus = Map<LiveEventType, PubSub.PubSub<OrchestrationV2StoredEvent>>;
+    // Internal consumers must receive every committed event in order. Some await writes to
+    // this sink while consuming it, so backpressure here could deadlock the writer.
+    const internalLiveEvents: LiveBus = new Map();
+    const wireLiveEvents: LiveBus = new Map();
+    const liveBuses = [internalLiveEvents, wireLiveEvents];
+    const WIRE_LIVE_CAPACITY = 1_024;
     const publishLiveEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
-        yield* PubSub.publishAll(liveEvents, events);
-        for (const [type, pubsub] of liveEventsByType) {
-          yield* PubSub.publishAll(
-            pubsub,
-            events.filter((stored) => stored.event.type === type),
-          );
+        for (const bus of liveBuses) {
+          for (const [type, pubsub] of bus) {
+            yield* PubSub.publishAll(
+              pubsub,
+              type === undefined ? events : events.filter((stored) => stored.event.type === type),
+            );
+          }
         }
       });
     const runOutcomes = makeRunOutcomeRecorder((threadId) =>
@@ -1018,35 +1026,43 @@ const layerBase: Layer.Layer<
         ),
       );
 
-    const commitProjectCommandEffect = Effect.fn("orchestrationV2.EventSink.commitProjectCommand")(
-      function* (input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]) {
-        const result = yield* commitThenPublish(
-          [],
-          Effect.gen(function* () {
-            const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
-              commandId: input.commandId,
-              projectId: input.projectId,
-              commandType: input.commandType,
-              acceptedAt: input.acceptedAt,
-              resultSequence: 0,
-              status: "accepted",
-              error: null,
-            };
-            if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
-              return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
-            }
-            const event = yield* eventStore.appendProjectEvent(input.event);
-            yield* projectStore.apply(event);
-            const receipt = { ...reserved, resultSequence: event.sequence };
-            yield* commandReceipts.upsert(receipt);
-            return { receipt, event };
-          }),
-          (result) =>
-            result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
-        );
-        return { receipt: result.receipt, committed: result.event !== undefined };
-      },
-    );
+    const appendProjectCommand = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0],
+      requireNew = false,
+    ) {
+      const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
+        commandId: input.commandId,
+        projectId: input.projectId,
+        commandType: input.commandType,
+        acceptedAt: input.acceptedAt,
+        resultSequence: 0,
+        status: "accepted",
+        error: null,
+      };
+      if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+        if (requireNew) return yield* Effect.fail("Project batch command ID already used.");
+        return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+      }
+      const event = yield* eventStore.appendProjectEvent(input.event);
+      yield* projectStore.apply(event);
+      const receipt = { ...reserved, resultSequence: event.sequence };
+      yield* commandReceipts.upsert(receipt);
+      return { receipt, event };
+    });
+
+    const commitProjectBatch = Effect.fn("orchestrationV2.EventSink.commitProjectBatch")(function* (
+      inputs: ReadonlyArray<Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]>,
+    ) {
+      yield* commitThenPublish(
+        [],
+        Effect.forEach(inputs, (input) =>
+          appendProjectCommand(input, true).pipe(Effect.map(({ event }) => event)),
+        ),
+        (events) => eventStore.publishCommitted(events.filter((event) => event !== undefined)),
+      ).pipe(
+        Effect.mapError((cause) => new EventSinkWriteError({ eventCount: inputs.length, cause })),
+      );
+    });
 
     const commitRejectedProjectCommandEffect = Effect.fn(
       "orchestrationV2.EventSink.commitRejectedProjectCommand",
@@ -1124,16 +1140,17 @@ const layerBase: Layer.Layer<
       }
       return Stream.unwrap(
         Effect.gen(function* () {
-          let pubsub = liveEvents;
-          if (input?.eventType !== undefined) {
-            const existing = liveEventsByType.get(input.eventType);
-            if (existing !== undefined) {
-              pubsub = existing;
-            } else {
-              const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
-              pubsub = liveEventsByType.get(input.eventType) ?? created;
-              liveEventsByType.set(input.eventType, pubsub);
-            }
+          const type = input?.eventType;
+          const bus = input?.bounded === true ? wireLiveEvents : internalLiveEvents;
+          let pubsub = bus.get(type);
+          if (pubsub === undefined) {
+            // The wire budget drains independently of replay and RPC ACKs and unsubscribes
+            // on overflow. A bounded upstream queue thus needs neither drops nor client ACKs.
+            const created = yield* input?.bounded === true
+              ? PubSub.bounded<OrchestrationV2StoredEvent>(WIRE_LIVE_CAPACITY)
+              : PubSub.unbounded<OrchestrationV2StoredEvent>();
+            pubsub = bus.get(type) ?? created;
+            bus.set(type, pubsub);
           }
           if (input?.bounded === true) {
             return replayAndBufferProjectedLiveEvents({
@@ -1361,12 +1378,16 @@ const layerBase: Layer.Layer<
           ),
         ),
       commitProjectCommand: (input) =>
-        commitProjectCommandEffect(input).pipe(
+        commitThenPublish([], appendProjectCommand(input), ({ event }) =>
+          event === undefined ? Effect.void : eventStore.publishCommitted([event]),
+        ).pipe(
+          Effect.map(({ receipt, event }) => ({ receipt, committed: event !== undefined })),
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({ commandId: input.commandId, eventCount: 1, cause }),
           ),
         ),
+      commitProjectBatch,
       commitRejectedProjectCommand: (input) =>
         commitRejectedProjectCommandEffect(input).pipe(
           Effect.mapError(

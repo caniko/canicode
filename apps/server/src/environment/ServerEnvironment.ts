@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  NORMALIZED_IMAGE_UPLOAD_MAX_BYTES,
+  NORMALIZED_IMAGE_UPLOAD_MIME_TYPES,
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ExecutionEnvironmentDescriptor,
@@ -229,6 +231,10 @@ export const make = Effect.gen(function* () {
       accessTokenRenewal: true,
       questionAttachments: true,
       fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+      normalizedImageUploads: {
+        maxUploadBytes: NORMALIZED_IMAGE_UPLOAD_MAX_BYTES,
+        mimeTypes: NORMALIZED_IMAGE_UPLOAD_MIME_TYPES,
+      },
       pullRequests: true,
       pullRequestChecks: true,
       issues: true,

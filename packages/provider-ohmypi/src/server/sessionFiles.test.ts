@@ -6,9 +6,12 @@ import * as Path from "effect/Path";
 
 import {
   OMP_TITLE_SLOT_BYTES,
+  applyOmpPinnedProfile,
+  applyOmpPinnedProfileEffect,
   firstUserMessageFromPrefix,
   makeOmpSessionFiles,
   parseOmpTitleSlot,
+  resolveOmpPinnedProfile,
   serializeOmpTitleSlot,
 } from "./sessionFiles.ts";
 
@@ -191,5 +194,96 @@ describe("omp title write-back", () => {
         yield* files.writeSessionTitle({ sessionId: "unknown", title: "T", updatedAt: UPDATED_AT }),
       ).toBe(false);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+});
+
+describe("resolveOmpPinnedProfile", () => {
+  it.effect(
+    "resolves named profiles and pins host HOME when workspace overrides or unsets HOME",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const hostHome = "/host/home";
+        const profile = yield* resolveOmpPinnedProfile(
+          { HOME: hostHome, OMP_PROFILE: "work", PI_CODING_AGENT_DIR: "/ignored/agent" },
+          path,
+          { platform: "linux", fileSystem: fs },
+        );
+        expect(profile.activeProfile).toBe("work");
+        expect(profile.agentDir).toBe(path.join(hostHome, ".omp", "profiles", "work", "agent"));
+        expect(profile.sessionsDataRoot).toBe(
+          path.join(hostHome, ".omp", "profiles", "work", "agent"),
+        );
+        const movedEnv: NodeJS.ProcessEnv = {
+          HOME: "/workspace/home",
+          OMP_PROFILE: "other",
+          PI_CONFIG_DIR: ".ws",
+        };
+        yield* applyOmpPinnedProfileEffect(movedEnv, profile, path, fs, false);
+        expect(movedEnv.OMP_PROFILE).toBe("work");
+        expect(movedEnv.HOME).toBe(hostHome);
+        expect(movedEnv.PI_CONFIG_DIR).toBeUndefined();
+
+        const unsetHomeEnv: NodeJS.ProcessEnv = { OMP_PROFILE: "work" };
+        yield* applyOmpPinnedProfileEffect(unsetHomeEnv, profile, path, fs, false);
+        expect(unsetHomeEnv.HOME).toBe(hostHome);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "honors PI_CONFIG_DIR, separates initialized XDG_DATA_HOME, and pins host XDG on live changes",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-omp-profile-" });
+        const hostHome = path.join(root, "host-home");
+        const customConfig = yield* resolveOmpPinnedProfile(
+          { HOME: hostHome, PI_CONFIG_DIR: ".omp-work" },
+          path,
+          { platform: "linux", fileSystem: fs },
+        );
+        expect(customConfig.agentDir).toBe(path.join(hostHome, ".omp-work", "agent"));
+        expect(customConfig.sessionsDataRoot).toBe(path.join(hostHome, ".omp-work", "agent"));
+        const liveHostEnv: NodeJS.ProcessEnv = {
+          HOME: hostHome,
+          XDG_DATA_HOME: path.join(root, "late-xdg"),
+        };
+        applyOmpPinnedProfile(liveHostEnv, customConfig, false, true);
+        expect(liveHostEnv.PI_CONFIG_DIR).toBe(".omp-work");
+        expect(liveHostEnv.PI_CODING_AGENT_DIR).toBeUndefined();
+        expect(liveHostEnv.HOME).toBe(hostHome);
+        expect(liveHostEnv.XDG_DATA_HOME).toBeUndefined();
+
+        const relativeOverride = yield* resolveOmpPinnedProfile(
+          { HOME: hostHome, PI_CODING_AGENT_DIR: ".omp/agent" },
+          path,
+          { platform: "linux", fileSystem: fs },
+        );
+        const relEnv: NodeJS.ProcessEnv = { HOME: path.join(root, "workspace-home") };
+        applyOmpPinnedProfile(relEnv, relativeOverride, false, false);
+        expect(relEnv.PI_CODING_AGENT_DIR).toBe(path.resolve(".omp/agent"));
+
+        const xdgDataHome = path.join(root, "host-xdg");
+        const xdgRoot = path.join(xdgDataHome, "omp");
+        yield* fs.makeDirectory(xdgRoot, { recursive: true });
+        const xdgProfile = yield* resolveOmpPinnedProfile(
+          { HOME: hostHome, XDG_DATA_HOME: xdgDataHome },
+          path,
+          { platform: "linux", fileSystem: fs },
+        );
+        expect(xdgProfile.agentDir).toBe(path.join(hostHome, ".omp", "agent"));
+        expect(xdgProfile.sessionsDataRoot).toBe(xdgRoot);
+        const childEnv: NodeJS.ProcessEnv = {
+          HOME: path.join(root, "workspace-home"),
+          XDG_DATA_HOME: path.join(root, "workspace-xdg"),
+        };
+        yield* applyOmpPinnedProfileEffect(childEnv, xdgProfile, path, fs, false);
+        expect(childEnv.HOME).toBe(hostHome);
+        expect(childEnv.XDG_DATA_HOME).toBe(xdgDataHome);
+        expect(childEnv.PI_CODING_AGENT_DIR).toBeUndefined();
+        expect(childEnv.PI_CONFIG_DIR).toBeUndefined();
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

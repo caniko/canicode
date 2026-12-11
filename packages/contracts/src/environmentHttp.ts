@@ -81,7 +81,13 @@ import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadTranscript,
 } from "./orchestrationV2.ts";
-import { Project, ProjectMutation, ProjectSnapshot } from "./project.ts";
+import {
+  Project,
+  ProjectImportInput,
+  ProjectImportResult,
+  ProjectMutation,
+  ProjectSnapshot,
+} from "./project.ts";
 import {
   PullRequestDiffInput,
   PullRequestDiffResult,
@@ -829,6 +835,14 @@ class EnvironmentProjectsHttpApi extends HttpApiGroup.make("projects")
       headers: OptionalBearerHeaders,
       payload: ProjectMutation,
       success: Project,
+      error: EnvironmentProjectMutationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("import", "/api/projects/import", {
+      headers: OptionalBearerHeaders,
+      payload: ProjectImportInput,
+      success: ProjectImportResult,
       error: EnvironmentProjectMutationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}

@@ -32,6 +32,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -103,7 +104,13 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
     shellOf(threadId).pipe(
       Effect.map(
         (thread) =>
-          ({ thread, runs: [run("running")], runtimeRequests: [], providerTurns: [] }) as never,
+          ({
+            thread,
+            runs: [run("running")],
+            runtimeRequests: [],
+            providerTurns: [],
+            turnItems: [],
+          }) as never,
       ),
     );
   return Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -185,6 +192,7 @@ const boxLaunches = (seen: Ref.Ref<Seen>) =>
 const boxProjects = (seen: Ref.Ref<Seen>) =>
   Layer.merge(
     Layer.mock(ProjectService.ProjectService)({
+      workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
       getById: (id) =>
         Effect.succeed(
           id === boxProject
@@ -251,7 +259,17 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
       ),
       Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-      Layer.provide(boxProjects(seen)),
+      Layer.provide(
+        Layer.merge(
+          boxProjects(seen),
+          Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({
+            moveWorkspace: ({ target }) =>
+              target.type === "project" && target.projectId === boxProject
+                ? Effect.succeed({ projectId: target.projectId, cwd: "/box/t3code" })
+                : Effect.die("Unexpected workspace destination"),
+          }),
+        ),
+      ),
       Layer.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-box-" }).pipe(
           Layer.provide(NodeServices.layer),
@@ -259,7 +277,10 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       ),
       Layer.provide(NodeServices.layer),
       Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+          refreshWorkspaceSnapshot: () => Effect.succeed([]),
+        }),
       ),
       Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
       Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
@@ -309,6 +330,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
     Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
+    Layer.provide(Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({})),
     Layer.provide(
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
     ),
@@ -444,6 +466,17 @@ it.effect("an agent here works on a linked environment's threads within its own 
       expect(threads.structuredContent).toMatchObject({
         projectId: boxProject,
         threads: [{ threadId: boxThread, runtimeMode: "auto" }],
+      });
+
+      const moved = yield* a.call("thread:laptop-full", "t3_thread_move", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        projectId: boxProject,
+      });
+      expect(moved.structuredContent).toEqual({
+        threadId: boxThread,
+        projectId: boxProject,
+        cwd: "/box/t3code",
       });
 
       // A full-access agent here is held to the link's `auto` there, which
@@ -680,8 +713,18 @@ it.effect("runs any tool that takes a linked environment there", () =>
       });
       expect(clientRead.isError).toBe(false);
       expect((yield* Ref.get(seen)).reads).toEqual([
-        { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
-        { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
+        {
+          beforePosition: Number.MAX_SAFE_INTEGER,
+          limit: 10,
+          view: "messages",
+          operatorRequestThreadId: boxThread,
+        },
+        {
+          beforePosition: Number.MAX_SAFE_INTEGER,
+          limit: 10,
+          view: "messages",
+          operatorRequestThreadId: boxThread,
+        },
       ]);
 
       // This environment's own id keeps the call here.

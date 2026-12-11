@@ -83,6 +83,7 @@ export declare class NavigationBarItems extends View {
   statusIconColor: string;
   setOnTitleMenuSelected(listener: ((id: string) => void) | undefined): void;
   setOnSearchTextChanged(listener: ((text: string) => void) | undefined): void;
+  setOnSearchSubmit(listener: ((text: string) => void) | undefined): void;
   setOnFilterSelected(listener: ((id: string) => void) | undefined): void;
   setOnActionSelected(listener: ((id: string) => void) | undefined): void;
   setOnStatusTitlePressed(listener: (() => void) | undefined): void;

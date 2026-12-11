@@ -17,6 +17,7 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { isAttachmentImagePreview } from "../files/openAttachment.ts";
 
 // apps/mobile's ComposerAttachmentStrip: 72 pt tiles, 16 pt corners, a 22 pt remove button.
 const TILE = 72;
@@ -184,14 +185,29 @@ function DraftTile(props: {
   const theme = useTheme();
   const { attachment } = props;
   const preview = attachment.thumbnailPath || (attachment.kind === "image" ? attachment.path : "");
-  if (preview === "") return <FileTile name={attachment.name} />;
+  const uploaded = attachment.normalizedUpload;
+  const descriptor =
+    uploaded?.environmentId === props.environmentId ? uploaded.descriptor : undefined;
+  const url = useAssetUrl(
+    props.environmentId,
+    descriptor
+      ? {
+          _tag: "attachment",
+          attachmentId: descriptor.id,
+          fileName: descriptor.name,
+          mimeType: descriptor.mimeType,
+          disposition: "inline",
+        }
+      : null,
+  );
+  if (preview === "" && url === null) return <FileTile name={attachment.name} />;
   return (
     <View
       layout={{ width: TILE, height: TILE }}
       style={{ background: theme.subtle, cornerRadius: RADIUS }}
     >
       <Image
-        image={localImageLoader(preview)}
+        image={url === null ? localImageLoader(preview) : imageLoaderFor(url)}
         resizeMode="cover"
         layout={{ width: TILE, height: TILE, overflow: "hidden" }}
         style={{ cornerRadius: RADIUS }}
@@ -228,7 +244,7 @@ function QueuedTile(props: {
 }) {
   const theme = useTheme();
   const { attachment } = props;
-  const isImage = attachment.type === "image" || attachment.mimeType.startsWith("image/");
+  const isImage = isAttachmentImagePreview(attachment);
   const url = useAssetUrl(props.environmentId, {
     _tag: "attachment",
     attachmentId: attachment.id,

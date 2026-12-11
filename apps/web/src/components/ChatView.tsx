@@ -390,6 +390,7 @@ import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ThreadWorkPanelsDock } from "./chat/ThreadWorkPanels";
 import { threadUsagePin } from "@t3tools/client-runtime/sessionPin";
 import { ComposerSurface } from "./chat/ComposerSurface";
+import { CopyThreadTranscriptButton } from "./chat/CopyThreadTranscriptButton";
 import { resolveThreadSyncPhase } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
@@ -2117,6 +2118,7 @@ export default function ChatView(props: ChatViewProps) {
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
+  const canCopyThreadTranscript = isServerThread && !isDraftHeroState && !embedded;
   const terminalShortcutLabelOptions = {
     context: {
       terminalFocus: true,
@@ -4154,7 +4156,9 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
-                      <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+                      <ComposerSurface.Shell
+                        contextRow={showComposerContextStrip || canCopyThreadTranscript}
+                      >
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
@@ -4375,6 +4379,18 @@ export default function ChatView(props: ChatViewProps) {
                             {showComposerContextStrip && (
                               <div className="pointer-events-auto">
                                 <BranchToolbar
+                                  leading={
+                                    canCopyThreadTranscript ? (
+                                      <CopyThreadTranscriptButton
+                                        environmentId={environmentId}
+                                        threadId={threadId}
+                                        workspaceRoot={
+                                          gitCwd ?? activeProject?.workspaceRoot ?? null
+                                        }
+                                        compact
+                                      />
+                                    ) : null
+                                  }
                                   forceNewWorktree={multipleModelSelections !== null}
                                   ref={branchToolbarRef}
                                   environmentId={activeThread.environmentId}
@@ -4437,6 +4453,15 @@ export default function ChatView(props: ChatViewProps) {
                                       })}
                                 />
                               </div>
+                            )}
+                            {!showComposerContextStrip && canCopyThreadTranscript && (
+                              <ComposerSurface.ContextStrip className="gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
+                                <CopyThreadTranscriptButton
+                                  environmentId={environmentId}
+                                  threadId={threadId}
+                                  workspaceRoot={gitCwd ?? activeProject?.workspaceRoot ?? null}
+                                />
+                              </ComposerSurface.ContextStrip>
                             )}
                           </div>
                         </div>

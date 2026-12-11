@@ -3,9 +3,13 @@ import {
   resolveMediaSource,
   type ResolveMediaSourceInput,
 } from "@t3tools/client-runtime/media-source";
+import { supportsRawJxlPreview } from "./rawJxlPreview";
 
 export function resolveMobileMarkdownMediaSource(href: string, input: ResolveMediaSourceInput) {
   const media = resolveMediaSource(href, input);
+  if (!supportsRawJxlPreview && media?.mimeType === "image/jxl" && media.access !== "direct") {
+    return null;
+  }
   if (media?.access !== "unavailable" || !input.workspaceRoot) return media;
   const source = classifyMarkdownImageSource(href, input.workspaceRoot);
   if (source._tag !== "WorkspaceFile") return media;

@@ -3,6 +3,7 @@ import type {
   AcpAdapterV2Flavor,
   AcpChildTranscriptEntry,
 } from "@t3tools/provider-acp/server/adapter";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as FileSystem from "effect/FileSystem";
@@ -93,6 +94,23 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 
 const nonEmptyString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim().length > 0 ? value : undefined;
+
+const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+
+export const ompPromptFailure = (cause: unknown) => {
+  if (!isAcpRequestError(cause)) return makeProviderFailure({ cause, class: "provider_error" });
+  const rawDetails = asRecord(cause.data)?.details;
+  const details = typeof rawDetails === "string" ? rawDetails.trim() : "";
+  return makeProviderFailure({
+    cause,
+    message:
+      /^internal error\.?$/i.test(cause.errorMessage.trim()) && details.length > 0
+        ? details
+        : cause.errorMessage,
+    code: String(cause.code),
+    class: "provider_error",
+  });
+};
 
 // omp writes the plan through its write tool (`local://…-plan.md`) and revises it with edit calls.
 export const extractOmpProposedPlanMarkdown: NonNullable<

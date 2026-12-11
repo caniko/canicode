@@ -1185,7 +1185,12 @@ export interface DesktopBridge {
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;
-  setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
+  setConnectionCatalog: (
+    catalog: string,
+    sshTunnelClaim?: string,
+    expected?: { raw: string | null },
+  ) => Promise<boolean>;
+  onConnectionCatalogChanged?: (listener: () => void) => () => void;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
   requestSnapShotPermissions: (includeAccessibility: boolean) => Promise<void>;

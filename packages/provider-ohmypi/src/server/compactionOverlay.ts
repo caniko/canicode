@@ -4,6 +4,20 @@ import * as Path from "effect/Path";
 
 /** omp has no env var for `compaction.enabled`; a config overlay is its only per-process switch. */
 const OMP_AUTO_COMPACTION_OFF_CONFIG = "compaction:\n  enabled: false\n";
+const OMP_NATIVE_SUBAGENTS_OFF_CONFIG =
+  "task:\n  maxRecursionDepth: 0\ntools:\n  approval:\n    task: deny\n";
+
+export const withOmpNativeSubagentsPolicy = Effect.fn("withOmpNativeSubagentsPolicy")(function* (
+  existing: string | undefined,
+  platform: NodeJS.Platform,
+  runtimePolicy: { readonly disableNativeSubagents?: boolean | undefined } | undefined,
+) {
+  if (runtimePolicy?.disableNativeSubagents !== true) return existing;
+  const fs = yield* FileSystem.FileSystem;
+  const configPath = yield* fs.makeTempFileScoped({ suffix: ".yml" });
+  yield* fs.writeFileString(configPath, OMP_NATIVE_SUBAGENTS_OFF_CONFIG);
+  return withOmpConfigOverlay(existing, configPath, platform);
+});
 
 /** Writes the overlay that turns omp's automatic compaction off and returns its path. */
 export const materializeOmpAutoCompactionOffConfig = Effect.fn(

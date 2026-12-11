@@ -171,6 +171,28 @@ describe("HostResources.layer", () => {
     ),
   );
 
+  it.effect("uses ancestor limits and charges shared usage against the throttling threshold", () =>
+    Effect.gen(function* () {
+      setup();
+      const snapshot = yield* read;
+      assert.strictEqual(snapshot.totalMemoryBytes, 2 * GiB);
+      assert.strictEqual(snapshot.availableMemoryBytes, 384 * MiB);
+    }).pipe(
+      Effect.provide(
+        linuxHost({
+          ...unlimitedCgroup,
+          [`${cgroup}/memory.max`]: [`${3 * GiB}\n`],
+          [`${cgroup}/memory.high`]: ["max\n"],
+          "/sys/fs/cgroup/t3.slice/memory.max": [`${2 * GiB}\n`],
+          "/sys/fs/cgroup/t3.slice/memory.high": [`${1536 * MiB}\n`],
+          "/sys/fs/cgroup/t3.slice/memory.current": [`${1280 * MiB}\n`],
+          "/sys/fs/cgroup/t3.slice/memory.stat": [`inactive_file ${128 * MiB}\n`],
+          "/sys/fs/cgroup/memory.max": [`${4 * GiB}\n`],
+        }),
+      ),
+    ),
+  );
+
   it.effect("keeps host values when the cgroup has no limits", () =>
     Effect.gen(function* () {
       setup(0.25);

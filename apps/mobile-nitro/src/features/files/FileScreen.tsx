@@ -38,9 +38,19 @@ import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
 import { AudioFilePreview } from "./AudioFilePreview.tsx";
 import { DelimitedFilePreview } from "./DelimitedFilePreview.tsx";
 import { EpubFilePreview } from "./EpubFilePreview.tsx";
-import { ExternalFilePreview, FittedImage, urlMenuItems } from "./FilePreviews.tsx";
+import {
+  ExternalFilePreview,
+  FittedImage,
+  RawFileDownload,
+  urlMenuItems,
+} from "./FilePreviews.tsx";
 import { ThreadFilesInspectorPane } from "./FilesScreen.tsx";
 import { PdfFilePreview } from "./PdfFilePreview.tsx";
+import {
+  isAndroidRawJxl,
+  rawFileDownloadMenuItems,
+  workspaceJxlDownload,
+} from "./rawJxlDownload.ts";
 import { SourceView } from "./SourceView.tsx";
 import { SvgFilePreview } from "./SvgFilePreview.tsx";
 import { useThreadWorkspace } from "./threadWorkspace.ts";
@@ -53,6 +63,7 @@ type AssetViewKind = "image" | "pdf" | "video" | "audio" | "epub" | "zip" | "ext
 type FileView = AssetViewKind | "markdown" | "svg" | "text";
 
 function fileView(path: string): FileView {
+  if (isAndroidRawJxl({ name: path })) return "external";
   if (/\.svg$/i.test(path)) return "svg";
   if (isZipFile({ name: path })) return "zip";
   const kind = filePreviewKind({ name: path });
@@ -211,9 +222,10 @@ interface FileProps {
 function AssetFile(props: FileProps & { readonly view: AssetViewKind }) {
   const theme = useTheme();
   const m = useMessages();
+  const download = workspaceJxlDownload(props.threadRef.threadId, props.cwd, props.path);
   const url = useAssetUrl(
     props.threadRef.environmentId,
-    workspaceAssetResource(props.threadRef, props.cwd, props.path),
+    download ?? workspaceAssetResource(props.threadRef, props.cwd, props.path),
   );
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
@@ -236,15 +248,21 @@ function AssetFile(props: FileProps & { readonly view: AssetViewKind }) {
               icon: "doc.on.doc",
               onPress: () => copyText(props.path),
             },
-            ...urlMenuItems(
-              url,
-              m,
-              props.view === "image" || props.view === "video" ? { name: props.title } : undefined,
-            ),
+            ...(download !== null
+              ? rawFileDownloadMenuItems(url, m)
+              : urlMenuItems(
+                  url,
+                  m,
+                  props.view === "image" || props.view === "video"
+                    ? { name: props.title }
+                    : undefined,
+                )),
           ],
         }}
       />
-      {props.view === "image" ? (
+      {download !== null ? (
+        <RawFileDownload url={url} />
+      ) : props.view === "image" ? (
         <FittedImage url={url} />
       ) : props.view === "pdf" ? (
         <PdfFilePreview url={url} />

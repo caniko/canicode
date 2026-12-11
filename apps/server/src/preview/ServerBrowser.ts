@@ -286,6 +286,7 @@ export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrow
 }
 
 const isTabNotFound = Schema.is(ServerBrowserTabNotFoundError);
+const isControlInterrupted = Schema.is(BrowserControlInterrupted);
 const isHostSetupError = Schema.is(
   Schema.Union([
     PreviewBrowserHost.PreviewBrowserSandboxError,
@@ -574,7 +575,8 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
 
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
-const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
+const AGENT_TAB_IDLE_MS = 5 * 60_000;
+const BROWSER_IDLE_MS = 2 * 60_000;
 const IDLE_SWEEP_INTERVAL = "1 minute";
 
 const DOWNLOAD_LIMIT = 20;
@@ -734,7 +736,12 @@ const CLIPBOARD_SCRIPT = `(() => {
   };
 })();`;
 
-const make = Effect.gen(function* () {
+interface ServerBrowserOptions {
+  readonly agentTabIdleMs?: number;
+  readonly idleBrowserMs?: number;
+}
+
+const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOptions = {}) {
   const config = yield* ServerConfig.ServerConfig;
   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
@@ -769,7 +776,7 @@ const make = Effect.gen(function* () {
 
   const contexts = new ServerBrowserContexts({
     profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
-    idleBrowserMs: 5 * 60_000,
+    idleBrowserMs: options.idleBrowserMs ?? BROWSER_IDLE_MS,
     executable: () => runPromise(previewBrowser.executable),
     chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
     // An agent scope keeps Chrome out of the server's memory protection and OOM score.
@@ -2022,6 +2029,13 @@ const make = Effect.gen(function* () {
     if (pending?.promise) return pending.promise;
     const existing = tabs.get(key);
     if (existing) return Promise.resolve(existing);
+    if (!pending) {
+      try {
+        assertTabCapacity(snapshot.automationOwner);
+      } catch (cause) {
+        return Promise.reject(cause);
+      }
+    }
     const opening = createTab(snapshot)
       .catch((cause: unknown) => {
         runFork(
@@ -2054,18 +2068,22 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const openingReservations = () =>
-    [...pendingTabs.entries()].filter(([key]) => !tabs.has(key)).map(([, pending]) => pending);
-  const serverAtTabLimit = () => tabs.size + openingReservations().length >= SERVER_TAB_LIMIT;
-  const agentAtTabLimit = (agentSessionId: string) =>
-    [...tabs.values()].filter((tab) => tab.control.agentId === agentSessionId).length +
-      openingReservations().filter((pending) => pending.agentId === agentSessionId).length >=
-    AGENT_TAB_LIMIT;
-  const atTabLimit = (agentSessionId: string) =>
-    serverAtTabLimit() || agentAtTabLimit(agentSessionId);
+  const serverAtTabLimit = () => {
+    let total = tabs.size;
+    for (const key of pendingTabs.keys()) if (!tabs.has(key)) total += 1;
+    return total >= SERVER_TAB_LIMIT;
+  };
+  const agentAtTabLimit = (agentSessionId: string) => {
+    let total = 0;
+    for (const tab of tabs.values()) if (tab.control.agentId === agentSessionId) total += 1;
+    for (const [key, pending] of pendingTabs) {
+      if (!tabs.has(key) && pending.agentId === agentSessionId) total += 1;
+    }
+    return total >= AGENT_TAB_LIMIT;
+  };
 
-  const assertTabCapacity = (agentSessionId: string) => {
-    if (atTabLimit(agentSessionId))
+  const assertTabCapacity = (agentSessionId: string | undefined) => {
+    if (serverAtTabLimit() || (agentSessionId !== undefined && agentAtTabLimit(agentSessionId)))
       throw new BrowserControlInterrupted({
         message: `Too many server browser tabs are open (${AGENT_TAB_LIMIT} per agent session, ${SERVER_TAB_LIMIT} per server). Close one with t3_preview_close or reuse one from preview_status tabs.`,
         reason: "tabLimit",
@@ -2078,7 +2096,7 @@ const make = Effect.gen(function* () {
 
   const reclaimingTabs = new Set<ServerTab>();
   const idleAgentTabs = () => {
-    const cutoff = Date.now() - AGENT_TAB_IDLE_MS;
+    const cutoff = Date.now() - (options.agentTabIdleMs ?? AGENT_TAB_IDLE_MS);
     return [...tabs.values()].filter(
       (tab) =>
         tab.control.agentId !== null &&
@@ -2126,8 +2144,8 @@ const make = Effect.gen(function* () {
             ) {
               await freeIdleAgentSlot(input.automationOwner);
             }
-            assertTabCapacity(input.automationOwner);
           }
+          assertTabCapacity(input.automationOwner);
           pendingTabs.set(key, reservation);
         },
         catch: ServerBrowserPage.toOperationError,
@@ -3323,8 +3341,17 @@ const make = Effect.gen(function* () {
     Effect.promise(async () => {
       if (event.type === "opened" && event.snapshot.runtime === "server") {
         const key = tabKey(event.snapshot.threadId, event.snapshot.tabId);
-        if (event.snapshot.automationOwner === undefined || pendingTabs.has(key) || tabs.has(key))
-          await ensureTab(event.snapshot).catch(constVoid);
+        if (event.snapshot.automationOwner === undefined || pendingTabs.has(key) || tabs.has(key)) {
+          await ensureTab(event.snapshot).catch(async (cause: unknown) => {
+            if (isControlInterrupted(cause) && cause.reason === "tabLimit") {
+              await runPromise(
+                manager
+                  .close({ threadId: ThreadId.make(event.threadId), tabId: event.tabId })
+                  .pipe(Effect.ignore),
+              );
+            }
+          });
+        }
         return;
       }
       const key = tabKey(event.threadId, event.tabId);
@@ -4027,4 +4054,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ServerBrowser, make);
+const layerWithOptions = (options?: ServerBrowserOptions) =>
+  Layer.effect(ServerBrowser, make(options));
+
+export const layer = layerWithOptions();

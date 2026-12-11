@@ -72,6 +72,7 @@ import {
   ThreadHostPressureIcon,
   useThreadHostPressureNote,
 } from "../thread/ThreadHostPressureIcon.tsx";
+import { clearHomeThreadReveal } from "./home-list-filters.ts";
 import * as Actions from "./threadListActions.ts";
 import { threadPrBadge } from "./threadPrBadge.ts";
 import { ThreadRowLines } from "./ThreadRowLines.tsx";
@@ -1077,10 +1078,11 @@ function ThreadListRowView(props: ThreadRowData) {
   const row = (
     <Pressable
       onPress={() => {
-        const release = warmThread({ environmentId: thread.environmentId, threadId: thread.id });
+        const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
+        clearHomeThreadReveal(threadRef);
+        const release = warmThread(threadRef);
         selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
-          environmentId: thread.environmentId,
-          threadId: thread.id,
+          ...threadRef,
           title: thread.title,
           subtitle: projectTitle,
         });

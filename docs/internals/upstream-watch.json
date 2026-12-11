@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "policyVersion": 1,
+  "canicodeBaseline": {
+    "upstreamTag": "v0.1.14",
+    "upstreamCommit": "c0eed7328db2609e5a535be704e90638aef1c111",
+    "effectVersion": "4.2.0"
+  },
+  "repositories": {
+    "pingdotgg/t3code": {
+      "url": "https://github.com/pingdotgg/t3code.git",
+      "defaultBranch": "main",
+      "track": "upstream",
+      "watchGhsa": true,
+      "watchStableTags": true,
+      "watchedBranchPatterns": ["main"],
+      "initialCursors": { "refs/heads/main": "c0eed7328db2609e5a535be704e90638aef1c111" }
+    },
+    "shuv1337/s2code": {
+      "url": "https://github.com/shuv1337/s2code.git",
+      "defaultBranch": "main",
+      "track": "foundation",
+      "watchGhsa": true,
+      "watchStableTags": false,
+      "watchedBranchPatterns": ["main", "fix/desktop-*", "chore/npm-launcher-*"],
+      "initialCursors": { "refs/heads/main": "07f100a40db03faf381d68427fb757b922be4b72" }
+    },
+    "zt-hky/k-code": {
+      "url": "https://github.com/zt-hky/k-code.git",
+      "defaultBranch": "main",
+      "track": "omp-ux",
+      "watchGhsa": true,
+      "watchStableTags": false,
+      "watchedBranchPatterns": ["main", "omp-*", "feat/omp-*", "fix/*"],
+      "initialCursors": { "refs/heads/main": "6f8e65aabe9b04aa3ba354dd9b6f0b1cf648d302" }
+    },
+    "MiaAI-Lab/m3code": {
+      "url": "https://github.com/MiaAI-Lab/m3code.git",
+      "defaultBranch": "main",
+      "track": "android-omp-audit",
+      "watchGhsa": true,
+      "watchStableTags": false,
+      "watchedBranchPatterns": ["main", "fix/omp-*", "feat/mobile-*"],
+      "initialCursors": { "refs/heads/main": "b04a1049af3a1d33ac37f7da6d01d90894575278" }
+    }
+  },
+  "hunkExclusions": [
+    {
+      "id": "m3-local-inference-gateway",
+      "reason": "Canicode does not port the M3 local-inference gateway.",
+      "pathGlobs": [
+        "apps/server/src/inference/**",
+        "apps/server/src/persistence/InferenceRequests*",
+        "apps/server/src/persistence/Migrations/081_InferenceRequests.ts",
+        "packages/contracts/src/inference.ts",
+        "packages/provider-core/src/server/inferenceGateway.ts",
+        "**/codexGateway*",
+        "**/gatewayExtensionSource.ts"
+      ],
+      "sharedFileGlobs": [
+        "apps/server/src/server.ts",
+        "apps/server/src/http.ts",
+        "apps/server/src/ws.ts",
+        "apps/server/src/persistence/Migrations.ts",
+        "apps/server/src/mcp/McpSessionRegistry.ts",
+        "apps/server/src/provider/ProviderSessionManager.ts",
+        "apps/server/src/orchestration-v2/Adapters/OpenCode*AdapterV2.ts",
+        "apps/mobile/src/Stack.tsx",
+        "packages/contracts/src/rpc.ts",
+        "packages/contracts/src/clientRpcPermissions.ts",
+        "packages/provider-opencode/src/server/v2/adapter.ts",
+        "packages/provider-pi/src/server/mcpInjection.ts"
+      ],
+      "hunkPatterns": [
+        "InferenceRequests",
+        "inferenceGateway",
+        "codexGateway",
+        "inference\\.ts",
+        "local.?inference",
+        "gatewayExtensionSource",
+        "/inference/",
+        "gateway credentials"
+      ]
+    },
+    {
+      "id": "apple-watch",
+      "reason": "Apple Watch is outside the port.",
+      "pathGlobs": [
+        "apps/watch/**",
+        "apps/server/src/watch/**",
+        "apps/server/src/auth/WatchAuth*",
+        "apps/server/src/auth/WatchHttp*",
+        "apps/server/src/auth/WatchPairingStore*",
+        "apps/server/src/orchestration-v2/WatchAdmission*",
+        "apps/mobile/src/features/settings/watch-pairing*",
+        "apps/mobile/src/native/watchPairing*",
+        "packages/contracts/src/watch*.ts"
+      ]
+    },
+    {
+      "id": "hosted-relay",
+      "reason": "Canicode does not port hosted relay infrastructure.",
+      "pathGlobs": ["infra/relay/**"]
+    },
+    {
+      "id": "electron-packaging",
+      "reason": "Canicode uses Tauri rather than Electron packaging and updates.",
+      "pathGlobs": ["apps/desktop/electron-builder*", "apps/desktop/src/main/autoUpdater*"]
+    }
+  ],
+  "classificationRules": {
+    "p0PathRules": [
+      "**/auth/**",
+      "**/*Auth*",
+      "**/*[dD][pP][oO][pP]*",
+      "apps/server/src/persistence/**",
+      "**/*[sS][qQ][lL]ite*",
+      "packages/contracts/**",
+      "packages/provider-ohmypi/**",
+      "packages/provider-acp/**",
+      "apps/server/src/orchestration-v2/Adapters/Omp*",
+      "apps/server/src/localDesktopAttach*",
+      "apps/desktop/src/backend/DesktopLocalServerAttach*",
+      "apps/mobile/app.config*",
+      ".github/workflows/mobile-android-apk*",
+      "packages/shared/src/productHome*",
+      "packages/shared/src/productIdentity*",
+      "packages/shared/src/cliRelease*"
+    ],
+    "p0SubjectPatterns": [
+      "\\b(?:security|cve|ghsa)\\b",
+      "\\b(?:data[- ]loss|(?:data[- ])?corrupt(?:ion|ed|s)?)\\b",
+      "\\b(?:crash(?:es|ed|ing)?|hang(?:s|ing)?|deadlock(?:s|ed|ing)?)\\b",
+      "\\b(?:auth(?:entication|orization)?|dpop|tokens?)\\b",
+      "\\bsub[- ]?agents?\\b|\\btask[- ]cards?\\b",
+      "\\b(?:signing|apks?)\\b"
+    ],
+    "securityMandatoryPathGlobs": [
+      "**/auth/**",
+      "**/*Auth*",
+      "**/*[dD][pP][oO][pP]*",
+      "**/[sS]ecrets/**",
+      "**/*[sS]ecret*",
+      "**/*[iI]ngress*",
+      "**/[iI]ngress/**",
+      "packages/contracts/**",
+      "apps/server/src/persistence/Migrations/**",
+      "**/*CloudflareAccess*",
+      "**/*[eE]gress*",
+      "**/[eE]gress/**",
+      "scripts/guardrails/**"
+    ],
+    "platformCoordinationPathGlobs": [
+      "flake.nix",
+      "flake.lock",
+      "simit.toml",
+      "Cargo.lock",
+      "nix/**",
+      "pnpm-workspace.yaml"
+    ]
+  }
+}

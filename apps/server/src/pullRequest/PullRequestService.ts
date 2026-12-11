@@ -148,22 +148,15 @@ const LIST_CACHE_CAPACITY = 64;
 const LIST_STATS_CACHE_CAPACITY = 32;
 const DETAIL_CACHE_CAPACITY = 128;
 const DIFF_CACHE_CAPACITY = 128;
-// Each holder stays within this UTF-16 patch budget as well as its entry-count bound.
-const DIFF_CACHE_PATCH_BUDGET_BYTES = 32 * 1024 * 1024;
-const canCacheDiff = (value: PullRequestDiffResult) =>
-  value.patch.length * 2 <= DIFF_CACHE_PATCH_BUDGET_BYTES;
-const diffCacheEvictions = (entries: Iterable<readonly [string, PullRequestDiffResult]>) => {
-  let bytes = 0;
-  const evictions: string[] = [];
-  for (const [key, value] of Array.from(entries).toReversed()) {
-    const size = value.patch.length * 2;
-    if (bytes + size > DIFF_CACHE_PATCH_BUDGET_BYTES) {
-      evictions.push(key);
-    } else {
-      bytes += size;
-    }
+const DIFF_CACHE_BUDGET_BYTES = 32 * 1024 * 1024;
+const STALE_DIFF_CACHE_BUDGET_BYTES = 8 * 1024 * 1024;
+const FRESH_DIFF_CACHE_BUDGET_BYTES = DIFF_CACHE_BUDGET_BYTES - STALE_DIFF_CACHE_BUDGET_BYTES;
+const diffCacheBytes = (value: PullRequestDiffResult) => {
+  let bytes = 128 + (value.patch.length + (value.nextCursor?.length ?? 0)) * 2;
+  if (value.omittedFileStats !== undefined) {
+    for (const { path } of value.omittedFileStats) bytes += 64 + path.length * 2;
   }
-  return evictions;
+  return bytes;
 };
 const FILES_VIEWED_CACHE_CAPACITY = 128;
 const VIEWER_CACHE_CAPACITY = 32;
@@ -3067,19 +3060,23 @@ export const make = Effect.gen(function* () {
   const staleDiff = (() => {
     const staleMs = Duration.toMillis(DIFF_STALE_WINDOW);
     const held = new Map<string, { readonly at: number; readonly value: PullRequestDiffResult }>();
+    let bytes = 0;
+    const drop = (key: string) => {
+      const snapshot = held.get(key);
+      if (snapshot === undefined) return;
+      held.delete(key);
+      bytes -= diffCacheBytes(snapshot.value);
+    };
     const record = (key: string, value: PullRequestDiffResult) =>
       Effect.map(Clock.currentTimeMillis, (at) => {
-        held.delete(key);
-        if (!canCacheDiff(value)) return;
-        if (held.size >= DIFF_CACHE_CAPACITY) {
-          const oldest = held.keys().next().value;
-          if (oldest !== undefined) held.delete(oldest);
-        }
+        drop(key);
+        const weight = diffCacheBytes(value);
+        if (weight > STALE_DIFF_CACHE_BUDGET_BYTES) return;
+        bytes += weight;
         held.set(key, { at, value });
-        for (const evicted of diffCacheEvictions(
-          Array.from(held, ([key, snapshot]) => [key, snapshot.value] as const),
-        )) {
-          held.delete(evicted);
+        for (const oldest of held.keys()) {
+          if (held.size <= DIFF_CACHE_CAPACITY && bytes <= STALE_DIFF_CACHE_BUDGET_BYTES) break;
+          drop(oldest);
         }
         armDiffSweep();
       });
@@ -3088,13 +3085,15 @@ export const make = Effect.gen(function* () {
       return Effect.flatMap(Clock.currentTimeMillis, (now) => {
         const snapshot = held.get(key);
         if (snapshot === undefined || now - snapshot.at > staleMs) return recorded;
+        held.delete(key);
+        held.set(key, snapshot);
         // Use an independent fiber; refresh outlives the answered caller.
         return revalidate(recorded).pipe(Effect.as(snapshot.value));
       });
     };
     const dropExpired = Effect.map(Clock.currentTimeMillis, (now) => {
       for (const [key, snapshot] of held) {
-        if (now - snapshot.at > staleMs) held.delete(key);
+        if (now - snapshot.at > staleMs) drop(key);
       }
       return held.size;
     });
@@ -3755,7 +3754,12 @@ export const make = Effect.gen(function* () {
     {
       capacity: DIFF_CACHE_CAPACITY,
       timeToLive: (exit, key) => {
-        if (!Exit.isSuccess(exit)) return Duration.zero;
+        if (
+          !Exit.isSuccess(exit) ||
+          diffCacheBytes(exit.value.value) > FRESH_DIFF_CACHE_BUDGET_BYTES
+        ) {
+          return Duration.zero;
+        }
         const commit = (JSON.parse(key) as ReadonlyArray<unknown>)[2];
         const ttl = Duration.toMillis(commit === null ? DIFF_CACHE_TTL : COMMIT_DIFF_CACHE_TTL);
         return Duration.millis(
@@ -3796,15 +3800,21 @@ export const make = Effect.gen(function* () {
         : null,
       input.path ?? null,
     ]);
-    const evictDiffs = Cache.entries(diffCache).pipe(
-      Effect.flatMap((entries) =>
-        Effect.forEach(
-          diffCacheEvictions(Array.from(entries, ([key, read]) => [key, read.value] as const)),
-          (evicted) => Cache.invalidate(diffCache, evicted),
-        ),
-      ),
-      Effect.uninterruptible,
-    );
+    const evictDiffs = Effect.gen(function* () {
+      const entries = yield* Cache.entries(diffCache);
+      let bytes = 0;
+      for (const [, read] of entries) bytes += diffCacheBytes(read.value);
+      if (bytes <= FRESH_DIFF_CACHE_BUDGET_BYTES) return;
+      const evictions: string[] = [];
+      for (const [oldest, read] of entries) {
+        evictions.push(oldest);
+        bytes -= diffCacheBytes(read.value);
+        if (bytes <= FRESH_DIFF_CACHE_BUDGET_BYTES) break;
+      }
+      yield* Effect.forEach(evictions, (key) => Cache.invalidate(diffCache, key), {
+        discard: true,
+      });
+    }).pipe(Effect.uninterruptible);
     const read = Cache.get(diffCache, key).pipe(
       Effect.ensuring(evictDiffs),
       Effect.ensuring(Effect.sync(armDiffSweep)),

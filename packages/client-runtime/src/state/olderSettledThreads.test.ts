@@ -20,6 +20,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -385,6 +386,61 @@ describe("createOlderSettledThreadAtoms", () => {
       const retried = yield* until(onePage, (pages) => pages.status === "ready");
       expect(retried.reads).toHaveLength(1);
       expect(retried.frontier).toBeNull();
+    }),
+  );
+
+  it.effect("keeps pages and counts for different thread views separate", () =>
+    Effect.gen(function* () {
+      const { replies, requests, atoms, registry, setShell, until } = yield* makeAtoms();
+      const snapshot = shellSnapshot({ sequence: 3, asOfSequence: 3, count: 30 });
+      setShell({ snapshot, generation: 1 });
+      const paperclip = { ...row("paperclip", { settledDay: 30 }), tags: ["paperclip"] };
+      const ordinary = row("ordinary", { settledDay: 20 });
+      const scope = { environmentId, projectIds: null };
+      const paperclipPage = atoms.pagesAtom({ ...scope, threadListView: "paperclip" }, 1);
+      const ordinaryPage = atoms.pagesAtom({ ...scope, threadListView: "threads" }, 1);
+      const load = (atom: typeof paperclipPage, thread: OrchestrationV2ThreadShell) =>
+        Effect.gen(function* () {
+          registry.mount(atom);
+          yield* Queue.offer(
+            replies,
+            Effect.succeed({ snapshotSequence: 3, counts: [], threads: [thread] }),
+          );
+          return yield* until(atom, (page) => page.reads.length === 1);
+        });
+      const paperclipPages = yield* load(paperclipPage, paperclip);
+      expect((yield* load(ordinaryPage, ordinary)).reads[0]?.threads).toEqual([ordinary]);
+      expect(registry.get(paperclipPage)).toBe(paperclipPages);
+      expect(requests).toEqual([
+        { before: { settledAt: before }, requiredTag: "paperclip", limit: 25 },
+        { before: { settledAt: before }, excludedTag: "paperclip", limit: 25 },
+      ]);
+      const count = atoms.olderSettledAtom(environmentId, "paperclip");
+      registry.mount(count);
+      expect(registry.get(count)?.counts.get(project)).toBeUndefined();
+      yield* Queue.offer(
+        replies,
+        Effect.succeed({
+          snapshotSequence: 3,
+          counts: [{ projectId: project, count: 2 }],
+          threads: [],
+        }),
+      );
+      yield* TestClock.adjust("500 millis");
+      const filtered = yield* until(count, (value) => value?.counts.get(project) === 2);
+      expect(requests.at(-1)).toEqual({
+        before: { settledAt: before },
+        requiredTag: "paperclip",
+        limit: 0,
+      });
+      expect(registry.get(atoms.olderSettledAtom(environmentId))?.counts.get(project)).toBe(30);
+      expect(
+        unloadedOlderSettledCount({
+          olderSettled: () => filtered,
+          scopes: [{ ...scope, threadListView: "paperclip" }],
+          threads: [paperclip, ordinary].map((source) => ({ environmentId, source })),
+        }),
+      ).toBe(1);
     }),
   );
 

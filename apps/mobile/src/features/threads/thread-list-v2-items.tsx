@@ -15,7 +15,6 @@ import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
-import type { ThreadMoveDestination } from "./threadOrder";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -31,6 +30,7 @@ import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { isThreadEligibleForWorkspaceMove } from "@t3tools/client-runtime/thread-workspace-move";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react-native";
@@ -921,10 +921,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly canShareWithGuest: boolean;
   readonly canMoveThreads: boolean;
   readonly reorderSupported?: boolean;
-  readonly onMoveThread?: (
-    thread: EnvironmentThreadShell,
-    direction: ThreadMoveDestination,
-  ) => void;
+  readonly onMoveThread?: (thread: EnvironmentThreadShell, direction: "up" | "down") => void;
   readonly canMoveUp?: boolean;
   readonly canMoveDown?: boolean;
   readonly onSwipeableWillOpen: (methods: SwipeableMethods) => void;
@@ -1093,10 +1090,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const { canOperateThread, triageOnly, canShareWithGuest } = props;
   const canContinueElsewhere = props.canMoveThreads && threadCanStartHandoff(thread.handoff);
   const canMoveWorkspace =
-    useCanMoveThreadWorkspace(thread.environmentId) &&
-    thread.lineage.relationshipToParent !== "subagent" &&
-    threadCanStartHandoff(thread.handoff) &&
-    thread.archivedAt === null;
+    useCanMoveThreadWorkspace(thread.environmentId) && isThreadEligibleForWorkspaceMove(thread);
   const navigation = useNavigation();
   const handleOpenIssues = useCallback(() => {
     if (issueCount === 1 && firstIssue) {

@@ -112,6 +112,7 @@ import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstra
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { copyThreadTranscript } from "../lib/copyThreadTranscript";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
   queueWorkspaceFocusFromPalette,
@@ -1626,6 +1627,36 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "thread.copyReference",
       run: copyActiveThreadReference,
     });
+  }
+
+  if (activeThread) {
+    const transcriptTarget = {
+      environmentId: activeThread.environmentId,
+      threadId: activeThread.id,
+      workspaceRoot: activeThread.worktreePath ?? currentProjectCwd,
+    };
+    actionItems.push(
+      {
+        kind: "action",
+        value: "action:copy-transcript-ai",
+        searchTerms: ["copy", "thread", "transcript", "export", "ai"],
+        title: gt`Copy cleaned thread (AI-friendly)`,
+        icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await copyThreadTranscript({ ...transcriptTarget, format: "ai" });
+        },
+      },
+      {
+        kind: "action",
+        value: "action:copy-transcript-human",
+        searchTerms: ["copy", "thread", "transcript", "export", "markdown"],
+        title: gt`Copy cleaned thread (Human-friendly)`,
+        icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await copyThreadTranscript({ ...transcriptTarget, format: "human" });
+        },
+      },
+    );
   }
 
   if (

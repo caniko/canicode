@@ -40,6 +40,7 @@ export interface SheetStackNavigationOptions extends Omit<StackNavigationOptions
   readonly presentation?: Presentation;
   /** A sheet's heights as fractions of the largest, smallest first; 1 is full height. */
   readonly sheetDetents?: readonly number[];
+  readonly dismissable?: boolean;
 }
 
 type NavigatorProps = DefaultNavigatorOptions<
@@ -67,6 +68,7 @@ interface ModalHostProps extends SharedViewProps {
   readonly modal: ModalScreen;
   readonly presentation: string;
   readonly detents: number[];
+  readonly dismissable: boolean;
   readonly onDismiss: () => void;
 }
 
@@ -83,6 +85,9 @@ const ModalHost = registerView("ModalScreen", (props) => props.modal, {
   },
   detents: (view, detents) => {
     view.detents = detents;
+  },
+  dismissable: (view, dismissable) => {
+    view.dismissable = dismissable;
   },
   onDismiss: (view, listener) => {
     view.setOnDismiss(listener);
@@ -164,6 +169,7 @@ function SheetStackNavigator(props: NavigatorProps) {
             key={root.key}
             presentation={options.presentation ?? "formSheet"}
             detents={options.sheetDetents ?? []}
+            dismissable={options.dismissable}
             onDismiss={() => dismissGroup(root.key)}
           >
             {stackOf(routes)}
@@ -203,6 +209,7 @@ export function GroupStack(props: {
 export function PresentedGroup(props: {
   readonly presentation: Presentation | "inspectorSheet";
   readonly detents: readonly number[];
+  readonly dismissable?: boolean | undefined;
   readonly onDismiss: () => void;
   readonly children: ReactNode;
 }) {
@@ -216,6 +223,7 @@ export function PresentedGroup(props: {
       ref={dismissOnUnmount}
       presentation={props.presentation}
       detents={[...props.detents]}
+      dismissable={props.dismissable ?? true}
       onDismiss={props.onDismiss}
       layout={{ position: "absolute", top: 0, left: 0, width: size.width, height: size.height }}
     >

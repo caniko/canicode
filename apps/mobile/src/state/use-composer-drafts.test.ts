@@ -133,7 +133,10 @@ const composerAttachmentCleanupMocks = vi.hoisted(() => ({
 }));
 
 const pickMedia = vi.hoisted(() => vi.fn());
-vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: pickMedia }));
+vi.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: pickMedia,
+  UIImagePickerPreferredAssetRepresentationMode: { Current: "current" },
+}));
 
 const incomingShareStorageMocks = vi.hoisted(() => ({
   load: vi.fn<typeof import("../features/sharing/incoming-share-storage").loadIncomingShareDrafts>(
@@ -1459,19 +1462,33 @@ describe("mobile composer drafts", () => {
     const uploadedElsewhere: DraftComposerAttachment = {
       id: "image-1",
       type: "image",
-      name: "screen.png",
-      mimeType: "image/png",
+      name: "screen.jxl",
+      mimeType: "image/jxl",
       sizeBytes: 1,
-      previewUri: "file:///drafts/screen.png",
-      fileUri: "file:///drafts/screen.png",
+      previewUri: "",
+      fileUri: "file:///drafts/screen.jxl",
       uploadedAttachmentId: "upload-1",
       uploadEnvironmentId: EnvironmentId.make("environment-1"),
+      uploadedDescriptor: {
+        type: "image",
+        id: "upload-1",
+        name: "screen.png",
+        mimeType: "image/png",
+        sizeBytes: 123,
+      },
     };
     const uploadedOnTarget: DraftComposerAttachment = {
       ...uploadedElsewhere,
       id: "image-2",
       uploadedAttachmentId: "upload-2",
       uploadEnvironmentId: EnvironmentId.make("environment-2"),
+      uploadedDescriptor: {
+        type: "image",
+        id: "upload-2",
+        name: "screen.png",
+        mimeType: "image/png",
+        sizeBytes: 123,
+      },
     };
     const key = createNewTaskDraft({
       environmentId: EnvironmentId.make("environment-1"),
@@ -1495,11 +1512,11 @@ describe("mobile composer drafts", () => {
       {
         id: "image-1",
         type: "image",
-        name: "screen.png",
-        mimeType: "image/png",
+        name: "screen.jxl",
+        mimeType: "image/jxl",
         sizeBytes: 1,
-        previewUri: "file:///drafts/screen.png",
-        fileUri: "file:///drafts/screen.png",
+        previewUri: "",
+        fileUri: "file:///drafts/screen.jxl",
       },
       uploadedOnTarget,
     ]);

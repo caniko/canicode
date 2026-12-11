@@ -93,6 +93,13 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           yield* writeTextFile(cwd, ".npmrc", "registry=test");
           yield* fs.makeDirectory(path.join(cwd, "folder.ts"));
           const file = path.join(cwd, "custom-name");
+          const codestream = path.join(cwd, "codestream");
+          const container = path.join(cwd, "container");
+          yield* fs.writeFile(codestream, Uint8Array.of(0xff, 0x0a));
+          yield* fs.writeFile(
+            container,
+            Uint8Array.of(0, 0, 0, 12, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a),
+          );
           const result = yield* service.getMetadata({
             paths: [
               file,
@@ -101,6 +108,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
               file,
               path.join(cwd, "missing"),
               "relative-path",
+              codestream,
+              container,
             ],
           });
           expect(result.entries).toEqual([
@@ -110,6 +119,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             { kind: "file", byteLength: 5 },
             null,
             null,
+            { kind: "file", byteLength: 2, mimeType: "image/jxl" },
+            { kind: "file", byteLength: 12, mimeType: "image/jxl" },
           ]);
         }),
     );

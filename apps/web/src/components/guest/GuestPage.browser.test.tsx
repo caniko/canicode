@@ -223,11 +223,11 @@ describe("GuestPage", () => {
     await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
   });
 
-  it("sends attached files with the message, as form data", async () => {
+  it("normalizes a picked JPEG XL before sending attachments as form data", async () => {
     using _page = visit(`/guest?share=${SHARE_ID}`);
     using fetchSpy = vi
       .spyOn(window, "fetch")
-      .mockImplementation(async () => new Response(null, { status: 204 }));
+      .mockResolvedValue(new Response(null, { status: 204 }));
     using _stream = vi
       .spyOn(window, "EventSource")
       .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);
@@ -235,7 +235,16 @@ describe("GuestPage", () => {
 
     await expect.element(screen.getByLabelText("Attach files")).toBeVisible();
     const notes = new File(["hello"], "notes.txt", { type: "text/plain" });
-    await userEvent.upload(screen.getByLabelText("Files to attach"), notes);
+    const jxl = new File(
+      [
+        Uint8Array.from(atob("/woAcLASCAgQAGAASxKlQoUkloGNAwAGAIXHB0CV4Z85EYD6"), (c) =>
+          c.charCodeAt(0),
+        ),
+      ],
+      "guest.JXL",
+      { type: "application/octet-stream" },
+    );
+    await userEvent.upload(screen.getByLabelText("Files to attach"), [notes, jxl]);
     await expect.element(screen.getByText("notes.txt")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await vi.waitFor(() =>
@@ -251,7 +260,10 @@ describe("GuestPage", () => {
     const form = body as FormData;
     expect(form.get("shareId")).toBe(SHARE_ID);
     expect(form.get("text")).toBe("");
-    expect((form.get("file") as File).name).toBe("notes.txt");
+    expect(form.getAll("file")).toEqual([
+      expect.objectContaining({ name: "notes.txt", type: "text/plain" }),
+      expect.objectContaining({ name: "guest.png", type: "image/png" }),
+    ]);
     // Sent files leave the composer.
     await expect.element(screen.getByText("notes.txt")).not.toBeInTheDocument();
   });

@@ -18,6 +18,8 @@ export declare class ModalScreen extends View {
   presentation: string;
   /** Sheet heights as fractions of the largest; 1 is the large detent. Empty is large only. */
   detents: number[];
+  /** Whether the user can dismiss the presentation. Programmatic dismissal is unaffected. */
+  dismissable: boolean;
   /** The user closed it: swiped it down or pressed the close button. It stays up until unmounted. */
   setOnDismiss(listener: (() => void) | undefined): void;
   /** Dismisses it showing a snapshot of its content, which React is about to unmount. */

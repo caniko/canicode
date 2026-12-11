@@ -3,9 +3,74 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { jxlFixture } from "../../../test/jxlFixture";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 
 describe("ExpandedImageDialog", () => {
+  it("uses the decoded JPEG XL dimensions, copies a PNG, and saves the original bytes", async () => {
+    const src = "/__jxl-lightbox-test__/signed?token=preview";
+    const bytes = jxlFixture(true);
+    const fetchOriginal = window.fetch.bind(window);
+    using _fetch = vi
+      .spyOn(window, "fetch")
+      .mockImplementation((input, init) =>
+        input === src
+          ? Promise.resolve(
+              new Response(bytes, { headers: { "content-type": "application/octet-stream" } }),
+            )
+          : fetchOriginal(input, init),
+      );
+    const clipboard = Promise.withResolvers<Blob>();
+    using _write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async ([item]) => {
+      try {
+        clipboard.resolve(await item!.getType("image/png"));
+      } catch (error) {
+        clipboard.reject(error);
+      }
+    });
+    const download = Promise.withResolvers<{ name: string; bytes: ArrayBuffer }>();
+    using _click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      void fetchOriginal(this.href)
+        .then((response) => response.arrayBuffer())
+        .then((bytes) => download.resolve({ name: this.download, bytes }), download.reject);
+    });
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{
+          images: [{ name: "photo.jxl", src, mimeType: "application/octet-stream" }],
+          index: 0,
+        }}
+        onClose={() => {}}
+      />,
+    );
+
+    const image = screen.getByRole("img", { name: "photo.jxl" });
+    await expect.element(image).toHaveAttribute("src", expect.stringMatching(/^blob:/));
+    await vi.waitFor(() => {
+      const element = image.element() as HTMLImageElement;
+      expect([element.naturalWidth, element.naturalHeight]).toEqual([2, 1]);
+      expect(element.style.width).not.toBe("");
+    });
+    await userEvent.click(image, { button: "right" });
+    await userEvent.click(page.getByRole("menuitem", { name: "Copy image" }));
+    const png = await clipboard.promise;
+    expect(png.type).toBe("image/png");
+    const bitmap = await createImageBitmap(png);
+    try {
+      expect([bitmap.width, bitmap.height]).toEqual([2, 1]);
+    } finally {
+      bitmap.close();
+    }
+
+    await userEvent.click(image, { button: "right" });
+    await userEvent.click(page.getByRole("menuitem", { name: "Save image" }));
+    const saved = await download.promise;
+    expect(saved.name).toBe("photo.jxl");
+    expect(new Uint8Array(saved.bytes)).toEqual(bytes);
+  });
+
   it("Enter saves after using the canvas following a toolbar click", async () => {
     const canvas = document.createElement("canvas");
     canvas.width = 64;

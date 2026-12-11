@@ -40,6 +40,7 @@ import { expandedImageKey } from "./ExpandedImagePreview";
 import { registerThreadOverlay } from "./threadOverlayRetention";
 import { mediaReferenceFileName } from "@t3tools/client-runtime/media-reference";
 import { mediaMimeType, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
+import { isJxlImageFile } from "../../lib/jxlDecoder";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ExpandedImageDialogProps {
@@ -93,13 +94,21 @@ function ExpandedMediaFailure({ children }: { children: ReactNode }) {
 }
 
 function itemMimeType(item: ExpandedImageItem): string | undefined {
-  if (item.mimeType) return item.mimeType;
+  const resource = item.actionsSource?.asset?.resource;
+  const metadataType =
+    item.mimeType ?? (resource?._tag === "attachment" ? resource.mimeType : undefined);
   const reference = item.actionsSource?.reference;
-  const fileName = reference && mediaReferenceFileName(reference);
-  if (fileName) {
-    return mediaMimeTypeFromExtension(fileName.slice(fileName.lastIndexOf("."))) ?? undefined;
+  const referenceName = reference && mediaReferenceFileName(reference);
+  const fileName =
+    referenceName || (resource?._tag === "attachment" ? resource.fileName : undefined) || item.name;
+  if (isJxlImageFile({ name: fileName, type: metadataType ?? "" })) return "image/jxl";
+  if (metadataType) return metadataType;
+  if (referenceName) {
+    return (
+      mediaMimeTypeFromExtension(referenceName.slice(referenceName.lastIndexOf("."))) ?? undefined
+    );
   }
-  return mediaMimeType(item.src ?? "") ?? undefined;
+  return mediaMimeType(item.originalUrl ?? item.src ?? "") ?? undefined;
 }
 
 function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {

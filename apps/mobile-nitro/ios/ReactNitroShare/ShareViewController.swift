@@ -10,8 +10,122 @@ private struct SharePayloadRecord: Codable, Sendable {
   let sizeBytes: Double
 }
 
+private enum ShareFileStorage {
+  static let appGroupId = "group.com.t3tools.nitrotrial"
+
+  static func shareTypeFor(url: URL) -> String {
+    guard let ut = UTType(filenameExtension: url.pathExtension) else { return "file" }
+    if ut.conforms(to: .image) { return "image" }
+    if ut.conforms(to: .movie) { return "video" }
+    if ut.conforms(to: .audio) { return "audio" }
+    return "file"
+  }
+
+  private static func shareBatchDirectory(batchId: String) -> URL? {
+    guard let container = FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier: appGroupId
+    ) else { return nil }
+    let root = container.appendingPathComponent("incoming-share", isDirectory: true)
+    pruneStaleBatches(in: root)
+    let dir = root.appendingPathComponent(batchId, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+  }
+
+  private static func pruneStaleBatches(in root: URL) {
+    let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
+    guard
+      let entries = try? FileManager.default.contentsOfDirectory(
+        at: root,
+        includingPropertiesForKeys: [.contentModificationDateKey],
+        options: .skipsHiddenFiles
+      )
+    else { return }
+    for entry in entries {
+      let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture
+      if modified < cutoff {
+        try? FileManager.default.removeItem(at: entry)
+      }
+    }
+  }
+
+  private static func sanitizedFileName(_ raw: String, fallback: String) -> String {
+    let base = (raw as NSString).lastPathComponent
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: ":", with: "_")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return base.isEmpty ? fallback : base
+  }
+
+  static func copyExistingFile(
+    url: URL,
+    shareType: String,
+    batchId: String,
+    index: Int,
+    suggestedName: String?,
+    isJxl: Bool = false
+  ) -> SharePayloadRecord? {
+    guard let dir = shareBatchDirectory(batchId: batchId) else { return nil }
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+    let rawUrlName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = sanitizedFileName(
+      rawUrlName.isEmpty ? (suggestedName ?? "") : rawUrlName,
+      fallback: "shared-\(shareType)-\(index + 1)"
+    )
+    let originalName = isJxl && !name.lowercased().hasSuffix(".jxl") ? "\(name).jxl" : name
+    let dest = dir.appendingPathComponent("\(index)-\(originalName)")
+    try? FileManager.default.removeItem(at: dest)
+    do {
+      try FileManager.default.copyItem(at: url, to: dest)
+      try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.path)
+    } catch {
+      return nil
+    }
+    let ut = UTType(filenameExtension: dest.pathExtension)
+    let mimeType = dest.pathExtension.lowercased() == "jxl"
+      ? "image/jxl"
+      : ut?.preferredMIMEType ?? (shareType == "image" ? "image/png" : "application/octet-stream")
+    let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.doubleValue ?? -1
+    let resolvedType = shareType == "file" ? shareTypeFor(url: dest) : shareType
+    return SharePayloadRecord(
+      shareType: resolvedType,
+      value: dest.absoluteString,
+      mimeType: mimeType,
+      originalName: originalName,
+      sizeBytes: size
+    )
+  }
+
+  static func writeData(
+    data: Data,
+    shareType: String,
+    mimeType: String,
+    fileName: String,
+    batchId: String,
+    index: Int
+  ) -> SharePayloadRecord? {
+    guard let dir = shareBatchDirectory(batchId: batchId) else { return nil }
+    let cleanName = sanitizedFileName(fileName, fallback: "shared-\(shareType)-\(index + 1)")
+    let dest = dir.appendingPathComponent("\(index)-\(cleanName)")
+    do {
+      try data.write(to: dest, options: .atomic)
+    } catch {
+      return nil
+    }
+    return SharePayloadRecord(
+      shareType: shareType,
+      value: dest.absoluteString,
+      mimeType: mimeType,
+      originalName: cleanName,
+      sizeBytes: Double(data.count)
+    )
+  }
+}
+
 final class ShareViewController: UIViewController {
-  private static let appGroupId = "group.com.t3tools.nitrotrial"
+  private static let appGroupId = ShareFileStorage.appGroupId
   private static let payloadsKey = "t3.incomingShare.payloads"
   private var started = false
 
@@ -102,16 +216,33 @@ final class ShareViewController: UIViewController {
     batchId: String,
     index: Int
   ) async -> SharePayloadRecord? {
+    let jpegXLIdentifier = "public.jpeg-xl"
+    if provider.registeredTypeIdentifiers.contains(jpegXLIdentifier),
+       let record = await copyFilePayload(
+         provider: provider,
+         typeIdentifier: jpegXLIdentifier,
+         shareType: "image",
+         batchId: batchId,
+         index: index
+       )
+    {
+      return record
+    }
+
     // 1. Images
     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-      let typeId = firstConformingType(in: provider, to: .image) ?? UTType.image.identifier
-      return await copyFilePayload(
-        provider: provider,
-        typeIdentifier: typeId,
-        shareType: "image",
-        batchId: batchId,
-        index: index
-      )
+      let fallbackTypeId = provider.registeredTypeIdentifiers.first {
+        $0 != jpegXLIdentifier && UTType($0)?.conforms(to: .image) == true
+      }
+      if let typeId = fallbackTypeId ?? (provider.registeredTypeIdentifiers.contains(jpegXLIdentifier) ? nil : UTType.image.identifier) {
+        return await copyFilePayload(
+          provider: provider,
+          typeIdentifier: typeId,
+          shareType: "image",
+          batchId: batchId,
+          index: index
+        )
+      }
     }
 
     // 2. Movies / Videos
@@ -153,7 +284,13 @@ final class ShareViewController: UIViewController {
     if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
       if let url = await loadURL(from: provider, typeIdentifier: UTType.url.identifier) {
         if url.isFileURL {
-          return copyExistingFile(url: url, shareType: shareTypeFor(url: url), batchId: batchId, index: index, suggestedName: provider.suggestedName)
+          return ShareFileStorage.copyExistingFile(
+            url: url,
+            shareType: ShareFileStorage.shareTypeFor(url: url),
+            batchId: batchId,
+            index: index,
+            suggestedName: provider.suggestedName
+          )
         }
         return SharePayloadRecord(
           shareType: "url",
@@ -202,14 +339,6 @@ final class ShareViewController: UIViewController {
     }
   }
 
-  private static func shareTypeFor(url: URL) -> String {
-    guard let ut = UTType(filenameExtension: url.pathExtension) else { return "file" }
-    if ut.conforms(to: .image) { return "image" }
-    if ut.conforms(to: .movie) { return "video" }
-    if ut.conforms(to: .audio) { return "audio" }
-    return "file"
-  }
-
   private static func loadURL(from provider: NSItemProvider, typeIdentifier: String) async -> URL? {
     nonisolated(unsafe) let itemProvider = provider
     return await withCheckedContinuation { continuation in
@@ -252,24 +381,30 @@ final class ShareViewController: UIViewController {
     index: Int
   ) async -> SharePayloadRecord? {
     let suggestedName = provider.suggestedName
+    let isJxl = typeIdentifier == "public.jpeg-xl"
     nonisolated(unsafe) let itemProvider = provider
     return await withCheckedContinuation { continuation in
       itemProvider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
         if let url {
-          let record = Self.copyExistingFile(
+          let record = ShareFileStorage.copyExistingFile(
             url: url,
             shareType: shareType,
             batchId: batchId,
             index: index,
-            suggestedName: suggestedName
+            suggestedName: suggestedName,
+            isJxl: isJxl
           )
           continuation.resume(returning: record)
+          return
+        }
+        if isJxl {
+          continuation.resume(returning: nil)
           return
         }
         // Fallback for in-memory UIImage or Data shares
         itemProvider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, _ in
           if let image = item as? UIImage, let png = image.pngData() {
-            let record = Self.writeData(
+            let record = ShareFileStorage.writeData(
               data: png,
               shareType: "image",
               mimeType: "image/png",
@@ -283,7 +418,7 @@ final class ShareViewController: UIViewController {
             let ext = ut?.preferredFilenameExtension ?? (shareType == "image" ? "png" : "bin")
             let mime = ut?.preferredMIMEType ?? (shareType == "image" ? "image/png" : "application/octet-stream")
             let name = suggestedName.map { $0.hasSuffix(".\(ext)") ? $0 : "\($0).\(ext)" } ?? "shared-\(shareType)-\(index + 1).\(ext)"
-            let record = Self.writeData(
+            let record = ShareFileStorage.writeData(
               data: data,
               shareType: shareType,
               mimeType: mime,
@@ -293,7 +428,7 @@ final class ShareViewController: UIViewController {
             )
             continuation.resume(returning: record)
           } else if let fileURL = item as? URL, fileURL.isFileURL {
-            let record = Self.copyExistingFile(
+            let record = ShareFileStorage.copyExistingFile(
               url: fileURL,
               shareType: shareType,
               batchId: batchId,
@@ -307,102 +442,5 @@ final class ShareViewController: UIViewController {
         }
       }
     }
-  }
-
-  private static func shareBatchDirectory(batchId: String) -> URL? {
-    guard let container = FileManager.default.containerURL(
-      forSecurityApplicationGroupIdentifier: appGroupId
-    ) else { return nil }
-    let root = container.appendingPathComponent("incoming-share", isDirectory: true)
-    pruneStaleBatches(in: root)
-    let dir = root.appendingPathComponent(batchId, isDirectory: true)
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir
-  }
-
-  private static func pruneStaleBatches(in root: URL) {
-    let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
-    guard
-      let entries = try? FileManager.default.contentsOfDirectory(
-        at: root,
-        includingPropertiesForKeys: [.contentModificationDateKey],
-        options: .skipsHiddenFiles
-      )
-    else { return }
-    for entry in entries {
-      let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture
-      if modified < cutoff {
-        try? FileManager.default.removeItem(at: entry)
-      }
-    }
-  }
-
-  private static func sanitizedFileName(_ raw: String, fallback: String) -> String {
-    let base = (raw as NSString).lastPathComponent
-      .replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: ":", with: "_")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    return base.isEmpty ? fallback : base
-  }
-
-  private static func copyExistingFile(
-    url: URL,
-    shareType: String,
-    batchId: String,
-    index: Int,
-    suggestedName: String?
-  ) -> SharePayloadRecord? {
-    guard let dir = shareBatchDirectory(batchId: batchId) else { return nil }
-    let accessed = url.startAccessingSecurityScopedResource()
-    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-    let rawUrlName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-    let originalName = sanitizedFileName(
-      rawUrlName.isEmpty ? (suggestedName ?? "") : rawUrlName,
-      fallback: "shared-\(shareType)-\(index + 1)"
-    )
-    let dest = dir.appendingPathComponent("\(index)-\(originalName)")
-    try? FileManager.default.removeItem(at: dest)
-    do {
-      try FileManager.default.copyItem(at: url, to: dest)
-    } catch {
-      return nil
-    }
-    let ut = UTType(filenameExtension: dest.pathExtension)
-    let mimeType = ut?.preferredMIMEType ?? (shareType == "image" ? "image/png" : "application/octet-stream")
-    let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.doubleValue ?? -1
-    let resolvedType = shareType == "file" ? shareTypeFor(url: dest) : shareType
-    return SharePayloadRecord(
-      shareType: resolvedType,
-      value: dest.absoluteString,
-      mimeType: mimeType,
-      originalName: originalName,
-      sizeBytes: size
-    )
-  }
-
-  private static func writeData(
-    data: Data,
-    shareType: String,
-    mimeType: String,
-    fileName: String,
-    batchId: String,
-    index: Int
-  ) -> SharePayloadRecord? {
-    guard let dir = shareBatchDirectory(batchId: batchId) else { return nil }
-    let cleanName = sanitizedFileName(fileName, fallback: "shared-\(shareType)-\(index + 1)")
-    let dest = dir.appendingPathComponent("\(index)-\(cleanName)")
-    do {
-      try data.write(to: dest, options: .atomic)
-    } catch {
-      return nil
-    }
-    return SharePayloadRecord(
-      shareType: shareType,
-      value: dest.absoluteString,
-      mimeType: mimeType,
-      originalName: cleanName,
-      sizeBytes: Double(data.count)
-    )
   }
 }

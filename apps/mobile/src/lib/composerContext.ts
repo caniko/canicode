@@ -16,6 +16,8 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   COMPOSER_CONTEXT_MAX_RECORDS,
   ComposerContextId,
+  type ChatAttachment,
+  type UploadChatAttachment,
   type ComposerContextRecord,
   OrchestrationMessageContext,
   type ServerProviderSkill,
@@ -229,17 +231,19 @@ export function referencedComposerContext(text: string, context?: OrchestrationM
 export function uploadedComposerContext(
   context: OrchestrationMessageContext | undefined,
   drafts: readonly { readonly id: string }[],
-  uploaded: readonly { readonly id?: string }[],
+  uploaded: readonly (ChatAttachment | UploadChatAttachment)[],
 ): OrchestrationMessageContext | undefined {
   if (!context) return undefined;
-  const ids = new Map(drafts.map((draft, index) => [draft.id, uploaded[index]?.id]));
+  const byDraftId = new Map(drafts.map((draft, index) => [draft.id, uploaded[index]]));
   return {
     version: 1,
-    records: context.records.map((record) =>
-      "attachmentId" in record
-        ? { ...record, attachmentId: ids.get(record.attachmentId) ?? record.attachmentId }
-        : record,
-    ),
+    records: context.records.map((record) => {
+      if (!("attachmentId" in record)) return record;
+      const attachment = byDraftId.get(record.attachmentId);
+      if (!attachment || !("id" in attachment) || !attachment.id) return record;
+      const { id: attachmentId, name, mimeType, sizeBytes } = attachment;
+      return { ...record, attachmentId, name, mimeType, sizeBytes };
+    }),
   };
 }
 

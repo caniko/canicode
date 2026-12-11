@@ -9,11 +9,16 @@ import {
   type ProjectUpdatePayload,
   type ProjectSnapshot,
   type ThreadId,
+  type ProjectImportItem,
+  type ProjectImportItemResult,
+  type ProjectImportResult,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { resolvePhysicalDirectoryPath } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -21,6 +26,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -188,12 +194,46 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    readonly importProjects: (
+      items: ReadonlyArray<ProjectImportItem>,
+    ) => Effect.Effect<ProjectImportResult, ProjectOperationError>;
   }
 >()("t3/project/ProjectService") {}
 
+export class ProjectWriteLock extends Context.Service<
+  ProjectWriteLock,
+  KeyedLock.KeyedLock<ProjectId>
+>()("t3/project/ProjectService/ProjectWriteLock") {}
+
+export const layerWriteLock = Layer.effect(ProjectWriteLock, KeyedLock.make<ProjectId>());
+
 const FOLDER_SYNC_INTERVAL_MS = 30_000;
 
-export const make = Effect.gen(function* () {
+export type WorkspaceScanTarget = {
+  readonly scanCwd: string;
+  readonly physicalScanCwd: string | undefined;
+  readonly timedOut: boolean;
+};
+
+const workspaceScanTargetByService = new WeakMap<
+  ProjectService["Service"],
+  (cwd: string) => Effect.Effect<WorkspaceScanTarget>
+>();
+
+/**
+ * Returns the single-pass, deadline-bounded scan target resolver for a live `ProjectService`
+ * without probing properties on `Layer.mock` proxies (R62).
+ */
+export function getWorkspaceScanTarget(
+  service: ProjectService["Service"],
+): ((cwd: string) => Effect.Effect<WorkspaceScanTarget>) | undefined {
+  return workspaceScanTargetByService.get(service);
+}
+
+const makeWithWriteLock = Effect.fnUntraced(function* (
+  projectLocks: KeyedLock.KeyedLock<ProjectId>,
+) {
+  const projectMutations = yield* Semaphore.make(1);
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
@@ -205,13 +245,12 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
   );
   const scope = yield* Effect.scope;
-  const projectLocks = yield* KeyedLock.make<ProjectId>();
-  const workspaceLocks = yield* KeyedLock.make<string>();
 
   const toProject = (
     row: ProjectStore.ProjectRow,
@@ -397,6 +436,26 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const workspaceKey = Effect.fnUntraced(function* (root: string) {
+    const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+    return normalizeProjectPathForComparison(realRoot);
+  });
+
+  const findWorkspaceOwner = Effect.fn("ProjectService.findWorkspaceOwner")(function* (
+    root: string,
+    includeDeleted = false,
+  ) {
+    if (!includeDeleted) {
+      const exact = yield* projects.findActiveByWorkspaceRoot(root);
+      if (Option.isSome(exact)) return exact;
+    }
+    const key = yield* workspaceKey(root);
+    for (const row of yield* projects.list({ includeDeleted })) {
+      if ((yield* workspaceKey(row.workspaceRoot)) === key) return Option.some(row);
+    }
+    return Option.none<ProjectStore.ProjectRow>();
+  });
+
   const commit = Effect.fn("ProjectService.commit")(function* (
     initial: ProjectCommand,
     // Decides the command from the row as it is under the project's lock; null commits nothing.
@@ -425,9 +484,7 @@ export const make = Effect.gen(function* () {
         workspaceRoot === undefined
           ? undefined
           : Option.getOrUndefined(
-              yield* projects
-                .findActiveByWorkspaceRoot(workspaceRoot)
-                .pipe(Effect.mapError(dispatchError)),
+              yield* findWorkspaceOwner(workspaceRoot).pipe(Effect.mapError(dispatchError)),
             );
       const now = yield* DateTime.now;
       const eventId = yield* idAllocator.allocate
@@ -460,15 +517,7 @@ export const make = Effect.gen(function* () {
       return { receipt };
     });
     const outcome = yield* projectLocks
-      .withLock(
-        projectId,
-        workspaceRoot === undefined
-          ? planAndCommit
-          : workspaceLocks.withLock(
-              normalizeProjectPathForComparison(workspaceRoot),
-              planAndCommit,
-            ),
-      )
+      .withLock(projectId, projectMutations.withPermits(1)(planAndCommit))
       .pipe(Effect.mapError(dispatchError));
     if (outcome === null) return;
     if ("refused" in outcome) return yield* Effect.failCause(outcome.refused);
@@ -518,44 +567,66 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
-    function* (cwd: string) {
-      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
-      if (!(yield* isManagedWorktreePath(cwd))) return cwd;
+  // R62: Resolve both effective scan directory and physical identity in one single pass under a
+  // single 1 s deadline so slow remote mounts cannot stall tools/capabilities/target resolution.
+  const workspaceScanTarget = Effect.fn("ProjectService.workspaceScanTarget")(function* (
+    cwd: string,
+  ) {
+    const resolvePhysical = (dir: string) =>
+      resolvePhysicalDirectoryPath(dir, isWindows).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.map((physical) => ({
+          scanCwd: physical ?? dir,
+          physicalScanCwd: physical,
+          timedOut: false,
+        })),
+      );
+    const resolved = yield* Effect.gen(function* () {
+      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) {
+        // R56: Resolve symlinks to the live physical target so retargeted workspace aliases
+        // change `scanCwd` and never reuse or validate capabilities from the previous target.
+        return yield* resolvePhysical(cwd);
+      }
+      if (!(yield* isManagedWorktreePath(cwd))) {
+        return { scanCwd: cwd, physicalScanCwd: undefined, timedOut: false };
+      }
       const snapshot = yield* Effect.flatten(
         threadProjections.readShellSnapshot({ worktreePath: cwd }),
       );
       const thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
         (candidate) => candidate.branch !== null,
       );
-      if (thread === undefined) return cwd;
-      return Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot ?? cwd;
-    },
-    (effect, cwd) => Effect.orElseSucceed(effect, () => cwd),
-  );
+      if (thread === undefined) {
+        return { scanCwd: cwd, physicalScanCwd: undefined, timedOut: false };
+      }
+      const fallbackRoot = Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot;
+      return fallbackRoot === undefined
+        ? { scanCwd: cwd, physicalScanCwd: undefined, timedOut: false }
+        : yield* resolvePhysical(fallbackRoot);
+    }).pipe(
+      Effect.timeoutOption("1000 millis"),
+      Effect.map((maybe) =>
+        Option.isSome(maybe)
+          ? maybe.value
+          : { scanCwd: cwd, physicalScanCwd: undefined, timedOut: true },
+      ),
+      Effect.orElseSucceed(() => ({ scanCwd: cwd, physicalScanCwd: undefined, timedOut: false })),
+    );
+    return resolved;
+  });
+
+  const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(function* (
+    cwd: string,
+  ) {
+    return (yield* workspaceScanTarget(cwd)).scanCwd;
+  });
 
   const getByWorkspaceRoot: ProjectService["Service"]["getByWorkspaceRoot"] = Effect.fn(
     "ProjectService.getByWorkspaceRoot",
   )(function* (workspaceRoot, options) {
     const normalized = yield* normalizeWorkspaceRoot({ workspaceRoot });
-    const row = yield* (
-      options?.includeDeleted === true
-        ? projects
-            .list({ includeDeleted: true })
-            .pipe(
-              Effect.map((rows) =>
-                Option.fromUndefinedOr(
-                  rows.find((row) => row.workspaceRoot === normalized) ??
-                    rows.find(
-                      (row) =>
-                        normalizeProjectPathForComparison(row.workspaceRoot) ===
-                        normalizeProjectPathForComparison(normalized),
-                    ),
-                ),
-              ),
-            )
-        : projects.findActiveByWorkspaceRoot(normalized)
-    ).pipe(
+    const row = yield* findWorkspaceOwner(normalized, options?.includeDeleted).pipe(
       Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
     );
     return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
@@ -669,7 +740,7 @@ export const make = Effect.gen(function* () {
         commandId: input.commandId,
         projectId: input.projectId,
         ...(input.title === undefined ? {} : { title: input.title }),
-        ...(workspaceRoot === previousRoot ? {} : { workspaceRoot }),
+        ...(input.workspaceRoot === undefined ? {} : { workspaceRoot }),
         ...(input.defaultModelSelection === undefined
           ? {}
           : { defaultModelSelection: input.defaultModelSelection }),
@@ -709,6 +780,28 @@ export const make = Effect.gen(function* () {
               return yield* new ProjectInvalidError({
                 projectId: input.projectId,
                 detail: "The project directory is available. Reopen the thread and try again.",
+              });
+            }
+            const { threads, archivedThreads } = yield* threadProjections
+              .getShellSnapshot({ projectId: input.projectId })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectOperationError({
+                      operation: "list-threads",
+                      projectId: input.projectId,
+                      cause,
+                    }),
+                ),
+              );
+            if (
+              threads.some((thread) => thread.paperclipPolicy != null) ||
+              archivedThreads.some((thread) => thread.paperclipPolicy != null)
+            ) {
+              return yield* new ProjectInvalidError({
+                projectId: input.projectId,
+                detail:
+                  "Repairing this folder would strand threads admitted to its Paperclip checkout.",
               });
             }
           }
@@ -956,7 +1049,151 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  return ProjectService.of({
+  const importProjects: ProjectService["Service"]["importProjects"] = Effect.fn(
+    "ProjectService.importProjects",
+  )(function* (items) {
+    return yield* projectMutations.withPermits(1)(
+      Effect.gen(function* () {
+        const existingRows = yield* projects
+          .list({ includeDeleted: true })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
+            ),
+          );
+        const existingKeys = new Set<string>();
+        const projectIds = new Set<ProjectId>();
+        for (const row of existingRows) {
+          projectIds.add(row.projectId);
+          existingKeys.add(yield* workspaceKey(row.workspaceRoot));
+        }
+
+        const home = yield* HostProcess.HomeDirectory;
+        const pendingKeys = new Set<string>();
+        const pendingResults: Array<number> = [];
+        const batch: Array<
+          Parameters<EventSink.EventSinkV2["Service"]["commitProjectCommand"]>[0] & {
+            readonly workspaceRoot: string;
+          }
+        > = [];
+        const results: Array<ProjectImportItemResult> = [];
+        for (const item of items) {
+          const workspaceRoot = item.workspaceRoot.trim();
+          const record = (status: ProjectImportItemResult["status"], error?: string) =>
+            results.push({
+              workspaceRoot: item.workspaceRoot,
+              status,
+              ...(error === undefined ? {} : { error }),
+            });
+          if (workspaceRoot.length === 0) {
+            record("failed", "Workspace root must not be empty.");
+            continue;
+          }
+          const lexicalRoot = path.resolve(expandHomePath(workspaceRoot, home));
+          const realRoot = yield* fileSystem.realPath(lexicalRoot).pipe(Effect.option);
+          if (Option.isNone(realRoot)) {
+            record("failed", `Invalid workspace root: ${item.workspaceRoot}`);
+            continue;
+          }
+          const root = realRoot.value;
+          const stat = yield* fileSystem.stat(root).pipe(Effect.option);
+          if (Option.isNone(stat) || stat.value.type !== "Directory") {
+            record(
+              "failed",
+              `Workspace root does not exist or is not a directory: ${item.workspaceRoot}`,
+            );
+            continue;
+          }
+          const key = normalizeProjectPathForComparison(root);
+          if (existingKeys.has(key)) {
+            record("existing");
+            continue;
+          }
+          if (pendingKeys.has(key)) {
+            pendingResults.push(results.length);
+            record("existing");
+            continue;
+          }
+
+          const planned = yield* Effect.result(
+            Effect.gen(function* () {
+              const projectId = yield* idAllocator.allocate.project({ fixtureName: root });
+              yield* rejectWslSharePath(projectId, lexicalRoot);
+              yield* rejectWorktreeContainer(projectId, root);
+              if (projectIds.has(projectId)) {
+                return yield* new ProjectInvalidError({
+                  projectId,
+                  detail: "Project ID already exists.",
+                });
+              }
+              const commandId = yield* idAllocator.allocate.command({
+                fixtureName: root,
+                commandName: "project-import-create",
+              });
+              const now = yield* DateTime.now;
+              const command = {
+                type: "project.create",
+                commandId,
+                projectId,
+                workspaceRoot: root,
+                title: item.title.trim() || path.basename(root).trim() || "project",
+                trackedFolders: yield* normalizeTrackedFolders(projectId, root, []),
+              } as const;
+              const event = planProjectCommand({
+                command,
+                state: { project: undefined, workspaceOwner: undefined },
+                eventId: yield* idAllocator.allocate.event({ commandId }),
+                now,
+              });
+              if (Result.isFailure(event)) return yield* event.failure;
+              return {
+                commandId,
+                projectId,
+                commandType: command.type,
+                acceptedAt: now,
+                event: event.success,
+                workspaceRoot: root,
+              };
+            }),
+          );
+          if (Result.isFailure(planned)) {
+            record("failed", `Failed to plan project for ${item.workspaceRoot}`);
+            continue;
+          }
+          batch.push(planned.success);
+          projectIds.add(planned.success.projectId);
+          pendingKeys.add(key);
+          pendingResults.push(results.length);
+          record("created");
+        }
+
+        if (batch.length > 0) {
+          const committed = yield* eventSink.commitProjectBatch(batch).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Could not commit project import batch.", cause),
+            ),
+            Effect.isSuccess,
+          );
+          if (committed) {
+            yield* projectEnrichment.invalidate(batch.map(({ workspaceRoot }) => workspaceRoot));
+          } else {
+            for (const index of pendingResults) {
+              results[index] = {
+                ...results[index]!,
+                status: "failed",
+                error: "Could not commit project import batch.",
+              };
+            }
+          }
+        }
+        const counts = { created: 0, existing: 0, moved: 0, skipped: 0, failed: 0 };
+        for (const result of results) counts[result.status]++;
+        return { ...counts, results };
+      }),
+    );
+  });
+
+  const service = ProjectService.of({
     create,
     bootstrap,
     update,
@@ -968,9 +1205,15 @@ export const make = Effect.gen(function* () {
     listPage,
     getShell,
     listShells,
+    importProjects,
   });
+  workspaceScanTargetByService.set(service, workspaceScanTarget);
+  return service;
 });
 
-export const layer = Layer.effect(ProjectService, make).pipe(
-  Layer.provide(ThreadCommandExecutor.layer),
-);
+export const make = Effect.flatMap(KeyedLock.make<ProjectId>(), makeWithWriteLock);
+
+export const layer = Layer.effect(
+  ProjectService,
+  Effect.flatMap(ProjectWriteLock, makeWithWriteLock),
+).pipe(Layer.provide(layerWriteLock), Layer.provide(ThreadCommandExecutor.layer));

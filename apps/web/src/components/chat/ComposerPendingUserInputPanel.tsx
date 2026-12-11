@@ -275,6 +275,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               lineBreaks
               className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
             />
+            {prompt.dismissible && prompt.responseUnavailableReason ? (
+              <p className="mt-1.5 text-secondary-label">{prompt.responseUnavailableReason}</p>
+            ) : null}
             {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
             <div className="-ms-2 mt-1.5 sm:-ms-1.5">
               {activeQuestion.options.map((option, index) => {

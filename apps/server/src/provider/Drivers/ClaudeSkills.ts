@@ -1,11 +1,24 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import type { ClaudeSettings, ServerProviderSkill } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import {
+  anchorResolvedExecutablePath,
+  readBoundedRegularFile,
+  readBoundedRegularFileDetailed,
+  resolveCommandPath,
+} from "@t3tools/shared/shell";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
+import * as ProcessRunner from "../../processRunner.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { parse as parseYamlDocument } from "yaml";
@@ -13,7 +26,12 @@ import { parse as parseYamlDocument } from "yaml";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
-import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
+import {
+  parseGitfileTarget,
+  resolveGitDirectoryPointer,
+  resolveGitFilePointer,
+  stripGitMetadataTrailingNewlines,
+} from "../../project/worktreeContainer.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -131,7 +149,7 @@ function claudeManagedDirectory(
   return "/etc/claude-code";
 }
 
-function claudeManagedSettingsPaths(
+function claudeManagedDirectories(
   path: Path.Path,
   platform: NodeJS.Platform,
   environment: NodeJS.ProcessEnv,
@@ -139,11 +157,47 @@ function claudeManagedSettingsPaths(
   const managedDirectory = claudeManagedDirectory(path, platform, environment);
   const programData =
     platform === "win32" ? windowsEnvironmentValue(environment, "ProgramData") : undefined;
-  return [
-    ...(programData ? [path.join(programData, "ClaudeCode", "managed-settings.json")] : []),
-    ...(managedDirectory ? [path.join(managedDirectory, "managed-settings.json")] : []),
-  ];
+  const directories: Array<string> = [];
+  if (programData) {
+    directories.push(path.join(programData, "ClaudeCode"));
+  }
+  if (managedDirectory && !directories.includes(managedDirectory)) {
+    directories.push(managedDirectory);
+  }
+  return directories;
 }
+
+function claudeManagedSettingsPaths(
+  path: Path.Path,
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+): ReadonlyArray<string> {
+  return claudeManagedDirectories(path, platform, environment).map((directory) =>
+    path.join(directory, "managed-settings.json"),
+  );
+}
+
+const readClaudeManagedSettingsPaths = Effect.fnUntraced(function* (
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const paths: Array<string> = [];
+  for (const managedDirectory of claudeManagedDirectories(path, platform, environment)) {
+    paths.push(path.join(managedDirectory, "managed-settings.json"));
+    const dropInDirectory = path.join(managedDirectory, "managed-settings.d");
+    const dropIns = yield* fileSystem
+      .readDirectory(dropInDirectory)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const name of dropIns
+      .filter((entry) => entry.endsWith(".json") && !entry.startsWith("."))
+      .toSorted()) {
+      paths.push(path.join(dropInDirectory, name));
+    }
+  }
+  return paths;
+});
 
 /** Claude Code settings files, lowest precedence first. */
 function claudeSettingsPaths(
@@ -153,20 +207,159 @@ function claudeSettingsPaths(
   platform: NodeJS.Platform,
   environment: NodeJS.ProcessEnv,
   repositoryRoot?: string,
+  settingSources: ReadonlyArray<ClaudeSettingSource> = DEFAULT_CLAUDE_SETTING_SOURCES,
 ): ReadonlyArray<string> {
+  const includeUser = settingSources.includes("user");
+  const includeProject = settingSources.includes("project");
+  const includeLocal = settingSources.includes("local");
   const root = repositoryRoot !== undefined && repositoryRoot !== cwd ? repositoryRoot : undefined;
   return [
-    path.join(configDirPath, "settings.json"),
-    ...(cwd
-      ? [
-          path.join(cwd, ".claude", "settings.json"),
-          path.join(cwd, ".claude", "settings.local.json"),
-        ]
-      : []),
-    ...(root ? [path.join(root, ".claude", "settings.local.json")] : []),
+    ...(includeUser ? [path.join(configDirPath, "settings.json")] : []),
+    ...(cwd && includeProject ? [path.join(cwd, ".claude", "settings.json")] : []),
+    ...(cwd && includeLocal ? [path.join(cwd, ".claude", "settings.local.json")] : []),
+    ...(root && includeLocal ? [path.join(root, ".claude", "settings.local.json")] : []),
+    path.join(configDirPath, "remote-settings.json"),
     ...claudeManagedSettingsPaths(path, platform, environment),
   ];
 }
+
+const MAX_CLAUDE_GIT_METADATA_BYTES = 16 * 1024;
+const CLAUDE_GIT_METADATA_DEADLINE_MS = 750;
+const CLAUDE_BLOCKED_GIT_FILE_RETRY_MS = 60_000;
+const MAX_CLAUDE_BLOCKED_GIT_FILES = 256;
+const blockedClaudeGitFiles = new Map<string, number>();
+
+const readBoundedClaudeGitFile = Effect.fnUntraced(function* (filePath: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  if (platform !== "win32") {
+    const existingRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const runner = Option.isSome(existingRunner) ? existingRunner.value : undefined;
+    if (runner !== undefined) {
+      const now = yield* Clock.currentTimeMillis;
+      if ((blockedClaudeGitFiles.get(filePath) ?? 0) > now) return undefined;
+      blockedClaudeGitFiles.delete(filePath);
+      const hostEnv = composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: yield* HostProcess.Environment,
+        isWindows: false,
+        delta: {},
+      }).env;
+      const resolvedCat = yield* resolveCommandPath("cat", { env: hostEnv }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.orElseSucceed(() => null),
+      );
+      const pinnedCat =
+        resolvedCat !== null
+          ? anchorResolvedExecutablePath(resolvedCat, platform)
+          : (yield* fileSystem.exists("/bin/cat").pipe(Effect.orElseSucceed(() => false)))
+            ? "/bin/cat"
+            : undefined;
+      if (pinnedCat !== undefined) {
+        return yield* runner
+          .run({
+            command: pinnedCat,
+            args: ["--", filePath],
+            env: hostEnv,
+            extendEnv: false,
+            timeout: `${CLAUDE_GIT_METADATA_DEADLINE_MS} millis`,
+            timeoutBehavior: "timedOutResult",
+            maxOutputBytes: MAX_CLAUDE_GIT_METADATA_BYTES,
+            outputMode: "error",
+          })
+          .pipe(
+            Effect.map((result) => {
+              if (result.timedOut) {
+                if (blockedClaudeGitFiles.size >= MAX_CLAUDE_BLOCKED_GIT_FILES) {
+                  blockedClaudeGitFiles.delete(blockedClaudeGitFiles.keys().next().value!);
+                }
+                blockedClaudeGitFiles.set(filePath, now + CLAUDE_BLOCKED_GIT_FILE_RETRY_MS);
+              }
+              return result.code === 0 && !result.stdoutTruncated ? result.stdout : undefined;
+            }),
+            Effect.orElseSucceed(() => undefined),
+          );
+      }
+    }
+  }
+  // R35 + R36: Open non-blockingly (`O_RDONLY | O_NONBLOCK` on POSIX so FIFOs cannot pin a libuv
+  // worker), fstat the opened handle, and read at most `MAX_CLAUDE_GIT_METADATA_BYTES + 1` bytes.
+  return yield* Effect.promise(() =>
+    readBoundedRegularFile(filePath, MAX_CLAUDE_GIT_METADATA_BYTES),
+  ).pipe(
+    Effect.timeoutOption(`${CLAUDE_GIT_METADATA_DEADLINE_MS} millis`),
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+  );
+});
+
+// A worktree's .git file points at <main>/.git/worktrees/<name>, whose commondir leads back to
+// <main>/.git and whose gitdir backlink must match this checkout's `.git` file. A bare repository
+// or an unverified/stale pointer keeps its own checkout root.
+// Untraced because claudeLocalSettingsDirectory already owns the span.
+const mainCheckoutRoot = Effect.fnUntraced(function* (checkout: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  const pointer = yield* readBoundedClaudeGitFile(path.join(checkout, ".git"));
+  if (pointer === undefined) return checkout;
+  const gitDir = parseGitfileTarget(pointer);
+  if (gitDir === undefined) return checkout;
+  // R67: Resolve `.git`, `commondir`, and `gitdir` physically without lexical `..` folding.
+  const worktreeGitDir = yield* resolveGitDirectoryPointer(checkout, gitDir, isWindows);
+  if (worktreeGitDir === undefined) return checkout;
+  const commonDirRaw = yield* readBoundedClaudeGitFile(path.join(worktreeGitDir, "commondir"));
+  const worktreeFileRaw = yield* readBoundedClaudeGitFile(path.join(worktreeGitDir, "gitdir"));
+  const commonDir =
+    commonDirRaw === undefined ? "" : stripGitMetadataTrailingNewlines(commonDirRaw);
+  const worktreeFile =
+    worktreeFileRaw === undefined ? "" : stripGitMetadataTrailingNewlines(worktreeFileRaw);
+  if (!commonDir || !worktreeFile) {
+    return checkout;
+  }
+  const common = yield* resolveGitDirectoryPointer(worktreeGitDir, commonDir, isWindows);
+  if (common === undefined) return checkout;
+  const resolvedBacklink = yield* resolveGitFilePointer(worktreeGitDir, worktreeFile, isWindows);
+  if (resolvedBacklink.kind !== "ok") return checkout;
+  const backlinkPath = yield* fileSystem
+    .realPath(resolvedBacklink.filePath)
+    .pipe(Effect.orElseSucceed(() => undefined));
+  const worktreeGitPath = yield* fileSystem
+    .realPath(path.join(checkout, ".git"))
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (
+    path.dirname(worktreeGitDir) !== path.join(common, "worktrees") ||
+    backlinkPath === undefined ||
+    backlinkPath !== worktreeGitPath
+  ) {
+    return checkout;
+  }
+  return path.basename(common) === ".git" ? path.dirname(common) : checkout;
+});
+
+// Claude Code keeps .claude/settings.local.json at the repository root, or in cwd outside a
+// repository, on Windows, or when the root is home. Its owner check is skipped, so callers must
+// stay safe when Claude Code ignores the root file.
+export const claudeLocalSettingsDirectory = Effect.fn("claudeLocalSettingsDirectory")(function* (
+  cwd: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if ((yield* HostProcess.Platform) === "win32") return cwd;
+  for (let directory = cwd; ; directory = path.dirname(directory)) {
+    const isCheckout = yield* fileSystem
+      .exists(path.join(directory, ".git"))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (isCheckout) {
+      const root = yield* mainCheckoutRoot(directory);
+      return root === (yield* HostProcess.HomeDirectory) ? cwd : root;
+    }
+    if (path.dirname(directory) === directory) return cwd;
+  }
+});
 
 // Untraced: skill discovery resolves every distinct plugin project path, too often for spans.
 const findRepositoryRoot = Effect.fnUntraced(function* (
@@ -193,24 +386,28 @@ const findRepositoryRoot = Effect.fnUntraced(function* (
 const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
   const root = yield* findRepositoryRoot(cwd);
   if (root === undefined) return undefined;
-  const gitFile = yield* fileSystem
-    .readFileString(path.join(root, ".git"))
-    .pipe(Effect.orElseSucceed(() => ""));
+  const gitFile = (yield* readBoundedClaudeGitFile(path.join(root, ".git"))) ?? "";
   const gitFileTarget = parseGitfileTarget(gitFile);
   if (gitFileTarget === undefined) return root;
-  const gitDirectory = path.resolve(root, gitFileTarget);
-  const commonFile = yield* fileSystem
-    .readFileString(path.join(gitDirectory, "commondir"))
-    .pipe(Effect.orElseSucceed(() => ""));
-  const worktreeFile = yield* fileSystem
-    .readFileString(path.join(gitDirectory, "gitdir"))
-    .pipe(Effect.orElseSucceed(() => ""));
-  if (!commonFile.trim() || !worktreeFile.trim()) return root;
-  const commonDirectory = path.resolve(gitDirectory, commonFile.trim());
+  // R67: Resolve `.git`, `commondir`, and `gitdir` physically without lexical `..` folding.
+  const gitDirectory = yield* resolveGitDirectoryPointer(root, gitFileTarget, isWindows);
+  if (gitDirectory === undefined) return root;
+  const commonFile = stripGitMetadataTrailingNewlines(
+    (yield* readBoundedClaudeGitFile(path.join(gitDirectory, "commondir"))) ?? "",
+  );
+  const worktreeFile = stripGitMetadataTrailingNewlines(
+    (yield* readBoundedClaudeGitFile(path.join(gitDirectory, "gitdir"))) ?? "",
+  );
+  if (!commonFile || !worktreeFile) return root;
+  const commonDirectory = yield* resolveGitDirectoryPointer(gitDirectory, commonFile, isWindows);
+  if (commonDirectory === undefined) return root;
+  const resolvedBacklink = yield* resolveGitFilePointer(gitDirectory, worktreeFile, isWindows);
+  if (resolvedBacklink.kind !== "ok") return root;
   const backlinkPath = yield* fileSystem
-    .realPath(path.resolve(gitDirectory, worktreeFile.trim()))
+    .realPath(resolvedBacklink.filePath)
     .pipe(Effect.orElseSucceed(() => undefined));
   const worktreeGitPath = yield* fileSystem
     .realPath(path.join(root, ".git"))
@@ -238,15 +435,15 @@ const SkillOverrideValue = Schema.Literals(["on", "name-only", "user-invocable-o
 
 // Lenient because these settings files are hand-edited and Claude Code itself
 // tolerates comments and trailing commas in them.
-const SkillSettings = fromLenientJson(
-  Schema.Struct({
-    skillOverrides: Schema.optional(Schema.Record(Schema.String, SkillOverrideValue)),
-    enabledPlugins: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-    syncClaudeAiPlugins: Schema.optional(Schema.Unknown),
-    syncClaudeAiSkills: Schema.optional(Schema.Unknown),
-  }),
-);
+const SkillSettingsRecord = Schema.Struct({
+  skillOverrides: Schema.optional(Schema.Record(Schema.String, SkillOverrideValue)),
+  enabledPlugins: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  syncClaudeAiPlugins: Schema.optional(Schema.Unknown),
+  syncClaudeAiSkills: Schema.optional(Schema.Unknown),
+});
+const SkillSettings = fromLenientJson(SkillSettingsRecord);
 const decodeSkillSettings = Schema.decodeUnknownEffect(SkillSettings);
+const decodeSkillSettingsRecord = Schema.decodeUnknownEffect(SkillSettingsRecord);
 
 type SkillOverride = {
   readonly enabled: boolean;
@@ -265,55 +462,66 @@ function parseSkillOverride(value: typeof SkillOverrideValue.Type): SkillOverrid
   }
 }
 
-const readSkillSettings = Effect.fn("readSkillSettings")(function* (
+/**
+ * Resolves the exact Claude settings files read by skill/plugin discovery, using the nearest
+ * repository/worktree root for `.claude/settings.local.json`.
+ */
+const resolveClaudeSkillSettingsPaths = Effect.fnUntraced(function* (
   configDirPath: string,
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv,
+  settingSources: ReadonlyArray<ClaudeSettingSource> = DEFAULT_CLAUDE_SETTING_SOURCES,
 ) {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const overridesByName = new Map<string, SkillOverride>();
-  const enabledPlugins = new Map<string, boolean>();
-  const managedPluginNames = new Set<string>();
-  const managedPaths = new Set(claudeManagedSettingsPaths(path, platform, environment));
-  let syncedPluginsHidden = false;
-  let syncedSkillsHidden = false;
-  const repositoryRoot = cwd === undefined ? undefined : yield* findRepositoryRoot(cwd);
-  const projectSettingsPath =
-    cwd === undefined ? undefined : path.join(cwd, ".claude", "settings.json");
-
-  for (const settingsPath of claudeSettingsPaths(
+  const repositoryRoot =
+    cwd !== undefined && settingSources.includes("local")
+      ? yield* findRepositoryRoot(cwd)
+      : undefined;
+  return claudeSettingsPaths(
     path,
     configDirPath,
     cwd,
     platform,
     environment,
     repositoryRoot,
-  )) {
-    const contents = yield* fileSystem
-      .readFileString(settingsPath)
-      .pipe(Effect.orElseSucceed(() => undefined));
-    if (contents === undefined) {
-      continue;
-    }
+    settingSources,
+  );
+});
 
-    const parsed = yield* decodeSkillSettings(contents).pipe(
-      Effect.tapError((cause) =>
-        Effect.logDebug("claude settings file is unreadable; ignoring skill settings", {
-          path: settingsPath,
-          cause,
-        }),
-      ),
-      Effect.orElseSucceed(() => undefined),
-    );
+const readSkillSettings = Effect.fn("readSkillSettings")(function* (
+  configDirPath: string,
+  cwd: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  settingSources: ReadonlyArray<ClaudeSettingSource> = DEFAULT_CLAUDE_SETTING_SOURCES,
+  launchSettings?: Readonly<Record<string, unknown>>,
+) {
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const overridesByName = new Map<string, SkillOverride>();
+  const enabledPlugins = new Map<string, boolean>();
+  const managedPluginNames = new Set<string>();
+  const remoteSettingsPath = path.join(configDirPath, "remote-settings.json");
+  const managedPaths = new Set([
+    remoteSettingsPath,
+    ...claudeManagedSettingsPaths(path, platform, environment),
+  ]);
+  let syncedPluginsHidden = false;
+  let syncedSkillsHidden = false;
+  const projectSettingsPath =
+    cwd === undefined ? undefined : path.join(cwd, ".claude", "settings.json");
+
+  const applyParsedSkillSettings = (
+    parsed: Schema.Schema.Type<typeof SkillSettings> | undefined,
+    options: { readonly isManaged: boolean; readonly isProjectSettings: boolean },
+  ) => {
     for (const [name, value] of Object.entries(parsed?.skillOverrides ?? {})) {
       overridesByName.set(name, parseSkillOverride(value));
     }
     for (const [key, enabled] of Object.entries(parsed?.enabledPlugins ?? {})) {
       if (typeof enabled === "boolean") {
         enabledPlugins.set(key, enabled);
-        if (managedPaths.has(settingsPath) && key.includes("@")) {
+        if (options.isManaged && key.includes("@")) {
           managedPluginNames.add(pluginNameKey(key.slice(0, key.indexOf("@"))));
         }
       } else {
@@ -322,12 +530,63 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
       }
     }
     // Claude ignores this switch in shared project settings, and honors only false.
-    if (parsed?.syncClaudeAiPlugins === false && settingsPath !== projectSettingsPath) {
+    if (parsed?.syncClaudeAiPlugins === false && !options.isProjectSettings) {
       syncedPluginsHidden = true;
     }
-    if (parsed?.syncClaudeAiSkills === false && settingsPath !== projectSettingsPath) {
+    if (parsed?.syncClaudeAiSkills === false && !options.isProjectSettings) {
       syncedSkillsHidden = true;
     }
+  };
+
+  const allPaths = yield* resolveClaudeSkillSettingsPaths(
+    configDirPath,
+    cwd,
+    environment,
+    settingSources,
+  );
+  const nonManagedPaths = allPaths.filter((settingsPath) => !managedPaths.has(settingsPath));
+  const orderedManagedPaths = allPaths.filter((settingsPath) => managedPaths.has(settingsPath));
+
+  const readAndApplyFile = Effect.fnUntraced(function* (settingsPath: string, isManaged: boolean) {
+    const fileRead = yield* Effect.promise(() =>
+      readBoundedRegularFileDetailed(settingsPath, MAX_CLAUDE_SETTINGS_FILE_BYTES),
+    );
+    if (fileRead.status !== "ok") {
+      if (fileRead.status !== "not-found") {
+        yield* Effect.logDebug("claude settings file is unreadable; ignoring skill settings", {
+          path: settingsPath,
+          status: fileRead.status,
+        });
+      }
+      return;
+    }
+
+    const parsed = yield* decodeSkillSettings(fileRead.content).pipe(
+      Effect.tapError((cause) =>
+        Effect.logDebug("claude settings file is unreadable; ignoring skill settings", {
+          path: settingsPath,
+          cause,
+        }),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+    applyParsedSkillSettings(parsed, {
+      isManaged,
+      isProjectSettings: settingsPath === projectSettingsPath,
+    });
+  });
+
+  for (const settingsPath of nonManagedPaths) {
+    yield* readAndApplyFile(settingsPath, false);
+  }
+  if (launchSettings !== undefined) {
+    const parsedLaunch = yield* decodeSkillSettingsRecord(launchSettings).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    applyParsedSkillSettings(parsedLaunch, { isManaged: false, isProjectSettings: false });
+  }
+  for (const settingsPath of orderedManagedPaths) {
+    yield* readAndApplyFile(settingsPath, true);
   }
 
   return {
@@ -487,15 +746,28 @@ const resolveSyncedPluginBucket = Effect.fn("resolveSyncedPluginBucket")(functio
   configDirPath: string,
   environment: NodeJS.ProcessEnv,
 ) {
+  const path = yield* Path.Path;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  const hasExplicitConfigDir = Boolean(
+    config.homePath.trim() || claudeEnvValue(environment, "CLAUDE_CONFIG_DIR", isWindows)?.trim(),
+  );
+  // S285: When no explicit config dir is set, `.claude.json` sits next to the resolved `.claude`
+  // folder (`path.dirname(configDirPath)`), not under the server-relative `HostProcess.HomeDirectory`.
   const accountConfigPath = yield* claudeAccountConfigPath(
-    config.homePath.trim() || environment.CLAUDE_CONFIG_DIR?.trim() ? configDirPath : undefined,
+    hasExplicitConfigDir ? configDirPath : undefined,
+  ).pipe(
+    hasExplicitConfigDir
+      ? (effect) => effect
+      : Effect.provideService(HostProcess.HomeDirectory, path.dirname(configDirPath)),
   );
   const account = yield* readClaudeOauthAccount(accountConfigPath);
-  const organizationId = environment.CLAUDE_CODE_ORGANIZATION_UUID ?? account?.organizationUuid;
+  const organizationId =
+    claudeEnvValue(environment, "CLAUDE_CODE_ORGANIZATION_UUID", isWindows) ??
+    account?.organizationUuid;
   // A stored claude.ai login names its own account; an injected token uses the env account.
-  const environmentAccountId = environment.CLAUDE_CODE_ACCOUNT_UUID;
+  const environmentAccountId = claudeEnvValue(environment, "CLAUDE_CODE_ACCOUNT_UUID", isWindows);
   const accountId =
-    account !== undefined && !environment.CLAUDE_CODE_OAUTH_TOKEN
+    account !== undefined && !claudeEnvValue(environment, "CLAUDE_CODE_OAUTH_TOKEN", isWindows)
       ? typeof account.accountUuid === "string"
         ? account.accountUuid
         : undefined
@@ -593,7 +865,8 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
-  const pluginDirectory = environment.CLAUDE_CODE_PLUGIN_CACHE_DIR;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  const pluginDirectory = claudeEnvValue(environment, "CLAUDE_CODE_PLUGIN_CACHE_DIR", isWindows);
   const pluginsPath = pluginDirectory
     ? path.resolve(cwd ?? ".", expandHomePath(pluginDirectory, home))
     : path.join(configDirPath, "plugins");
@@ -756,63 +1029,334 @@ const discoverSyncedSkillRoot = Effect.fn("discoverSyncedSkillRoot")(function* (
   ];
 });
 
+export function resolveOsAccountHomeDirectory(): string | undefined {
+  try {
+    const homeDir = NodeOS.userInfo().homedir.trim();
+    return homeDir.length > 0 ? homeDir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function claudeEnvValue(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+  isWindows: boolean,
+): string | undefined {
+  if (!isWindows) return env[name];
+  const target = name.toUpperCase();
+  const matched = Object.keys(env)
+    .sort()
+    .find((key) => key.toUpperCase() === target);
+  return matched === undefined ? undefined : env[matched];
+}
+
+export function claudeEffectiveHomeDirectory(
+  environment: Readonly<Record<string, string | undefined>> | undefined,
+  fallbackHome: string,
+  isWindows: boolean,
+): string {
+  if (environment === undefined) return fallbackHome;
+  const homeKey = isWindows ? "USERPROFILE" : "HOME";
+  const envHome = claudeEnvValue(environment, homeKey, isWindows)?.trim();
+  return envHome && envHome.length > 0 ? envHome : fallbackHome;
+}
+
 const resolveClaudeConfigDirPath = Effect.fn("resolveClaudeConfigDirPath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
   environment: NodeJS.ProcessEnv,
   cwd?: string,
 ): Effect.fn.Return<string, never, Path.Path> {
   const path = yield* Path.Path;
-  const home = yield* HostProcess.HomeDirectory;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  const effectiveHome = claudeEffectiveHomeDirectory(
+    environment,
+    yield* HostProcess.HomeDirectory,
+    isWindows,
+  );
   const homePath = config.homePath.trim();
   if (homePath.length > 0) {
-    return path.resolve(expandHomePath(homePath, home));
+    return path.resolve(expandHomePath(homePath, effectiveHome));
   }
   // Match the spawned CLI: preserve a literal ~ and resolve relative config against workspace cwd.
-  const environmentConfigDir = environment.CLAUDE_CONFIG_DIR?.trim() ?? "";
+  const environmentConfigDir =
+    claudeEnvValue(environment, "CLAUDE_CONFIG_DIR", isWindows)?.trim() ?? "";
   if (environmentConfigDir.length > 0) {
+    if (isWindows) {
+      return anchorResolvedExecutablePath(environmentConfigDir, "win32", cwd);
+    }
     return cwd ? path.resolve(cwd, environmentConfigDir) : path.resolve(environmentConfigDir);
   }
-  return path.join(home, ".claude");
+  const isCwdDependentHome = isWindows
+    ? !/^[a-zA-Z]:[\\/]/.test(effectiveHome) && !/^[\\/]{2}/.test(effectiveHome)
+    : !effectiveHome.startsWith("/");
+  if (isCwdDependentHome) {
+    if (isWindows) {
+      return NodePath.win32.join(
+        anchorResolvedExecutablePath(effectiveHome, "win32", cwd),
+        ".claude",
+      );
+    }
+    return cwd
+      ? path.resolve(cwd, effectiveHome, ".claude")
+      : path.resolve(effectiveHome, ".claude");
+  }
+  return path.join(effectiveHome, ".claude");
 });
 
-const SettingsEnv = Schema.Struct({
-  ANTHROPIC_BASE_URL: Schema.optional(Schema.String),
-  CLAUDE_CODE_ENTRYPOINT: Schema.optional(Schema.String),
-  CLAUDE_CODE_PLUGIN_DIRS: Schema.optional(Schema.String),
-  // Unquoted JSON values must not fail the decode and drop ANTHROPIC_BASE_URL with them.
-  CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: Schema.optional(Schema.Unknown),
-  CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: Schema.optional(Schema.Unknown),
-});
-const decodeSettingsEnv = Schema.decodeUnknownEffect(
-  fromLenientJson(Schema.Struct({ env: Schema.optional(SettingsEnv) })),
+type ClaudeSettingsEnvValues = {
+  ANTHROPIC_BASE_URL?: string;
+  CLAUDE_CODE_ENTRYPOINT?: string;
+  CLAUDE_CODE_PLUGIN_DIRS?: string;
+  CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY?: unknown;
+  CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS?: unknown;
+};
+
+const decodeRawSettingsEnv = Schema.decodeUnknownEffect(
+  fromLenientJson(
+    Schema.Struct({
+      env: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+  ),
 );
 
-/** The `env` values T3 Code reads from Claude's user and managed settings; later files win. */
+export interface ClaudeSettingsEnvReadResult {
+  readonly env: ClaudeSettingsEnvValues;
+  /** False when any existing settings file was non-regular, oversized, unreadable, or malformed. */
+  readonly complete: boolean;
+}
+
+/**
+ * The `env` values T3 Code reads from Claude's settings; later layers win
+ * (`managed > --settings > local > project > user`), using bounded regular-file reads and
+ * reporting whether all existing settings files were read cleanly.
+ */
+export const readClaudeSettingsEnvWithStatus = Effect.fn("readClaudeSettingsEnvWithStatus")(
+  function* (
+    config: Pick<ClaudeSettings, "homePath">,
+    cwd: string | undefined,
+    environment: NodeJS.ProcessEnv,
+    includeProjectSettings = false,
+    launchSettingsEnv?: Readonly<Record<string, unknown>>,
+    settingSources?: ReadonlyArray<ClaudeSettingSource>,
+  ): Effect.fn.Return<ClaudeSettingsEnvReadResult, never, FileSystem.FileSystem | Path.Path> {
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const isWindows = platform === "win32";
+    const effectiveSources = settingSources ?? DEFAULT_CLAUDE_SETTING_SOURCES;
+    const includeUser = effectiveSources.includes("user");
+    const includeProject = includeProjectSettings && effectiveSources.includes("project");
+    const includeLocal = includeProjectSettings && effectiveSources.includes("local");
+    const profileDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
+    const configDirPath = includeUser ? profileDirPath : undefined;
+    const projectCwd = includeProject || includeLocal ? cwd : undefined;
+    const localSettingsDir =
+      includeLocal && projectCwd !== undefined
+        ? yield* claudeLocalSettingsDirectory(projectCwd)
+        : undefined;
+    const settingsEnv: ClaudeSettingsEnvValues = {};
+    let complete = true;
+    const applyEnvRecord = (envRecord: Readonly<Record<string, unknown>>) => {
+      for (const [rawKey, value] of Object.entries(envRecord)) {
+        const key = isWindows ? rawKey.toUpperCase() : rawKey;
+        if (
+          key === "ANTHROPIC_BASE_URL" ||
+          key === "CLAUDE_CODE_ENTRYPOINT" ||
+          key === "CLAUDE_CODE_PLUGIN_DIRS"
+        ) {
+          if (typeof value === "string") {
+            settingsEnv[key] = value;
+          }
+        } else if (
+          key === "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" ||
+          key === "CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS"
+        ) {
+          settingsEnv[key] = value;
+        }
+      }
+    };
+    const applySettingsFile = Effect.fnUntraced(function* (settingsPath: string) {
+      const fileRead = yield* Effect.promise(() =>
+        readBoundedRegularFileDetailed(settingsPath, MAX_CLAUDE_SETTINGS_FILE_BYTES),
+      );
+      if (fileRead.status === "not-found") return;
+      if (fileRead.status !== "ok") {
+        complete = false;
+        return;
+      }
+      const parsed = yield* decodeRawSettingsEnv(fileRead.content).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (parsed === undefined) {
+        complete = false;
+        return;
+      }
+      if (parsed.env === undefined) return;
+      applyEnvRecord(parsed.env);
+    });
+    const root =
+      localSettingsDir !== undefined && localSettingsDir !== projectCwd
+        ? localSettingsDir
+        : undefined;
+    const nonManagedPaths = [
+      ...(configDirPath ? [path.join(configDirPath, "settings.json")] : []),
+      ...(includeProject && projectCwd ? [path.join(projectCwd, ".claude", "settings.json")] : []),
+      ...(includeLocal && projectCwd
+        ? [path.join(projectCwd, ".claude", "settings.local.json")]
+        : []),
+      ...(includeLocal && root ? [path.join(root, ".claude", "settings.local.json")] : []),
+    ];
+    for (const settingsPath of nonManagedPaths) {
+      yield* applySettingsFile(settingsPath);
+    }
+    if (launchSettingsEnv !== undefined) {
+      applyEnvRecord(launchSettingsEnv);
+    }
+    // S360: Include server-managed `remote-settings.json` in the profile dir at managed precedence
+    // so gateway discovery grace and managed env overrides apply even when `"user"` is excluded.
+    yield* applySettingsFile(path.join(profileDirPath, "remote-settings.json"));
+    for (const managedPath of yield* readClaudeManagedSettingsPaths(platform, environment)) {
+      yield* applySettingsFile(managedPath);
+    }
+    return { env: settingsEnv, complete };
+  },
+);
+
+/** The `env` values T3 Code reads from Claude's settings; later layers win (`managed > --settings > local > project > user`). */
 export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function* (
   config: Pick<ClaudeSettings, "homePath">,
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv,
-): Effect.fn.Return<typeof SettingsEnv.Type, never, FileSystem.FileSystem | Path.Path> {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
-  const configDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
-  const settingsEnv: typeof SettingsEnv.Type = {};
-  for (const settingsPath of claudeSettingsPaths(
-    path,
-    configDirPath,
-    undefined,
-    platform,
+  includeProjectSettings = false,
+  launchSettingsEnv?: Readonly<Record<string, unknown>>,
+  settingSources?: ReadonlyArray<ClaudeSettingSource>,
+): Effect.fn.Return<ClaudeSettingsEnvValues, never, FileSystem.FileSystem | Path.Path> {
+  return (yield* readClaudeSettingsEnvWithStatus(
+    config,
+    cwd,
     environment,
-  )) {
-    const contents = yield* fileSystem
-      .readFileString(settingsPath)
-      .pipe(Effect.orElseSucceed(() => undefined));
-    if (contents === undefined) continue;
-    const parsed = yield* decodeSettingsEnv(contents).pipe(Effect.orElseSucceed(() => undefined));
-    Object.assign(settingsEnv, parsed?.env);
+    includeProjectSettings,
+    launchSettingsEnv,
+    settingSources,
+  )).env;
+});
+
+const updateHashCanonicalJson = (hash: NodeCrypto.Hash, value: unknown): void => {
+  type Frame =
+    | { readonly kind: "value"; readonly value: unknown }
+    | { readonly kind: "token"; readonly text: string };
+  const stack: Array<Frame> = [{ kind: "value", value }];
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.kind === "token") {
+      hash.update(frame.text);
+      continue;
+    }
+    const current = frame.value;
+    if (current === null || typeof current !== "object") {
+      hash.update(JSON.stringify(current) ?? "undefined");
+      continue;
+    }
+    if (Array.isArray(current)) {
+      hash.update("[");
+      stack.push({ kind: "token", text: "]" });
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        stack.push({ kind: "value", value: current[i] });
+        if (i > 0) stack.push({ kind: "token", text: "," });
+      }
+      continue;
+    }
+    const record = current as Readonly<Record<string, unknown>>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    hash.update("{");
+    stack.push({ kind: "token", text: "}" });
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i]!;
+      stack.push({ kind: "value", value: record[key] });
+      stack.push({ kind: "token", text: `${JSON.stringify(key)}:` });
+      if (i > 0) stack.push({ kind: "token", text: "," });
+    }
   }
-  return settingsEnv;
+};
+
+/** Iteratively computes a canonical SHA-256 hex digest of decoded JSON without recursion. */
+export const hashCanonicalJson = (value: unknown): string => {
+  const hash = NodeCrypto.createHash("sha256");
+  updateHashCanonicalJson(hash, value);
+  return hash.digest("hex");
+};
+
+/**
+ * Computes a SHA-256 digest of composer-catalog-affecting settings fields (`skillOverrides`,
+ * `enabledPlugins`, `syncClaudeAiPlugins`, `syncClaudeAiSkills`, `maxEffortLevel`, `modelSettings`)
+ * across all active Claude settings files without widening the model-route cache key.
+ * Returns `undefined` if any existing file is non-regular, oversized, unreadable, or invalid JSON.
+ */
+export const readClaudeComposerCatalogSettingsDigest = Effect.fn(
+  "readClaudeComposerCatalogSettingsDigest",
+)(function* (
+  config: Pick<ClaudeSettings, "homePath">,
+  cwd: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  settingSources?: ReadonlyArray<ClaudeSettingSource>,
+): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
+  const path = yield* Path.Path;
+  const effectiveSources = settingSources ?? DEFAULT_CLAUDE_SETTING_SOURCES;
+  const profileDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
+  const skillPaths = yield* resolveClaudeSkillSettingsPaths(
+    profileDirPath,
+    cwd,
+    environment,
+    effectiveSources,
+  );
+  // Also cover the main checkout's local settings (when `cwd` is inside a linked worktree) in
+  // addition to the nearest worktree root shared with `readSkillSettings`.
+  const mainCheckoutLocalRoot =
+    cwd !== undefined && effectiveSources.includes("local")
+      ? yield* claudeLocalSettingsDirectory(cwd)
+      : undefined;
+  const allPaths = [
+    ...skillPaths,
+    ...(mainCheckoutLocalRoot !== undefined
+      ? [path.join(mainCheckoutLocalRoot, ".claude", "settings.local.json")]
+      : []),
+    path.join(profileDirPath, "remote-settings.json"),
+  ];
+  const seen = new Set<string>();
+  const hash = NodeCrypto.createHash("sha256");
+  for (const settingsPath of allPaths) {
+    if (seen.has(settingsPath)) continue;
+    seen.add(settingsPath);
+    const fileRead = yield* Effect.promise(() =>
+      readBoundedRegularFileDetailed(settingsPath, MAX_CLAUDE_SETTINGS_FILE_BYTES),
+    );
+    if (fileRead.status === "not-found") {
+      hash.update(`${settingsPath}\0absent\0`);
+      continue;
+    }
+    if (fileRead.status !== "ok") {
+      return undefined;
+    }
+    const parsed = yield* decodeSettingsRecord(fileRead.content).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (parsed === undefined) {
+      return undefined;
+    }
+    hash.update(`${settingsPath}\0`);
+    updateHashCanonicalJson(hash, {
+      skillOverrides: parsed.skillOverrides,
+      enabledPlugins: parsed.enabledPlugins,
+      syncClaudeAiPlugins: parsed.syncClaudeAiPlugins,
+      syncClaudeAiSkills: parsed.syncClaudeAiSkills,
+      maxEffortLevel: parsed.maxEffortLevel,
+      modelSettings: parsed.modelSettings,
+    });
+    hash.update("\0");
+  }
+  return hash.digest("hex");
 });
 
 const decodeSettingsRecord = Schema.decodeUnknownEffect(
@@ -825,13 +1369,16 @@ export const readClaudeUserSettings = Effect.fn("readClaudeUserSettings")(functi
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv,
 ): Effect.fn.Return<Record<string, unknown> | undefined, never, FileSystem.FileSystem | Path.Path> {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const configDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
-  return yield* fileSystem.readFileString(path.join(configDirPath, "settings.json")).pipe(
-    Effect.flatMap(decodeSettingsRecord),
-    Effect.orElseSucceed(() => undefined),
+  const fileRead = yield* Effect.promise(() =>
+    readBoundedRegularFileDetailed(
+      path.join(configDirPath, "settings.json"),
+      MAX_CLAUDE_SETTINGS_FILE_BYTES,
+    ),
   );
+  if (fileRead.status !== "ok") return undefined;
+  return yield* decodeSettingsRecord(fileRead.content).pipe(Effect.orElseSucceed(() => undefined));
 });
 
 /** The host of an `ANTHROPIC_BASE_URL` that is not Anthropic's own API. */
@@ -868,6 +1415,114 @@ export function claudeLaunchArgDirectories(launchArgs?: string): ReadonlyArray<s
 // The Claude CLI takes the next token as this flag's value even when it starts with `--`.
 export const claudeLaunchArgParseOptions = { valueFlags: ["append-system-prompt"] };
 
+export type ClaudeSettingSource = "user" | "project" | "local";
+export const DEFAULT_CLAUDE_SETTING_SOURCES: ReadonlyArray<ClaudeSettingSource> = [
+  "user",
+  "project",
+  "local",
+];
+const CLAUDE_SETTING_SOURCE_SET: ReadonlySet<string> = new Set(DEFAULT_CLAUDE_SETTING_SOURCES);
+
+/**
+ * Parses `--setting-sources` from `launchArgs` when present.
+ * Returns `undefined` when the flag is absent (so callers keep all default sources).
+ */
+export function resolveClaudeLaunchArgSettingSources(
+  launchArgs?: string,
+): ReadonlyArray<ClaudeSettingSource> | undefined {
+  if (!launchArgs) return undefined;
+  const raw = parseCliArgs(launchArgs, claudeLaunchArgParseOptions).flags["setting-sources"];
+  if (typeof raw !== "string") return undefined;
+  const sources: Array<ClaudeSettingSource> = [];
+  for (const part of raw.split(",")) {
+    const normalized = part.trim().toLowerCase();
+    if (
+      CLAUDE_SETTING_SOURCE_SET.has(normalized) &&
+      !sources.includes(normalized as ClaudeSettingSource)
+    ) {
+      sources.push(normalized as ClaudeSettingSource);
+    }
+  }
+  return sources;
+}
+
+export const MAX_CLAUDE_SETTINGS_FILE_BYTES = 1024 * 1024;
+
+export type ClaudeLaunchArgSettingsReadResult =
+  | { readonly status: "absent" }
+  | { readonly status: "ok"; readonly settings: Record<string, unknown> }
+  | { readonly status: "invalid" };
+
+/**
+ * Reads `--settings` in `launchArgs` (inline JSON or file path), distinguishing an absent flag
+ * from an unreadable, missing, or malformed explicit settings value.
+ */
+export const readClaudeLaunchArgSettingsStatus = Effect.fn("readClaudeLaunchArgSettingsStatus")(
+  function* (
+    launchArgs: string | undefined,
+    cwd: string | undefined,
+    environment: NodeJS.ProcessEnv,
+  ): Effect.fn.Return<ClaudeLaunchArgSettingsReadResult, never, FileSystem.FileSystem | Path.Path> {
+    if (!launchArgs) return { status: "absent" };
+    const raw = parseCliArgs(launchArgs, claudeLaunchArgParseOptions).flags.settings;
+    if (raw === undefined) return { status: "absent" };
+    const trimmed = raw?.trim() ?? "";
+    if (trimmed.length === 0) return { status: "invalid" };
+    if (trimmed.startsWith("{")) {
+      return yield* decodeSettingsRecord(trimmed).pipe(
+        Effect.map((parsed): ClaudeLaunchArgSettingsReadResult =>
+          hasValidClaudeSettingsShape(parsed)
+            ? { status: "ok", settings: parsed }
+            : { status: "invalid" },
+        ),
+        Effect.orElseSucceed((): ClaudeLaunchArgSettingsReadResult => ({ status: "invalid" })),
+      );
+    }
+    const path = yield* Path.Path;
+    const isWindows = (yield* HostProcess.Platform) === "win32";
+    const effectiveHome = claudeEffectiveHomeDirectory(
+      environment,
+      yield* HostProcess.HomeDirectory,
+      isWindows,
+    );
+    const expandedFile = expandHomePath(trimmed, effectiveHome);
+    const filePath = path.resolve(cwd ?? ".", expandedFile);
+    const fileRead = yield* Effect.promise(() =>
+      readBoundedRegularFileDetailed(filePath, MAX_CLAUDE_SETTINGS_FILE_BYTES),
+    );
+    if (fileRead.status !== "ok") return { status: "invalid" };
+    return yield* decodeSettingsRecord(fileRead.content).pipe(
+      Effect.map((parsed): ClaudeLaunchArgSettingsReadResult =>
+        hasValidClaudeSettingsShape(parsed)
+          ? { status: "ok", settings: parsed }
+          : { status: "invalid" },
+      ),
+      Effect.orElseSucceed((): ClaudeLaunchArgSettingsReadResult => ({ status: "invalid" })),
+    );
+  },
+);
+
+/**
+ * Best-effort reader for `--settings` in `launchArgs` (inline JSON or file path), used by status
+ * checks and host capability probes so `--settings`-configured gateways/policies match turns.
+ */
+export const readClaudeLaunchArgSettingsOrUndefined = Effect.fn(
+  "readClaudeLaunchArgSettingsOrUndefined",
+)(function* (
+  launchArgs: string | undefined,
+  cwd: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): Effect.fn.Return<Record<string, unknown> | undefined, never, FileSystem.FileSystem | Path.Path> {
+  const result = yield* readClaudeLaunchArgSettingsStatus(launchArgs, cwd, environment);
+  return result.status === "ok" ? result.settings : undefined;
+});
+
+export function hasValidClaudeSettingsShape(record: Readonly<Record<string, unknown>>): boolean {
+  const isOptionalPlainObject = (value: unknown): boolean =>
+    value === undefined || (value !== null && typeof value === "object" && !Array.isArray(value));
+  return isOptionalPlainObject(record.env) && isOptionalPlainObject(record.modelOverrides);
+}
+
 // Claude's --plugin-dir is repeatable; parseCliArgs keeps only the last one.
 export function claudeLaunchArgPluginDirectories(launchArgs?: string): ReadonlyArray<string> {
   const tokens = tokenizeCliArgs(launchArgs);
@@ -899,13 +1554,18 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   const path = yield* Path.Path;
   const env = environment ?? process.env;
   const configDirPath = yield* resolveClaudeConfigDirPath(config, env, cwd);
+  // S340: Respect `--setting-sources` and `--settings` when reading plugin/skill settings and
+  // `CLAUDE_CODE_PLUGIN_DIRS` so the skill picker agrees with the Claude CLI.
+  const settingSources =
+    resolveClaudeLaunchArgSettingSources(config.launchArgs) ?? DEFAULT_CLAUDE_SETTING_SOURCES;
+  const launchSettings = yield* readClaudeLaunchArgSettingsOrUndefined(config.launchArgs, cwd, env);
   const {
     skillOverrides,
     enabledPlugins,
     managedPluginNames,
     syncedPluginsHidden,
     syncedSkillsHidden,
-  } = yield* readSkillSettings(configDirPath, cwd, env);
+  } = yield* readSkillSettings(configDirPath, cwd, env, settingSources, launchSettings);
   const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
   // Most installs have no synced folder; skip reading `.claude.json` for them.
   const hasSyncedPlugins =
@@ -917,9 +1577,19 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     ? yield* resolveSyncedPluginBucket(config, configDirPath, env)
     : undefined;
   // Claude applies its settings `env` over the inherited environment.
+  // S327 + S340: Read `CLAUDE_CODE_PLUGIN_DIRS` from enabled settings sources (including project,
+  // local, `--settings`, and managed) case-insensitively on Windows.
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  const launchSettingsEnv =
+    launchSettings?.env !== undefined &&
+    typeof launchSettings.env === "object" &&
+    launchSettings.env !== null &&
+    !Array.isArray(launchSettings.env)
+      ? (launchSettings.env as Readonly<Record<string, unknown>>)
+      : undefined;
   const inlinePluginDirectories =
-    (yield* readClaudeSettingsEnv(config, cwd, env)).CLAUDE_CODE_PLUGIN_DIRS ??
-    env.CLAUDE_CODE_PLUGIN_DIRS;
+    (yield* readClaudeSettingsEnv(config, cwd, env, true, launchSettingsEnv, settingSources))
+      .CLAUDE_CODE_PLUGIN_DIRS ?? claudeEnvValue(env, "CLAUDE_CODE_PLUGIN_DIRS", isWindows);
   const inlinePlugins = yield* discoverInlinePluginSkillRoots(
     claudeLaunchArgPluginDirectories(config.launchArgs),
     inlinePluginDirectories,

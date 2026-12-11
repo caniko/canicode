@@ -4,11 +4,28 @@ import type { FilePreviewItem } from "../components/ui/FilePreviewModal.types";
 import { isFileBackedComposerAttachment, type DraftComposerAttachment } from "./composerImages";
 import { remoteAttachmentImageSource } from "./filePreviewGallery";
 
+export function normalizedComposerImageSource(
+  attachment: DraftComposerAttachment | undefined,
+  environmentId?: EnvironmentId,
+) {
+  const descriptor = attachment?.type === "image" ? attachment.uploadedDescriptor : undefined;
+  return descriptor &&
+    attachment?.mimeType === "image/jxl" &&
+    environmentId !== undefined &&
+    attachment.uploadEnvironmentId === environmentId
+    ? remoteAttachmentImageSource(environmentId, descriptor.id, descriptor)
+    : null;
+}
+
 export function composerImageGallery(
   attachments: readonly DraftComposerAttachment[],
   environmentId?: EnvironmentId,
 ): FilePreviewItem[] {
   return attachments.flatMap((attachment): FilePreviewItem[] => {
+    if (attachment.mimeType === "image/jxl") {
+      const source = normalizedComposerImageSource(attachment, environmentId);
+      return source === null ? [] : [source];
+    }
     if (attachment.type !== "image" && imageMimeType(attachment) === null) return [];
     if (environmentId !== undefined && attachment.uploadedAttachmentId) {
       return [

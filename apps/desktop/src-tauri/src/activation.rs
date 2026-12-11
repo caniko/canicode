@@ -5,6 +5,10 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
 pub(crate) const EVENT: &str = "canicode:activation";
+#[cfg(unix)]
+const RELOAD_CONNECTIONS_EVENT: &str = "canicode:reload-connections";
+#[cfg(unix)]
+const RELOAD_CONNECTIONS_COMMAND: &[u8] = b"reload-connections\n";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,23 +184,9 @@ pub(crate) fn handle_arguments(app: &AppHandle, args: &[String], cwd: &std::path
 }
 
 #[cfg(unix)]
-pub(crate) async fn listen(app: AppHandle, home: &std::path::Path) -> anyhow::Result<()> {
-    use anyhow::ensure;
+fn socket_path(home: &std::path::Path) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
-    use std::{
-        fs,
-        os::unix::{
-            ffi::OsStrExt,
-            fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
-        },
-        time::Duration,
-    };
-    use tauri::Manager;
-    use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-        net::{UnixListener, UnixStream},
-        time::timeout,
-    };
+    use std::os::unix::ffi::OsStrExt;
 
     let state_dir = home.join("userdata");
     let uid = nix::unistd::geteuid().as_raw();
@@ -212,17 +202,59 @@ pub(crate) async fn listen(app: AppHandle, home: &std::path::Path) -> anyhow::Re
     {
         dir = std::path::Path::new("/tmp").join(directory);
     }
-    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+    dir.join(name)
+}
+
+#[cfg(unix)]
+pub(crate) fn notify_connection_reload(home: &std::path::Path) -> bool {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        os::unix::net::UnixStream,
+        time::Duration,
+    };
+
+    fn notify(home: &std::path::Path) -> std::io::Result<bool> {
+        let mut stream = UnixStream::connect(socket_path(home))?;
+        let wait = Some(Duration::from_secs(2));
+        stream.set_write_timeout(wait)?;
+        stream.set_read_timeout(wait)?;
+        stream.write_all(RELOAD_CONNECTIONS_COMMAND)?;
+        let mut response = Vec::new();
+        BufReader::new(stream.take(128)).read_until(b'\n', &mut response)?;
+        Ok(serde_json::from_slice::<Value>(&response)
+            .is_ok_and(|reply| reply["version"] == 1 && reply["ok"] == true))
+    }
+    notify(home).unwrap_or(false)
+}
+
+#[cfg(unix)]
+pub(crate) async fn listen(app: AppHandle, home: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+        time::Duration,
+    };
+    use tauri::Manager;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::{UnixListener, UnixStream},
+        time::timeout,
+    };
+
+    let socket = socket_path(home);
+    let dir = socket.parent().expect("activation socket has a directory");
+    let uid = nix::unistd::geteuid().as_raw();
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
     }
-    let meta = fs::symlink_metadata(&dir)?;
+    let meta = fs::symlink_metadata(dir)?;
     ensure!(
         meta.is_dir() && meta.uid() == uid && meta.permissions().mode() & 0o077 == 0,
         "Unsafe desktop activation directory"
     );
-    let socket = dir.join(name);
     match fs::symlink_metadata(&socket) {
         Ok(meta) => {
             ensure!(
@@ -256,6 +288,10 @@ pub(crate) async fn listen(app: AppHandle, home: &std::path::Path) -> anyhow::Re
             let mut line = Vec::new();
             let response =
                 match timeout(Duration::from_secs(5), reader.read_until(b'\n', &mut line)).await {
+                    Ok(Ok(_)) if line == RELOAD_CONNECTIONS_COMMAND => json!({
+                        "version": 1,
+                        "ok": app.emit_to("main", RELOAD_CONNECTIONS_EVENT, ()).is_ok()
+                    }),
                     Ok(Ok(bytes))
                         if (1..=65_536).contains(&bytes) && line.last() == Some(&b'\n') =>
                     {

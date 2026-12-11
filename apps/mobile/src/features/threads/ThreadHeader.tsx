@@ -1,17 +1,22 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { copyThreadTranscript } from "../../lib/copyThreadTranscript";
 import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
-import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -34,6 +39,10 @@ export function ThreadHeader(props: {
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly onMoveWorkspace?: (() => void) | undefined;
+  readonly moveWorkspaceDisabled?: boolean;
+  readonly transcriptThreadRef?: ScopedThreadRef | null;
+  readonly transcriptWorkspaceRoot?: string | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -80,6 +89,46 @@ export function ThreadHeader(props: {
     });
   }
   const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const threadActions: AppBarMenuItem[] = [];
+  const transcriptThreadRef = props.transcriptThreadRef;
+  if (!props.draft && transcriptThreadRef) {
+    threadActions.push(
+      {
+        id: "copy-thread-transcript-ai",
+        title: gt`Copy cleaned thread (AI-friendly)`,
+        icon: "doc.on.doc",
+        onPress: () =>
+          void copyThreadTranscript({
+            ...transcriptThreadRef,
+            workspaceRoot: props.transcriptWorkspaceRoot ?? null,
+            format: "ai",
+          }),
+      },
+      {
+        id: "copy-thread-transcript-human",
+        title: gt`Copy cleaned thread (Human-friendly)`,
+        icon: "doc.on.doc",
+        onPress: () =>
+          void copyThreadTranscript({
+            ...transcriptThreadRef,
+            workspaceRoot: props.transcriptWorkspaceRoot ?? null,
+            format: "human",
+          }),
+      },
+    );
+  }
+  if (!props.draft && props.onMoveWorkspace) {
+    threadActions.push({
+      id: "move-workspace",
+      title: gt`Move to project…`,
+      icon: "folder",
+      disabled: props.moveWorkspaceDisabled === true,
+      onPress: props.onMoveWorkspace,
+    });
+  }
+  if (threadActions.length > 0) {
+    menus.push({ title: gt`Thread actions`, icon: "ellipsis", items: threadActions });
+  }
 
   return (
     <AppBar

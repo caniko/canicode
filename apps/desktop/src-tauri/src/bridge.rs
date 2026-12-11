@@ -1,6 +1,6 @@
 use crate::{
     activation::Activation,
-    cf_access, oauth, piying_control as control,
+    cf_access, connection_import, oauth, piying_control as control,
     server_lifecycle::{self, ServerState},
 };
 use anyhow::{Context, Result, ensure};
@@ -392,14 +392,19 @@ impl Setting {
     fn path(&self, home: &Path) -> PathBuf {
         home.join(match self {
             Self::Client => "desktop-client-settings.json",
-            Self::Connections => "desktop-connection-catalog.json",
+            Self::Connections => connection_import::CATALOG_FILE,
         })
     }
 }
 
 #[tauri::command]
 pub(crate) fn read_setting(state: tauri::State<'_, State>, setting: Setting) -> Ipc<Option<Value>> {
-    server_lifecycle::read_json(&setting.path(&state.home)).map_err(err)
+    match setting {
+        Setting::Connections => connection_import::read_renderer_catalog(&state.home)
+            .map(|raw| raw.map(Value::String))
+            .map_err(err),
+        Setting::Client => server_lifecycle::read_json(&setting.path(&state.home)).map_err(err),
+    }
 }
 
 #[tauri::command]
@@ -407,8 +412,29 @@ pub(crate) fn write_setting(
     state: tauri::State<'_, State>,
     setting: Setting,
     value: Value,
-) -> Ipc<()> {
-    server_lifecycle::write_json(&setting.path(&state.home), &value).map_err(err)
+    expected: Option<connection_import::ExpectedCatalog>,
+) -> Result<(), tauri::ipc::InvokeError> {
+    match setting {
+        Setting::Connections => {
+            let expected = expected.ok_or("Missing connection catalog revision")?;
+            connection_import::write_renderer_catalog(&state.home, value, expected).map_err(
+                |cause| {
+                    if cause.is::<connection_import::StaleCatalogRevision>() {
+                        tauri::ipc::InvokeError::from(json!({
+                            "code": "stale-catalog-revision",
+                            "message": cause.to_string(),
+                        }))
+                    } else {
+                        err(cause).into()
+                    }
+                },
+            )
+        }
+        Setting::Client => {
+            server_lifecycle::write_json(&setting.path(&state.home), &value)
+                .map_err(|cause| err(cause).into())
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -682,10 +708,12 @@ pub(crate) async fn receive_localhost_auth_callback(
             redirect.set_query(callback.query());
             Ok(json!({"status": "received", "callbackUrl": redirect.as_str()}))
         }
-        Err(error) => unavailable(match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
-            Some(std::io::ErrorKind::Interrupted) => "cancelled",
-            _ => "expired",
-        }),
+        Err(error) => unavailable(
+            match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+                Some(std::io::ErrorKind::Interrupted) => "cancelled",
+                _ => "expired",
+            },
+        ),
     }
 }
 
@@ -695,7 +723,11 @@ pub(crate) async fn cancel_localhost_auth_callback(
     authorization_url: String,
 ) -> Ipc<()> {
     if let Some(request) = oauth::LoopbackRequest::parse(&authorization_url) {
-        state.control.ask(control::CancelOAuth(request.id())).await.map_err(err)?;
+        state
+            .control
+            .ask(control::CancelOAuth(request.id()))
+            .await
+            .map_err(err)?;
     }
     Ok(())
 }

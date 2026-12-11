@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import type { PiSettings } from "../settings.ts";
 import { causeErrorTag } from "@t3tools/shared/observability";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   brokenVersionDetail,
@@ -33,6 +34,8 @@ import {
   PiRpcTimeoutError,
   piRecordField as recordField,
   piRecordString as recordString,
+  resolvePiSpawnTarget,
+  withWindowsEmptyPathGuard,
 } from "./rpc.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
@@ -40,6 +43,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseCliVersionResult,
+  ProviderCommandNotFoundError,
   providerModelsFromSettings,
   providerProbeEnvironment,
   spawnAndCollect,
@@ -146,6 +150,8 @@ const makePiDiscoveryConnection = Effect.fnUntraced(function* (
   launchArgs: ReadonlyArray<string>,
   cwd?: string,
   textGenerationLaunch = false,
+  untrustedCwd = false,
+  lookupEnvironment?: NodeJS.ProcessEnv,
 ) {
   const launch = buildPiRpcLaunch({
     launchArgs,
@@ -162,6 +168,8 @@ const makePiDiscoveryConnection = Effect.fnUntraced(function* (
     args: launch.args,
     cwd,
     env: launch.env,
+    lookupEnv: lookupEnvironment ?? environment,
+    untrustedCwd,
   });
   yield* Stream.fromQueue(connection.events).pipe(
     Stream.runDrain,
@@ -301,7 +309,12 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
 }, Effect.scoped);
 
 export const discoverPiCommandsForCwd = Effect.fn("discoverPiCommandsForCwd")(
-  function* (piSettings: PiSettings, environment: NodeJS.ProcessEnv, cwd: string) {
+  function* (
+    piSettings: PiSettings,
+    environment: NodeJS.ProcessEnv,
+    cwd: string,
+    lookupEnvironment?: NodeJS.ProcessEnv,
+  ) {
     const launchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
     if (!launchArgs.ok) {
       return yield* new PiRpcError({ operation: "launch", detail: launchArgs.message });
@@ -311,18 +324,27 @@ export const discoverPiCommandsForCwd = Effect.fn("discoverPiCommandsForCwd")(
       providerProbeEnvironment(environment),
       launchArgs.args,
       cwd,
+      false,
+      true,
+      lookupEnvironment === undefined ? undefined : providerProbeEnvironment(lookupEnvironment),
     );
     // A failed read must not replace a previously usable workspace catalog with an empty one.
+    // R65: Resolve probe timeout from trusted host/instance env, never workspace-composed env.
+    const trustedTimeoutEnv = lookupEnvironment ?? environment;
     const commandsData = yield* connection.request(
       { type: "get_commands" },
-      resolveProviderProbeTimeoutMs("pi", PI_RPC_DISCOVERY_TIMEOUT_MS, environment),
+      resolveProviderProbeTimeoutMs("pi", PI_RPC_DISCOVERY_TIMEOUT_MS, trustedTimeoutEnv),
     );
     const { slashCommands, skills } = parsePiDiscoveredCommands(commandsData);
     return { slashCommands: withPiBuiltinSlashCommands(slashCommands), skills };
   },
   Effect.scoped,
-  (effect, _settings, environment) => {
-    const timeoutMs = resolveProviderProbeTimeoutMs("pi", PI_RPC_DISCOVERY_TIMEOUT_MS, environment);
+  (effect, _settings, environment, _cwd, lookupEnvironment?: NodeJS.ProcessEnv) => {
+    const timeoutMs = resolveProviderProbeTimeoutMs(
+      "pi",
+      PI_RPC_DISCOVERY_TIMEOUT_MS,
+      lookupEnvironment ?? environment,
+    );
     return effect.pipe(
       Effect.timeoutOrElse({
         duration: timeoutMs,
@@ -336,15 +358,40 @@ export const runPiVersionCommand = Effect.fn("PiProviderStatus.runPiVersionComma
   piSettings: PiSettings,
   environment: NodeJS.ProcessEnv,
   cwd?: string,
+  untrustedCwd = cwd !== undefined,
 ) {
   const command = piSettings.binaryPath || "pi";
-  const spawnCommand = yield* resolveSpawnCommand(command, ["--version"], {
+  const resolvedTarget = yield* resolvePiSpawnTarget({
+    command,
+    args: ["--version"],
+    lookupEnv: environment,
     env: environment,
-  });
+    ...(cwd === undefined ? {} : { cwd }),
+    untrustedCwd,
+  }).pipe(
+    Effect.mapError((error) =>
+      error.reason === "pinning-rejected"
+        ? error
+        : new ProviderCommandNotFoundError({
+            binaryPath: command,
+            exitCode: 127,
+            stdoutLength: 0,
+            stderrLength: 0,
+          }),
+    ),
+  );
+  const spawnCommand = yield* resolveSpawnCommand(
+    resolvedTarget.command,
+    [...resolvedTarget.args],
+    {
+      env: environment,
+    },
+  );
+  const platform = yield* HostProcess.Platform;
   return yield* spawnAndCollect(
     command,
     ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-      env: environment,
+      env: withWindowsEmptyPathGuard(resolvedTarget.env ?? environment, platform),
       shell: spawnCommand.shell,
       ...(cwd === undefined ? {} : { cwd }),
     }),
@@ -370,18 +417,26 @@ const describeUnavailablePiModel = Effect.fn("PiProviderStatus.describeUnavailab
       return unavailable;
     }
     const command = piSettings.binaryPath || "pi";
-    const output = yield* resolveSpawnCommand(
+    const platform = yield* HostProcess.Platform;
+    const output = yield* resolvePiSpawnTarget({
       command,
-      ["auth", "check", "--provider", model.provider, "--json", "--no-refresh"],
-      { env: environment },
-    ).pipe(
-      Effect.flatMap((spawnCommand) =>
-        spawnAndCollect(
-          command,
-          ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-            env: environment,
-            shell: spawnCommand.shell,
-          }),
+      args: ["auth", "check", "--provider", model.provider, "--json", "--no-refresh"],
+      lookupEnv: environment,
+      env: environment,
+    }).pipe(
+      Effect.flatMap((resolvedTarget) =>
+        resolveSpawnCommand(resolvedTarget.command, [...resolvedTarget.args], {
+          env: environment,
+        }).pipe(
+          Effect.flatMap((spawnCommand) =>
+            spawnAndCollect(
+              command,
+              ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+                env: withWindowsEmptyPathGuard(resolvedTarget.env ?? environment, platform),
+                shell: spawnCommand.shell,
+              }),
+            ),
+          ),
         ),
       ),
       Effect.timeout(resolveProviderProbeTimeoutMs("pi", DEFAULT_TIMEOUT_MS, environment)),
@@ -480,7 +535,9 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         auth: { status: "unknown" },
         message: isCommandMissingCause(error)
           ? "Pi CLI (`pi`) is not installed or not on PATH. Install with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`."
-          : "Failed to execute Pi CLI health check.",
+          : error._tag === "PiRpcError" && error.detail !== undefined
+            ? error.detail
+            : "Failed to execute Pi CLI health check.",
       },
     });
   }

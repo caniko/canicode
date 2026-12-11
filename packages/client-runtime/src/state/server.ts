@@ -683,6 +683,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
     subscription: ServerConfigSubscriptionOptions,
     // Merged into the state, so the cache keeps the lists for the next launch and for offline.
     machineCatalogs: Stream.Stream<ReadonlyArray<FetchedMachineCatalog>> = Stream.empty,
+    onLiveConfig?: (config: ServerConfig, session: RpcSession | undefined) => void,
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const cache = yield* Persistence.EnvironmentCacheStore;
@@ -698,16 +699,51 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
         ),
       ),
     );
+    // R51: Strip per-boot workspace revision/epoch fields from cached client configs so a server
+    // restart resetting revisions to 1 never collides with persisted bootstrap state.
+    const stripLiveWorkspaceRevisions = (config: ServerConfig): ServerConfig => {
+      const needsStrip = config.providers.some(
+        (provider) =>
+          provider.workspaceBasisEpoch !== undefined ||
+          provider.workspaceBasisRevision !== undefined ||
+          provider.workspaceBasisCoverageRevision !== undefined,
+      );
+      if (!needsStrip) return config;
+      return {
+        ...config,
+        providers: config.providers.map((provider) => {
+          if (
+            provider.workspaceBasisEpoch === undefined &&
+            provider.workspaceBasisRevision === undefined &&
+            provider.workspaceBasisCoverageRevision === undefined
+          ) {
+            return provider;
+          }
+          const {
+            workspaceBasisEpoch: _epoch,
+            workspaceBasisRevision: _rev,
+            workspaceBasisCoverageRevision: _covRev,
+            ...rest
+          } = provider;
+          return rest;
+        }),
+      };
+    };
     const state = yield* SubscriptionRef.make<Option.Option<ServerConfigProjection>>(
-      Option.map(cachedConfig, (cached) => ({
-        config: withoutEnvironmentThemes(cached),
-        latestEvent: cachedConfigSnapshotEvent(withoutEnvironmentThemes(cached)),
-        source: "cache" as const,
-      })),
+      Option.map(cachedConfig, (cached) => {
+        const sanitized = stripLiveWorkspaceRevisions(withoutEnvironmentThemes(cached));
+        return {
+          config: sanitized,
+          latestEvent: cachedConfigSnapshotEvent(sanitized),
+          source: "cache" as const,
+        };
+      }),
     );
     const persistence = yield* Queue.sliding<ServerConfig>(1);
     const pendingPersistence = yield* Ref.make<Option.Option<ServerConfig>>(Option.none());
-    let lastPersisted = Option.getOrUndefined(cachedConfig);
+    let lastPersisted = Option.getOrUndefined(
+      Option.map(cachedConfig, stripLiveWorkspaceRevisions),
+    );
     let lastPersistedAt = 0;
 
     const persist = Effect.fn("EnvironmentServerConfigState.persist")(function* (
@@ -715,15 +751,16 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
     ) {
       // A cached stall would read as a fresh freeze on the next launch, and
       // serverTime changes every connect, which would rewrite the cache each time.
-      // Pressure is live-only.
+      // Pressure is live-only; workspace basis epoch/revision are per-boot live counters.
       const {
         environmentThemes: _themes,
         usageLimitSources: _sources,
         lastEventLoopStall: _stall,
         hostPressure: _pressure,
         serverTime: _serverTime,
-        ...cacheable
+        ...rawCacheable
       } = config;
+      const cacheable = stripLiveWorkspaceRevisions(rawCacheable);
       if (lastPersisted !== undefined && sameCacheValue(lastPersisted, cacheable)) {
         return true;
       }
@@ -780,12 +817,16 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
 
     yield* runCachePersistence(persistence, persistPending).pipe(Effect.forkScoped);
 
-    type Update = (
-      current: Option.Option<ServerConfigProjection>,
-    ) => Option.Option<ServerConfigProjection>;
+    type Update = {
+      readonly isServerConfig: boolean;
+      readonly session?: RpcSession;
+      readonly apply: (
+        current: Option.Option<ServerConfigProjection>,
+      ) => Option.Option<ServerConfigProjection>;
+    };
     // Written and read inside the one update loop below.
     let fetchedCatalogs: ReadonlyArray<FetchedMachineCatalog> = [];
-    const configUpdates = subscribe(WS_METHODS.subscribeServerConfig, {
+    const subscribeInput = {
       ...(subscription.omitKeybindings === true ? { omitKeybindings: true } : {}),
       ...(subscription.environmentThemes === true ? { environmentThemes: true } : {}),
       ...(subscription.usageLimitSources === true ? { usageLimitSources: true } : {}),
@@ -795,23 +836,35 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       ...(subscription.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
       ...(subscription.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
       ...(subscription.modelCapabilityProfiles === true ? { modelCapabilityProfiles: true } : {}),
-    }).pipe(
-      Stream.map((event): Update => (current) => {
-        const next = applyServerConfigProjection(current, expandServerConfigStreamEvent(event));
-        return fetchedCatalogs.length === 0
-          ? next
-          : Option.map(next, (projection) =>
-              withFetchedMachineCatalogs(projection, fetchedCatalogs),
-            );
-      }),
+    };
+    // R53: Bind every server config push to the exact RpcSession that delivered it, and keep local
+    // machine-catalog merges separate so they never fire `onLiveConfig` or prune pending replies.
+    const configUpdates = subscribeDynamicWithSession(WS_METHODS.subscribeServerConfig, () =>
+      Effect.succeed(subscribeInput),
+    ).pipe(
+      Stream.map(([session, event]): Update => ({
+        isServerConfig: true,
+        session,
+        apply: (current) => {
+          const next = applyServerConfigProjection(current, expandServerConfigStreamEvent(event));
+          return fetchedCatalogs.length === 0
+            ? next
+            : Option.map(next, (projection) =>
+                withFetchedMachineCatalogs(projection, fetchedCatalogs),
+              );
+        },
+      })),
     );
     const catalogUpdates = machineCatalogs.pipe(
-      Stream.map((catalogs): Update => (current) => {
-        fetchedCatalogs = catalogs;
-        return Option.map(current, (projection) =>
-          withFetchedMachineCatalogs(projection, catalogs),
-        );
-      }),
+      Stream.map((catalogs): Update => ({
+        isServerConfig: false,
+        apply: (current) => {
+          fetchedCatalogs = catalogs;
+          return Option.map(current, (projection) =>
+            withFetchedMachineCatalogs(projection, catalogs),
+          );
+        },
+      })),
     );
 
     // One loop for both sources, so a fetched catalog never overwrites a newer config event.
@@ -819,9 +872,12 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       Stream.runForEach((update) =>
         Effect.gen(function* () {
           const current = yield* SubscriptionRef.get(state);
-          const next = update(current);
+          const next = update.apply(current);
           if (Option.isNone(next) || next.value === Option.getOrUndefined(current)) {
             return;
+          }
+          if (update.isServerConfig && next.value.source === "live") {
+            onLiveConfig?.(next.value.config, update.session);
           }
           yield* Ref.set(pendingPersistence, Option.some(next.value.config));
           yield* SubscriptionRef.set(state, next);
@@ -839,11 +895,12 @@ function serverConfigStateChanges(
   environmentId: EnvironmentId,
   subscription: ServerConfigSubscriptionOptions,
   machineCatalogs: Stream.Stream<ReadonlyArray<FetchedMachineCatalog>>,
+  onLiveConfig?: (config: ServerConfig, session: RpcSession | undefined) => void,
 ) {
   return followStreamInEnvironment(
     environmentId,
     Stream.unwrap(
-      makeEnvironmentServerConfigState(subscription, machineCatalogs).pipe(
+      makeEnvironmentServerConfigState(subscription, machineCatalogs, onLiveConfig).pipe(
         Effect.map((state) =>
           SubscriptionRef.changes(state).pipe(
             Stream.filterMap((projection) =>
@@ -1001,10 +1058,50 @@ export function resolveServerConfigValue(
  * /usage-limits change, or a server rescan that changed the skills shows up here, so a snapshot
  * fetched before it no longer applies.
  */
-const snapshotBasis = (provider: ServerProviderEntry | undefined) =>
-  provider && {
+const providerAuthBasis = (provider: ServerProviderEntry | undefined) =>
+  provider?.auth === undefined
+    ? undefined
+    : {
+        authStatus: provider.auth.status,
+        ...(provider.auth.type === undefined ? {} : { authType: provider.auth.type }),
+        ...(provider.auth.endpoint === undefined ? {} : { authEndpoint: provider.auth.endpoint }),
+        ...(provider.auth.email === undefined
+          ? {}
+          : { authEmail: provider.auth.email.toLowerCase() }),
+        ...(provider.auth.profileId === undefined
+          ? {}
+          : { authProfileId: provider.auth.profileId }),
+        ...(provider.auth.workspaceId === undefined
+          ? {}
+          : { authWorkspaceId: provider.auth.workspaceId }),
+      };
+
+const snapshotBasis = (provider: ServerProviderEntry | undefined) => {
+  if (provider === undefined) return undefined;
+  // R49 + R50 + R51: Prefer the server-issued `workspaceBasisDigest` (computed before wire
+  // stripping) together with per-boot `workspaceBasisEpoch` and monotonic `workspaceBasisRevision`
+  // when present so config pushes and sparse workspace refresh replies share one exact, epoch-fenced,
+  // strictly ordered basis identity.
+  if (provider.workspaceBasisDigest !== undefined) {
+    return {
+      workspaceBasisDigest: provider.workspaceBasisDigest,
+      ...(provider.workspaceBasisEpoch === undefined
+        ? {}
+        : { workspaceBasisEpoch: provider.workspaceBasisEpoch }),
+      ...(provider.workspaceBasisRevision === undefined
+        ? {}
+        : { workspaceBasisRevision: provider.workspaceBasisRevision }),
+      ...(provider.workspaceBasisCoverageRevision === undefined
+        ? {}
+        : { workspaceBasisCoverageRevision: provider.workspaceBasisCoverageRevision }),
+    };
+  }
+  return {
     enabled: provider.enabled,
     models: provider.models,
+    // Backend/account identity changes invalidate fetched per-cwd snapshots even when the machine
+    // catalog is unchanged (while excluding usage-updated `label` so same-account limit ticks keep them).
+    ...(provider.auth === undefined ? {} : providerAuthBasis(provider)),
     // The digest stands for the lists, which load with a snapshot and must not unseat it.
     ...(provider.catalogDigest === undefined
       ? { slashCommands: provider.slashCommands, skills: provider.skills }
@@ -1012,21 +1109,162 @@ const snapshotBasis = (provider: ServerProviderEntry | undefined) =>
     ...(provider.workspaceRescannedAt === undefined
       ? {}
       : { workspaceRescannedAt: provider.workspaceRescannedAt }),
+    ...(provider.workspaceBasisEpoch === undefined
+      ? {}
+      : { workspaceBasisEpoch: provider.workspaceBasisEpoch }),
+    ...(provider.workspaceBasisRevision === undefined
+      ? {}
+      : { workspaceBasisRevision: provider.workspaceBasisRevision }),
+    ...(provider.workspaceBasisCoverageRevision === undefined
+      ? {}
+      : { workspaceBasisCoverageRevision: provider.workspaceBasisCoverageRevision }),
   };
+};
 
 interface FetchedWorkspaceSnapshot {
   readonly instanceId: ProviderInstanceId;
   readonly snapshot: ServerProviderWorkspaceSnapshot;
   readonly basis: ReturnType<typeof snapshotBasis>;
+  /** Basis held before a self-triggered refresh pushed its updated `workspaceRescannedAt`. */
+  readonly prePushBasis?: ReturnType<typeof snapshotBasis>;
+  /** Per-boot server epoch that produced this snapshot, if known. */
+  readonly epoch?: string;
+  /** Monotonic server workspace-basis revision that produced this snapshot, if known. */
+  readonly revision?: number;
+  /** Independent `/usage-limits` coverage revision component (R63). */
+  readonly coverageRevision?: number;
+  /** Target server revision awaited on the config stream before this reply-first entry promotes. */
+  readonly pendingRevision?: number;
+  /** Target `/usage-limits` coverage revision awaited before this reply-first entry promotes. */
+  readonly pendingCoverageRevision?: number;
+  /** Minimum live revision observed when `pendingRevision` was armed (guards server restarts). */
+  readonly pendingFloorRevision?: number;
+  /** Minimum live coverage revision observed when `pendingRevision` was armed. */
+  readonly pendingFloorCoverageRevision?: number;
+  /** New RPC session whose initial live config snapshot is awaited before promoting this reply. */
+  readonly pendingSession?: RpcSession;
+  /** Prior live RPC session whose buffered pushes must not prune this new-session pending reply. */
+  readonly pendingPriorSession?: RpcSession;
 }
 
 const MAX_FETCHED_WORKSPACE_SNAPSHOTS = 32;
 
-/**
- * Servers with `providerWorkspaceSnapshotsOnDemand` leave per-cwd snapshots out of the config,
- * so the ones this client fetched are merged back in. Older servers send every snapshot and
- * their drops, so their config is used as is.
- */
+const isPendingRevisionAheadOf = (
+  entry: FetchedWorkspaceSnapshot,
+  currentProvider: ServerProviderEntry | undefined,
+): boolean => {
+  if (
+    entry.pendingRevision === undefined ||
+    currentProvider?.workspaceBasisRevision === undefined ||
+    entry.epoch !== currentProvider.workspaceBasisEpoch
+  ) {
+    return false;
+  }
+  const curP = currentProvider.workspaceBasisRevision;
+  const curC = currentProvider.workspaceBasisCoverageRevision ?? 0;
+  const targetP = entry.pendingRevision;
+  const targetC = entry.pendingCoverageRevision ?? 0;
+  const floorP = entry.pendingFloorRevision ?? 0;
+  const floorC = entry.pendingFloorCoverageRevision ?? 0;
+  return (
+    curP >= floorP &&
+    curC >= floorC &&
+    curP <= targetP &&
+    curC <= targetC &&
+    (curP < targetP || curC < targetC)
+  );
+};
+
+// Retire invalidated bases without discarding reply-first entries across same-epoch pushes.
+export function pruneInvalidatedWorkspaceSnapshots(
+  fetched: ReadonlyArray<FetchedWorkspaceSnapshot>,
+  config: ServerConfig,
+  liveSession?: RpcSession,
+): ReadonlyArray<FetchedWorkspaceSnapshot> {
+  if (
+    fetched.length === 0 ||
+    config.environment.capabilities.providerWorkspaceSnapshotsOnDemand !== true
+  ) {
+    return fetched;
+  }
+  const providerByInstance = new Map(
+    config.providers.map((provider) => [provider.instanceId, provider] as const),
+  );
+  let changed = false;
+  const kept: Array<FetchedWorkspaceSnapshot> = [];
+  for (const entry of fetched) {
+    // R54: A buffered config push from the prior session must not prune a pending reply that
+    // already arrived on a newer RPC session before that newer session's initial snapshot.
+    if (
+      entry.pendingSession !== undefined &&
+      liveSession !== undefined &&
+      liveSession !== entry.pendingSession &&
+      liveSession === entry.pendingPriorSession
+    ) {
+      kept.push(entry);
+      continue;
+    }
+    const currentProvider = providerByInstance.get(entry.instanceId);
+    const currentBasis = currentProvider === undefined ? undefined : snapshotBasis(currentProvider);
+    if (currentProvider === undefined || currentBasis === undefined) {
+      changed = true;
+      continue;
+    }
+    const currentRev = currentProvider.workspaceBasisRevision;
+    if (entry.pendingRevision !== undefined && currentRev !== undefined) {
+      if (isPendingRevisionAheadOf(entry, currentProvider)) {
+        kept.push(entry);
+        continue;
+      }
+      if (
+        entry.epoch === currentProvider.workspaceBasisEpoch &&
+        currentRev === entry.pendingRevision &&
+        (currentProvider.workspaceBasisCoverageRevision ?? 0) ===
+          (entry.pendingCoverageRevision ?? 0) &&
+        Equal.equals(entry.basis, currentBasis)
+      ) {
+        changed = true;
+        kept.push({
+          instanceId: entry.instanceId,
+          snapshot: entry.snapshot,
+          basis: entry.basis,
+          ...(entry.epoch === undefined ? {} : { epoch: entry.epoch }),
+          ...(entry.revision === undefined ? {} : { revision: entry.revision }),
+          ...(entry.coverageRevision === undefined
+            ? {}
+            : { coverageRevision: entry.coverageRevision }),
+        });
+        continue;
+      }
+      changed = true;
+      continue;
+    }
+    if (Equal.equals(entry.basis, currentBasis)) {
+      if (entry.prePushBasis !== undefined || entry.pendingRevision !== undefined) {
+        // The matching config push has now arrived; retire prePushBasis so an old basis cannot match again.
+        changed = true;
+        kept.push({
+          instanceId: entry.instanceId,
+          snapshot: entry.snapshot,
+          basis: entry.basis,
+          ...(entry.epoch === undefined ? {} : { epoch: entry.epoch }),
+          ...(entry.revision === undefined ? {} : { revision: entry.revision }),
+        });
+      } else {
+        kept.push(entry);
+      }
+      continue;
+    }
+    if (entry.prePushBasis !== undefined && Equal.equals(entry.prePushBasis, currentBasis)) {
+      kept.push(entry);
+      continue;
+    }
+    changed = true;
+  }
+  return changed ? kept : fetched;
+}
+
+// Attach fetched rows only to their matching machine catalog. Older servers send all rows.
 export function withFetchedWorkspaceSnapshots(
   config: ServerConfig,
   fetched: ReadonlyArray<FetchedWorkspaceSnapshot>,
@@ -1041,10 +1279,10 @@ export function withFetchedWorkspaceSnapshots(
     ...config,
     providers: config.providers.map((provider) => {
       // A dropped snapshot reads as lost, and the composer fetches it again.
+      const currentBasis = snapshotBasis(provider);
       const own = fetched.filter(
         (entry) =>
-          entry.instanceId === provider.instanceId &&
-          Equal.equals(entry.basis, snapshotBasis(provider)),
+          entry.instanceId === provider.instanceId && Equal.equals(entry.basis, currentBasis),
       );
       return own.length === 0
         ? provider
@@ -1058,33 +1296,115 @@ export function recordFetchedWorkspaceSnapshot(
   input: { readonly instanceId: ProviderInstanceId; readonly cwd: string; readonly fresh: boolean },
   providers: ServerConfig["providers"],
   configProvider: ServerProviderEntry | undefined,
+  prePushConfigProvider?: ServerProviderEntry | undefined,
+  options?: {
+    readonly pendingRevision?: number | undefined;
+    readonly pendingCoverageRevision?: number | undefined;
+    readonly pendingFloorRevision?: number | undefined;
+    readonly pendingFloorCoverageRevision?: number | undefined;
+    readonly pendingSession?: RpcSession | undefined;
+    readonly pendingPriorSession?: RpcSession | undefined;
+  },
 ): ReadonlyArray<FetchedWorkspaceSnapshot> {
   const basis = snapshotBasis(configProvider);
+  const epoch = configProvider?.workspaceBasisEpoch;
+  const revision = configProvider?.workspaceBasisRevision;
+  const coverageRevision = configProvider?.workspaceBasisCoverageRevision;
+  const pendingRevision = options?.pendingRevision;
+  const pendingCoverageRevision = options?.pendingCoverageRevision;
+  const pendingFloorRevision = options?.pendingFloorRevision;
+  const pendingFloorCoverageRevision = options?.pendingFloorCoverageRevision;
+  const pendingSession = options?.pendingSession;
+  const pendingPriorSession = options?.pendingPriorSession;
+  const prePushBasisCandidate =
+    prePushConfigProvider === undefined ? undefined : snapshotBasis(prePushConfigProvider);
+  const prePushBasis =
+    prePushBasisCandidate !== undefined && !Equal.equals(prePushBasisCandidate, basis)
+      ? prePushBasisCandidate
+      : undefined;
   const snapshot = providers
     .find((provider) => provider.instanceId === input.instanceId)
     ?.workspaceSnapshots?.find((candidate) => candidate.cwd === input.cwd);
-  const stored = current.find(
+  const matchingEntries = current.filter(
     (entry) => entry.instanceId === input.instanceId && entry.snapshot.cwd === input.cwd,
+  );
+  // R50 + R51 + R63 + R64: Within the same server epoch, never let a strictly older 2D basis
+  // vector `(revision, coverageRevision)` overwrite a newer already-recorded entry, and retain
+  // crossing pending vectors (e.g. `(11, 4)` vs `(10, 5)`) alongside each other until live config
+  // resolves which transition arrives first.
+  const incomingC = coverageRevision ?? 0;
+  if (
+    revision !== undefined &&
+    matchingEntries.some((entry) => {
+      if (entry.epoch !== epoch || entry.revision === undefined) return false;
+      const entryC = entry.coverageRevision ?? 0;
+      return (
+        revision <= entry.revision &&
+        incomingC <= entryC &&
+        (revision < entry.revision || incomingC < entryC) &&
+        (pendingFloorRevision === undefined || revision >= pendingFloorRevision)
+      );
+    })
+  ) {
+    return current;
+  }
+  const exactStored = matchingEntries.find(
+    (entry) =>
+      entry.epoch === epoch &&
+      entry.revision === revision &&
+      entry.coverageRevision === coverageRevision,
   );
   // A cached answer from the server would otherwise re-render every config reader.
   if (
     !input.fresh &&
     snapshot &&
-    stored &&
-    Equal.equals(stored.snapshot, snapshot) &&
-    Equal.equals(stored.basis, basis)
+    exactStored &&
+    Equal.equals(exactStored.snapshot, snapshot) &&
+    Equal.equals(exactStored.basis, basis) &&
+    Equal.equals(exactStored.prePushBasis, prePushBasis) &&
+    exactStored.pendingRevision === pendingRevision &&
+    exactStored.pendingCoverageRevision === pendingCoverageRevision &&
+    exactStored.pendingFloorRevision === pendingFloorRevision &&
+    exactStored.pendingFloorCoverageRevision === pendingFloorCoverageRevision &&
+    exactStored.pendingSession === pendingSession &&
+    exactStored.pendingPriorSession === pendingPriorSession
   ) {
     return current;
   }
-  // A fresh scan drops the cwd's snapshots for every provider, as the server does.
+  // R48 + R64 + R65: Cross-provider invalidation for `fresh: true` is driven by the server's
+  // pre-scan config-generation push (`ProviderRegistry`), not reply arrival. Preserve crossing
+  // pending entries for the same `(instanceId, cwd)` even when the crossing response carries no
+  // snapshot so a crossing empty response cannot delete a pending snapshot before its push.
+  const isCrossingPending = (existing: FetchedWorkspaceSnapshot): boolean =>
+    existing.pendingRevision !== undefined &&
+    existing.epoch === epoch &&
+    existing.revision !== undefined &&
+    revision !== undefined &&
+    ((existing.revision > revision && (existing.coverageRevision ?? 0) < incomingC) ||
+      (existing.revision < revision && (existing.coverageRevision ?? 0) > incomingC));
   const kept = current.filter(
     (entry) =>
-      entry.snapshot.cwd !== input.cwd || (!input.fresh && entry.instanceId !== input.instanceId),
+      entry.snapshot.cwd !== input.cwd ||
+      entry.instanceId !== input.instanceId ||
+      isCrossingPending(entry),
   );
   if (!snapshot) return kept.length === current.length ? current : kept;
-  return [...kept, { instanceId: input.instanceId, snapshot, basis }].slice(
-    -MAX_FETCHED_WORKSPACE_SNAPSHOTS,
-  );
+  const entry: FetchedWorkspaceSnapshot = {
+    instanceId: input.instanceId,
+    snapshot,
+    basis,
+    ...(prePushBasis === undefined ? {} : { prePushBasis }),
+    ...(epoch === undefined ? {} : { epoch }),
+    ...(revision === undefined ? {} : { revision }),
+    ...(coverageRevision === undefined ? {} : { coverageRevision }),
+    ...(pendingRevision === undefined ? {} : { pendingRevision }),
+    ...(pendingCoverageRevision === undefined ? {} : { pendingCoverageRevision }),
+    ...(pendingFloorRevision === undefined ? {} : { pendingFloorRevision }),
+    ...(pendingFloorCoverageRevision === undefined ? {} : { pendingFloorCoverageRevision }),
+    ...(pendingSession === undefined ? {} : { pendingSession }),
+    ...(pendingPriorSession === undefined ? {} : { pendingPriorSession }),
+  };
+  return [...kept, entry].slice(-MAX_FETCHED_WORKSPACE_SNAPSHOTS);
 }
 
 const USAGE_STALE_TIME_MS = 2 * 60_000;
@@ -1145,6 +1465,100 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:fetched-machine-catalogs:${environmentId}`),
     ),
   );
+  const fetchedWorkspaceSnapshotsAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make<ReadonlyArray<FetchedWorkspaceSnapshot>>([]).pipe(
+      Atom.keepAlive,
+      Atom.withLabel(`environment-data:server:fetched-workspace-snapshots:${environmentId}`),
+    ),
+  );
+  // R36 + R37 + R38 + R53: Track monotonic per-(environment, instance) basis generations AND the
+  // exact RpcSession that delivered each live config push so new-session replies arriving before
+  // their initial snapshot are cleanly distinguished from stale old-session replies with zero race.
+  const workspaceBasisGenerations = new Map<
+    EnvironmentId,
+    Map<
+      ProviderInstanceId,
+      {
+        basis: ReturnType<typeof snapshotBasis>;
+        provider: ServerProviderEntry | undefined;
+        generation: number;
+        session: RpcSession | undefined;
+      }
+    >
+  >();
+  const environmentLiveConfigCount = new Map<EnvironmentId, number>();
+  const seenLiveConfigSessions = new Map<EnvironmentId, WeakSet<RpcSession>>();
+  const latestLiveConfigSession = new Map<EnvironmentId, RpcSession>();
+  const refreshReplySession = new WeakMap<object, RpcSession>();
+  const currentWorkspaceBasisEntry = (
+    environmentId: EnvironmentId,
+    instanceId: ProviderInstanceId,
+  ) => workspaceBasisGenerations.get(environmentId)?.get(instanceId);
+  const currentWorkspaceBasisGeneration = (
+    environmentId: EnvironmentId,
+    instanceId: ProviderInstanceId,
+  ): number =>
+    currentWorkspaceBasisEntry(environmentId, instanceId)?.generation ??
+    environmentLiveConfigCount.get(environmentId) ??
+    0;
+  const observeLiveWorkspaceBasis = (
+    environmentId: EnvironmentId,
+    config: ServerConfig,
+    session: RpcSession | undefined,
+  ) => {
+    if (session !== undefined) {
+      let seen = seenLiveConfigSessions.get(environmentId);
+      if (seen === undefined) {
+        seen = new WeakSet();
+        seenLiveConfigSessions.set(environmentId, seen);
+      }
+      seen.add(session);
+      latestLiveConfigSession.set(environmentId, session);
+    }
+    if (config.environment.capabilities.providerWorkspaceSnapshotsOnDemand !== true) return;
+    const liveCount = (environmentLiveConfigCount.get(environmentId) ?? 0) + 1;
+    environmentLiveConfigCount.set(environmentId, liveCount);
+    let byInstance = workspaceBasisGenerations.get(environmentId);
+    if (byInstance === undefined) {
+      byInstance = new Map();
+      workspaceBasisGenerations.set(environmentId, byInstance);
+    }
+    const present = new Set<ProviderInstanceId>();
+    for (const provider of config.providers) {
+      present.add(provider.instanceId);
+      const nextBasis = snapshotBasis(provider);
+      const existing = byInstance.get(provider.instanceId);
+      if (existing === undefined) {
+        // R37 + R38: First live observation uses generation 1 ONLY when present in the very first
+        // live config (`liveCount === 1`). A provider absent on earlier live configs starts at
+        // generation 2 so bootstrap -> absent -> A can never be mistaken for an unchanged first live.
+        byInstance.set(provider.instanceId, {
+          basis: nextBasis,
+          provider,
+          generation: liveCount === 1 ? 1 : 2,
+          session,
+        });
+      } else if (!Equal.equals(existing.basis, nextBasis)) {
+        existing.basis = nextBasis;
+        existing.provider = provider;
+        existing.generation += 1;
+        existing.session = session;
+      } else {
+        existing.provider = provider;
+        existing.session = session;
+      }
+    }
+    for (const [instanceId, existing] of byInstance) {
+      if (!present.has(instanceId)) {
+        existing.session = session;
+        if (existing.basis !== undefined) {
+          existing.basis = undefined;
+          existing.provider = undefined;
+          existing.generation += 1;
+        }
+      }
+    }
+  };
   const configProjectionFamily = Atom.family((environmentId: EnvironmentId) =>
     runtime
       .atom((get) =>
@@ -1165,6 +1579,14 @@ export function createServerEnvironmentAtoms<R, E>(
           },
           // Scoped to the stream, which restarts with every new session.
           AtomRegistry.toStream(get.registry, fetchedMachineCatalogsAtom(environmentId)),
+          // R39 + R53: Advance basis generations and prune invalidated workspace snapshots inside
+          // the serialized config writer ONLY on genuine server config pushes (never local catalog merges).
+          (liveConfig, session) => {
+            observeLiveWorkspaceBasis(environmentId, liveConfig, session);
+            get.registry.update(fetchedWorkspaceSnapshotsAtom(environmentId), (current) =>
+              pruneInvalidatedWorkspaceSnapshots(current, liveConfig, session),
+            );
+          },
         ),
       )
       .pipe(
@@ -1176,12 +1598,6 @@ export function createServerEnvironmentAtoms<R, E>(
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerConfig>;
   }) => configProjectionFamily(target.environmentId);
-  const fetchedWorkspaceSnapshotsAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make<ReadonlyArray<FetchedWorkspaceSnapshot>>([]).pipe(
-      Atom.keepAlive,
-      Atom.withLabel(`environment-data:server:fetched-workspace-snapshots:${environmentId}`),
-    ),
-  );
   const emptyConfigAtom = Atom.make<ServerConfig | null>(null).pipe(
     Atom.withLabel("environment-data:server:config:empty"),
   );
@@ -1190,20 +1606,75 @@ export function createServerEnvironmentAtoms<R, E>(
       return emptyConfigAtom;
     }
     let previousProviders: ServerConfig["providers"] | undefined;
+    const invalidatedEntries = new WeakSet<FetchedWorkspaceSnapshot>();
+    const promotedEntries = new WeakSet<FetchedWorkspaceSnapshot>();
     return Atom.make((get): ServerConfig | null => {
       const projection = AsyncResult.getOrElse(
         get(configProjection({ environmentId, input: {} })),
         () => null,
       );
-      const config = resolveServerConfigValue(
-        projection,
-        get(options.initialConfigValueAtom(environmentId)),
-      );
+      const initialConfig = get(options.initialConfigValueAtom(environmentId));
+      const config = resolveServerConfigValue(projection, initialConfig);
       if (config === null) return null;
-      const merged = withFetchedWorkspaceSnapshots(
-        config,
-        get(fetchedWorkspaceSnapshotsAtom(environmentId)),
-      );
+      const isAuthoritativeConfig =
+        projection?.source === "live" || (projection === null && initialConfig !== null);
+      const fetched = get(fetchedWorkspaceSnapshotsAtom(environmentId));
+      let eligible = fetched;
+      if (
+        fetched.length > 0 &&
+        config.environment.capabilities.providerWorkspaceSnapshotsOnDemand === true
+      ) {
+        const providerByInstance = new Map(
+          config.providers.map((provider) => [provider.instanceId, provider] as const),
+        );
+        eligible = fetched.filter((entry) => {
+          if (invalidatedEntries.has(entry)) return false;
+          const currentProvider = providerByInstance.get(entry.instanceId);
+          const currentBasis =
+            currentProvider === undefined ? undefined : snapshotBasis(currentProvider);
+          if (currentBasis !== undefined && Equal.equals(entry.basis, currentBasis)) {
+            if (entry.prePushBasis !== undefined || entry.pendingRevision !== undefined) {
+              promotedEntries.add(entry);
+            }
+            return true;
+          }
+          if (
+            currentProvider !== undefined &&
+            !promotedEntries.has(entry) &&
+            isPendingRevisionAheadOf(entry, currentProvider)
+          ) {
+            return false;
+          }
+          if (
+            currentBasis !== undefined &&
+            entry.prePushBasis !== undefined &&
+            !promotedEntries.has(entry) &&
+            Equal.equals(entry.prePushBasis, currentBasis)
+          ) {
+            return false;
+          }
+          // R36 + R47 + R50 + R51: Only permanently invalidate against authoritative session/live
+          // config, never against stale persisted bootstrap cache before the live stream arrives,
+          // and never when `configProjection` is lagging 1 microtask behind a live basis already
+          // accepted by `onLiveConfig`.
+          const latestLiveEntry = currentWorkspaceBasisEntry(environmentId, entry.instanceId);
+          const latestLiveBasis = latestLiveEntry?.basis;
+          const awaitingNewSessionSnapshot =
+            entry.pendingSession !== undefined &&
+            entry.pendingSession !== latestLiveConfigSession.get(environmentId) &&
+            seenLiveConfigSessions.get(environmentId)?.has(entry.pendingSession) !== true;
+          const matchesPendingLiveProjection =
+            awaitingNewSessionSnapshot ||
+            (latestLiveBasis !== undefined && Equal.equals(entry.basis, latestLiveBasis)) ||
+            (!promotedEntries.has(entry) &&
+              isPendingRevisionAheadOf(entry, latestLiveEntry?.provider));
+          if (isAuthoritativeConfig && !matchesPendingLiveProjection) {
+            invalidatedEntries.add(entry);
+          }
+          return false;
+        });
+      }
+      const merged = withFetchedWorkspaceSnapshots(config, eligible);
       if (merged === config) return config;
       // Keep provider identities stable across config events; the projection already reuses the rest.
       previousProviders = reuseUnchanged(previousProviders, merged.providers);
@@ -2072,11 +2543,16 @@ export function createServerEnvironmentAtoms<R, E>(
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,
-      // A rescan during the request must leave the stored basis behind the new stamp.
-      onStart: ({ environmentId, input }, registry) =>
-        registry
+      // A rescan or A -> B -> A basis transition during the request must reject obsolete replies.
+      onStart: ({ environmentId, input }, registry) => ({
+        provider: registry
           .get(configValueAtom(environmentId))
           ?.providers.find((provider) => provider.instanceId === input.instanceId),
+        generation:
+          input.instanceId === undefined
+            ? 0
+            : currentWorkspaceBasisGeneration(environmentId, input.instanceId),
+      }),
       execute: (input, registry, environmentId) => {
         const { instanceId, cwd } = input;
         const provider =
@@ -2085,20 +2561,34 @@ export function createServerEnvironmentAtoms<R, E>(
             : registry
                 .get(configValueAtom(environmentId))
                 ?.providers.find((candidate) => candidate.instanceId === instanceId);
-        return requestGuarded(WS_METHODS.serverRefreshProviders, {
-          ...input,
-          workspaceSnapshotsOnDemand: true,
-          ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
-          ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
-          ...(options.omitRefreshedProviders === true ? { omitProviders: true } : {}),
-          // The held lists are stale or missing, so the cwd snapshot brings the current ones.
-          ...(provider?.catalogDigest !== undefined &&
-          provider.loadedCatalogDigest !== provider.catalogDigest
-            ? { machineCatalog: true }
-            : {}),
-        });
+        // R53: Bind each refresh reply to the exact RpcSession it ran on so new-session replies
+        // arriving before their initial config push are distinguished from stale old-session replies.
+        return currentSession().pipe(
+          Effect.flatMap((session) =>
+            requestInSession(session, WS_METHODS.serverRefreshProviders, {
+              ...input,
+              workspaceSnapshotsOnDemand: true,
+              ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
+              ...(options.providerCatalogsOnDemand === true
+                ? { providerCatalogsOnDemand: true }
+                : {}),
+              ...(options.omitRefreshedProviders === true ? { omitProviders: true } : {}),
+              // The held lists are stale or missing, so the cwd snapshot brings the current ones.
+              ...(provider?.catalogDigest !== undefined &&
+              provider.loadedCatalogDigest !== provider.catalogDigest
+                ? { machineCatalog: true }
+                : {}),
+            }).pipe(
+              Effect.tap((reply) =>
+                Effect.sync(() => {
+                  refreshReplySession.set(reply, session);
+                }),
+              ),
+            ),
+          ),
+        );
       },
-      onSuccess: ({ environmentId, input }, registry, result, startedProvider) =>
+      onSuccess: ({ environmentId, input }, registry, result, startedState) =>
         Effect.sync(() => {
           const { instanceId, cwd } = input;
           if (instanceId === undefined || cwd === undefined) return;
@@ -2115,12 +2605,216 @@ export function createServerEnvironmentAtoms<R, E>(
               catalog,
             ]);
           }
+          // R36 + R37 + R38 + R47 + R48 + R49 + R50 + R53: Reject delayed replies if a superseding
+          // live basis transition or session switch happened after onStart. Replies and pushes are
+          // bound to their RpcSession so new-session replies arriving before the new session's
+          // initial snapshot wait cleanly while stale old-session replies are unconditionally dropped.
+          let recordBasisProvider = refreshed ?? startedState?.provider;
+          let prePushProvider: ServerProviderEntry | undefined;
+          let pendingRevision: number | undefined;
+          let pendingCoverageRevision: number | undefined;
+          let pendingFloorRevision: number | undefined;
+          let pendingFloorCoverageRevision: number | undefined;
+          let pendingSession: RpcSession | undefined;
+          let pendingPriorSession: RpcSession | undefined;
+          if (startedState !== undefined) {
+            const liveEntry = currentWorkspaceBasisEntry(environmentId, instanceId);
+            const liveGeneration = currentWorkspaceBasisGeneration(environmentId, instanceId);
+            const startedBasis = snapshotBasis(startedState.provider);
+            const replySession = refreshReplySession.get(result);
+            const liveSession = liveEntry?.session ?? latestLiveConfigSession.get(environmentId);
+            const seenSessions = seenLiveConfigSessions.get(environmentId);
+            const isSupersededSession =
+              replySession !== undefined &&
+              liveSession !== undefined &&
+              replySession !== liveSession &&
+              seenSessions?.has(replySession) === true;
+            if (isSupersededSession) {
+              return;
+            }
+            const isNewUnseenSession =
+              replySession !== undefined &&
+              liveSession !== undefined &&
+              replySession !== liveSession &&
+              seenSessions?.has(replySession) !== true;
+            const unchangedFirstLive =
+              startedState.generation === 0 &&
+              liveGeneration === 1 &&
+              liveEntry !== undefined &&
+              Equal.equals(liveEntry.basis, startedBasis);
+            if (refreshed?.workspaceBasisRevision !== undefined) {
+              const replyEpoch = refreshed.workspaceBasisEpoch;
+              const replyRev = refreshed.workspaceBasisRevision;
+              const replyCov = refreshed.workspaceBasisCoverageRevision ?? 0;
+              const liveEpoch = liveEntry?.provider?.workspaceBasisEpoch;
+              const liveRev = liveEntry?.provider?.workspaceBasisRevision;
+              const liveCov = liveEntry?.provider?.workspaceBasisCoverageRevision ?? 0;
+              const refreshedBasis = snapshotBasis(refreshed);
+              if (liveEntry !== undefined && liveEntry.basis === undefined && !isNewUnseenSession) {
+                // Provider was removed on the live config stream.
+                return;
+              }
+              if (liveRev !== undefined) {
+                if (isNewUnseenSession) {
+                  recordBasisProvider = refreshed;
+                  prePushProvider = liveEntry?.provider;
+                  pendingRevision = replyRev;
+                  pendingCoverageRevision = replyCov;
+                  pendingFloorRevision = 0;
+                  pendingFloorCoverageRevision = 0;
+                  pendingSession = replySession;
+                  pendingPriorSession = liveSession;
+                } else if (replyEpoch !== liveEpoch) {
+                  return;
+                } else if (replyRev < liveRev || replyCov < liveCov) {
+                  // R63: Reply is strictly older or concurrent with a live advancement on either
+                  // component `(workspaceBasisRevision, workspaceBasisCoverageRevision)`.
+                  return;
+                } else if (replyRev === liveRev && replyCov === liveCov) {
+                  if (!Equal.equals(liveEntry?.basis, refreshedBasis)) {
+                    return;
+                  }
+                  recordBasisProvider = refreshed;
+                } else {
+                  // Reply is strictly ahead on `(revision, coverageRevision)` (e.g. C reply before B/C pushes).
+                  recordBasisProvider = refreshed;
+                  prePushProvider = liveEntry?.provider ?? startedState.provider;
+                  pendingRevision = replyRev;
+                  pendingCoverageRevision = replyCov;
+                  pendingFloorRevision = liveRev;
+                  pendingFloorCoverageRevision = liveCov;
+                }
+              } else {
+                const sameStartedEpoch = startedState.provider?.workspaceBasisEpoch === replyEpoch;
+                const startedRev = sameStartedEpoch
+                  ? startedState.provider?.workspaceBasisRevision
+                  : undefined;
+                const startedCov = sameStartedEpoch
+                  ? (startedState.provider?.workspaceBasisCoverageRevision ?? 0)
+                  : 0;
+                if (startedRev !== undefined && (replyRev < startedRev || replyCov < startedCov)) {
+                  return;
+                }
+                recordBasisProvider = refreshed;
+                if (
+                  isNewUnseenSession ||
+                  !sameStartedEpoch ||
+                  (startedBasis !== undefined && !Equal.equals(startedBasis, refreshedBasis))
+                ) {
+                  prePushProvider = startedState.provider;
+                  pendingRevision = replyRev;
+                  pendingCoverageRevision = replyCov;
+                  pendingFloorRevision = isNewUnseenSession ? 0 : (startedRev ?? 0);
+                  pendingFloorCoverageRevision = isNewUnseenSession ? 0 : startedCov;
+                  if (isNewUnseenSession) {
+                    pendingSession = replySession;
+                    pendingPriorSession = liveSession;
+                  }
+                }
+              }
+            } else if (refreshed?.workspaceBasisDigest !== undefined) {
+              const refreshedBasis = snapshotBasis(refreshed);
+              const basisChanged = !Equal.equals(startedBasis, refreshedBasis);
+              const matchesLiveBasis =
+                liveEntry !== undefined && Equal.equals(liveEntry.basis, refreshedBasis);
+              if (!basisChanged) {
+                if (liveGeneration !== startedState.generation && !unchangedFirstLive) {
+                  return;
+                }
+                recordBasisProvider = startedState.provider;
+              } else if (matchesLiveBasis) {
+                recordBasisProvider = refreshed;
+              } else {
+                const liveStamp = liveEntry?.provider?.workspaceRescannedAt;
+                const replyStamp = refreshed.workspaceRescannedAt;
+                const intermediateFreshMachinePush =
+                  input.fresh === true &&
+                  liveEntry !== undefined &&
+                  replyStamp !== undefined &&
+                  (liveStamp === undefined || Date.parse(liveStamp) < Date.parse(replyStamp));
+                if (
+                  liveGeneration !== startedState.generation &&
+                  !unchangedFirstLive &&
+                  !intermediateFreshMachinePush
+                ) {
+                  return;
+                }
+                recordBasisProvider = refreshed;
+                prePushProvider = liveEntry?.provider ?? startedState.provider;
+              }
+            } else {
+              let expectedOwnPushProvider: ServerProviderEntry | undefined;
+              if (refreshed !== undefined && startedState.provider !== undefined) {
+                const sparseReplyCompatible =
+                  refreshed.enabled === startedState.provider.enabled &&
+                  Equal.equals(
+                    providerAuthBasis(refreshed),
+                    providerAuthBasis(startedState.provider),
+                  ) &&
+                  (refreshed.catalogDigest === undefined ||
+                    startedState.provider.catalogDigest === undefined ||
+                    refreshed.catalogDigest === startedState.provider.catalogDigest);
+                if (!sparseReplyCompatible) {
+                  return;
+                }
+                const { workspaceRescannedAt: _prevStamp, ...startedWithoutStamp } =
+                  startedState.provider;
+                expectedOwnPushProvider = {
+                  ...startedWithoutStamp,
+                  ...(refreshed.workspaceRescannedAt === undefined
+                    ? {}
+                    : { workspaceRescannedAt: refreshed.workspaceRescannedAt }),
+                };
+              } else {
+                expectedOwnPushProvider = refreshed;
+              }
+              const refreshedBasis =
+                expectedOwnPushProvider === undefined
+                  ? undefined
+                  : snapshotBasis(expectedOwnPushProvider);
+              const matchesOwnConfigPush =
+                liveEntry !== undefined &&
+                refreshedBasis !== undefined &&
+                liveGeneration === startedState.generation + 1 &&
+                !Equal.equals(startedBasis, refreshedBasis) &&
+                Equal.equals(liveEntry.basis, refreshedBasis);
+              if (
+                liveGeneration !== startedState.generation &&
+                !unchangedFirstLive &&
+                !matchesOwnConfigPush
+              ) {
+                return;
+              }
+              if (matchesOwnConfigPush) {
+                recordBasisProvider = expectedOwnPushProvider;
+              } else if (
+                refreshedBasis !== undefined &&
+                !Equal.equals(startedBasis, refreshedBasis)
+              ) {
+                // Reply arrived before its matching config push: keep visible under startedBasis
+                // until the matching push advances live config to refreshedBasis.
+                recordBasisProvider = expectedOwnPushProvider;
+                prePushProvider = startedState.provider;
+              } else {
+                recordBasisProvider = startedState.provider;
+              }
+            }
+          }
           registry.update(fetchedWorkspaceSnapshotsAtom(environmentId), (current) =>
             recordFetchedWorkspaceSnapshot(
               current,
               { instanceId, cwd, fresh: input.fresh === true },
               result.providers,
-              startedProvider,
+              recordBasisProvider,
+              prePushProvider,
+              {
+                pendingRevision,
+                pendingCoverageRevision,
+                pendingFloorRevision,
+                pendingFloorCoverageRevision,
+                pendingSession,
+                pendingPriorSession,
+              },
             ),
           );
         }),

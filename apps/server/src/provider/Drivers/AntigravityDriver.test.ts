@@ -45,10 +45,12 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ModelManifest from "../ModelManifest.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { WorkspaceEnvironmentService } from "@t3tools/provider-core/server/workspaceEnvironment";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
 import { writeProviderStatusCache } from "../providerStatusCache.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
+import { discoverAntigravitySkills } from "./AntigravitySkills.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 
@@ -98,6 +100,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly enabled?: boolean;
     /** Extra instance variables, such as ones a parent T3 turn already exported. */
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+    readonly inheritPath?: boolean;
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
     readonly pathRuntime?: boolean;
@@ -289,7 +292,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     enabled: options.enabled ?? true,
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
-      { name: "PATH", value: instancePath },
+      ...(options.inheritPath ? [] : [{ name: "PATH", value: instancePath }]),
+      { name: "HOME", value: root },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
       { name: "GEMINI_API_KEY", value: "must-not-be-used" },
@@ -348,7 +352,7 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-antigravity-driver-config-",
 }).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(ServerSettings.layerTest({ enableProviderUpdateChecks: true })),
   Layer.provideMerge(
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
       shouldRunScopeWork: () => Effect.succeed(false),
@@ -521,6 +525,166 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
+    "inherits rules and relative skills in the Paperclip home without reusing ordinary hooks",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixtureHome = yield* fs.makeTempDirectoryScoped();
+        const userGemini = path.join(fixtureHome, ".gemini");
+        const rules = [
+          ["AGENTS.md", "# Agent rules"],
+          ["GEMINI.md", "# Gemini rules"],
+        ] as const;
+        yield* fs.makeDirectory(path.join(userGemini, "config"), { recursive: true });
+        for (const [file, text] of rules) {
+          yield* fs.writeFileString(path.join(userGemini, file), text);
+        }
+        const relativeSkillDir = path.join(userGemini, "team-skills", "relative-paperclip-skill");
+        yield* fs.makeDirectory(relativeSkillDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(relativeSkillDir, "SKILL.md"),
+          "---\nname: relative-paperclip-skill\ndescription: Relative skill from user home\n---\n# Relative skill\n",
+        );
+        const userSkillsManifest = path.join(userGemini, "config", "skills.json");
+        yield* fs.writeFileString(
+          userSkillsManifest,
+          JSON.stringify({ entries: [{ path: "../team-skills" }] }),
+        );
+        const h = yield* makeHarness({ environment: [{ name: "HOME", value: fixtureHome }] });
+        h.controls.selected = {
+          ...(yield* h.makeExecutable("runtime paperclip", {
+            agentVersion: "agy_acp_server_1.5.26",
+          })),
+          version: "1.5.26",
+        };
+        yield* fs.makeDirectory(path.join(h.profileDirectory, "config"), { recursive: true });
+        const ordinaryHooks = path.join(h.profileDirectory, "config", "hooks.json");
+        yield* fs.writeFileString(ordinaryHooks, '{"marker":"ordinary hooks"}');
+        const threadId = ThreadId.make("thread-antigravity-paperclip-profile");
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd,
+          disableNativeSubagents: true,
+        });
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const session = yield* h.instance.orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(
+            "provider-session-antigravity-paperclip-profile",
+          ),
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+        expect(yield* fs.readLink(path.join(h.profileDirectory, "config", "skills.json"))).toBe(
+          userSkillsManifest,
+        );
+        const launch = h.launches.findLast((candidate) => candidate.agent);
+        const privateHome = launch?.profileDirectory;
+        if (privateHome === undefined) return yield* Effect.die("Missing scoped GEMINI_HOME");
+        expect(privateHome).not.toBe(h.profileDirectory);
+        expect(launch?.args).toEqual([
+          "acp",
+          "--gemini-dir",
+          privateHome,
+          "--app-data-dir",
+          "antigravity-acp",
+        ]);
+        expect(yield* fs.readLink(path.join(privateHome, "antigravity-acp"))).toBe(
+          path.join(h.profileDirectory, "antigravity-acp"),
+        );
+        expect((yield* fs.stat(path.join(privateHome, "config"))).mode & 0o777).toBe(0o700);
+        for (const [file, text] of rules) {
+          expect(yield* fs.readFileString(path.join(privateHome, file))).toBe(text);
+        }
+        const mirroredManifest = yield* fs.readFileString(
+          path.join(privateHome, "config", "skills.json"),
+        );
+        expect(JSON.parse(mirroredManifest)).toEqual({
+          inherits: [{ path: path.resolve(userSkillsManifest) }],
+        });
+        const probeHome = yield* fs.makeTempDirectoryScoped();
+        const probeConfig = path.join(probeHome, ".gemini", "config");
+        yield* fs.makeDirectory(probeConfig, { recursive: true });
+        yield* fs.writeFileString(path.join(probeConfig, "skills.json"), mirroredManifest);
+        const discovered = yield* discoverAntigravitySkills({
+          cwd,
+          userHome: probeHome,
+          profileDirectory: privateHome,
+        });
+        expect(discovered.map((skill) => skill.name)).toContain("relative-paperclip-skill");
+        const denyHook = JSON.parse(
+          yield* fs.readFileString(path.join(privateHome, "config", "hooks.json")),
+        );
+        expect(denyHook).toEqual({
+          "m3-paperclip-no-native-dispatch": {
+            PreToolUse: [
+              {
+                matcher:
+                  "^(start_subagent|invoke_subagent|define_subagent|swarm|schedule|run_workflow)$",
+                hooks: [
+                  {
+                    command: expect.stringContaining(
+                      path.join(privateHome, "config", "paperclip-deny.cjs"),
+                    ),
+                  },
+                ],
+              },
+            ],
+          },
+        });
+        expect(yield* fs.readFileString(ordinaryHooks)).toBe('{"marker":"ordinary hooks"}');
+      }),
+  );
+
+  for (const fixture of ["managed-old", "path-old", "path-unknown"] as const) {
+    const source = fixture === "managed-old" ? "managed" : "path";
+    const unknownVersion = fixture === "path-unknown";
+    it.effect.skipIf(windowsHost)(
+      `refuses restricted startup for a ${fixture} runtime before opening an ACP session`,
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeHarness();
+          const old = yield* h.makeExecutable("runtime without reliable hooks", {
+            agentVersion: unknownVersion ? "" : source === "path" ? "1.5.25" : "1.5.26",
+          });
+          h.controls.selected =
+            source === "path" ? { ...old, source, version: null } : { ...old, version: "1.5.25" };
+          const threadId = ThreadId.make("thread-antigravity-paperclip-old-runtime");
+          const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: yield* h.fs.makeTempDirectoryScoped(),
+            disableNativeSubagents: true,
+          });
+          const error = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const session = yield* h.instance.orchestrationAdapter.openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make("provider-session-paperclip-old-runtime"),
+                modelSelection,
+                runtimePolicy,
+              });
+              yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+            }),
+          ).pipe(Effect.flip);
+          expect(knownProviderFailureMessage(error)).toContain(
+            unknownVersion
+              ? "Could not verify the Antigravity version required for the Paperclip tool policy."
+              : "Antigravity 1.5.25 cannot enforce the Paperclip tool policy.",
+          );
+          expect((yield* h.readRequests).map((request) => request.method)).toEqual(
+            source === "path" ? ["initialize"] : [],
+          );
+        }),
+    );
+  }
+
+  it.effect.skipIf(windowsHost)(
     "gives a thread session its own T3 thread and MCP fallback environment",
     () =>
       Effect.gen(function* () {
@@ -593,16 +757,120 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }),
   );
 
-  for (const [agentVersion, expected] of [
-    ["1.4.5", "does not work with this T3 Code release"],
+  it.effect.skipIf(windowsHost)("scopes workspace and bridge variables to the agent child", () =>
+    Effect.gen(function* () {
+      const workspaceEnvironment = Layer.mock(WorkspaceEnvironmentService)({
+        resolve: ({ cwd, baselineGeneration }) =>
+          Effect.succeed({
+            status: "ready",
+            cwd,
+            baselineGeneration,
+            rcPath: `${cwd}/.envrc`,
+            source: "approved-local",
+            generation: "workspace",
+            resolvedAtMs: 0,
+            delta: {
+              HOME: null,
+              PATH: "/workspace/tools",
+              DIRENV_DIFF: "workspace-bookkeeping",
+              T3_ACP_MCP_AUTHORIZATION: "workspace-spoof",
+              WORKSPACE_INSTANCE_SETTING: "workspace-value",
+            },
+          }),
+      });
+      const cargo = {
+        CARGO_BUILD_BUILD_DIR: "/host/cargo/build",
+        RUSTC_WRAPPER: "/host/bin/sccache",
+        CARGO_INCREMENTAL: "0",
+      };
+      const h = yield* makeHarness({
+        inheritPath: true,
+        environment: [
+          ...Object.entries(cargo).map(([name, value]) => ({ name, value })),
+          { name: "WORKSPACE_INSTANCE_SETTING", value: "instance-value" },
+        ],
+      }).pipe(Effect.provide(workspaceEnvironment));
+      yield* h.refresh();
+      const threadId = ThreadId.make("antigravity-workspace");
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("test"),
+        threadId,
+        providerSessionId: "antigravity-workspace-mcp",
+        providerInstanceId: h.instance.instanceId,
+        endpoint: "http://127.0.0.1:43126/mcp",
+        authorizationHeader: "Bearer thread-token",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const cwd = yield* h.fs.makeTempDirectoryScoped();
+          yield* h.instance.orchestrationAdapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("antigravity-workspace"),
+            modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd,
+            }),
+          });
+        }),
+      );
+      const [refresh, child] = h.launches.filter((launch) => launch.agent);
+      expect(refresh?.environment.HOME).toBeTruthy();
+      expect(refresh?.environment.T3_ACP_MCP_AUTHORIZATION).not.toBe("Bearer thread-token");
+      expect(refresh?.environment.T3_ACP_MCP_AUTHORIZATION).not.toBe("workspace-spoof");
+      expect(h.acquisitions.at(-1)?.path).toBe(h.acquisitions[0]?.path);
+      expect(h.acquisitions.at(-1)?.path).not.toBe("/workspace/tools");
+      expect(child?.extendEnv).toBe(false);
+      expect(child?.environment).toMatchObject({
+        ...cargo,
+        PATH: "/workspace/tools",
+        T3CODE_THREAD_ID: threadId,
+        T3_ACP_MCP_AUTHORIZATION: "Bearer thread-token",
+        WORKSPACE_INSTANCE_SETTING: "instance-value",
+      });
+      expect(child?.environment.HOME).toBe(refresh?.environment.HOME);
+      expect(child?.environment).not.toHaveProperty("DIRENV_DIFF");
+      yield* h.assertClosed;
+    }),
+  );
+
+  for (const [agentVersion, expected, workspaceMode] of [
+    ["1.4.5", "does not work with this T3 Code release", "none"],
+    ["1.4.5", "does not work with this T3 Code release", "absent"],
+    ["1.4.5", "does not work with this T3 Code release", "ready"],
     // 1.5.0 offers Claude and GPT only to allowlisted editors such as Zed.
-    ["1.5.0", "only serves allowlisted editors, not T3 Code"],
+    ["1.5.0", "only serves allowlisted editors, not T3 Code", "none"],
   ] as const) {
     it.effect.skipIf(windowsHost)(
-      `refuses to open a session on a PATH executable at ${agentVersion}`,
+      `refuses to open a session on a PATH executable at ${agentVersion}${workspaceMode === "ready" ? " without poisoning the host probe" : workspaceMode === "absent" ? " and records host rejection when workspace env is absent" : ""}`,
       () =>
         Effect.gen(function* () {
-          const h = yield* makeHarness();
+          const harness = makeHarness();
+          const h = yield* workspaceMode === "none"
+            ? harness
+            : harness.pipe(
+                Effect.provide(
+                  Layer.mock(WorkspaceEnvironmentService)({
+                    resolve: ({ cwd, baselineGeneration }) =>
+                      Effect.succeed(
+                        workspaceMode === "absent"
+                          ? { status: "absent", cwd, baselineGeneration }
+                          : {
+                              status: "ready",
+                              cwd,
+                              baselineGeneration,
+                              rcPath: `${cwd}/.envrc`,
+                              source: "approved-local",
+                              generation: "workspace",
+                              resolvedAtMs: 0,
+                              delta: { WORKSPACE_RUNTIME: "1.4.5" },
+                            },
+                      ),
+                  }),
+                ),
+              );
           const old = yield* h.makeExecutable("runtime old", { agentVersion });
           h.controls.selected = { ...old, source: "path", version: null };
           const threadId = ThreadId.make("thread-antigravity-old-runtime");
@@ -631,7 +899,13 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           const target = agentVersion === "1.4.5" ? ">=1.5.22 <2" : "1.5.1 or newer";
           const message = `Antigravity ${agentVersion} ${expected}. Update the Antigravity executable at ${old.executablePath} to ${target}, then retry.`;
           expect(knownProviderFailureMessage(error)).toBe(message);
-          expect((yield* h.refresh().pipe(Effect.flip)).detail).toBe(message);
+          if (workspaceMode === "ready") {
+            const snapshot = yield* h.instance.snapshot.refresh;
+            expect(snapshot.status).not.toBe("error");
+            expect(snapshot.version).not.toBe(agentVersion);
+          } else {
+            expect((yield* h.refresh().pipe(Effect.flip)).detail).toBe(message);
+          }
           const methods = (yield* h.readRequests).map((request) => request.method);
           expect(methods).toContain("initialize");
           expect(methods).not.toContain("session/new");
@@ -820,161 +1094,159 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(yield* fs.exists(legacyRoot)).toBe(false);
       }),
   );
-
-  it.effect.skipIf(windowsHost)(
-    "keeps catalog default thinking levels when a chat session selects another level",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({
-          environment: [
-            { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
-            { name: "T3_ACP_RESUME_THOUGHT_LEVEL", value: "xhigh" },
-          ],
-        });
-        yield* h.refresh();
-        const levelOf = (snapshot: ServerProvider, slug: string) => {
-          const option = snapshot.models
-            .find((model) => model.slug === slug)
-            ?.capabilities?.optionDescriptors?.find(
-              (descriptor) => descriptor.id === "thought_level",
-            );
-          return option?.type === "select" ? option.currentValue : undefined;
-        };
-
-        const refreshed = yield* h.instance.snapshot.getSnapshot;
-        expect(levelOf(refreshed, "gemini-test-low")).toBe("high");
-        expect(levelOf(refreshed, "gemini-test-high")).toBe("medium");
-
-        const threadId = ThreadId.make("thread-antigravity-thought-level");
-        const xhighSelection = {
-          instanceId: h.instance.instanceId,
-          model: "gemini-test-low",
-          options: [{ id: "thought_level", value: "xhigh" }],
-        };
-        const nativeSessionId = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-thought-" });
-            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-              runtimeMode: "approval-required",
-              interactionMode: "default",
-              cwd: workspace,
-            });
-            const session = yield* h.instance.orchestrationAdapter.openSession({
-              threadId,
-              providerSessionId: ProviderSessionId.make(
-                "provider-session-antigravity-thought-level",
-              ),
-              modelSelection: xhighSelection,
-              runtimePolicy,
-            });
-            const providerThread = yield* session.ensureThread({
-              threadId,
-              modelSelection: xhighSelection,
-              runtimePolicy,
-            });
-            const now = yield* DateTime.now;
-            yield* session.startTurn({
-              appThread: {
-                createdBy: "user",
-                creationSource: "web",
-                id: threadId,
-                projectId: ProjectId.make("project-antigravity-thought-level"),
-                title: "Antigravity thought level",
-                providerInstanceId: h.instance.instanceId,
-                modelSelection: xhighSelection,
-                runtimeMode: "approval-required",
-                interactionMode: "default",
-                branch: null,
-                worktreePath: null,
-                activeProviderThreadId: providerThread.id,
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: threadId,
-                },
-                forkedFrom: null,
-                createdAt: now,
-                updatedAt: now,
-                archivedAt: null,
-                settledOverride: null,
-                settledAt: null,
-                lastVisitedAt: null,
-                deletedAt: null,
-              },
-              threadId,
-              runId: RunId.make("run-antigravity-thought-level"),
-              runOrdinal: 1,
-              providerTurnOrdinal: 1,
-              attemptId: RunAttemptId.make("attempt-antigravity-thought-level"),
-              rootNodeId: NodeId.make("node-antigravity-thought-level"),
-              providerThread,
-              message: {
-                createdBy: "user",
-                creationSource: "web",
-                messageId: MessageId.make("message-antigravity-thought-level"),
-                text: "Say ok.",
-                attachments: [],
-              },
-              modelSelection: xhighSelection,
-              runtimePolicy,
-            });
-            yield* session.events.pipe(
-              Stream.takeUntil((event) => event.type === "turn.terminal"),
-              Stream.runDrain,
-            );
-            const nativeId = providerThread.nativeThreadRef?.nativeId;
-            if (!nativeId) {
-              return yield* Effect.die("Expected Antigravity session to have a native thread id");
-            }
-            return nativeId;
-          }),
-        );
-
-        const afterLiveSession = yield* h.instance.snapshot.getSnapshot;
-        expect(levelOf(afterLiveSession, "gemini-test-low")).toBe("high");
-        expect(levelOf(afterLiveSession, "gemini-test-high")).toBe("medium");
-        expect(
-          afterLiveSession.models.find((model) => model.slug === "gemini-test-low")?.isDefault,
-        ).toBe(true);
-        expect(
-          (yield* h.readRequests)
-            .filter(
-              (request) =>
-                request.method === "session/set_config_option" &&
-                request.params?.configId === "thought_level",
-            )
-            .map((request) => request.params?.value),
-        ).toEqual(["xhigh"]);
-
-        // Resuming a session whose saved level is xhigh must also keep the catalog default.
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const workspace = yield* h.fs.makeTempDirectoryScoped({
-              prefix: "t3-ag-thought-resume-",
-            });
-            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-              runtimeMode: "approval-required",
-              interactionMode: "default",
-              cwd: workspace,
-            });
-            const resumed = yield* h.instance.orchestrationAdapter.openSession({
-              threadId,
-              providerSessionId: ProviderSessionId.make(
-                "provider-session-antigravity-thought-level-resumed",
-              ),
-              modelSelection: xhighSelection,
-              runtimePolicy,
-              initialNativeThreadId: nativeSessionId,
-            });
-            yield* resumed.ensureThread({
-              threadId,
-              modelSelection: xhighSelection,
-              runtimePolicy,
-            });
-          }),
-        );
-        expect(levelOf(yield* h.instance.snapshot.getSnapshot, "gemini-test-low")).toBe("high");
-        yield* h.assertClosed;
-      }),
-  );
 });
+
+it.live.skipIf(windowsHost)(
+  "keeps catalog default thinking levels when a chat session selects another level",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        environment: [
+          { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
+          { name: "T3_ACP_RESUME_THOUGHT_LEVEL", value: "xhigh" },
+        ],
+      });
+      yield* h.refresh();
+      const levelOf = (snapshot: ServerProvider, slug: string) => {
+        const option = snapshot.models
+          .find((model) => model.slug === slug)
+          ?.capabilities?.optionDescriptors?.find(
+            (descriptor) => descriptor.id === "thought_level",
+          );
+        return option?.type === "select" ? option.currentValue : undefined;
+      };
+
+      const refreshed = yield* h.instance.snapshot.getSnapshot;
+      expect(levelOf(refreshed, "gemini-test-low")).toBe("high");
+      expect(levelOf(refreshed, "gemini-test-high")).toBe("medium");
+
+      const threadId = ThreadId.make("thread-antigravity-thought-level");
+      const xhighSelection = {
+        instanceId: h.instance.instanceId,
+        model: "gemini-test-low",
+        options: [{ id: "thought_level", value: "xhigh" }],
+      };
+      const nativeSessionId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-thought-" });
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: workspace,
+          });
+          const session = yield* h.instance.orchestrationAdapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-antigravity-thought-level"),
+            modelSelection: xhighSelection,
+            runtimePolicy,
+          });
+          const providerThread = yield* session.ensureThread({
+            threadId,
+            modelSelection: xhighSelection,
+            runtimePolicy,
+          });
+          const now = yield* DateTime.now;
+          yield* session.startTurn({
+            appThread: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: ProjectId.make("project-antigravity-thought-level"),
+              title: "Antigravity thought level",
+              providerInstanceId: h.instance.instanceId,
+              modelSelection: xhighSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: providerThread.id,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            threadId,
+            runId: RunId.make("run-antigravity-thought-level"),
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: RunAttemptId.make("attempt-antigravity-thought-level"),
+            rootNodeId: NodeId.make("node-antigravity-thought-level"),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("message-antigravity-thought-level"),
+              text: "Say ok.",
+              attachments: [],
+            },
+            modelSelection: xhighSelection,
+            runtimePolicy,
+          });
+          yield* session.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runDrain,
+          );
+          const nativeId = providerThread.nativeThreadRef?.nativeId;
+          if (!nativeId) {
+            return yield* Effect.die("Expected Antigravity session to have a native thread id");
+          }
+          return nativeId;
+        }),
+      );
+
+      const afterLiveSession = yield* h.instance.snapshot.getSnapshot;
+      expect(levelOf(afterLiveSession, "gemini-test-low")).toBe("high");
+      expect(levelOf(afterLiveSession, "gemini-test-high")).toBe("medium");
+      expect(
+        afterLiveSession.models.find((model) => model.slug === "gemini-test-low")?.isDefault,
+      ).toBe(true);
+      expect(
+        (yield* h.readRequests)
+          .filter(
+            (request) =>
+              request.method === "session/set_config_option" &&
+              request.params?.configId === "thought_level",
+          )
+          .map((request) => request.params?.value),
+      ).toEqual(["xhigh"]);
+
+      // Resuming a session whose saved level is xhigh must also keep the catalog default.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const workspace = yield* h.fs.makeTempDirectoryScoped({
+            prefix: "t3-ag-thought-resume-",
+          });
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: workspace,
+          });
+          const resumed = yield* h.instance.orchestrationAdapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make(
+              "provider-session-antigravity-thought-level-resumed",
+            ),
+            modelSelection: xhighSelection,
+            runtimePolicy,
+            initialNativeThreadId: nativeSessionId,
+          });
+          yield* resumed.ensureThread({
+            threadId,
+            modelSelection: xhighSelection,
+            runtimePolicy,
+          });
+        }),
+      );
+      expect(levelOf(yield* h.instance.snapshot.getSnapshot, "gemini-test-low")).toBe("high");
+      yield* h.assertClosed;
+    }).pipe(Effect.provide(layerTest)),
+);

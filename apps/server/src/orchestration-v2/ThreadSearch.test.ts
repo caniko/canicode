@@ -9,6 +9,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2SearchThreadsInput,
   type ThreadLinkedPullRequest,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -79,6 +80,7 @@ const thread = (
     readonly createdBy?: "user" | "agent" | "system";
     readonly title?: string;
     readonly settledAt?: DateTime.Utc;
+    readonly tags?: ReadonlyArray<string>;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
     readonly branchPullRequest?: ThreadLinkedPullRequest;
   } = {},
@@ -135,6 +137,7 @@ const thread = (
             ...(overrides.workflowStep === true ? { workflowStep: true } : {}),
           },
     forkedFrom: null,
+    tags: overrides.tags,
     createdAt: at(0),
     updatedAt: at(0),
     archivedAt: overrides.archivedAt ?? null,
@@ -678,14 +681,14 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
       const recent = ThreadId.make("thread:plover-recent");
       yield* Effect.forEach(
         [
-          thread(old, project, { title: "Plover nest", settledAt: at(10) }),
-          thread(recent, project, { title: "Plover nest", settledAt: at(50) }),
+          thread(old, project, { title: "Plover nest", settledAt: at(10), tags: ["paperclip"] }),
+          thread(recent, project, { title: "Plover nest", settledAt: at(50), tags: ["paperclip"] }),
           message(recent, "plover-note", "user", "a plover note", { minute: 2 }),
         ],
         projections.apply,
         { discard: true },
       );
-      const run = (request: { readonly titlesOnly?: boolean }) =>
+      const run = (request: Partial<OrchestrationV2SearchThreadsInput>) =>
         ThreadSearch.searchThreadsWithOlderSettledRows({
           request: { query: "plover", olderSettledBefore: DateTime.formatIso(at(30)), ...request },
           search: search.search,
@@ -715,7 +718,7 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         Array.from({ length: 50 }, (_, index) => {
           const other = ThreadId.make(`thread:plover-other-${index}`);
           return [
-            thread(other, otherProject),
+            thread(other, otherProject, { title: "Plover", settledAt: at(20) }),
             message(other, `plover-other-${index}`, "user", "plover", { minute: 3 }),
           ];
         }).flat(),
@@ -745,6 +748,20 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         [recent],
       );
       assert.deepEqual((yield* searchMessages([])).matches, []);
+      const paperclip = yield* run({ limit: 1, requiredTag: "paperclip" });
+      assert.deepEqual(
+        paperclip.matches.map((match) => match.threadId),
+        [recent],
+      );
+      assert.deepEqual(
+        paperclip.threads?.map((row) => row.id),
+        [old],
+      );
+      const ordinary = yield* run({ limit: 1, excludedTag: "paperclip" });
+      assert.lengthOf(ordinary.matches, 1);
+      assert.notEqual(ordinary.matches[0]?.threadId, recent);
+      assert.isAtLeast(ordinary.threads?.length ?? 0, 15);
+      assert.notInclude(ordinary.threads?.map((row) => row.id) ?? [], old);
     }),
   );
 });

@@ -250,10 +250,9 @@ function recorderThreadConfigKeys(transcript: CodexAppServerReplayTranscript): R
 }
 
 /**
- * `cwd`, `model`, host-supplied MCP servers (machine-local URLs, short-lived
- * authorization headers) and the T3 thread id vary per machine or run, and
- * recorder-only keys are not the client's. The config read before a thread
- * request carries the same `cwd`.
+ * `cwd`, `model`, host-supplied MCP servers, the T3 thread id, and Canicode's
+ * home path vary per machine or run. Recorder-only keys are not the client's.
+ * The config read before a thread request carries the same `cwd`.
  */
 function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<string>): unknown {
   if (typeof frame !== "object" || frame === null) return frame;
@@ -285,8 +284,10 @@ function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<s
     Object.entries(config as Record<string, unknown>).filter(
       ([key]) =>
         key !== "mcp_servers" &&
+        // Per-thread stdio env overrides include the run-scoped operator request bridge.
         !key.startsWith("mcp_servers.") &&
-        key !== "shell_environment_policy.set.T3CODE_THREAD_ID",
+        key !== "shell_environment_policy.set.T3CODE_THREAD_ID" &&
+        key !== "shell_environment_policy.set.CANICODE_HOME",
     ),
   );
   for (const key of ignoredConfigKeys) delete owned[key];

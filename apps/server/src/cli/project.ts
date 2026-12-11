@@ -3,6 +3,8 @@ import {
   CommandId,
   EnvironmentHttpCommonError,
   PROJECT_TRACKED_FOLDERS_MAX,
+  ProjectImportItem,
+  ProjectImportResult,
   type ProjectMutation,
   type ProjectSnapshot,
   ProjectId,
@@ -19,11 +21,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import * as CliError from "effect/cli/CliError";
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -643,18 +647,62 @@ class ProjectImportFailedError extends Schema.TaggedError<
   }
 }
 
-const decodeProjectImport = Schema.decodeEffect(ProjectImport.ImportProjects);
-const encodeProjectImportSummary = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeProjectImportSummary = Schema.encodeEffect(Schema.fromJsonString(ProjectImportResult));
 const isRunningServerNoReply = Schema.is(RunningServer.RunningServerNoReplyError);
 
+const isProjectImportItem = Schema.is(ProjectImportItem);
+const decodeProjectImportJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
 const readProjectImport = Effect.fn("readProjectImport")(function* (file: string) {
-  const text =
+  const read: Effect.Effect<
+    string,
+    PlatformError.PlatformError,
+    Stdio.Stdio | FileSystem.FileSystem | Path.Path
+  > =
     file === "-"
-      ? yield* Stdio.Stdio.pipe(
+      ? Stdio.Stdio.pipe(
           Effect.flatMap((stdio) => stdio.stdin.pipe(Stream.decodeText(), Stream.mkString)),
         )
-      : yield* (yield* FileSystem.FileSystem).readFileString(yield* expandCliPath(file));
-  return yield* decodeProjectImport(text);
+      : FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) =>
+            expandCliPath(file).pipe(Effect.flatMap((p) => fs.readFileString(p))),
+          ),
+        );
+  const raw = yield* read.pipe(
+    Effect.mapError(
+      (cause) =>
+        new CliError.UserError({
+          cause,
+          userMessage: `Failed to read project import list from ${file === "-" ? "stdin" : file}.`,
+        }),
+    ),
+  );
+  const parsed = yield* decodeProjectImportJson(raw).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CliError.UserError({
+          cause,
+          userMessage: "Invalid JSON in project import list.",
+        }),
+    ),
+  );
+  if (!Array.isArray(parsed)) {
+    return yield* new CliError.UserError({
+      cause: null,
+      userMessage: "Project import payload must be a JSON array.",
+    });
+  }
+  const items: Array<ProjectImportItem> = [];
+  for (const [index, entry] of (parsed as ReadonlyArray<unknown>).entries()) {
+    if (!isProjectImportItem(entry)) {
+      return yield* new CliError.UserError({
+        cause: index,
+        userMessage: `Invalid project import entry at index ${index}.`,
+      });
+    }
+    items.push(entry);
+  }
+  return items;
 });
 
 const projectImportCommand = Command.make("import", {

@@ -123,6 +123,18 @@ test("passes localhost OAuth receipt and cancellation to the native listener", a
   ]);
 });
 
+test("connection catalog reloads are scoped to active subscriptions", async () => {
+  const { bridge, emit } = preload();
+  let reloads = 0;
+  const unsubscribe = bridge.onConnectionCatalogChanged(() => reloads++);
+  await bridge.getConnectionCatalog();
+  emit("canicode:reload-connections", null);
+  assert.equal(reloads, 1);
+  unsubscribe();
+  emit("canicode:reload-connections", null);
+  assert.equal(reloads, 1);
+});
+
 test("embedded preview creation and navigation report unavailable", async () => {
   const {
     bridge: { preview },

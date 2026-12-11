@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   ProviderInstanceId,
   ResolvedMcpServer,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
@@ -15,6 +16,27 @@ import type * as Effect from "effect/Effect";
 export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
 
 export type McpToolExposureMode = "deferred" | "deferred-proxy";
+
+export const OPERATOR_REQUEST_CREATE_ENDPOINT_ENV = "CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT";
+export const OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV =
+  "CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION";
+
+export interface OperatorRequestCreateBridge {
+  readonly runId: RunId;
+  readonly endpoint: string;
+  readonly authorizationHeader: string;
+}
+
+export function operatorRequestCreateEnvironment(
+  bridge: OperatorRequestCreateBridge | undefined,
+): Readonly<Record<string, string>> {
+  return bridge === undefined
+    ? {}
+    : {
+        [OPERATOR_REQUEST_CREATE_ENDPOINT_ENV]: bridge.endpoint,
+        [OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV]: bridge.authorizationHeader,
+      };
+}
 
 export function parseMcpToolExposureMode(
   value: string | undefined,
@@ -53,6 +75,13 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  readonly wrappedAuthorizationHeader?: string;
+  readonly operatorRequestCreate?: OperatorRequestCreateBridge;
+  /** Bind a live process's create-only grant, or issue one for a new process. */
+  readonly bindOperatorRequestCreate?: (
+    runId: RunId,
+    liveGrant?: OperatorRequestCreateBridge,
+  ) => Effect.Effect<OperatorRequestCreateBridge | undefined>;
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;

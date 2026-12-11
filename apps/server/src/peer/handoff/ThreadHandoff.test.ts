@@ -4,8 +4,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   linkOriginIsFenced,
   MessageId,
+  NormalizedAttachmentUploadResponse,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadProjection,
   type Project,
@@ -14,6 +16,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -25,7 +28,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
+import * as Schema from "effect/Schema";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -33,6 +37,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../../http.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
@@ -50,6 +55,7 @@ import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderR
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../../project/ThreadWorkspaceService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
@@ -62,6 +68,7 @@ import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "../PeerLinks.testkit.ts";
+import * as PeerMcpClient from "../PeerMcpClient.ts";
 import * as RemoteDelegation from "../RemoteDelegation.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
@@ -209,6 +216,7 @@ const unusedServices = Layer.mergeAll(
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({ list: () => Effect.succeed([]) }),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+  Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
   Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
@@ -385,6 +393,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
+      eventSink: Context.get(core, EventSink.EventSinkV2),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
@@ -468,6 +477,90 @@ const idle = (orchestrator: Orchestrator.OrchestratorV2["Service"], id: ThreadId
         (run) => !["queued", "starting", "running", "waiting", "preparing"].includes(run.status),
       ),
   );
+
+const decodeNormalizedAttachmentUpload = Schema.decodeUnknownEffect(
+  NormalizedAttachmentUploadResponse,
+);
+
+it.live("sends a normalized JPEG XL upload through MCP as a PNG", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const { root, boxRepo } = yield* makeRepos;
+    const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const receiver = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+    const client = yield* Layer.build(layerLinkingEnvironment(laptop));
+    yield* linkTo(Context.get(client, PeerLinks.PeerLinks), receiver, "full-access");
+    const peer = Context.get(client, PeerMcpClient.PeerMcpClient);
+    const limits = { runtimeMode: "full-access", interactionMode: "default" } as const;
+    const tools = AttachmentToolkit.tools;
+    yield* receiver.orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("command:create:attachment"),
+      threadId,
+      projectId: ProjectId.make("project:box"),
+      title: "Inspect image",
+      modelSelection,
+      ...limits,
+      branch: null,
+      worktreePath: boxRepo,
+    });
+
+    const bytes = Buffer.from("/woAcLASCAgQAGAASxKlQoUkloGNGwAMAA6eDwDKxT9jRswX", "base64");
+    const nameStem = "a".repeat(250);
+    const prepared = yield* peer.call({
+      environmentId: box.environmentId,
+      tool: tools.t3_attachment_prepare_upload.name,
+      arguments: {
+        upload: {
+          type: "normalized-image",
+          name: `${nameStem}🌅`,
+          mimeType: "image/jxl",
+          sizeBytes: bytes.byteLength,
+        },
+      },
+      limits,
+      success: tools.t3_attachment_prepare_upload.successSchema,
+    });
+    expect(prepared.uploadResponseStatus).toBe(200);
+    const response = yield* HttpClient.execute(
+      HttpClientRequest.post(prepared.uploadUrl ?? `${receiver.url}${prepared.relativeUrl}`).pipe(
+        HttpClientRequest.bodyUint8Array(bytes),
+      ),
+    ).pipe(Effect.provide(FetchHttpClient.layer));
+    expect(response.status).toBe(200);
+    const { attachment } = yield* response.json.pipe(
+      Effect.flatMap(decodeNormalizedAttachmentUpload),
+    );
+    expect(attachment).toMatchObject({
+      id: prepared.attachmentId,
+      name: `${nameStem}.png`,
+      mimeType: "image/png",
+    });
+
+    const sent = yield* peer.call({
+      environmentId: box.environmentId,
+      tool: tools.t3_thread_send_attachments.name,
+      arguments: { threadId, message: "Inspect this image", attachments: [attachment] },
+      limits,
+      success: tools.t3_thread_send_attachments.successSchema,
+    });
+    yield* peer.call({
+      environmentId: box.environmentId,
+      tool: tools.t3_attachment_discard.name,
+      arguments: { attachmentId: prepared.attachmentId },
+      limits,
+      success: tools.t3_attachment_discard.successSchema,
+    });
+    const projection = yield* idle(receiver.orchestrator, threadId);
+    const saved = projection.messages.find(({ id }) => id === sent.messageId)?.attachments;
+    expect(saved).toEqual([{ ...attachment, id: expect.stringMatching(/^thread-laptop-login-/) }]);
+    expect(yield* Ref.get(turns)).toEqual([
+      expect.objectContaining({ threadId, text: expect.stringContaining("Inspect this image") }),
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(layerTestHost)),
+);
 
 it.live("finishes the original thread move after disconnecting during packaging", () =>
   Effect.scoped(
@@ -641,6 +734,125 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       const adopted = yield* origin;
       expect(adopted).toMatchObject({ access: "auto", adopted: true });
       expect(adopted !== undefined && linkOriginIsFenced(adopted)).toBe(false);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("refuses Paperclip handoff starts, transitions and persisted moves", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const packs = yield* Ref.make(0);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        Ref.update(packs, (count) => count + 1),
+      );
+      const projectId = ProjectId.make("project:laptop");
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "mcp",
+        commandId: CommandId.make("command:create:paperclip-handoff"),
+        threadId,
+        projectId,
+        title: "Admitted work",
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        paperclipPolicy: {
+          rootThreadId: threadId,
+          projectId,
+          projectUpdatedAt: DateTime.formatIso(yield* DateTime.now),
+          workspaceRoot: laptopRepo,
+          primary: modelSelection,
+        },
+      });
+      const handoff = {
+        state: "departing",
+        handoffId: "paperclip-move",
+        environmentId: box.environmentId,
+        label: box.label,
+        projectId: ProjectId.make("project:box"),
+      } as const;
+      const refused = yield* a.handoff
+        .start({ threadId, environmentId: handoff.environmentId })
+        .pipe(Effect.flip);
+      expect(refused.message).toContain("Paperclip threads cannot move");
+      const acceptedAt = DateTime.formatIso(yield* DateTime.now);
+      for (const next of [handoff, { ...handoff, state: "pending", acceptedAt }] as const) {
+        const rejected = yield* a.orchestrator
+          .dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make(`command:paperclip-handoff:${next.state}`),
+            threadId,
+            expected: null,
+            handoff: next,
+          })
+          .pipe(Effect.flip);
+        expect(rejected).toMatchObject({ cause: expect.stringContaining("Paperclip") });
+      }
+      const { thread } = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(thread.handoff).toBeUndefined();
+      yield* a.eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:legacy-paperclip-handoff"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...thread, handoff },
+          },
+        ],
+      });
+      const completed = yield* a.orchestrator
+        .dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("command:paperclip-handoff:departed"),
+          threadId,
+          expected: "departing",
+          handoff: {
+            state: "departed",
+            handoffId: handoff.handoffId,
+            environmentId: handoff.environmentId,
+            label: handoff.label,
+            threadId: ThreadId.make("thread:paperclip-destination"),
+          },
+        })
+        .pipe(Effect.flip);
+      expect(completed).toMatchObject({ cause: expect.stringContaining("Paperclip") });
+      yield* a.handoff.settle(threadId);
+      expect(yield* Ref.get(packs)).toBe(0);
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        state: "failed",
+        lastError: expect.stringContaining("Paperclip threads cannot move"),
+      });
+      yield* a.eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:legacy-paperclip-pending-handoff"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...thread,
+              handoff: { ...handoff, handoffId: "paperclip-pending", state: "pending", acceptedAt },
+            },
+          },
+        ],
+      });
+      yield* a.handoff.settle(threadId);
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        handoffId: "paperclip-pending",
+        state: "failed",
+        lastError: refused.message,
+      });
+      expect(yield* Ref.get(packs)).toBe(0);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

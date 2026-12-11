@@ -290,6 +290,101 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
   return threadId;
 });
 
+it.effect(
+  "projects a thread-only operator request as pending and looks it up by each identifier",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("operator-request");
+      const now = yield* DateTime.now;
+      const turnItemId = TurnItemId.make("turn-item:operator-request");
+      const timestamp = DateTime.formatIso(now);
+      const request = {
+        threadId,
+        turnItemId,
+        externalId: "operator-request-external",
+        requestId: "operator-request-id",
+        title: "Check deployment",
+        kind: "ops",
+        privilege: "elevated-external",
+        status: "pending",
+        waitPolicy: { mode: "async" },
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      } as const;
+      const card = {
+        type: "operator_request",
+        status: "waiting",
+        request,
+        id: turnItemId,
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        title: request.title,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      } as const satisfies OrchestrationV2TurnItem;
+      yield* store.apply({
+        id: EventId.make("event:operator-request:pending"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: card,
+      });
+      for (const filter of [
+        {},
+        { threadId },
+        { turnItemId },
+        { requestId: request.requestId },
+        { externalId: request.externalId },
+      ]) {
+        assert.deepEqual(
+          (yield* store.listOperatorRequests(filter)).map((item) => item.request),
+          [request],
+        );
+      }
+      const memory = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      );
+      const sql = (yield* store.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      assert.equal(memory.pendingRuntimeRequest?.id, RuntimeRequestId.make(turnItemId));
+      assert.deepEqual(sql?.pendingRuntimeRequest, memory.pendingRuntimeRequest);
+      yield* store.apply({
+        id: EventId.make("event:operator-request:submitted"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...card,
+          status: "completed",
+          completedAt: now,
+          request: {
+            ...request,
+            status: "submitted",
+            receipt: { status: "submitted", decidedAt: timestamp, decidedVia: "inline" },
+          },
+        },
+      });
+      assert.deepEqual(yield* store.listOperatorRequests({ threadId }), []);
+      assert.equal(
+        (yield* store.listOperatorRequests({ includeTerminal: true }))[0]?.request.status,
+        "submitted",
+      );
+      assert.isNull(
+        (yield* store.getShellSnapshot()).threads.find((thread) => thread.id === threadId)
+          ?.pendingRuntimeRequest,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("routes full projection reads to readers and retains uncommitted writer state", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -1685,6 +1780,26 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("Paperclip fanout counts unique active descendants across sibling and nested tasks", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const root = ThreadId.make("paperclip-root");
+    const addTask = (id: string, parent: string, child: string, status = "running") =>
+      sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+        VALUES (${id}, ${parent}, 'node', 'ohmypi', ${child}, 'app_owned', ${status}, '', '{}')`;
+    yield* addTask("a", root, "child-a");
+    yield* addTask("a-old", root, "child-a", "completed");
+    yield* addTask("b", root, "child-b", "completed");
+    yield* addTask("c", "child-b", "child-c", "waiting");
+    yield* addTask("unrelated", "other-root", "unrelated-child");
+    assert.equal(yield* store.countActiveChildTree(root, 6), 2);
+    for (let i = 0; i < 5; i++) yield* addTask(`more-${i}`, "child-a", `grandchild-${i}`);
+    assert.equal(yield* store.countActiveChildTree(root, 6), 6);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL queue readiness skips held runs without bypassing active work", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -2935,6 +3050,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly subagent?: boolean;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
+      readonly tags?: ReadonlyArray<string>;
     }) =>
       store.apply({
         id: EventId.make(`event:older:${input.name}`),
@@ -2960,6 +3076,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
           },
           forkedFrom: null,
+          tags: input.tags,
           createdAt: now,
           updatedAt: now,
           archivedAt: input.archived === true ? now : null,
@@ -2970,8 +3087,8 @@ it.effect("SQL list older settled threads below a cursor", () =>
           deletedAt: null,
         },
       });
-    yield* createThread({ name: "a", settledDay: 5 });
-    yield* createThread({ name: "b", settledDay: 4 });
+    yield* createThread({ name: "a", settledDay: 5, tags: ["paperclip"] });
+    yield* createThread({ name: "b", settledDay: 4, tags: ["paperclip"] });
     yield* createThread({ name: "c", settledDay: 4 });
     yield* createThread({ name: "d", settledDay: 3, project: "project:b" });
     yield* createThread({ name: "snoozed", settledDay: 2, snoozedUntilDay: 30 });
@@ -3013,6 +3130,39 @@ it.effect("SQL list older settled threads below a cursor", () =>
       threadIds: [],
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
     });
+    const paperclip = yield* store.listOlderSettledThreads({
+      before,
+      limit: 1,
+      requiredTag: "paperclip",
+    });
+    assert.deepEqual(paperclip.threadIds, [id("a")]);
+    assert.deepEqual(
+      (yield* store.listOlderSettledThreads({
+        before: { settledAt: DateTime.formatIso(at(5)), threadId: id("a") },
+        limit: 1,
+        requiredTag: "paperclip",
+      })).threadIds,
+      [id("b")],
+    );
+    assert.deepEqual(
+      (yield* store.listOlderSettledThreads({ before, limit: 1, excludedTag: "paperclip" }))
+        .threadIds,
+      [id("c")],
+    );
+    assert.deepEqual(
+      (yield* store.listOlderSettledThreads({ before, limit: 0, requiredTag: "paperclip" })).counts,
+      [{ projectId: ProjectId.make("project:a"), count: 2 }],
+    );
+    assert.sameDeepMembers(
+      [
+        ...(yield* store.listOlderSettledThreads({ before, limit: 0, excludedTag: "paperclip" }))
+          .counts,
+      ],
+      [
+        { projectId: ProjectId.make("project:a"), count: 2 },
+        { projectId: ProjectId.make("project:b"), count: 1 },
+      ],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

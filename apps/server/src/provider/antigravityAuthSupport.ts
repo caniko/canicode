@@ -274,39 +274,50 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
   }
 }
 
+export const linkAntigravityConfig = Effect.fn("linkAntigravityConfig")(function* (
+  target: string,
+  link: string,
+  platform: NodeJS.Platform,
+  kind: "dir" | "file" = "dir",
+) {
+  yield* Effect.tryPromise({
+    try: () =>
+      NodeFSP.symlink(target, link, kind === "dir" && platform === "win32" ? "junction" : kind),
+    catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
+  });
+});
+
+const antigravityRules = [["AGENTS.md"], ["GEMINI.md"]] as const;
+const antigravitySkillsManifest = ["config", "skills.json"] as const;
 const antigravityUserConfigFiles = [
-  ["AGENTS.md"],
-  ["GEMINI.md"],
-  ["config", "skills.json"],
+  ...antigravityRules,
+  antigravitySkillsManifest,
   ["config", "mcp_config.json"],
 ] as const;
 
-/** Private GEMINI_HOME isolates credentials and hooks; link global skills, rules and MCP servers from the real ~/.gemini. */
+/** Private GEMINI_HOME isolates credentials and hooks; mirror only the selected config files. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
-  readonly userHome: string;
+  readonly sourceDirectory: string;
   readonly platform: NodeJS.Platform;
+  readonly files: ReadonlyArray<ReadonlyArray<string>>;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const userGemini = path.join(input.userHome, ".gemini");
   const links = antigravityUserSkillDirectories(path, input.profileDirectory);
-  const targets = antigravityUserSkillDirectories(path, userGemini);
-  const directoryType = input.platform === "win32" ? "junction" : "dir";
+  const targets = antigravityUserSkillDirectories(path, input.sourceDirectory);
   for (const [link, target, type] of [
-    [links[0], targets[0], directoryType],
-    [links[1], targets[1], directoryType],
+    [links[0], targets[0], "dir"],
+    [links[1], targets[1], "dir"],
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
-    ...(input.platform === "win32"
-      ? []
-      : antigravityUserConfigFiles.map(
-          (segments) =>
-            [
-              path.join(input.profileDirectory, ...segments),
-              path.join(userGemini, ...segments),
-              "file",
-            ] as const,
-        )),
+    ...input.files.map(
+      (segments) =>
+        [
+          path.join(input.profileDirectory, ...segments),
+          path.join(input.sourceDirectory, ...segments),
+          "file",
+        ] as const,
+    ),
   ] as const) {
     yield* Effect.gen(function* () {
       // The harness creates these folders itself, and mkdir fails on a dangling link.
@@ -342,10 +353,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
         yield* fs.remove(link);
       }
       yield* fs.makeDirectory(path.dirname(link), { recursive: true });
-      yield* Effect.tryPromise({
-        try: () => NodeFSP.symlink(target, link, type),
-        catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
-      });
+      yield* linkAntigravityConfig(target, link, input.platform, type);
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Antigravity user configuration is not linked into the profile.", {
@@ -361,12 +369,19 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
 const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const decodeRuleCopies = Schema.decodeUnknownOption(RuleCopiesJson);
 const encodeRuleCopies = Schema.encodeSync(RuleCopiesJson);
+const encodeSkillsManifest = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({ inherits: Schema.Array(Schema.Struct({ path: Schema.String })) }),
+  ),
+);
 
 /** Copies refresh each launch; the recorded copy keeps a file the profile owns or edited untouched. */
 const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles")(
   function* (input: {
     readonly profileDirectory: string;
-    readonly userHome: string;
+    readonly sourceDirectory: string;
+    readonly files: ReadonlyArray<ReadonlyArray<string>>;
+    readonly unwrapManagedSkillsLink?: boolean;
   }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -377,10 +392,10 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
     const copies: Record<string, string> = {
       ...Option.getOrElse(decodeRuleCopies(manifestText), () => ({})),
     };
-    for (const segments of antigravityUserConfigFiles) {
+    for (const segments of input.files) {
       const key = segments.join("/");
       const link = path.join(input.profileDirectory, ...segments);
-      const target = path.join(input.userHome, ".gemini", ...segments);
+      const target = path.join(input.sourceDirectory, ...segments);
       yield* Effect.gen(function* () {
         const current = yield* readOptional(link);
         if (current !== undefined && current !== "" && current !== copies[key]) {
@@ -393,9 +408,21 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           delete copies[key];
           return;
         }
+        let mirrored = source;
+        if (segments === antigravitySkillsManifest) {
+          // Keep manifest-relative directories relative to the original manifest, not this profile.
+          const inheritedPath =
+            input.unwrapManagedSkillsLink === true
+              ? yield* fs.readLink(target).pipe(
+                  Effect.map((linked) => path.resolve(path.dirname(target), linked)),
+                  Effect.orElseSucceed(() => path.resolve(target)),
+                )
+              : path.resolve(target);
+          mirrored = encodeSkillsManifest({ inherits: [{ path: inheritedPath }] });
+        }
         yield* fs.makeDirectory(path.dirname(link), { recursive: true });
-        yield* fs.writeFileString(link, source);
-        copies[key] = source;
+        yield* fs.writeFileString(link, mirrored);
+        copies[key] = mirrored;
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Antigravity user configuration is not copied into the profile.", {
@@ -415,6 +442,28 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       );
   },
 );
+
+export const mirrorAntigravityUserConfig = Effect.fn("mirrorAntigravityUserConfig")(function* (
+  input: Omit<Parameters<typeof linkAntigravityUserConfig>[0], "files"> & {
+    readonly inheritSkillsManifest?: boolean;
+  },
+) {
+  const { inheritSkillsManifest, platform } = input;
+  const files = inheritSkillsManifest === true ? antigravityRules : antigravityUserConfigFiles;
+  yield* linkAntigravityUserConfig({ ...input, files: platform === "win32" ? [] : files });
+  if (platform === "win32" || inheritSkillsManifest === true) {
+    yield* copyAntigravityUserConfigFiles({
+      ...input,
+      files:
+        inheritSkillsManifest === true
+          ? platform === "win32"
+            ? [...antigravityRules, antigravitySkillsManifest]
+            : [antigravitySkillsManifest]
+          : files,
+      ...(inheritSkillsManifest === true ? { unwrapManagedSkillsLink: true } : {}),
+    });
+  }
+});
 
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
@@ -539,12 +588,44 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         authSupportError("The Antigravity profile settings could not be written."),
       ),
     );
-  yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
-  if (platform === "win32") {
-    yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });
-  }
+  yield* mirrorAntigravityUserConfig({
+    profileDirectory: geminiHome,
+    sourceDirectory: path.join(userHome, ".gemini"),
+    platform,
+  });
   return profile;
 });
+
+const encodeHookConfig = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+export const installPaperclipAntigravityHooks = Effect.fn("installPaperclipAntigravityHooks")(
+  function* (configDirectory: string, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const node = yield* resolveNodeExecutable("Antigravity", environment);
+    const script = path.join(configDirectory, "paperclip-deny.cjs");
+    yield* fs.writeFileString(
+      script,
+      'console.log(JSON.stringify({ decision: "deny", reason: "Use M3 delegate_task for Paperclip child work." }));\n',
+    );
+    const quote = (arg: string) =>
+      `"${platform === "win32" ? arg : arg.replace(/["\\$`]/g, "\\$&")}"`;
+    yield* fs.writeFileString(
+      path.join(configDirectory, "hooks.json"),
+      encodeHookConfig({
+        "m3-paperclip-no-native-dispatch": {
+          PreToolUse: [
+            {
+              matcher:
+                "^(start_subagent|invoke_subagent|define_subagent|swarm|schedule|run_workflow)$",
+              hooks: [{ command: `${quote(node)} ${quote(script)}` }],
+            },
+          ],
+        },
+      }),
+    );
+  },
+);
 
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
@@ -552,23 +633,28 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly cwd: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
+  readonly geminiHomeOverride?: string;
 }): AcpSessionRuntime.AcpSpawnInput {
+  const geminiHome = input.geminiHomeOverride ?? input.profile.geminiHome;
   return {
     command: input.installation.executablePath,
     args: [
       "acp",
       "--gemini-dir",
-      input.profile.geminiHome,
+      geminiHome,
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
     ],
     cwd: input.cwd,
-    env: antigravityEnvironment(
-      input.profile,
-      input.baseEnv ?? process.env,
-      input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
-    ),
+    env: {
+      ...antigravityEnvironment(
+        input.profile,
+        input.baseEnv ?? process.env,
+        input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
+      ),
+      GEMINI_HOME: geminiHome,
+    },
     extendEnv: false,
   };
 }

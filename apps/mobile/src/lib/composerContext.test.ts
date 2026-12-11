@@ -14,7 +14,7 @@ import {
   formatComposerContextReference,
   projectComposerContextForProvider,
 } from "@t3tools/shared/composerContextReferences";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   composerContextEditorTokens,
   composerSkillLabels,
@@ -24,7 +24,11 @@ import {
   uploadedComposerContext,
   serializeComposerMessageForServer,
 } from "./composerContext";
+import { contextFilePreviewSource, contextImageGallery } from "./contextImageGallery";
+import type { DraftComposerImageAttachment } from "./composerImages";
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+
+vi.mock("./uuid", () => ({}));
 
 const terminal = {
   version: 1 as const,
@@ -200,19 +204,72 @@ describe("mobile composer context", () => {
     expect(referencedComposerContext("plain text", context)).toBeUndefined();
   });
 
-  it("binds uploaded files to their wire ids and preserves terminal payloads for every provider", () => {
+  it("binds context to canonical PNG metadata and preserves terminal payloads for every provider", () => {
+    const raw = { ...image, name: "shot.jxl", mimeType: "image/jxl" };
+    const png = {
+      type: "image",
+      id: "uploaded-image",
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: 456,
+    } as const;
     const context = uploadedComposerContext(
-      { version: 1, records: [terminal, image] },
-      [{ id: "local-image" }],
-      [{ id: "uploaded-image" }],
+      { version: 1, records: [terminal, raw] },
+      [{ id: raw.attachmentId }],
+      [png],
     );
-    expect(context?.records).toEqual([terminal, { ...image, attachmentId: "uploaded-image" }]);
+    expect(context?.records).toEqual([
+      terminal,
+      { ...image, attachmentId: png.id, sizeBytes: png.sizeBytes },
+    ]);
     const prompt = projectComposerContextForProvider({
       text: formatComposerContextReference(terminal),
       records: context!.records,
     });
     expect(prompt).toContain("4 | build failed\n5 | retry");
     expect(prompt).not.toContain('unavailable="true"');
+  });
+
+  it("opens a JPEG XL context chip and gallery slot as the canonical PNG on the upload host", () => {
+    const environmentId = EnvironmentId.make("upload-host");
+    const raw = { ...image, name: "shot.jxl", mimeType: "image/jxl" };
+    const local: DraftComposerImageAttachment = {
+      type: "image",
+      id: raw.attachmentId,
+      name: raw.name,
+      mimeType: raw.mimeType,
+      sizeBytes: raw.sizeBytes,
+      fileUri: "file:///shot.jxl",
+      previewUri: "file:///shot.jxl",
+    };
+    const uploaded: DraftComposerImageAttachment = {
+      ...local,
+      uploadEnvironmentId: environmentId,
+      uploadedDescriptor: {
+        type: "image",
+        id: "canonical",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 456,
+      },
+    };
+    const resource = {
+      _tag: "attachment",
+      attachmentId: "canonical",
+      fileName: "shot.png",
+      mimeType: "image/png",
+    };
+    const source = contextFilePreviewSource(raw, uploaded, environmentId);
+    expect(source).toEqual({
+      kind: "image",
+      name: "shot.png",
+      environmentId,
+      resource,
+      actionsSource: { name: "shot.png", mimeType: "image/png", environmentId, resource },
+    });
+    expect(contextImageGallery([raw], [uploaded], environmentId)).toEqual([source]);
+    expect(contextFilePreviewSource(raw, local, environmentId)).toBeNull();
+    expect(contextFilePreviewSource(raw, uploaded, EnvironmentId.make("other"))).toBeNull();
   });
 });
 

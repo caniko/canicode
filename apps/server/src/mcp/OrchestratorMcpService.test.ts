@@ -10,7 +10,9 @@ import {
   isLiveSubagentShell,
   MessageId,
   NodeId,
+  NonNegativeInt,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  type OperatorRequestRecord,
   type OrchestratorMcpCapabilitiesResult,
   type Project,
   OrchestratorMcpTarget,
@@ -26,9 +28,11 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2TurnItem,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
@@ -67,6 +71,7 @@ import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { AuthorizedDelegationParent } from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -74,8 +79,9 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { make as makeOperatorRequests } from "../operatorRequests/OperatorRequests.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -1256,6 +1262,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(providers),
       refreshInstance: () => Effect.succeed(providers),
+      refreshWorkspaceSnapshot: () => Effect.succeed(providers),
     });
 
   const adapterRegistryLayer = (instanceIds: ReadonlyArray<ProviderInstanceId>) =>
@@ -1319,8 +1326,286 @@ describe("OrchestratorMcpService provider resolution", () => {
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
 
+  it.effect(
+    "Paperclip delegation validates Sol/Astra and only acknowledges terminal blocking replays",
+    () =>
+      Effect.gen(function* () {
+        const { derive } = yield* Effect.promise(
+          () => import("@t3tools/provider-core/server/IdAllocator"),
+        );
+        const ompInstanceId = ProviderInstanceId.make("ohmypi");
+        const neon = {
+          instanceId: antigravityInstanceId,
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "high" }],
+        };
+        const parent = parentProjection([], neon);
+        const paperclipPolicy = {
+          rootThreadId: parentThreadId,
+          projectId,
+          projectUpdatedAt: "test-revision",
+          workspaceRoot: "/checkout",
+          primary: neon,
+        };
+        const active = {
+          ...parent,
+          thread: { ...parent.thread, paperclipPolicy },
+          runs: parent.runs.map((run) => ({
+            ...run,
+            providerInstanceId: antigravityInstanceId,
+          })),
+        };
+        const paperclipScope = {
+          ...scope,
+          thread: { ...scope.thread!, providerInstanceId: antigravityInstanceId },
+        };
+        const dispatched: Array<string> = [];
+        const receipts = new Map<string, OrchestrationV2ThreadProjection["subagents"][number]>();
+        const rejectedKey = "rejected-receipt";
+        const rejection = "This Paperclip root already has 6 active children.";
+        let hiddenReceipt: string | undefined;
+        const dispatchTypes: string[] = [];
+        const watchingReplay = yield* Deferred.make<void>();
+        const replayEvents = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+        const sol = {
+          providerInstanceId: ompInstanceId,
+          model: "openai-codex/gpt-6.2-sol",
+          options: [{ id: "thinking", value: "medium" }],
+        };
+        const astra = {
+          ...sol,
+          model: "openai-codex/gpt-6.2-astra",
+          options: [{ id: "thinking", value: "xhigh" }],
+        };
+        const snapshot = providerSnapshot({
+          instanceId: ompInstanceId,
+          driver: ProviderDriverKind.make("ohmypi"),
+          model: sol.model,
+        });
+        const deps = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            {
+              ...snapshot,
+              models: [
+                ...snapshot.models,
+                { slug: astra.model, name: astra.model, isCustom: false, capabilities: null },
+              ],
+            },
+          ]),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([ompInstanceId]),
+            get: () => Effect.succeed({ driver: "ohmypi" } as never),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandReceipt: (id) =>
+              Effect.sync(() => {
+                const isRejected = id.endsWith(rejectedKey);
+                if (!isRejected && (hiddenReceipt === id || !receipts.has(id)))
+                  return Option.none();
+                return Option.some({
+                  commandId: id,
+                  threadId: parentThreadId,
+                  commandType: "delegated_task.request",
+                  acceptedAt: DateTime.makeUnsafe(0),
+                  resultSequence: NonNegativeInt.make(1),
+                  status: isRejected ? "rejected" : "accepted",
+                  error: isRejected ? rejection : null,
+                });
+              }),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadRecords: (id) =>
+              Effect.sync(() =>
+                id === parentThreadId
+                  ? { ...active, subagents: [...receipts.values()] }
+                  : childProjection,
+              ) as never,
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: (input) =>
+              input?.threadId === parentThreadId && input.eventType === "subagent.updated"
+                ? Stream.fromEffect(Deferred.succeed(watchingReplay, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(Stream.fromQueue(replayEvents)),
+                  )
+                : Stream.never,
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                if (command.type === "delegated_task.completion-delivery.acknowledge") {
+                  const [id, task] = [...receipts.entries()].find(
+                    ([, task]) => task.id === command.taskId,
+                  )!;
+                  dispatchTypes.push(command.type);
+                  receipts.set(id, {
+                    ...task,
+                    completionDelivery: {
+                      state: "acknowledged",
+                      observedByRunId: command.observedByRunId,
+                    },
+                  });
+                  return { sequence: 2, storedEvents: [] };
+                }
+                assert.equal(yield* AuthorizedDelegationParent, parentThreadId);
+                dispatchTypes.push(command.type);
+                if (command.type !== "delegated_task.request") throw new Error(command.type);
+                const existing = receipts.get(command.commandId);
+                if (existing !== undefined) {
+                  return {
+                    sequence: 1,
+                    replayed: true,
+                    storedEvents: [{ event: { type: "subagent.updated", payload: existing } }],
+                  } as never;
+                }
+                dispatched.push(command.modelSelection.model);
+                const task = {
+                  id: derive.delegatedTaskNode({ commandId: command.commandId }),
+                  threadId: parentThreadId,
+                  runId: parentRunId,
+                  parentNodeId,
+                  origin: "app_owned",
+                  providerInstanceId: ompInstanceId,
+                  driver: "ohmypi",
+                  childThreadId,
+                  model: command.modelSelection.model,
+                  status: "running",
+                  result: null,
+                } as OrchestrationV2ThreadProjection["subagents"][number];
+                receipts.set(command.commandId, task);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const args = { task: "Review", mode: "async" as const };
+          for (const target of [
+            undefined,
+            ...["medium", "xhigh", "max"].map((value) => ({
+              providerInstanceId: antigravityInstanceId,
+              model: neon.model,
+              options: [{ id: "thought_level", value }],
+            })),
+            {
+              providerInstanceId: antigravityInstanceId,
+              model: "gemini-4-hydrogen",
+              options: neon.options,
+            },
+          ]) {
+            const error = yield* service
+              .delegateTask(paperclipScope, {
+                ...args,
+                ...(target === undefined ? {} : { target }),
+              })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "invalid_request");
+          }
+          const rejectedWorktree = yield* service
+            .delegateTask(paperclipScope, {
+              ...args,
+              target: sol,
+              isolation: "worktree",
+            })
+            .pipe(Effect.flip);
+          assert.equal(rejectedWorktree.code, "capability_denied");
+          const accepted = yield* service.delegateTask(paperclipScope, {
+            ...args,
+            target: sol,
+            clientRequestId: "sol-receipt",
+          });
+          yield* service.delegateTask(paperclipScope, {
+            ...args,
+            target: astra,
+            clientRequestId: "astra-receipt",
+          });
+          const replay = yield* service.delegateTask(paperclipScope, {
+            ...args,
+            clientRequestId: "sol-receipt",
+            target: {
+              providerInstanceId: antigravityInstanceId,
+              model: "gemini-4-hydrogen",
+              options: neon.options,
+            },
+          });
+          assert.equal(replay.taskId, accepted.taskId);
+
+          const [solCommandId, solTask] = [...receipts.entries()].find(
+            ([, task]) => task.id === accepted.taskId,
+          )!;
+          const waiting = yield* service
+            .delegateTask(paperclipScope, {
+              ...args,
+              mode: "wait",
+              clientRequestId: "sol-receipt",
+            })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(watchingReplay);
+          receipts.set(solCommandId, {
+            ...solTask,
+            status: "completed",
+            completedAt: DateTime.makeUnsafe(1),
+            result: "Done.",
+            completionDelivery: { state: "pending", observedByRunId: null },
+          });
+          const terminalAsync = yield* service.delegateTask(paperclipScope, {
+            ...args,
+            clientRequestId: "sol-receipt",
+          });
+          assert.equal(terminalAsync.status, "completed");
+          assert.deepEqual(dispatchTypes, Array(2).fill("delegated_task.request"));
+          assert.equal(receipts.get(solCommandId)?.completionDelivery?.state, "pending");
+          yield* Queue.offer(replayEvents, {
+            event: { type: "subagent.updated", payload: receipts.get(solCommandId) },
+          } as OrchestrationV2StoredEvent);
+          const waited = yield* Fiber.join(waiting);
+          assert.equal(waited.taskId, accepted.taskId);
+          assert.equal(waited.status, "completed");
+          assert.equal(waited.summary, "Done.");
+          assert.equal(receipts.get(solCommandId)?.completionDelivery?.state, "acknowledged");
+          // Both calls made the initial lookup before the winner committed.
+          hiddenReceipt = solCommandId;
+          const concurrent = yield* service.delegateTask(paperclipScope, {
+            ...args,
+            mode: "wait",
+            target: sol,
+            clientRequestId: "sol-receipt",
+          });
+          assert.equal(concurrent.taskId, accepted.taskId);
+          assert.equal(concurrent.status, "completed");
+          hiddenReceipt = undefined;
+
+          const rejected = yield* service
+            .delegateTask(paperclipScope, {
+              ...args,
+              mode: "wait",
+              clientRequestId: rejectedKey,
+            })
+            .pipe(Effect.flip);
+          assert.equal(rejected.code, "orchestration_error");
+          assert.include(rejected.message, rejection);
+          assert.deepEqual(dispatchTypes, [
+            "delegated_task.request",
+            "delegated_task.request",
+            "delegated_task.completion-delivery.acknowledge",
+            "delegated_task.request",
+          ]);
+          assert.deepEqual(dispatched, [sol.model, astra.model]);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(deps))));
+      }),
+  );
+
   it.effect.each([
     "parent completion",
+    "an accepted ordinary replay and parent completion",
     "nested child completion",
     "child run completion",
     "child question",
@@ -1333,7 +1618,9 @@ describe("OrchestratorMcpService provider resolution", () => {
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
-      const eventThreadId = wake === "parent completion" ? parentThreadId : childThreadId;
+      const replayed = wake === "an accepted ordinary replay and parent completion";
+      const parentCompletion = replayed || wake === "parent completion";
+      const eventThreadId = parentCompletion ? parentThreadId : childThreadId;
       const eventType =
         wake === "child run completion"
           ? "run.updated"
@@ -1353,7 +1640,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         childThreadId,
         model: "gpt-5.4",
         status: ready && terminal ? "completed" : "running",
-        result: ready && wake === "parent completion" ? "done" : null,
+        result: ready && parentCompletion ? "done" : null,
       });
       const child = () =>
         ({
@@ -1391,7 +1678,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          hasReceipt: () => Effect.succeed(false),
+          hasReceipt: () => Effect.succeed(replayed),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
           getThreadRecords: (threadId) =>
@@ -1408,6 +1695,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           dispatch: () =>
             Effect.succeed({
               sequence: 1,
+              ...(replayed ? { replayed: true } : {}),
               storedEvents: [{ event: { type: "subagent.updated", payload: task() } }],
             } as never),
         }),
@@ -1430,7 +1718,10 @@ describe("OrchestratorMcpService provider resolution", () => {
         const waiting = yield* service
           .delegateTask(scope, { task: "Review the change.", mode: "wait" })
           .pipe(Effect.forkChild);
-        yield* Deferred.await(subscribed);
+        yield* Effect.raceFirst(
+          Deferred.await(subscribed),
+          Fiber.join(waiting).pipe(Effect.andThen(Effect.die("wait returned before subscribing"))),
+        );
         if (wake === "Node fetch's 300 s idle timeout") {
           // Nothing is written during the wait, so undici drops the call at 300 s, before any handle.
           const beforeClientTimeout = yield* Fiber.join(waiting).pipe(
@@ -1450,7 +1741,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           return;
         }
         ready = true;
-        if (wake === "parent completion") {
+        if (parentCompletion) {
           yield* Queue.offer(events, {
             sequence: 2,
             event: {
@@ -1465,14 +1756,14 @@ describe("OrchestratorMcpService provider resolution", () => {
           event: {
             type: eventType,
             threadId: eventThreadId,
-            payload: { id: wake === "parent completion" ? taskId : nestedId },
+            payload: { id: parentCompletion ? taskId : nestedId },
           },
         } as unknown as OrchestrationV2StoredEvent);
         const result = yield* Fiber.join(waiting);
         assert.isFalse(result.waitTimedOut);
         if (terminal) {
           assert.equal(result.status, "completed");
-          if (wake === "parent completion") assert.equal(result.summary, "done");
+          if (parentCompletion) assert.equal(result.summary, "done");
         } else {
           assert.equal(result.status, "running");
           if (wake === "child question") assert.isTrue(result.hasPendingQuestion);
@@ -1984,7 +2275,10 @@ describe("OrchestratorMcpService provider resolution", () => {
                 }),
                 providerRegistryLayer(providers),
                 adapterRegistryLayer([codexInstanceId, opencodeInstanceId]),
-                Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+                Layer.mock(ProjectService.ProjectService)({
+                  getById: () => Effect.succeedNone,
+                  workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+                }),
                 Layer.mock(SecretRequests.SecretRequests)({}),
                 Layer.mock(RemoteDelegation.RemoteDelegation)({}),
                 Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -2238,6 +2532,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ProjectService.ProjectService)({
             getById: () =>
               Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+            workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -2354,6 +2649,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ProjectService.ProjectService)({
             getById: () =>
               Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+            workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -2670,7 +2966,10 @@ describe("OrchestratorMcpService provider resolution", () => {
                 providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
                 providerSnapshot({ instanceId: altInstanceId, driver, model: "gpt-5.5" }),
               ]),
-              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              Layer.mock(ProjectService.ProjectService)({
+                getById: () => Effect.succeedNone,
+                workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+              }),
               Layer.mock(SecretRequests.SecretRequests)({}),
               Layer.mock(RemoteDelegation.RemoteDelegation)({}),
               Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -2944,7 +3243,10 @@ describe("OrchestratorMcpService provider resolution", () => {
               providerRegistryLayer([
                 providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
               ]),
-              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              Layer.mock(ProjectService.ProjectService)({
+                getById: () => Effect.succeedNone,
+                workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+              }),
               Layer.mock(SecretRequests.SecretRequests)({}),
               layerRemoteDelegation,
               Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -4048,6 +4350,12 @@ describe("OrchestratorMcpService thread lookup", () => {
     shells: ReadonlyArray<OrchestrationV2ThreadShell>,
     sent: Ref.Ref<number>,
     overrides: Partial<ThreadManagementService.ThreadManagementService["Service"]> = {},
+    project?: {
+      readonly id: ProjectId;
+      readonly updatedAt: string;
+      readonly workspaceRoot: string;
+    },
+    driver: "ohmypi" | "codex" = "ohmypi",
   ) =>
     layerOrchestratorService.pipe(
       Layer.provide(
@@ -4064,14 +4372,318 @@ describe("OrchestratorMcpService thread lookup", () => {
           Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
           Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
             list: () => Effect.succeed([]),
+            get: () => Effect.succeed({ driver } as never),
           }),
-          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              project?.id === id ? Effect.succeedSome(project as never) : Effect.succeedNone,
+          }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         ),
       ),
     );
+
+  it.effect("counts blocking operator cards without exposing them", () =>
+    Effect.gen(function* () {
+      const runId = RunId.make("run:operator-wait");
+      const queuedRunId = RunId.make("run:queued-behind-operator-wait");
+      const shell = liveThreadShell(bareId, { activeRunId: runId });
+      const sent = yield* Ref.make(0);
+      const now = yield* DateTime.now;
+      const running: OrchestrationV2ThreadProjection["runs"][number] = {
+        id: runId,
+        threadId: bareId,
+        ordinal: 3,
+        providerInstanceId: shell.providerInstanceId,
+        modelSelection: shell.modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:operator-wait"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "running",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      const queued = {
+        ...running,
+        id: queuedRunId,
+        ordinal: 2,
+        status: "queued",
+        startedAt: null,
+      } as const;
+      const turnItemId = TurnItemId.make("item:private-card");
+      const sync: OperatorRequestRecord = {
+        requestId: "private-card",
+        kind: "custom",
+        privilege: "user",
+        title: "Private card title",
+        reason: "Private card reason",
+        waitPolicy: { mode: "sync" },
+        status: "pending",
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+        expiresAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
+      };
+      let request = sync;
+      let cardRunId: RunId | null = null;
+      const card = (): Extract<OrchestrationV2TurnItem, { type: "operator_request" }> => ({
+        type: "operator_request",
+        request,
+        title: request.title,
+        id: request.turnItemId ?? turnItemId,
+        threadId: bareId,
+        runId: cardRunId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: request.status === "submitted" ? "completed" : "waiting",
+        startedAt: now,
+        completedAt: request.status === "submitted" ? now : null,
+        updatedAt: now,
+      });
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const read = () => mcp.readThread(client, { threadId: bareId, limit: 1, runLimit: 1 });
+        const wait = (id = runId) =>
+          mcp.waitForThread(client, { threadId: bareId, runId: id, timeoutMs: 15_000 });
+        const blocking = yield* read();
+        assert.equal(blocking.thread.pendingRequestCount, 1);
+        assert.notMatch(JSON.stringify(blocking), /private-card|Private card/);
+        const latest = yield* mcp.waitForThread(client, { threadId: bareId, timeoutMs: 15_000 });
+        assert.isTrue(latest.timedOut);
+        assert.notProperty(latest, "needsInput");
+        const runless = yield* wait();
+        assert.isTrue(runless.timedOut);
+        assert.isFalse(runless.needsInput);
+        assert.isFalse((yield* wait(queuedRunId)).needsInput);
+
+        cardRunId = runId;
+        const bound = yield* wait();
+        assert.isTrue(bound.needsInput);
+        assert.notMatch(JSON.stringify(bound), /private-card|Private card/);
+        // The later-created run was reordered ahead of the exact run being watched.
+        const blockedInQueue = yield* wait(queuedRunId);
+        assert.include(blockedInQueue, { runId: queuedRunId, needsInput: true });
+        assert.notMatch(JSON.stringify(blockedInQueue), /private-card|Private card/);
+
+        request = { ...sync, waitPolicy: { mode: "async" } };
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "async");
+        assert.isFalse((yield* wait()).needsInput, "async");
+        const published = yield* Deferred.make<void>();
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-request-" });
+        request = sync;
+        const requests = yield* makeOperatorRequests({
+          stateDir,
+          projection: {
+            listOperatorRequests: (lookup) =>
+              Effect.sync(() => {
+                const current = card();
+                return (lookup.requestId === undefined || lookup.requestId === request.requestId) &&
+                  (lookup.turnItemId === undefined || lookup.turnItemId === current.id)
+                  ? [current]
+                  : [];
+              }),
+          },
+          orchestrator: {
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                assert.equal(command.type, "operator_request.record");
+                if (command.type !== "operator_request.record")
+                  return yield* Effect.die("expected operator request command");
+                request = command.request;
+                if (request.requestId === "new-card") yield* Deferred.succeed(published, undefined);
+                return { sequence: 1, storedEvents: [] };
+              }),
+          },
+        });
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "orphan demoted at startup");
+
+        request = { ...sync, requestId: "another-card", waitPolicy: { mode: "async" } };
+        const waiting = yield* requests
+          .create({
+            requestId: "new-card",
+            threadId: bareId,
+            title: sync.title,
+            kind: sync.kind,
+            privilege: sync.privilege,
+            waitPolicy: sync.waitPolicy,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(published);
+        const live = yield* read();
+        assert.equal(live.thread.pendingRequestCount, 1);
+        yield* Fiber.interrupt(waiting);
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "demoted on disconnect");
+        request = { ...sync, status: "submitted" };
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "resolved");
+
+        request = sync;
+        yield* TestClock.adjust("1 second");
+        assert.equal((yield* read()).thread.pendingRequestCount, 0, "expired before cleanup");
+        assert.isFalse((yield* wait()).needsInput, "expired before cleanup");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            service([shell], sent, {
+              waitForThread: ({ runId }) =>
+                Effect.succeed({
+                  threadId: bareId,
+                  run: runId === queuedRunId ? queued : running,
+                  timedOut: true,
+                }),
+              getProjectThreadRecords: (_input, fields) =>
+                Effect.succeed({
+                  ...idleThreadProjection(shell),
+                  runs: fields.some((field) => field === "runs") ? [running, queued] : [],
+                  turnItems: fields.some((field) => field === "turnItems") ? [card()] : [],
+                }),
+              getRunCount: () => Effect.succeed(1),
+              getTimelinePage: () =>
+                Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+            }),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect.each(["ohmypi", "codex"] as const)(
+    "only dispatches Paperclip continuations with a matching send admission and driver (%s)",
+    (driver) =>
+      Effect.gen(function* () {
+        const workspaceRoot = process.cwd();
+        const primary = {
+          instanceId: ProviderInstanceId.make("ohmypi"),
+          model: "openai-codex/gpt-6.2-sol",
+          options: [{ id: "thinking", value: "medium" }],
+        };
+        const launched = liveThreadShell(ThreadId.make(`mcp:${bareId}`));
+        const target = {
+          ...launched,
+          modelSelection: primary,
+          providerInstanceId: primary.instanceId,
+          paperclipPolicy: {
+            rootThreadId: launched.id,
+            projectId: launched.projectId,
+            projectUpdatedAt: "revision",
+            workspaceRoot,
+            primary,
+          },
+        };
+        const admission = {
+          action: "send" as const,
+          threadId: target.id,
+          projectId: target.projectId,
+          projectUpdatedAt: "revision",
+          workspaceRoot,
+          expiresAt: 123,
+          requestId: "send-1",
+          primary: {
+            providerInstanceId: primary.instanceId,
+            model: primary.model,
+            options: primary.options,
+          },
+        };
+        const sent = yield* Ref.make(0);
+        const commands: CommandId[] = [];
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const input = { threadId: target.id, message: "Continue", mode: "queue" as const };
+          for (const paperclipAdmission of [
+            undefined,
+            { ...admission, threadId: bareId },
+            { ...admission, action: "start" as const },
+            { ...admission, workspaceRoot: "/wrong-checkout" },
+            {
+              ...admission,
+              primary: { ...admission.primary, options: [{ id: "thinking", value: "high" }] },
+            },
+          ]) {
+            const error = yield* mcp
+              .sendToThread(
+                paperclipAdmission === undefined ? client : { ...client, paperclipAdmission },
+                input,
+              )
+              .pipe(Effect.flip);
+            assert.equal(error.code, "capability_denied");
+          }
+          assert.lengthOf(commands, 0);
+          if (driver === "codex") {
+            const error = yield* mcp
+              .sendToThread({ ...client, paperclipAdmission: admission }, input)
+              .pipe(Effect.flip);
+            assert.equal(error.code, "capability_denied");
+            assert.lengthOf(commands, 0);
+            return;
+          }
+          const result = yield* mcp.sendToThread(
+            { ...client, paperclipAdmission: admission },
+            input,
+          );
+          const replay = yield* mcp.sendToThread(
+            { ...client, requestNamespace: "fresh-cli-session", paperclipAdmission: admission },
+            input,
+          );
+          assert.equal(result.runId, RunId.make("run:paperclip-continued"));
+          assert.include(replay, {
+            runId: RunId.make("run:paperclip-steered"),
+            originalRunId: result.runId,
+            status: "running",
+            delivery: "steered",
+          });
+          const prunedReplay = yield* mcp.sendToThread(
+            { ...client, requestNamespace: "after-pruning", paperclipAdmission: admission },
+            input,
+          );
+          assert.include(prunedReplay, {
+            runId: replay.runId,
+            originalRunIdPruned: true,
+            delivery: "steered",
+          });
+          assert.notProperty(prunedReplay, "originalRunId");
+          assert.deepEqual(commands, [commands[0], commands[0], commands[0]]);
+        }).pipe(
+          Effect.provide(
+            service(
+              [target],
+              sent,
+              {
+                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+                sendToThread: (input) => {
+                  commands.push(input.commandId);
+                  if (commands.length > 1) {
+                    return Effect.succeed({
+                      run: { id: RunId.make("run:paperclip-steered"), status: "running" },
+                      ...(commands.length === 2
+                        ? { originalRunId: RunId.make("run:paperclip-continued") }
+                        : { originalRunIdPruned: true }),
+                      delivery: "steered",
+                    } as never);
+                  }
+                  return Effect.succeed({
+                    run: { id: RunId.make("run:paperclip-continued"), status: "queued" },
+                    delivery: "queued",
+                  } as never);
+                },
+              },
+              { id: target.projectId, updatedAt: "revision", workspaceRoot },
+              driver,
+            ),
+          ),
+        );
+      }),
+  );
 
   it.effect("refuses waiting without orchestration capability before reading the target", () =>
     Effect.gen(function* () {

@@ -111,12 +111,15 @@ export default mergeConfig(
           },
         },
       ],
-      // SEA embeds one entry; expose the workers as hidden subcommands.
+      // The bootstrap embeds the CLI and its companion worker as assets.
       entry: packBootstrap
-        ? ["src/bin.ts"]
-        : packExecutable
-          ? ["src/binMain.ts"]
-          : ["src/bin.ts", "src/claude-history-worker.ts"],
+        ? { bin: "src/bin.ts" }
+        : {
+            ...(packExecutable
+              ? { binMain: "src/binMain.ts" }
+              : { bin: "src/bin.ts", "claude-history-worker": "src/claude-history-worker.ts" }),
+            "jxlNormalize.worker": "src/assets/jxlNormalize.worker.ts",
+          },
       outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
       sourcemap: !packExecutable,
       clean: true,

@@ -411,6 +411,10 @@
       "types": "./src/image.ts",
       "import": "./src/image.ts"
     },
+    "./jxlWasmMemory": {
+      "types": "./src/jxlWasmMemory.ts",
+      "import": "./src/jxlWasmMemory.ts"
+    },
     "./chatList": {
       "types": "./src/chatList.ts",
       "import": "./src/chatList.ts"

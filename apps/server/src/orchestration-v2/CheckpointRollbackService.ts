@@ -36,6 +36,7 @@ import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
+import * as Paperclip from "./PaperclipDispatchPolicy.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
@@ -405,55 +406,82 @@ export const layer: Layer.Layer<
         modelSelection,
       });
       const existingSession = context.providerSession;
-      const session = yield* sessions.open({
-        threadId: input.threadId,
-        providerSessionId: providerThread.providerSessionId,
-        modelSelection,
-        runtimePolicy: resolvedRuntimePolicy,
-        expectedDriver,
-        ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
-        ...(providerThread.nativeThreadRef?.nativeId == null
-          ? {}
-          : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-        ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-          ? {}
-          : {
-              initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
-            }),
-      });
-      if (setAside !== undefined) {
-        const { aside } = setAside;
-        setAside = undefined;
-        yield* fileSystem.remove(aside, { recursive: true, force: true }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Edit from here left a worktree folder set aside", {
-              worktreePath,
-              setAside: path.join(aside, "folder"),
-              cause,
-            }),
-          ),
-        );
+      const admission = context.thread.paperclipPolicy;
+      if (admission !== undefined) {
+        const project = yield* projects.get(context.thread.projectId);
+        if (
+          Option.isNone(project) ||
+          !(yield* Paperclip.matchesCheckout(admission, {
+            id: project.value.projectId,
+            updatedAt: project.value.updatedAt,
+            workspaceRoot: project.value.workspaceRoot,
+          }))
+        ) {
+          return yield* new CheckpointRollbackExecutionError({
+            reason: "unexpected-failure",
+            threadId: input.threadId,
+            providerThreadId: input.providerThreadId,
+            checkpointId: input.checkpointId,
+            cause: new Error("The checkout does not match the Paperclip dispatch policy."),
+          });
+        }
       }
+      const providerSessionId = providerThread.providerSessionId;
+      const snapshot = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const sessionLease = yield* Effect.scope;
+          const session = yield* sessions.open({
+            threadId: input.threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+            expectedDriver,
+            lease: sessionLease,
+            ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
+            ...(providerThread.nativeThreadRef?.nativeId == null
+              ? {}
+              : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+            ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+              ? {}
+              : {
+                  initialProviderItemIdentityVersion:
+                    providerThread.nativeMetadata.itemIdentityVersion,
+                }),
+          });
+          if (setAside !== undefined) {
+            const { aside } = setAside;
+            setAside = undefined;
+            yield* fileSystem.remove(aside, { recursive: true, force: true }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Edit from here left a worktree folder set aside", {
+                  worktreePath,
+                  setAside: path.join(aside, "folder"),
+                  cause,
+                }),
+              ),
+            );
+          }
 
-      // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
-      const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
-      const providerThreadTurns = context.providerTurns.filter(
-        (turn) =>
-          turn.providerThreadId === providerThread.id &&
-          (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
+          // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
+          const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
+          const providerThreadTurns = context.providerTurns.filter(
+            (turn) =>
+              turn.providerThreadId === providerThread.id &&
+              (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
+          );
+
+          // A first prompt stopped before the provider started left no native conversation to rewind.
+          const providerNeverStarted =
+            providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
+          return runsToRollback.length === 0 || providerNeverStarted
+            ? { providerThread }
+            : yield* session.rollbackThread({
+                providerThread,
+                target: rollbackTarget,
+                providerThreadTurns,
+              });
+        }),
       );
-
-      // A first prompt stopped before the provider started left no native conversation to rewind.
-      const providerNeverStarted =
-        providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
-      const snapshot =
-        runsToRollback.length === 0 || providerNeverStarted
-          ? { providerThread }
-          : yield* session.rollbackThread({
-              providerThread,
-              target: rollbackTarget,
-              providerThreadTurns,
-            });
       if (restoreFiles) {
         yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
       }

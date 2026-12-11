@@ -1,5 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Pure synchronous path/URI anchoring inside buildPiRpcLaunch.
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { trimUnescapedCliArgEdges } from "@t3tools/contracts";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { anchorResolvedExecutablePath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
@@ -12,6 +16,7 @@ import {
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
   "--continue",
@@ -250,6 +255,95 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
   return dest;
 });
 
+/**
+ * Decodes `file://` URIs the way upstream Pi does (`fileURLToPath`) so anchoring never turns
+ * `file:///...` into a broken cwd-relative path (R62). Returns `undefined` when `raw` is not a
+ * valid `file://` URI.
+ */
+export function tryDecodePiFileUri(
+  raw: string,
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
+): string | undefined {
+  if (!/^file:\/\//i.test(raw)) return undefined;
+  try {
+    return NodeURL.fileURLToPath(raw, { windows: platform === "win32" });
+  } catch {
+    return undefined;
+  }
+}
+
+// Anchor session-directory operands without treating other flags' values as flags.
+function anchorPiSessionDirLaunchArgs(
+  args: ReadonlyArray<string>,
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
+): ReadonlyArray<string> {
+  const isWindows = platform === "win32";
+  const anchorIfRelative = (value: string): string => {
+    const trimmed = value.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed === "~" ||
+      trimmed.startsWith("~/") ||
+      trimmed.startsWith("~\\")
+    ) {
+      return value;
+    }
+    if (/^file:\/\//i.test(trimmed)) {
+      return tryDecodePiFileUri(trimmed, platform) ?? value;
+    }
+    if (isWindows) {
+      return /^[a-zA-Z]:[\\/]/.test(trimmed) || /^[\\/]{2}/.test(trimmed)
+        ? value
+        : anchorResolvedExecutablePath(value, "win32");
+    }
+    return value.startsWith("/") ? value : NodePath.posix.resolve(value);
+  };
+  const rewritten: Array<string> = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--") {
+      rewritten.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--session-dir" && index + 1 < args.length) {
+      rewritten.push(arg, anchorIfRelative(args[index + 1]!));
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--session-dir=")) {
+      const value = arg.slice("--session-dir=".length);
+      rewritten.push(`--session-dir=${anchorIfRelative(value)}`);
+      continue;
+    }
+    if (PI_ARGUMENTS_WITH_VALUES.has(arg)) {
+      rewritten.push(arg);
+      if (index + 1 < args.length) {
+        rewritten.push(args[index + 1]!);
+        index += 1;
+      }
+      continue;
+    }
+    if (PI_ARGUMENTS_WITHOUT_VALUES.has(arg) || (arg.startsWith("--") && arg.includes("="))) {
+      rewritten.push(arg);
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      rewritten.push(arg);
+      if (
+        args[index + 1] !== undefined &&
+        !args[index + 1]!.startsWith("-") &&
+        !args[index + 1]!.startsWith("@")
+      ) {
+        rewritten.push(args[index + 1]!);
+        index += 1;
+      }
+      continue;
+    }
+    rewritten.push(arg);
+  }
+  return rewritten;
+}
+
 export function buildPiRpcLaunch(input: {
   readonly launchArgs: ReadonlyArray<string>;
   readonly environment: NodeJS.ProcessEnv;
@@ -263,6 +357,7 @@ export function buildPiRpcLaunch(input: {
   readonly disableExtensions?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly platform?: NodeJS.Platform;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
@@ -273,8 +368,10 @@ export function buildPiRpcLaunch(input: {
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
       : input.launchArgs;
-  const launchArgs =
-    input.disableTools === true ? withoutToolSelectionArgs(extensionSafeArgs) : extensionSafeArgs;
+  const launchArgs = anchorPiSessionDirLaunchArgs(
+    input.disableTools === true ? withoutToolSelectionArgs(extensionSafeArgs) : extensionSafeArgs,
+    input.platform,
+  );
   const args = [
     "--mode",
     "rpc",
@@ -297,10 +394,19 @@ export function buildPiRpcLaunch(input: {
     args.push("--extension", input.extensionPath);
   }
   const environment = { ...input.environment };
-  // MCP credentials belong to this T3 session; discard inherited server/parent credentials.
-  delete environment[T3_MCP_URL_ENV];
-  delete environment[T3_MCP_BEARER_ENV];
-  delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  // MCP credentials and T3 bridge controls belong to this T3 session; discard any
+  // inherited or workspace-injected spellings (case-insensitively for Windows).
+  const reservedBridgeKeys = new Set([
+    T3_MCP_URL_ENV.toUpperCase(),
+    T3_MCP_BEARER_ENV.toUpperCase(),
+    T3_PI_MCP_EXTENSION_PATH_ENV.toUpperCase(),
+    T3_PI_RUNTIME_MODE_ENV.toUpperCase(),
+  ]);
+  for (const key of Object.keys(environment)) {
+    if (reservedBridgeKeys.has(key.toUpperCase())) {
+      delete environment[key];
+    }
+  }
 
   return {
     args,

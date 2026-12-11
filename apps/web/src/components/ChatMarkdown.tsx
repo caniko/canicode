@@ -73,7 +73,11 @@ import {
   markdownImageSourceFragment,
 } from "@t3tools/client-runtime/markdown-images";
 import { mediaUrlReference } from "@t3tools/client-runtime/media-reference";
-import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
+import {
+  mediaKindFromPath,
+  mediaMimeType,
+  mediaMimeTypeFromExtension,
+} from "@t3tools/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import * as Cause from "effect/Cause";
@@ -1830,6 +1834,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <ChatMarkdownImage
           key={mediaSrc}
           src={mediaSrc}
+          mimeType={mediaMimeType(imageSource.uri) ?? undefined}
           alt={altText}
           copyMarkdown={copyMarkdown}
           standalone={standalone}
@@ -1849,6 +1854,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <ChatMarkdownImage
           key={hostSrc}
           src={hostSrc}
+          fileName={imageSource.path}
           alt={altText}
           copyMarkdown={copyMarkdown}
           standalone={standalone}

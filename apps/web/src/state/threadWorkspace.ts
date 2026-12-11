@@ -1,6 +1,8 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ThreadWorkspaceMoveSelection } from "@t3tools/client-runtime/thread-workspace-move";
 import type {
   EnvironmentId,
+  ProjectId,
   ScopedThreadRef,
   ThreadWorkspaceDestination,
 } from "@t3tools/contracts";
@@ -25,10 +27,40 @@ export const canMoveThreadWorkspaceAtom = Atom.family((environmentId: Environmen
   ),
 );
 
-export interface ThreadWorkspaceDialogRequest {
-  readonly thread: ScopedThreadRef;
+interface ThreadWorkspaceDialogOptions {
+  readonly candidateProjectIds?: ReadonlyArray<ProjectId>;
+}
+
+export interface ThreadWorkspaceDialogRequest extends ThreadWorkspaceDialogOptions {
+  readonly id: number;
+  readonly kind: "single" | "bulk";
+  readonly threads: readonly [ScopedThreadRef, ...ScopedThreadRef[]];
   readonly mode: "project" | "scratch";
 }
+
+interface FailedThreadWorkspaceMove {
+  readonly target: ThreadWorkspaceMoveSelection;
+  readonly error: string;
+}
+
+const failedThreadWorkspaceMoves = new Map<string, FailedThreadWorkspaceMove>();
+
+export function recordFailedThreadWorkspaceMove(
+  thread: ScopedThreadRef,
+  failure: FailedThreadWorkspaceMove,
+) {
+  failedThreadWorkspaceMoves.set(scopedThreadKey(thread), failure);
+}
+
+export function clearFailedThreadWorkspaceMove(thread: ScopedThreadRef) {
+  failedThreadWorkspaceMoves.delete(scopedThreadKey(thread));
+}
+
+export function readFailedThreadWorkspaceMove(thread: ScopedThreadRef) {
+  return failedThreadWorkspaceMoves.get(scopedThreadKey(thread));
+}
+
+let nextDialogId = 0;
 
 export const threadWorkspaceDialogAtom = Atom.make<ThreadWorkspaceDialogRequest | null>(null).pipe(
   Atom.keepAlive,
@@ -36,7 +68,7 @@ export const threadWorkspaceDialogAtom = Atom.make<ThreadWorkspaceDialogRequest 
 
 registerThreadOverlay((threadKey) => {
   const current = appAtomRegistry.get(threadWorkspaceDialogAtom);
-  if (current !== null && scopedThreadKey(current.thread) !== threadKey) {
+  if (current?.kind === "single" && scopedThreadKey(current.threads[0]) !== threadKey) {
     appAtomRegistry.set(threadWorkspaceDialogAtom, null);
   }
   const palette = useCommandPaletteStore.getState();
@@ -59,7 +91,27 @@ export function openThreadWorkspaceDialog(
     }
     return;
   }
-  appAtomRegistry.set(threadWorkspaceDialogAtom, { thread, mode });
+  appAtomRegistry.set(threadWorkspaceDialogAtom, {
+    id: ++nextDialogId,
+    kind: "single",
+    threads: [thread],
+    mode,
+  });
+}
+
+export function openBulkThreadWorkspaceDialog(
+  threads: ReadonlyArray<ScopedThreadRef>,
+  options?: ThreadWorkspaceDialogOptions,
+) {
+  const [first, ...rest] = threads;
+  if (!first || rest.some((thread) => thread.environmentId !== first.environmentId)) return;
+  appAtomRegistry.set(threadWorkspaceDialogAtom, {
+    ...options,
+    id: ++nextDialogId,
+    kind: "bulk",
+    threads: [first, ...rest],
+    mode: "project",
+  });
 }
 
 /** Closes the dialog only while it still shows `request`, so a late move result spares a newer one. */

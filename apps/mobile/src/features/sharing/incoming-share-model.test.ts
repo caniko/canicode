@@ -15,6 +15,22 @@ const nativeImage = vi.hoisted(() => ({
   resize: vi.fn(),
 }));
 
+const jxl = vi.hoisted(() => ({
+  platform: { OS: "ios" },
+  normalizeJpegXL: vi.fn(),
+  delete: vi.fn(),
+}));
+vi.mock("react-native", () => ({ Platform: jxl.platform }));
+vi.mock("expo", () => ({ requireNativeModule: () => ({ normalizeJpegXL: jxl.normalizeJpegXL }) }));
+vi.mock("expo-file-system", () => ({
+  File: class {
+    constructor(readonly uri: string) {}
+    delete() {
+      jxl.delete(this.uri);
+    }
+  },
+}));
+
 vi.mock("expo-image-manipulator", () => ({
   SaveFormat: { PNG: "png", JPEG: "jpeg" },
   ImageManipulator: {
@@ -140,6 +156,108 @@ describe("incoming native shares", () => {
     expect(draft.warnings).toEqual([]);
     expect(removeOwnedFile).not.toHaveBeenCalledWith(persistedUri);
   });
+
+  it.each([
+    { platform: "ios", shareType: "image" },
+    { platform: "android", shareType: "file" },
+    { platform: "android", shareType: "image" },
+  ] as const)(
+    "handles a generic MIME JPEG XL $shareType share on $platform",
+    async ({ platform, shareType }) => {
+      jxl.platform.OS = platform;
+      jxl.normalizeJpegXL.mockReset();
+      jxl.delete.mockClear();
+      const uri = "file:///shared/art.JXL";
+      const rendered = "file:///cache/transcoded.jpg";
+      const stored = "file:///documents/attachment";
+      jxl.normalizeJpegXL.mockResolvedValue(rendered);
+      const readBase64 = vi.fn(async () => {
+        throw new Error("file-backed shares must not read raw bytes");
+      });
+      const persistFile = vi.fn(async () => stored);
+      const removeOwnedFile = vi.fn();
+      const draft = await buildIncomingShareDraft({
+        id: "share-jxl",
+        createdAt: "2026-07-15T10:00:00.000Z",
+        payloads: [{ shareType, value: uri, mimeType: "application/octet-stream" }],
+        resolvedPayloads: [],
+        fileReader: {
+          readBase64,
+          persistFile,
+          readSize: async (target) => (target === stored && platform === "ios" ? 4 : 42),
+          removeOwnedFile,
+        },
+      });
+
+      if (platform === "ios") {
+        expect(draft.attachments).toEqual([
+          expect.objectContaining({
+            type: "image",
+            name: "art.jpg",
+            mimeType: "image/jpeg",
+            sizeBytes: 4,
+            fileUri: stored,
+          }),
+        ]);
+        expect(persistFile).toHaveBeenCalledExactlyOnceWith(rendered, "art.jpg");
+        expect(jxl.delete).toHaveBeenCalledWith(rendered);
+      } else {
+        expect(draft.attachments).toEqual([
+          expect.objectContaining({
+            type: "file",
+            name: "art.JXL",
+            mimeType: "image/jxl",
+            fileUri: stored,
+          }),
+        ]);
+        expect(persistFile).toHaveBeenCalledExactlyOnceWith(uri, "art.JXL");
+        const selected = (maxUploadBytes: number | undefined) =>
+          selectIncomingShareAttachmentsForServer({
+            attachments: draft.attachments,
+            allowNormalizedJxl: true,
+            serverConfig: {
+              environment: {
+                capabilities: {
+                  fileAttachments: { maxUploadBytes: 100 },
+                  ...(maxUploadBytes === undefined
+                    ? {}
+                    : {
+                        normalizedImageUploads: { maxUploadBytes, mimeTypes: ["image/jxl"] },
+                      }),
+                },
+              },
+            },
+          });
+        expect(selected(42)).toMatchObject({
+          status: "ready",
+          warnings: [],
+          attachments: [
+            {
+              type: "image",
+              name: "art.JXL",
+              mimeType: "image/jxl",
+              fileUri: stored,
+              previewUri: "",
+            },
+          ],
+        });
+        expect(selected(41)).toEqual({
+          status: "ready",
+          attachments: draft.attachments,
+          warnings: [],
+        });
+        expect(selected(undefined)).toEqual({
+          status: "ready",
+          attachments: draft.attachments,
+          warnings: [],
+        });
+      }
+      if (platform === "android") expect(jxl.normalizeJpegXL).not.toHaveBeenCalled();
+      expect(readBase64).not.toHaveBeenCalled();
+      expect(removeOwnedFile).toHaveBeenCalledWith(uri);
+      expect(removeOwnedFile).not.toHaveBeenCalledWith(stored);
+    },
+  );
 
   it("skips oversized images and releases the temporary native file", async () => {
     const image: SharePayload = {

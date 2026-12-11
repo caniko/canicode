@@ -342,6 +342,7 @@ export interface ThreadPendingUserInput {
   readonly createdAt: string;
   readonly questions: ReadonlyArray<ThreadUserInputQuestion>;
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
+  readonly responseUnavailableReason?: string;
   readonly responseMode?: "message";
   readonly dismissible: boolean;
 }
@@ -514,6 +515,9 @@ export function derivePendingThreadRequests(
           multiSelect: question.multiSelect ?? false,
         })),
         responseCapability,
+        ...(request.responseCapability.type === "not_resumable"
+          ? { responseUnavailableReason: request.responseCapability.reason }
+          : {}),
         dismissible: item.responseMode === "message" || responseCapability === "message",
         ...(item.responseMode === "message" || responseCapability === "message"
           ? { responseMode: "message" as const }

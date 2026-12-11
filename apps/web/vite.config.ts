@@ -137,6 +137,7 @@ const browserTestProject = {
       "entities",
       "dompurify",
       "jszip",
+      "jxl-oxide-wasm",
       "pdfjs-dist",
       "sql.js",
       "tiff",

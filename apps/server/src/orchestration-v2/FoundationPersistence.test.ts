@@ -874,7 +874,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           );
         yield* Deferred.await(readStarted);
         yield* sink.write({
-          events: Array.from({ length: LIVE_STREAM_MAX_ITEMS + 1 }, (_, index) => ({
+          events: Array.from({ length: 1_025 }, (_, index) => ({
             id: EventId.make(`event:blocked-${phase}:${index}`),
             type: "thread.metadata-updated" as const,
             threadId: thread.id,

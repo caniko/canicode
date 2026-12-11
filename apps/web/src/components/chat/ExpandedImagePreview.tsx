@@ -21,6 +21,7 @@ import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";
 import type { MediaActionSource } from "../media/MediaActions";
 import { resolveProtocolRelativeMediaUrl } from "../media/mediaContent";
 import { isHeicImageFile } from "../../lib/imageCompression";
+import { isJxlImageFile } from "../../lib/jxlDecoder";
 import type { EditedImage, ImageAnnotationTarget } from "./ImageAnnotationOverlay";
 
 export interface ExpandedImageItem {
@@ -200,7 +201,8 @@ export function buildExpandedImagePreview(
             file:
               "file" in image &&
               image.file instanceof File &&
-              !isHeicImageFile({ name: image.name, type: image.mimeType })
+              !isHeicImageFile({ name: image.name, type: image.mimeType }) &&
+              !isJxlImageFile({ name: image.name, type: image.mimeType })
                 ? image.file
                 : null,
           },

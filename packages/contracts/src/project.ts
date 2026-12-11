@@ -206,6 +206,43 @@ export const ProjectSnapshot = Schema.Struct({
 });
 export type ProjectSnapshot = typeof ProjectSnapshot.Type;
 
+export const ProjectImportItem = Schema.Struct({
+  title: Schema.String,
+  workspaceRoot: Schema.String,
+});
+export type ProjectImportItem = typeof ProjectImportItem.Type;
+
+export const ProjectImportResultStatus = Schema.Literals([
+  "created",
+  "existing",
+  "moved",
+  "skipped",
+  "failed",
+]);
+export type ProjectImportResultStatus = typeof ProjectImportResultStatus.Type;
+
+export const ProjectImportItemResult = Schema.Struct({
+  workspaceRoot: Schema.String,
+  status: ProjectImportResultStatus,
+  error: Schema.optionalKey(Schema.String),
+});
+export type ProjectImportItemResult = typeof ProjectImportItemResult.Type;
+
+export const ProjectImportInput = Schema.Struct({
+  projects: Schema.Array(ProjectImportItem),
+});
+export type ProjectImportInput = typeof ProjectImportInput.Type;
+
+export const ProjectImportResult = Schema.Struct({
+  created: Schema.Number,
+  existing: Schema.Number,
+  moved: Schema.Number,
+  skipped: Schema.Number,
+  failed: Schema.Number,
+  results: Schema.Array(ProjectImportItemResult),
+});
+export type ProjectImportResult = typeof ProjectImportResult.Type;
+
 export const ProjectCreatePayload = Schema.Struct({
   title: TrimmedNonEmptyString,
   workspaceRoot: TrimmedNonEmptyString,

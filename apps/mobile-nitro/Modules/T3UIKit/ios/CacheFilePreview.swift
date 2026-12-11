@@ -9,6 +9,10 @@ extension HybridT3UIKit {
       CacheFilePreview.present(paths: paths, names: names, index: Int(index))
     }
   }
+
+  func openCacheFile(path: String, name: String) throws {
+    try previewCacheFiles(paths: [path], names: [name], index: 0)
+  }
 }
 
 private final class PreviewItem: NSObject, QLPreviewItem {

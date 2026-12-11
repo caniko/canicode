@@ -29,6 +29,7 @@ import {
   isWorkspaceImagePreviewPath,
   mediaMimeTypeFromExtension,
 } from "@t3tools/shared/filePreview";
+import { supportsRawJxlPreview } from "../../lib/rawJxlPreview";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -214,10 +215,18 @@ function normalizeRouteLine(value: string | null): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function isUnpreviewableJxl(path: string): boolean {
+  return !supportsRawJxlPreview && /\.jxl$/i.test(path);
+}
+
+function canPreviewWorkspaceImage(path: string): boolean {
+  return isWorkspaceImagePreviewPath(path) && !isUnpreviewableJxl(path);
+}
+
 function defaultViewMode(path: string | null): FileViewMode {
   return path !== null &&
     (isWorkspaceBrowserPreviewPath(path) ||
-      isWorkspaceImagePreviewPath(path) ||
+      canPreviewWorkspaceImage(path) ||
       isVideoPreviewFile(path) ||
       isAudioPreviewFile(path) ||
       filePreviewKind({ name: path }) === "epub" ||
@@ -281,7 +290,7 @@ function FileContent(props: {
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const delimiter = filePreviewDelimiter({ name: props.relativePath });
   const isBrowserFile = isWorkspaceBrowserPreviewPath(props.relativePath);
-  const isImageFile = isWorkspaceImagePreviewPath(props.relativePath);
+  const isImageFile = canPreviewWorkspaceImage(props.relativePath);
   const isVideoFile = isVideoPreviewFile(props.relativePath);
   const isAudioFile = isAudioPreviewFile(props.relativePath);
   const isEpubFile = filePreviewKind({ name: props.relativePath }) === "epub";
@@ -339,6 +348,14 @@ function FileContent(props: {
 
   if (props.activeMode === "preview" && isBrowserFile) {
     return <WorkspaceFileWebPreview uri={props.previewUri} />;
+  }
+
+  if (isUnpreviewableJxl(props.relativePath)) {
+    return (
+      <View className="flex-1 items-center justify-center bg-sheet px-6">
+        <EmptyState title={gt`Preview unavailable`} detail={basename(props.relativePath)} />
+      </View>
+    );
   }
 
   if (props.fileError && props.fileContents === null) {
@@ -713,7 +730,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const isBrowserFile =
     relativePath !== null && !isVideoFile && isWorkspaceBrowserPreviewPath(relativePath);
   const isImageFile =
-    relativePath !== null && !isVideoFile && isWorkspaceImagePreviewPath(relativePath);
+    relativePath !== null && !isVideoFile && canPreviewWorkspaceImage(relativePath);
+  const isRawJxl = relativePath !== null && isUnpreviewableJxl(relativePath);
   const canPreview =
     relativePath !== null &&
     (isMarkdownPreviewFile(relativePath) ||
@@ -732,11 +750,13 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const resolvedActiveMode =
     isVideoFile || isAudioFile || isEpubFile ? "preview" : canPreview ? activeMode : "source";
   // Metadata is needed only to distinguish directories; file contents can load concurrently.
-  const needsFileContents = needsWorkspaceFileContents({
-    relativePath,
-    metadataKind: metadata.data?.kind,
-    activeMode: resolvedActiveMode,
-  });
+  const needsFileContents =
+    !isRawJxl &&
+    needsWorkspaceFileContents({
+      relativePath,
+      metadataKind: metadata.data?.kind,
+      activeMode: resolvedActiveMode,
+    });
   const fileQuery = useEnvironmentQuery(
     canReadFiles &&
       environmentId !== null &&
@@ -763,7 +783,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const assetPreviewPath =
     !metadataPending &&
     directoryPath === null &&
-    (isBrowserFile || isImageFile || isVideoFile || isAudioFile || isEpubFile)
+    (isBrowserFile || isImageFile || isVideoFile || isAudioFile || isEpubFile || isRawJxl)
       ? relativePath
       : null;
   const assetPreview = useWorkspaceFileAssetUrlState({
@@ -820,13 +840,14 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     assetPreview.resource !== null &&
     "path" in assetPreview.resource &&
     typeof assetPreview.resource.path === "string" &&
-    (isImageFile || isVideoFile)
+    (isImageFile || isVideoFile || isRawJxl)
       ? {
           reference: mediaFileReference(assetPreview.resource.path, cwd),
           name: basename(relativePath),
-          mimeType:
-            mediaMimeTypeFromExtension(relativePath.slice(relativePath.lastIndexOf("."))) ??
-            "application/octet-stream",
+          mimeType: isRawJxl
+            ? "application/octet-stream"
+            : (mediaMimeTypeFromExtension(relativePath.slice(relativePath.lastIndexOf("."))) ??
+              "application/octet-stream"),
           environmentId,
           ...(threadId === null ? {} : { threadId }),
           resource: assetPreview.resource,
@@ -944,7 +965,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
           } as const)
         : null,
-      resolvedActiveMode === "source"
+      resolvedActiveMode === "source" && !isRawJxl
         ? ({
             id: "word-wrap",
             title: appearance.codeWordBreak ? gt`Disable word wrap` : gt`Enable word wrap`,

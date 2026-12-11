@@ -1,4 +1,4 @@
-import { mediaKindFromPath } from "@t3tools/shared/mediaPreview";
+import { mediaKindFromPath, mediaMimeType } from "@t3tools/shared/mediaPreview";
 import { mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";
@@ -22,10 +22,12 @@ export function markdownImageGallery(
     const linkedSource =
       resolveExternalWebLinkHost(href) !== null ? resolveProtocolRelativeMediaUrl(href) : null;
     const reference = mediaUrlReference(href);
+    const linkedMimeType = linkedSource ? mediaMimeType(href) : null;
     const item = linkedSource
       ? {
           ...registered,
           src: linkedSource,
+          ...(linkedMimeType ? { mimeType: linkedMimeType } : {}),
           originalUrl: href,
           actionsSource: {
             kind: "image" as const,

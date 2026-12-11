@@ -196,6 +196,11 @@ const make = Effect.gen(function* () {
       if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
         return yield* new ThreadWorkspaceError({ reason: "Thread is unavailable." });
       }
+      if (thread.paperclipPolicy !== undefined) {
+        return yield* new ThreadWorkspaceError({
+          reason: "Paperclip threads cannot move outside their admitted checkout.",
+        });
+      }
       if (
         thread.lineage.relationshipToParent === "subagent" ||
         thread.handoff?.state === "pending" ||

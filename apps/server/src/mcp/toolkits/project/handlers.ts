@@ -1,5 +1,4 @@
 import {
-  CommandId,
   MessageId,
   type ModelSelection,
   ThreadId,
@@ -11,13 +10,13 @@ import {
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
-import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import * as Paperclip from "../../../orchestration-v2/PaperclipDispatchPolicy.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -186,18 +185,6 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   return { type: "worktree" as const, baseRef: branch };
 });
 
-/** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
-const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
-  namespace: string,
-  key: string,
-) {
-  const crypto = yield* Digest.Digest;
-  // @effect-diagnostics-next-line globalJsonInEffect:off - a JSON pair keeps the caller apart from the key.
-  const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
-  const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
-  return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
-});
-
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -227,25 +214,62 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
 );
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  t3_thread_launch: McpToolAccess.startsThreads(
-    (input) => input,
+const launchThread = (requiresAdmission: boolean) =>
+  McpToolAccess.startsThreads(
+    (input: typeof ProjectToolkit.tools.t3_thread_launch.parametersSchema.Type) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
+        const admission = scope.paperclipAdmission;
+        if (requiresAdmission && admission?.action !== "start") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Starting a Paperclip thread requires its signed start admission.",
+          });
+        }
+        const admittedSelection = input.modelSelection;
+        const driverKind =
+          admission === undefined || admittedSelection === undefined
+            ? undefined
+            : yield* ProviderAdapterRegistry.resolveDriverKind(
+                yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+                admittedSelection.instanceId,
+              );
+        if (
+          admission !== undefined &&
+          (admission.action !== "start" ||
+            scope.thread !== undefined ||
+            scope.client === undefined ||
+            scope.client.linked === true ||
+            input.scratch === true ||
+            (input.workspaceStrategy !== undefined && input.workspaceStrategy.type !== "root") ||
+            !Paperclip.matchesPrimary(admission, admittedSelection, { driverKind }))
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Paperclip requires its admitted primary tuple and pinned project checkout.",
+          });
+        }
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
         const commandId =
-          input.clientRequestId === undefined
-            ? yield* newCommandId()
-            : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          admission !== undefined
+            ? Paperclip.startAdmissionCommandId(admission.requestId)
+            : input.clientRequestId === undefined
+              ? yield* newCommandId()
+              : Paperclip.launchCommandId(scope.requestNamespace, input.clientRequestId);
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
         const attachments = input.attachments ?? [];
-        if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
+        if (
+          admission === undefined &&
+          input.generateTitle === true &&
+          !input.message?.trim() &&
+          attachments.length === 0
+        )
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "Title generation requires a message or attachments. No thread was created.",
@@ -293,7 +317,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         // with and skips the checks only a new launch needs, which the project
         // may no longer pass, such as a base branch deleted since.
         const launched =
-          input.clientRequestId === undefined
+          input.clientRequestId === undefined && admission === undefined
             ? null
             : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
         const launchedModel =
@@ -305,7 +329,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "A launch retry must use the original project.",
           });
         const project =
-          replaying && input.workspaceStrategy?.type !== "existing_worktree"
+          admission === undefined &&
+          replaying &&
+          input.workspaceStrategy?.type !== "existing_worktree"
             ? undefined
             : yield* Project.ProjectService.pipe(
                 Effect.flatMap((projects) => projects.getById(projectId)),
@@ -323,6 +349,87 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   }),
                 ),
               );
+        if (admission !== undefined) {
+          if (project === undefined || !(yield* Paperclip.matchesCheckout(admission, project))) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The Paperclip project or checkout no longer matches the admission.",
+            });
+          }
+          if (
+            launched !== null &&
+            (launched.paperclipPolicy === undefined ||
+              launched.deletedAt !== null ||
+              launched.worktreePath !== null ||
+              launched.paperclipPolicy.rootThreadId !== threadId ||
+              launched.paperclipPolicy.projectId !== admission.projectId ||
+              launched.paperclipPolicy.projectUpdatedAt !== admission.projectUpdatedAt ||
+              launched.paperclipPolicy.workspaceRoot !== admission.workspaceRoot ||
+              !Paperclip.matchesPrimary(admission, launched.paperclipPolicy.primary, {
+                driverKind,
+              }) ||
+              !Paperclip.matchesPrimary(admission, launched.modelSelection, { driverKind }))
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "A Paperclip launch retry must match the admitted thread.",
+            });
+          }
+          if (launched !== null) {
+            const receipt = yield* context.threads
+              .getCommandReceipt(Paperclip.initialMessageCommandId(commandId))
+              .pipe(Effect.mapError(unavailable));
+            if (Option.isSome(receipt)) {
+              if (
+                receipt.value.status !== "accepted" ||
+                receipt.value.threadId !== threadId ||
+                receipt.value.commandType !== "message.dispatch"
+              ) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "The original Paperclip launch message was not accepted.",
+                });
+              }
+              const { runs } = yield* context.threads
+                .getThreadRecords(threadId, ["runs"])
+                .pipe(Effect.mapError(unavailable));
+              const run = Paperclip.originalRunForMessage(runs, messageId);
+              if (run === undefined) return yield* unavailable();
+              if (run.status === "preparing") {
+                const launch = yield* ThreadLaunch.ThreadLaunchService;
+                yield* launch.prepareRun({ commandId, threadId, runId: run.id });
+              }
+              return {
+                threadId,
+                link: McpInvocationContext.threadLinkFor(scope, threadId, launched.title),
+                projectId,
+                modelSelection: launched.modelSelection,
+                runId: run.id,
+                status: run.status,
+              };
+            }
+            if (!input.message?.trim() && attachments.length === 0) {
+              const creation = yield* context.threads
+                .getCommandReceipt(commandId)
+                .pipe(Effect.mapError(unavailable));
+              if (
+                Option.isSome(creation) &&
+                creation.value.status === "accepted" &&
+                creation.value.threadId === threadId &&
+                creation.value.commandType === "thread.create"
+              ) {
+                return {
+                  threadId,
+                  link: McpInvocationContext.threadLinkFor(scope, threadId, launched.title),
+                  projectId,
+                  modelSelection: launched.modelSelection,
+                  runId: null,
+                  status: null,
+                };
+              }
+            }
+          }
+        }
         const workspaceStrategy =
           project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
             ? {
@@ -333,68 +440,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               }
             : input.workspaceStrategy;
-        let validatedModelSelection = input.modelSelection;
-        if (!replaying && input.modelSelection !== undefined) {
-          const requestedSelection = input.modelSelection;
-          const { instanceId, model } = requestedSelection;
-          const registry = yield* ProviderRegistry.ProviderRegistry;
-          // The thread runs in this folder, whose own provider config can add models.
-          const cwd =
-            workspaceStrategy?.type === "existing_worktree"
-              ? workspaceStrategy.worktreePath
-              : project?.workspaceRoot;
-          const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
-            providers: ReadonlyArray<ServerProvider>,
-          ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
-            const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-              (candidate) => candidate.instanceId === instanceId,
-            );
-            // Checked with the same provider snapshot that validates the options below.
-            yield* refuseAgentModePick({
-              callerRuntimeMode: context.limits.runtimeMode,
-              picked: requestedSelection.options,
-              descriptors: providerOptionDescriptors(provider),
-              held:
-                caller?.modelSelection.instanceId === instanceId
-                  ? caller.modelSelection.options
-                  : undefined,
-            });
-            if (provider === undefined) return requestedSelection;
-            const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
-              provider,
-              model,
-              requestedSelection.options,
-            );
-            if (optionCatalogModel === undefined) {
-              yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
-            }
-            const options = yield* OrchestrationMcp.validateModelOptions(
-              provider,
-              model,
-              requestedSelection.options,
-              optionCatalogModel,
-            );
-            return options === undefined || options === requestedSelection.options
-              ? requestedSelection
-              : { ...requestedSelection, options };
-          });
-          const checked = validateSelection(yield* registry.getProviders);
-          validatedModelSelection = yield* cwd === undefined
-            ? checked
-            : checked.pipe(
-                Effect.catchIf(
-                  (error) => error.code === "model_unavailable",
-                  () =>
-                    Project.ProjectService.pipe(
-                      Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),
-                      Effect.flatMap((scanCwd) =>
-                        registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
-                      ),
-                      Effect.flatMap(validateSelection),
-                    ),
-                ),
-              );
-        }
         const projectSettings =
           replaying || project === undefined
             ? undefined
@@ -406,8 +451,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               );
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
-        // default, as the composer does.
+        // default, as the composer does. Resolve the effective strategy before model validation so
+        // implicit worktree launches also preserve machine models alongside parent workspace models.
         const requestedStrategy =
+          admission === undefined &&
           workspaceStrategy === undefined &&
           caller === undefined &&
           project !== undefined &&
@@ -427,27 +474,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
               }
             : requestedStrategy;
-        // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-        if (!replaying && strategy?.type === "worktree")
-          yield* ThreadLaunch.ThreadLaunchService.pipe(
-            Effect.flatMap((launches) =>
-              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
-            ),
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
-                }),
-            ),
-          );
         // A caller outside a thread has nothing to inherit, so it starts with the
         // project's effective defaults, as the composer does. Its mode stays
         // within the ceiling it was approved with.
         const projectDefaults = caller === undefined ? projectSettings : undefined;
-        const modelSelection =
+        const candidateModelSelection =
           launchedModel ??
-          validatedModelSelection ??
+          input.modelSelection ??
           caller?.modelSelection ??
           (projectDefaults
             ? resolveNewThreadModelSelection({
@@ -462,12 +495,193 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               }).selection
             : null) ??
           undefined;
+        let validatedModelSelection = candidateModelSelection;
+        const isNewWorktree = strategy?.type === "worktree";
+        const isExplicitModelSelection = input.modelSelection !== undefined;
+        // R48 + R61: Validate explicit model selections AND inherited/project-default selections in
+        // existing workspaces against the workspace's fresh model inventory (skipping receipt replay).
+        if (
+          !replaying &&
+          candidateModelSelection !== undefined &&
+          (isExplicitModelSelection || !isNewWorktree)
+        ) {
+          const requestedSelection = candidateModelSelection;
+          const { instanceId, model } = requestedSelection;
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          // The thread runs in this folder, whose own provider config can add models.
+          const cwd =
+            strategy?.type === "existing_worktree" ? strategy.worktreePath : project?.workspaceRoot;
+          const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
+            providers: ReadonlyArray<ServerProvider>,
+          ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
+            const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd, {
+              preserveMachineModels: isNewWorktree,
+              failClosedUnverifiedWorkspace: !isNewWorktree,
+            }).find((candidate) => candidate.instanceId === instanceId);
+            const altWorkspaceModels =
+              provider === undefined
+                ? undefined
+                : OrchestrationMcp.alternateWorkspaceModelsOf(provider);
+            if (isExplicitModelSelection) {
+              // Checked with the same provider snapshot that validates the options below.
+              yield* refuseAgentModePick({
+                callerRuntimeMode: context.limits.runtimeMode,
+                picked: requestedSelection.options,
+                descriptors: [
+                  ...providerOptionDescriptors(provider),
+                  ...(altWorkspaceModels === undefined
+                    ? []
+                    : providerOptionDescriptors({ models: altWorkspaceModels })),
+                ],
+                held:
+                  caller?.modelSelection.instanceId === instanceId
+                    ? caller.modelSelection.options
+                    : undefined,
+              });
+            }
+            if (provider === undefined) return requestedSelection;
+            const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
+              provider,
+              model,
+              requestedSelection.options,
+            );
+            if (
+              optionCatalogModel === undefined &&
+              (isExplicitModelSelection ||
+                OrchestrationMcp.hasWorkspaceModelInventoryConstraint(provider))
+            ) {
+              yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+            }
+            if (!isExplicitModelSelection) {
+              if (!OrchestrationMcp.hasWorkspaceModelInventoryConstraint(provider)) {
+                return requestedSelection;
+              }
+              const filteredOptions = OrchestrationMcp.filterKnownModelOptions(
+                provider,
+                model,
+                requestedSelection.options,
+                optionCatalogModel,
+              );
+              if (
+                filteredOptions === undefined ||
+                filteredOptions === requestedSelection.options ||
+                (requestedSelection.options !== undefined &&
+                  filteredOptions.length === requestedSelection.options.length &&
+                  filteredOptions.every(
+                    (opt, idx) =>
+                      opt.id === requestedSelection.options![idx]?.id &&
+                      opt.value === requestedSelection.options![idx]?.value,
+                  ))
+              ) {
+                return requestedSelection;
+              }
+              return { ...requestedSelection, options: filteredOptions };
+            }
+            const options = yield* OrchestrationMcp.validateModelOptions(
+              provider,
+              model,
+              requestedSelection.options,
+              optionCatalogModel,
+            );
+            return options === undefined || options === requestedSelection.options
+              ? requestedSelection
+              : { ...requestedSelection, options };
+          });
+          // R48 + R63: Validate existing workspace rows through the registry's provenance/TTL
+          // freshness path before validating model selection, without dispatching discovery if
+          // workspace target canonicalization timed out on a stalled mount.
+          const providersForValidation =
+            cwd === undefined
+              ? yield* registry.getProviders
+              : yield* Project.ProjectService.pipe(
+                  Effect.flatMap((projects) => {
+                    const liveScanTarget = Project.getWorkspaceScanTarget(projects);
+                    const targetEffect =
+                      liveScanTarget !== undefined
+                        ? liveScanTarget(cwd)
+                        : projects.workspaceScanDirectory(cwd).pipe(
+                            Effect.map((scanCwd) => ({
+                              scanCwd,
+                              physicalScanCwd: undefined,
+                              timedOut: false,
+                            })),
+                          );
+                    return targetEffect.pipe(
+                      Effect.flatMap((target) =>
+                        target.timedOut
+                          ? registry.getProviders.pipe(
+                              Effect.map((currentProviders) =>
+                                currentProviders.map((provider) =>
+                                  provider.instanceId !== instanceId
+                                    ? provider
+                                    : ProviderRegistry.preserveProviderMeta(provider, {
+                                        ...provider,
+                                        workspaceSnapshots: [
+                                          ...(provider.workspaceSnapshots ?? []).filter(
+                                            (snapshot) => snapshot.cwd !== cwd,
+                                          ),
+                                          {
+                                            cwd,
+                                            checkedAt: provider.checkedAt,
+                                            slashCommands: [],
+                                            skills: [],
+                                            models: [],
+                                            modelsPending: true,
+                                          },
+                                        ],
+                                      }),
+                                ),
+                              ),
+                            )
+                          : registry.refreshWorkspaceSnapshot({
+                              instanceId,
+                              cwd,
+                              scanCwd: target.scanCwd,
+                              resolveScanCwd: () =>
+                                liveScanTarget !== undefined
+                                  ? liveScanTarget(cwd).pipe(
+                                      Effect.map((resolved) =>
+                                        resolved.timedOut ? null : resolved.scanCwd,
+                                      ),
+                                    )
+                                  : projects.workspaceScanDirectory(cwd),
+                            }),
+                      ),
+                    );
+                  }),
+                );
+          validatedModelSelection = yield* validateSelection(providersForValidation);
+        }
+        // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
+        if (!replaying && strategy?.type === "worktree")
+          yield* ThreadLaunch.ThreadLaunchService.pipe(
+            Effect.flatMap((launches) =>
+              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+            ),
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+                }),
+            ),
+          );
+        const modelSelection = validatedModelSelection;
         if (modelSelection === undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message:
               "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
           });
+        if (
+          admission !== undefined &&
+          !Paperclip.matchesPrimary(admission, modelSelection, { driverKind })
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The resolved primary model does not match the Paperclip admission.",
+          });
+        }
         let startedRuntimeMode =
           projectDefaults !== undefined && input.runtimeMode === undefined
             ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -488,8 +702,28 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           threadId,
           projectId,
           title: firstLineTitle(input.title) ?? input.title,
-          ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
-          ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+          ...(admission !== undefined
+            ? { tags: [...new Set([...(input.tags ?? []), "paperclip"])] }
+            : input.tags === undefined
+              ? {}
+              : { tags: input.tags }),
+          ...(admission === undefined && input.generateTitle !== undefined
+            ? { generateTitle: input.generateTitle }
+            : {}),
+          ...(admission === undefined && input.generateTitle === true
+            ? {}
+            : { titleRenamed: true }),
+          ...(admission === undefined
+            ? {}
+            : {
+                paperclipPolicy: {
+                  rootThreadId: threadId,
+                  projectId,
+                  projectUpdatedAt: admission.projectUpdatedAt,
+                  workspaceRoot: admission.workspaceRoot,
+                  primary: modelSelection,
+                },
+              }),
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
@@ -542,7 +776,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           }),
         );
         const thread = result.projection.thread;
-        const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+        const run =
+          admission === undefined
+            ? result.projection.runs.find((run) => run.userMessageId === messageId)
+            : Paperclip.originalRunForMessage(result.projection.runs, messageId);
         return {
           threadId: thread.id,
           link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
@@ -554,7 +791,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // The launched thread carries the caller's link, if it has one.
     "stamped",
-  ),
+  );
+
+export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+  t3_thread_launch: launchThread(false),
+  [Paperclip.admittedLaunchTool]: launchThread(true),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
@@ -593,12 +834,39 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const registry = yield* ProviderRegistry.ProviderRegistry;
         const { instanceId, options } = input.modelSelection;
         let providers = yield* registry.getProviders;
-        const workspaceSnapshot = providers
-          .find((candidate) => candidate.instanceId === instanceId)
-          ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-        if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
-          const scanCwd = yield* projects.workspaceScanDirectory(cwd);
-          providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
+        // R48: Route existing workspace rows through the registry's provenance/TTL freshness check
+        // so stale snapshots cannot bypass agent-mode or runtime-mode checks.
+        if (runtimeMode !== "full-access" && options?.length) {
+          const liveScanTarget = Project.getWorkspaceScanTarget(projects);
+          const target =
+            liveScanTarget !== undefined
+              ? yield* liveScanTarget(cwd)
+              : {
+                  scanCwd: yield* projects.workspaceScanDirectory(cwd),
+                  physicalScanCwd: undefined,
+                  timedOut: false,
+                };
+          if (target.timedOut) {
+            // R65: Fail closed when target canonicalization times out for a non-full-access caller
+            // passing provider options so neither stale cached descriptors nor missed workspace
+            // mode restrictions can bypass agent-mode authorization.
+            return yield* new OrchestratorMcpFailure({
+              code: "runtime_mode_escalation_denied",
+              message:
+                "Timed out verifying workspace option descriptors for this directory; cannot authorize provider options for a non-full-access caller.",
+            });
+          }
+          providers = yield* registry.refreshWorkspaceSnapshot({
+            instanceId,
+            cwd,
+            scanCwd: target.scanCwd,
+            resolveScanCwd: () =>
+              liveScanTarget !== undefined
+                ? liveScanTarget(cwd).pipe(
+                    Effect.map((resolved) => (resolved.timedOut ? null : resolved.scanCwd)),
+                  )
+                : projects.workspaceScanDirectory(cwd),
+          });
         }
         const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
           (candidate) => candidate.instanceId === instanceId,

@@ -32,7 +32,7 @@ function pendingSidebarRouteReveal(
   return reveal.pendingKey;
 }
 
-function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
+export function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
   reveal.pendingKey = null;
 }
 

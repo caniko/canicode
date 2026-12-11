@@ -47,6 +47,7 @@ import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestSha
 import { LinkRequestCard } from "./LinkRequestCard";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
+import { OperatorRequestCard } from "./OperatorRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import {
@@ -1009,42 +1010,48 @@ function UserMessageMedia(props: {
   const media = [
     ...props.pendingAttachments.map((attachment, index) => {
       const image = isImageAttachment(attachment);
+      const canonical =
+        attachment.type === "image" && attachment.uploadEnvironmentId === props.environmentId
+          ? attachment.uploadedDescriptor
+          : undefined;
+      const awaitingNormalization = attachment.mimeType === "image/jxl" && canonical === undefined;
       return {
         image,
-        content:
-          image && attachment.uploadedAttachmentId ? (
-            <MessageAttachmentImage
-              environmentId={props.environmentId}
-              attachmentId={attachment.uploadedAttachmentId}
-              name={attachment.name}
-              mimeType={attachment.mimeType}
-              {...imageProps(index)}
-              {...handoffProps(sentImageHandoff(props.messageId, index, attachment.id))}
-              onImageLoad={(loaded) => rememberSentImage(props.messageId, index, loaded)}
-              onPressPreview={props.onPressPreview}
-            />
-          ) : !image ? (
-            <UserMessageVideo
-              environmentId={props.environmentId}
-              messageId={props.messageId}
-              index={index}
-              local={isFileBackedComposerAttachment(attachment) ? attachment : null}
-              uploaded={
-                attachment.uploadedAttachmentId === undefined
-                  ? null
-                  : { ...attachment, type: "file", id: attachment.uploadedAttachmentId }
-              }
-              onPlaybackStart={props.onPlaybackStart}
-            />
-          ) : (
-            <PendingMessageImage
-              attachment={attachment}
-              {...imageProps(index)}
-              {...handoffProps(sentImageHandoff(props.messageId, index, attachment.id))}
-              onImageLoad={(image) => rememberSentImage(props.messageId, index, image)}
-              onPressPreview={props.onPressPreview}
-            />
-          ),
+        content: awaitingNormalization ? (
+          <MessageAttachmentUnknown name={attachment.name} />
+        ) : image && attachment.uploadedAttachmentId ? (
+          <MessageAttachmentImage
+            environmentId={props.environmentId}
+            attachmentId={attachment.uploadedAttachmentId}
+            name={canonical?.name ?? attachment.name}
+            mimeType={canonical?.mimeType ?? attachment.mimeType}
+            {...imageProps(index)}
+            {...handoffProps(sentImageHandoff(props.messageId, index, attachment.id))}
+            onImageLoad={(loaded) => rememberSentImage(props.messageId, index, loaded)}
+            onPressPreview={props.onPressPreview}
+          />
+        ) : !image ? (
+          <UserMessageVideo
+            environmentId={props.environmentId}
+            messageId={props.messageId}
+            index={index}
+            local={isFileBackedComposerAttachment(attachment) ? attachment : null}
+            uploaded={
+              attachment.uploadedAttachmentId === undefined
+                ? null
+                : { ...attachment, type: "file", id: attachment.uploadedAttachmentId }
+            }
+            onPlaybackStart={props.onPlaybackStart}
+          />
+        ) : (
+          <PendingMessageImage
+            attachment={attachment}
+            {...imageProps(index)}
+            {...handoffProps(sentImageHandoff(props.messageId, index, attachment.id))}
+            onImageLoad={(image) => rememberSentImage(props.messageId, index, image)}
+            onPressPreview={props.onPressPreview}
+          />
+        ),
       };
     }),
     ...props.attachments.map((attachment, index) => ({
@@ -2296,6 +2303,20 @@ function renderFeedEntry(
     );
   }
 
+  if (entry.type === "activity-group" && entry.activities.length === 1) {
+    const row = entry.activities[0]?.projectedItem;
+    if (row?.item.type === "operator_request") {
+      return (
+        <OperatorRequestCard
+          key={JSON.stringify([props.environmentId, row.item.request.requestId])}
+          environmentId={props.environmentId}
+          request={row.item.request}
+          local={row.visibility === "local"}
+        />
+      );
+    }
+  }
+
   if (entry.type === "activity-group" && isSecretRequestActivityGroup(entry)) {
     return (
       <SecretRequestCard
@@ -2599,14 +2620,21 @@ function renderFeedEntry(
               ) : null}
               {bubbleBodyVisible ? (
                 <View className={cn("gap-2 px-3.5 pb-2.5", foldRowId === null && "pt-2.5")}>
-                  {pendingBubbleAttachments.map((attachment) =>
-                    attachment.type === "image" && attachment.uploadedAttachmentId ? (
+                  {pendingBubbleAttachments.map((attachment) => {
+                    const canonical =
+                      attachment.type === "image" &&
+                      attachment.uploadEnvironmentId === props.environmentId
+                        ? attachment.uploadedDescriptor
+                        : undefined;
+                    return attachment.mimeType === "image/jxl" && canonical === undefined ? (
+                      <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
+                    ) : attachment.type === "image" && attachment.uploadedAttachmentId ? (
                       <MessageAttachmentImage
                         key={attachment.id}
                         environmentId={props.environmentId}
                         attachmentId={attachment.uploadedAttachmentId}
-                        name={attachment.name}
-                        mimeType={attachment.mimeType}
+                        name={canonical?.name ?? attachment.name}
+                        mimeType={canonical?.mimeType ?? attachment.mimeType}
                         className="h-[140px] w-[180px] rounded-[14px]"
                         onPressPreview={props.onPressPreview}
                       />
@@ -2634,8 +2662,8 @@ function renderFeedEntry(
                       </Pressable>
                     ) : (
                       <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
-                    ),
-                  )}
+                    );
+                  })}
                   {/* An empty container still takes a gap, which pads every attachment-free bubble. */}
                   {visibleAttachments.length > 0 ? (
                     <View

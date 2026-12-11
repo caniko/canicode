@@ -7,7 +7,9 @@ import {
   threadCanStartHandoff,
   threadHandoffClosesComposer,
 } from "@t3tools/client-runtime/state/peerLinks";
+import { isThreadIdleForWorkspaceMove } from "@t3tools/client-runtime/thread-workspace-move";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { ThreadTranscriptCopyFormat } from "@t3tools/client-runtime/state/thread-transcript";
 import {
   deriveProviderSubagentStatus,
   deriveRunlessWorkStartedAt,
@@ -49,6 +51,7 @@ import {
 } from "nitro-ui-renderer";
 
 import { useLocale, useMessages } from "../../i18n/messages.ts";
+import { copyThreadTranscript } from "../../lib/copyThreadTranscript.ts";
 import {
   SplitInspector,
   type SplitInspectorConfig,
@@ -65,6 +68,7 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { resumeThreadRun, stopThread, useThreadRunControls } from "../../state/threadRun.ts";
+import { useDeadlinePassed } from "../../state/threadList.ts";
 import {
   composerSettingsAtom,
   environmentProjects,
@@ -74,7 +78,9 @@ import {
   visitThread,
 } from "../../state/threads.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
+import { Icon } from "../../ui/Icon.tsx";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
+import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
@@ -485,6 +491,39 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const m = useMessages();
   const locale = useLocale();
   const embedWidth = useTimelineEmbedWidth();
+  const [copiedUntil, setCopiedUntil] = useState<number | null>(null);
+  const copyFeedbackEnded = useDeadlinePassed(copiedUntil);
+  const copied = copiedUntil !== null && !copyFeedbackEnded;
+  const copyTranscript = async (format: ThreadTranscriptCopyFormat) => {
+    setCopiedUntil(null);
+    if (await copyThreadTranscript({ ...threadRef, workspaceRoot: cwd, format })) {
+      setCopiedUntil(Date.now() + 1200);
+    }
+  };
+  const transcriptCopyButton = shell ? (
+    <View
+      layout={{
+        alignSelf: "flex-start",
+        width: 36,
+        height: 36,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+      style={{ background: theme.secondaryButton, cornerRadius: 18 }}
+    >
+      <Icon name={copied ? "checkmark" : "doc.on.doc"} size={15} color={theme.iconSubtle} />
+      <MenuOverlay
+        accessibilityTitle={copied ? m(msg("Copied")) : m(msg("Copy thread to clipboard"))}
+        items={[
+          { id: "ai", title: m(msg("AI-friendly")), group: "", on: false },
+          { id: "human", title: m(msg("Human-friendly")), group: "", on: false },
+        ]}
+        onSelect={(format) => {
+          if (format === "ai" || format === "human") void copyTranscript(format);
+        }}
+      />
+    </View>
+  ) : null;
 
   const canContinueElsewhere =
     canMoveThreads &&
@@ -524,7 +563,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             id: "thread-move-workspace",
             title: m(msg("Move to project…")),
             icon: "folder",
-            disabled: !threadRuntimeCanArchive(shell.runtime),
+            disabled: !isThreadIdleForWorkspaceMove(shell),
             onPress: () => navigation.push("ThreadWorkspace", { ...threadRef, mode: "project" }),
           },
         ]
@@ -537,6 +576,22 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             icon: "arrow.up.right",
             disabled: !threadRuntimeCanArchive(shell.runtime),
             onPress: () => navigation.push("ThreadHandoff", threadRef),
+          },
+        ]
+      : []),
+    ...(shell
+      ? [
+          {
+            id: "thread-copy-transcript-ai",
+            title: m(msg("Copy cleaned thread (AI-friendly)")),
+            icon: "doc.on.doc",
+            onPress: () => void copyTranscript("ai"),
+          },
+          {
+            id: "thread-copy-transcript-human",
+            title: m(msg("Copy cleaned thread (Human-friendly)")),
+            icon: "doc.on.doc",
+            onPress: () => void copyTranscript("human"),
           },
         ]
       : []),
@@ -1302,6 +1357,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                         })
                 }
               />
+              {transcriptCopyButton}
             </View>
           ) : handoffClosesComposer && shell ? (
             <View
@@ -1314,6 +1370,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               }}
             >
               <ThreadHandoffCard thread={shell} />
+              {transcriptCopyButton}
             </View>
           ) : (
             <Composer
@@ -1375,6 +1432,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       onStop={runControls.interruptibleRunId === null ? null : stop}
                     />
                   ) : null}
+                  {transcriptCopyButton}
                 </>
               }
             />

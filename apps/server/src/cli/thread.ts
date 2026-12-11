@@ -1,13 +1,17 @@
 import {
   NonNegativeInt,
+  OrchestrationV2DispatchCommandResult,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadMoveResult,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
   RunId,
   ThreadId,
+  ThreadTag,
   TrimmedNonEmptyString,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
@@ -15,7 +19,13 @@ import {
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
+import {
+  OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
+  OPERATOR_REQUEST_CREATE_ENDPOINT_ENV,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -34,6 +44,10 @@ import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
+import {
+  admissionHeader,
+  admittedLaunchTool,
+} from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
@@ -169,6 +183,31 @@ const decodeFailureText = Schema.decodeUnknownOption(Schema.fromJsonString(Orche
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 export const printJson = (value: unknown) => Console.log(encodeJson(value));
 
+export const AdmittedLineWriter = Context.Reference<
+  (line: string, callback: (error?: Error | null) => void) => void
+>("t3/cli/thread/AdmittedLineWriter", {
+  defaultValue: () => (line, callback) => {
+    process.stdout.write(line, callback);
+  },
+});
+
+const writeAdmittedLine = Effect.fn("cli.thread.writeAdmittedLine")(function* (value: unknown) {
+  const write = yield* AdmittedLineWriter;
+  const line = encodeJson(value) + "\n";
+  yield* Effect.callback<void, ThreadToolFailedError>((resume) => {
+    write(line, (error) =>
+      resume(
+        error == null
+          ? Effect.void
+          : new ThreadToolFailedError({
+              tool: "stdout",
+              detail: `Could not write admission receipt: ${error.message}`,
+            }),
+      ),
+    );
+  });
+});
+
 const ToolResult = Schema.Struct({
   isError: Schema.optional(Schema.Boolean),
   structuredContent: Schema.optional(Schema.Unknown),
@@ -222,17 +261,22 @@ const makeThreadTools = (session: McpToolSession, origin: string) => {
       schema: S,
     ): Effect.fn.Return<
       S["Type"],
-      ThreadServerUnreachableError | ThreadToolFailedError | ThreadToolMissingError
+      | ThreadServerUnreachableError
+      | ThreadToolFailedError
+      | ThreadToolMissingError
+      | ThreadUsageError
     > {
       const raw = yield* session.call(tool, args).pipe(
         Effect.mapError((cause) =>
-          cause.rpcError === undefined
-            ? new ThreadServerUnreachableError({ origin, cause })
-            : // Effect's MCP server words an unknown or hidden tool exactly this way.
-              cause.rpcError.code === -32602 &&
-                cause.rpcError.message === `Tool '${tool}' not found`
-              ? new ThreadToolMissingError({ tool })
-              : new ThreadToolFailedError({ tool, detail: rpcErrorDetail(cause.rpcError) }),
+          cause.paperclipAdmission !== undefined
+            ? new ThreadUsageError({ detail: cause.message })
+            : cause.rpcError === undefined
+              ? new ThreadServerUnreachableError({ origin, cause })
+              : // Effect's MCP server words an unknown or hidden tool exactly this way.
+                cause.rpcError.code === -32602 &&
+                  cause.rpcError.message === `Tool '${tool}' not found`
+                ? new ThreadToolMissingError({ tool })
+                : new ThreadToolFailedError({ tool, detail: rpcErrorDetail(cause.rpcError) }),
         ),
       );
       const result = yield* decodeToolResult(raw).pipe(Effect.mapError(() => unexpected(tool)));
@@ -256,9 +300,82 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly baseDir: Option.Option<string>;
     readonly json: boolean;
     readonly clientLabel?: string;
+    readonly localOperator?: true;
+    readonly allowCreateOnlyBridge?: boolean;
+    readonly admission?: Option.Option<string>;
   },
-  run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+  run: (tools: ThreadTools, providerScoped: boolean) => Effect.Effect<A, E, R>,
 ) {
+  // Provider subprocesses already have a scoped client. Do not initialize owner auth there.
+  const inherited = yield* Config.all({
+    piEndpoint: Config.option(Config.String("T3_MCP_URL")),
+    piToken: Config.option(Config.String("T3_MCP_BEARER_TOKEN")),
+    acpEndpoint: Config.option(Config.String("T3_ACP_MCP_ENDPOINT")),
+    acpAuthorization: Config.option(Config.String("T3_ACP_MCP_AUTHORIZATION")),
+    threadId: Config.option(Config.String("T3CODE_THREAD_ID")),
+    acpNode: Config.option(Config.String("T3_ACP_MCP_NODE")),
+    acpEntrypoint: Config.option(Config.String("T3_ACP_MCP_ENTRYPOINT")),
+    acpCall: Config.option(Config.String("T3_ACP_MCP_CALL")),
+    createEndpoint: Config.option(Config.String(OPERATOR_REQUEST_CREATE_ENDPOINT_ENV)),
+    createAuthorization: Config.option(Config.String(OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV)),
+  });
+  const pi = Option.isSome(inherited.piEndpoint) || Option.isSome(inherited.piToken);
+  const acp =
+    Option.isSome(inherited.acpEndpoint) ||
+    Option.isSome(inherited.acpAuthorization) ||
+    Option.isSome(inherited.acpNode) ||
+    Option.isSome(inherited.acpEntrypoint) ||
+    Option.isSome(inherited.acpCall);
+  const createBridge =
+    Option.isSome(inherited.createEndpoint) || Option.isSome(inherited.createAuthorization);
+  const fromProviderThread = Option.isSome(inherited.threadId);
+  if (pi || acp || createBridge || fromProviderThread) {
+    if (flags.admission !== undefined && Option.isSome(flags.admission)) {
+      return yield* new ThreadUsageError({
+        detail: "Paperclip admission must be used outside a provider's scoped MCP session.",
+      });
+    }
+    const useCreateBridge =
+      flags.allowCreateOnlyBridge === true && fromProviderThread && !pi && !acp;
+    const endpoint = Option.getOrUndefined(
+      useCreateBridge
+        ? inherited.createEndpoint
+        : acp
+          ? inherited.acpEndpoint
+          : inherited.piEndpoint,
+    );
+    const authorization = Option.getOrUndefined(
+      useCreateBridge
+        ? inherited.createAuthorization
+        : acp
+          ? inherited.acpAuthorization
+          : Option.map(inherited.piToken, (token) => `Bearer ${token}`),
+    );
+    const url = endpoint === undefined ? null : URL.parse(endpoint);
+    if (
+      (pi && acp) ||
+      url === null ||
+      authorization === undefined ||
+      !/^Bearer [a-z0-9._~+/-]+=*$/i.test(authorization) ||
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username !== "" ||
+      url.password !== ""
+    ) {
+      return yield* new ThreadUsageError({
+        detail:
+          "A provider session requires one complete scoped MCP credential pair: T3_MCP_URL and T3_MCP_BEARER_TOKEN, or T3_ACP_MCP_ENDPOINT and T3_ACP_MCP_AUTHORIZATION.",
+      });
+    }
+    return yield* mcpToolSession({
+      endpoint: url.href,
+      authorization,
+      clientName: "t3-thread-cli",
+    }).pipe(
+      Effect.mapError((cause) => new ThreadServerUnreachableError({ origin: url.origin, cause })),
+      Effect.flatMap((session) => run(makeThreadTools(session, url.origin), true)),
+      Effect.scoped,
+    );
+  }
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
@@ -268,6 +385,20 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
     }
     const origin = runtimeState.value.origin;
+    const file = flags.admission === undefined ? undefined : Option.getOrUndefined(flags.admission);
+    const admission =
+      file === undefined
+        ? undefined
+        : (yield* FileSystem.FileSystem.pipe(
+            Effect.flatMap((fs) => fs.readFileString(file)),
+            Effect.mapError(
+              () =>
+                new ThreadUsageError({ detail: "Could not read the Paperclip admission file." }),
+            ),
+          )).trim();
+    if (admission === "") {
+      return yield* new ThreadUsageError({ detail: "The Paperclip admission file is empty." });
+    }
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const issued = yield* Effect.acquireRelease(
       environmentAuth.issueMcpClientSession({
@@ -276,6 +407,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         // the project's default mode, never at this ceiling by default.
         access: "full-access",
         peerLink: false,
+        ...(flags.localOperator === true ? { localOperator: true } : {}),
         client: { deviceType: "bot" },
       }),
       (session) =>
@@ -285,8 +417,23 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       endpoint: new URL("/mcp", origin).href,
       authorization: `Bearer ${issued.token}`,
       clientName: "t3-thread-cli",
-    }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));
-    return yield* run(makeThreadTools(session, origin));
+      ...(admission === undefined
+        ? {}
+        : {
+            requirePaperclipAdmission: true,
+            headersForTool: (tool: string) =>
+              tool === admittedLaunchTool || tool === "t3_thread_send"
+                ? { [admissionHeader]: admission }
+                : undefined,
+          }),
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause.paperclipAdmission !== undefined
+          ? new ThreadUsageError({ detail: cause.message })
+          : new ThreadServerUnreachableError({ origin, cause }),
+      ),
+    );
+    return yield* run(makeThreadTools(session, origin), false);
   }).pipe(
     Effect.scoped,
     Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
@@ -695,16 +842,28 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
   followWakes = false,
 ) {
   const waitSlice = (timeoutMs: number, untilDelegatedWorkSettled?: true) =>
-    tools.call(
-      "t3_thread_wait",
-      {
-        threadId,
-        runId,
-        timeoutMs,
-        ...(untilDelegatedWorkSettled ? { untilDelegatedWorkSettled } : {}),
-      },
-      OrchestratorMcpThreadWaitResult,
-    );
+    tools
+      .call(
+        "t3_thread_wait",
+        {
+          threadId,
+          runId,
+          timeoutMs,
+          ...(untilDelegatedWorkSettled ? { untilDelegatedWorkSettled } : {}),
+        },
+        OrchestratorMcpThreadWaitResult,
+      )
+      .pipe(
+        Effect.filterOrFail(
+          (waited) => !waited.timedOut || waited.needsInput !== undefined,
+          () =>
+            new ThreadToolFailedError({
+              tool: "t3_thread_wait",
+              detail:
+                "This T3 Code server does not support run-scoped input signaling. Update the server, then retry.",
+            }),
+        ),
+      );
   const ended = (waited: OrchestratorMcpThreadWaitResult) =>
     ({
       type: "ended",
@@ -716,19 +875,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
     while (true) {
       const waited = yield* waitSlice(WAIT_SLICE_MS);
       if (!waited.timedOut) return ended(waited);
-      // A pending request on this run, or on an earlier run this one is queued
-      // behind, blocks it until someone answers.
-      const { thread } = yield* tools.call(
-        "t3_thread_read",
-        { threadId, limit: 1, runLimit: 1 },
-        OrchestratorMcpThreadReadResult,
-      );
-      if (thread.pendingRequestCount > 0) {
-        // The count is thread-wide: if this run ended since the slice, the
-        // request belongs to a later run.
-        const recheck = yield* waitSlice(1);
-        return recheck.timedOut ? ({ type: "needs_input" } satisfies WaitOutcome) : ended(recheck);
-      }
+      if (waited.needsInput) return { type: "needs_input" } satisfies WaitOutcome;
     }
   });
   const outcome = yield* ownRun;
@@ -770,13 +917,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       return settled;
     }
     workOutlivedRun = true;
-    const { thread } = yield* tools.call(
-      "t3_thread_read",
-      { threadId, limit: 1, runLimit: 1 },
-      OrchestratorMcpThreadReadResult,
-    );
-    // Earlier runs have ended, so the request is on a run this one's work woke.
-    if (thread.pendingRequestCount > 0) return { type: "needs_input" } satisfies WaitOutcome;
+    if (waited.needsInput) return { type: "needs_input" } satisfies WaitOutcome;
   }
 });
 
@@ -784,13 +925,15 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
  * With --json the result always reaches stdout, so a script keeps the thread
  * id even when the run fails.
  */
-const finishRun = Effect.fn("cli.thread.finishRun")(function* (
+export const finishRun = Effect.fn("cli.thread.finishRun")(function* (
   tools: ThreadTools,
   input: {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
+    readonly admittedRunId?: RunId | null;
+    readonly delivery?: OrchestratorMcpThreadSendResult["delivery"];
   },
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
@@ -809,6 +952,8 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     yield* printJson({
       threadId: input.threadId,
       runId,
+      ...(input.admittedRunId === undefined ? {} : { admittedRunId: input.admittedRunId }),
+      ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
       status,
       reply,
       error,
@@ -1011,6 +1156,11 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Thread title. Defaults to the message's first line."),
     Flag.optional,
   ),
+  tag: Flag.String("tag").pipe(
+    Flag.withSchema(ThreadTag),
+    Flag.withDescription("Tag to apply at creation. Repeat for more tags."),
+    Flag.atLeast(0),
+  ),
   generateTitle: Flag.Boolean("generate-title").pipe(
     Flag.withDescription(
       "Generate the thread's title from the message. Until it's ready, the thread shows --title or the first line.",
@@ -1041,6 +1191,10 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Branch name for the new worktree."),
     Flag.optional,
   ),
+  admission: Flag.String("admission").pipe(
+    Flag.withDescription("Read a signed Paperclip launch admission from this file."),
+    Flag.optional,
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1061,10 +1215,11 @@ const threadStartCommand = Command.make("start", {
         Effect.fn("cli.thread.start")(function* (tools) {
           const project = yield* resolveProject(tools, flags.project);
           const launched = yield* tools.call(
-            "t3_thread_launch",
+            Option.isSome(flags.admission) ? admittedLaunchTool : "t3_thread_launch",
             {
               projectId: project.id,
               title,
+              ...(flags.tag.length === 0 ? {} : { tags: flags.tag }),
               ...(flags.generateTitle || launch.generateTitle ? { generateTitle: true } : {}),
               message,
               ...output,
@@ -1073,6 +1228,14 @@ const threadStartCommand = Command.make("start", {
             },
             ThreadLaunchResult,
           );
+          if (flags.wait && flags.json && Option.isSome(flags.admission)) {
+            yield* writeAdmittedLine({
+              event: "admitted",
+              threadId: launched.threadId,
+              runId: launched.runId,
+              admittedRunId: launched.runId,
+            });
+          }
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);
             return yield* finishRun(tools, {
@@ -1080,6 +1243,7 @@ const threadStartCommand = Command.make("start", {
               runId: launched.runId,
               json: flags.json,
               followWakes: true,
+              ...(Option.isSome(flags.admission) ? { admittedRunId: launched.runId } : {}),
             });
           }
           yield* flags.json ? printJson(launched) : Console.log(launched.threadId);
@@ -1093,6 +1257,10 @@ const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  admission: Flag.String("admission").pipe(
+    Flag.withDescription("Read a signed Paperclip continuation admission from this file."),
+    Flag.optional,
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1110,22 +1278,67 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const sent = yield* tools.call(
+          const { originalRunId, originalRunIdPruned, ...sent } = yield* tools.call(
             "t3_thread_send",
             { threadId, message, mode: "queue", ...output },
             OrchestratorMcpThreadSendResult,
           );
+          const receipt = Option.isSome(flags.admission)
+            ? { admittedRunId: originalRunIdPruned ? null : (originalRunId ?? sent.runId) }
+            : {};
           if (flags.wait) {
+            if (flags.json && Option.isSome(flags.admission)) {
+              yield* writeAdmittedLine({
+                event: "admitted",
+                threadId,
+                runId: sent.runId,
+                ...receipt,
+              });
+            }
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,
               json: flags.json,
               followWakes,
+              delivery: sent.delivery,
+              ...receipt,
             });
           }
           yield* flags.json
-            ? printJson(sent)
+            ? printJson({ ...sent, ...receipt })
             : Console.log(sent.delivery === "queued" ? "Queued." : "Sent.");
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
+const threadStopCommand = Command.make("stop", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Stop a thread's running turn, hold its queued messages and stop the tasks it delegated.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      yield* withThreadTools(flags, (tools) =>
+        Effect.gen(function* () {
+          const stopped = yield* tools.call(
+            "t3_thread_interrupt",
+            { threadId, stop: true },
+            OrchestratorMcpThreadInterruptResult,
+          );
+          if (flags.json) return yield* printJson(stopped);
+          yield* Console.log(
+            stopped.status === "interrupt_requested"
+              ? `Requested stop for thread ${stopped.threadId}.`
+              : stopped.status === "no_active_run"
+                ? `No active turn to interrupt; queued messages held and descendants stopped (${stopped.status}).`
+                : `No active turn to interrupt (${stopped.status}).`,
+          );
         }),
       );
     }).pipe(reportThreadErrors),
@@ -1196,12 +1409,86 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const threadTagCommand = Command.make("tag", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  tag: Argument.String("tag").pipe(Argument.withSchema(ThreadTag)),
+  remove: Flag.Boolean("remove").pipe(
+    Flag.withDescription("Remove the tag instead."),
+    Flag.withDefault(false),
+  ),
+}).pipe(
+  Command.withDescription("Add or remove a tag on an existing thread."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      yield* withThreadTools(
+        { ...flags, json: false },
+        Effect.fn("cli.thread.tag")(function* (tools) {
+          yield* tools.call(
+            "t3_thread_organize",
+            { threadId, action: flags.remove ? "untag" : "tag", tag: flags.tag },
+            OrchestrationV2DispatchCommandResult,
+          );
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
+const threadMoveCommand = Command.make("move", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  project: Argument.String("project").pipe(
+    Argument.withDescription("Destination project id or path."),
+    Argument.optional,
+  ),
+  noProject: Flag.Boolean("no-project").pipe(
+    Flag.withDescription("Move to No project instead."),
+    Flag.withDefault(false),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Move an idle thread to another project or No project."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      const project = Option.getOrUndefined(flags.project);
+      if ((project !== undefined) === flags.noProject) {
+        return yield* new ThreadUsageError({ detail: "Pass either <project> or --no-project." });
+      }
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.move")(function* (tools) {
+          const target =
+            project === undefined
+              ? { scratch: true }
+              : { projectId: (yield* resolveProject(tools, project)).id };
+          const moved = yield* tools.call(
+            "t3_thread_move",
+            { threadId, ...target },
+            OrchestratorMcpThreadMoveResult,
+          );
+          yield* flags.json
+            ? printJson(moved)
+            : Console.log(`Moved ${moved.threadId} to ${moved.projectId} (${moved.cwd}).`);
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
-  Command.withDescription("Start, message, and read threads on the running server."),
+  Command.withDescription(
+    "Start, message, stop, tag, move, and read threads on the running server.",
+  ),
   Command.withSubcommands([
     threadListCommand,
     threadStartCommand,
     threadSendCommand,
+    threadStopCommand,
     threadShowCommand,
+    threadTagCommand,
+    threadMoveCommand,
   ]),
 );

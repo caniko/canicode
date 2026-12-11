@@ -490,6 +490,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
+  /** Pending runtime requests and live synchronous operator requests, without request details. */
   pendingRequestCount: NonNegativeInt,
   archived: Schema.Boolean,
   settled: Schema.Boolean,
@@ -580,6 +581,10 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   link: Schema.optional(Schema.String),
   messageId: MessageId,
   runId: RunId,
+  /** The accepted receipt's run, when different from the effective delivery run. */
+  originalRunId: Schema.optional(RunId),
+  /** The admission event is gone; runId is only the effective delivery run. */
+  originalRunIdPruned: Schema.optional(Schema.Literal(true)),
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
@@ -614,6 +619,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,
+  /** Whether the exact-run wait is blocked on input. Older servers can omit it on timeout. */
+  needsInput: Schema.optional(Schema.Boolean),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
@@ -791,6 +798,21 @@ export const OrchestratorMcpEnvironmentPlacement = Schema.Struct({
   recommended: Schema.Boolean,
 });
 export type OrchestratorMcpEnvironmentPlacement = typeof OrchestratorMcpEnvironmentPlacement.Type;
+
+export const OrchestratorMcpThreadMoveInput = Schema.Struct({
+  threadId: ThreadId,
+  projectId: Schema.optional(ProjectId),
+  scratch: Schema.optional(Schema.Boolean),
+  environmentId: OrchestratorMcpEnvironmentTarget,
+});
+export type OrchestratorMcpThreadMoveInput = typeof OrchestratorMcpThreadMoveInput.Type;
+
+export const OrchestratorMcpThreadMoveResult = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  cwd: Schema.String,
+});
+export type OrchestratorMcpThreadMoveResult = typeof OrchestratorMcpThreadMoveResult.Type;
 
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,

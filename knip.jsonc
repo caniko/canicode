@@ -36,6 +36,7 @@
         "prove-scenario.ts",
         "scenarios/*.ts",
         "setup-worktree.ts",
+        "upstream-watch.ts",
       ],
       "ignoreDependencies": ["esbuild"],
     },

@@ -283,6 +283,10 @@
       "types": "./src/state/attachmentUploads.ts",
       "default": "./src/state/attachmentUploads.ts"
     },
+    "./state/operator-requests": {
+      "types": "./src/state/operatorRequests.ts",
+      "default": "./src/state/operatorRequests.ts"
+    },
     "./text-paste": {
       "types": "./src/textPaste.ts",
       "default": "./src/textPaste.ts"
@@ -338,6 +342,10 @@
     "./state/orchestration": {
       "types": "./src/state/orchestration.ts",
       "default": "./src/state/orchestration.ts"
+    },
+    "./state/thread-transcript": {
+      "types": "./src/state/threadTranscriptCopy.ts",
+      "default": "./src/state/threadTranscriptCopy.ts"
     },
     "./state/thread-stream": {
       "types": "./src/state/threadStream.ts",
@@ -634,6 +642,10 @@
     "./thread-reference": {
       "types": "./src/threadReference.ts",
       "default": "./src/threadReference.ts"
+    },
+    "./thread-workspace-move": {
+      "types": "./src/threadWorkspaceMove.ts",
+      "default": "./src/threadWorkspaceMove.ts"
     },
     "./pull-request-project-filter": {
       "types": "./src/pullRequestProjectFilter.ts",

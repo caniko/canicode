@@ -1,4 +1,5 @@
 import { stripLeadingPrivateUse } from "@t3tools/provider-acp-registry/server/probe";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as FileSystem from "effect/FileSystem";
@@ -165,12 +166,288 @@ export const firstUserMessageFromPrefix = (
   return undefined;
 };
 
-export const ompAgentDir = (
+const envValue = (
   environment: Readonly<Record<string, string | undefined>>,
-  path: Path.Path,
+  name: string,
+  isWindows: boolean,
 ): string | undefined =>
-  environment.PI_CODING_AGENT_DIR ??
-  (environment.HOME === undefined ? undefined : path.join(environment.HOME, ".omp", "agent"));
+  isWindows
+    ? environment[
+        Object.keys(environment)
+          .sort()
+          .find((key) => key.toUpperCase() === name) ?? name
+      ]
+    : environment[name];
+
+const OMP_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const OMP_WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i;
+
+function normalizeOmpProfileName(profile: string | undefined): string | undefined {
+  const normalized = profile?.trim();
+  if (!normalized || normalized === "default") return undefined;
+  if (
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.endsWith(".") ||
+    !OMP_PROFILE_NAME_RE.test(normalized) ||
+    OMP_WINDOWS_RESERVED_BASENAME_RE.test(normalized)
+  ) {
+    return undefined;
+  }
+  return normalized;
+}
+
+function xdgProfileCandidate(
+  xdgHome: string | undefined,
+  activeProfile: string | undefined,
+  path: Path.Path | undefined,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if ((platform !== "linux" && platform !== "darwin") || !xdgHome || path === undefined) {
+    return undefined;
+  }
+  const appRoot = path.join(xdgHome, "omp");
+  return activeProfile ? path.join(appRoot, "profiles", activeProfile) : appRoot;
+}
+
+const resolveXdgProfilePath = Effect.fnUntraced(function* (
+  xdgHome: string | undefined,
+  activeProfile: string | undefined,
+  path: Path.Path | undefined,
+  platform: NodeJS.Platform,
+  fileSystem: FileSystem.FileSystem | undefined,
+) {
+  const candidate = xdgProfileCandidate(xdgHome, activeProfile, path, platform);
+  if (candidate === undefined || fileSystem === undefined) return undefined;
+  return (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false)))
+    ? candidate
+    : undefined;
+});
+
+export interface OmpPinnedProfile {
+  readonly platform: NodeJS.Platform;
+  readonly home: string | undefined;
+  readonly baseConfigRoot: string | undefined;
+  readonly activeProfile: string | undefined;
+  readonly ompProfile: string | undefined;
+  readonly piProfile: string | undefined;
+  readonly piConfigDir: string | undefined;
+  readonly explicitAgentDir: string | undefined;
+  readonly agentDir: string | undefined;
+  readonly sessionsDataRoot: string | undefined;
+  readonly isDefault: boolean;
+  readonly xdgDataHome: string | undefined;
+  readonly xdgStateHome: string | undefined;
+  readonly xdgCacheHome: string | undefined;
+  readonly usesXdgData: boolean;
+  readonly usesXdgState: boolean;
+  readonly usesXdgCache: boolean;
+  readonly usesXdg: boolean;
+}
+
+function resolveOmpProfileBase(
+  environment: Readonly<Record<string, string | undefined>>,
+  path: Path.Path | undefined,
+  options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly isWindows?: boolean;
+    readonly fallbackHome?: string | undefined;
+  },
+) {
+  const platform =
+    options?.platform ?? (options?.isWindows ? "win32" : HostProcess.Platform.defaultValue());
+  const isWindows = options?.isWindows ?? platform === "win32";
+  const ompProfile = envValue(environment, "OMP_PROFILE", isWindows);
+  const piProfile = envValue(environment, "PI_PROFILE", isWindows);
+  const activeProfile = normalizeOmpProfileName(ompProfile !== undefined ? ompProfile : piProfile);
+  const bypassedPiProfile =
+    activeProfile === undefined ? normalizeOmpProfileName(piProfile) : undefined;
+  const piConfigDir = envValue(environment, "PI_CONFIG_DIR", isWindows);
+  const configDirName = piConfigDir || ".omp";
+  const home = isWindows
+    ? (envValue(environment, "USERPROFILE", true) ??
+      envValue(environment, "HOME", true) ??
+      options?.fallbackHome)
+    : (envValue(environment, "HOME", false) ?? options?.fallbackHome);
+  const baseConfigRoot =
+    home !== undefined && path !== undefined ? path.join(home, configDirName) : undefined;
+  const profileConfigRoot =
+    baseConfigRoot !== undefined
+      ? activeProfile !== undefined
+        ? path!.join(baseConfigRoot, "profiles", activeProfile)
+        : baseConfigRoot
+      : undefined;
+  const defaultAgentDir =
+    profileConfigRoot !== undefined && path !== undefined
+      ? path.join(profileConfigRoot, "agent")
+      : undefined;
+  const rawAgentDir = envValue(environment, "PI_CODING_AGENT_DIR", isWindows);
+  const bypassedDerivedAgentDir =
+    bypassedPiProfile !== undefined && baseConfigRoot !== undefined && path !== undefined
+      ? path.join(baseConfigRoot, "profiles", bypassedPiProfile, "agent")
+      : undefined;
+  const explicitAgentDir =
+    activeProfile !== undefined || !rawAgentDir || rawAgentDir === bypassedDerivedAgentDir
+      ? undefined
+      : path !== undefined
+        ? path.resolve(rawAgentDir)
+        : rawAgentDir;
+  const agentDir = explicitAgentDir ?? defaultAgentDir;
+  const isDefault =
+    agentDir !== undefined && defaultAgentDir !== undefined && agentDir === defaultAgentDir;
+  return {
+    platform,
+    isWindows,
+    home,
+    baseConfigRoot,
+    activeProfile,
+    ompProfile,
+    piProfile,
+    piConfigDir,
+    explicitAgentDir,
+    agentDir,
+    isDefault,
+    xdgDataHome: envValue(environment, "XDG_DATA_HOME", isWindows),
+    xdgStateHome: envValue(environment, "XDG_STATE_HOME", isWindows),
+    xdgCacheHome: envValue(environment, "XDG_CACHE_HOME", isWindows),
+  };
+}
+
+export const resolveOmpPinnedProfile = Effect.fnUntraced(function* (
+  environment: Readonly<Record<string, string | undefined>>,
+  path: Path.Path | undefined,
+  options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly isWindows?: boolean;
+    readonly fallbackHome?: string | undefined;
+    readonly fileSystem?: FileSystem.FileSystem | undefined;
+  },
+): Effect.fn.Return<OmpPinnedProfile> {
+  const base = resolveOmpProfileBase(environment, path, options);
+  const xdgData = base.isDefault
+    ? yield* resolveXdgProfilePath(
+        base.xdgDataHome,
+        base.activeProfile,
+        path,
+        base.platform,
+        options?.fileSystem,
+      )
+    : undefined;
+  const xdgState = base.isDefault
+    ? yield* resolveXdgProfilePath(
+        base.xdgStateHome,
+        base.activeProfile,
+        path,
+        base.platform,
+        options?.fileSystem,
+      )
+    : undefined;
+  const xdgCache = base.isDefault
+    ? yield* resolveXdgProfilePath(
+        base.xdgCacheHome,
+        base.activeProfile,
+        path,
+        base.platform,
+        options?.fileSystem,
+      )
+    : undefined;
+  const usesXdgData = xdgData !== undefined;
+  const usesXdgState = xdgState !== undefined;
+  const usesXdgCache = xdgCache !== undefined;
+  return {
+    platform: base.platform,
+    home: base.home,
+    baseConfigRoot: base.baseConfigRoot,
+    activeProfile: base.activeProfile,
+    ompProfile: base.ompProfile,
+    piProfile: base.piProfile,
+    piConfigDir: base.piConfigDir,
+    explicitAgentDir: base.explicitAgentDir,
+    agentDir: base.agentDir,
+    sessionsDataRoot: xdgData ?? base.agentDir,
+    isDefault: base.isDefault,
+    xdgDataHome: base.xdgDataHome,
+    xdgStateHome: base.xdgStateHome,
+    xdgCacheHome: base.xdgCacheHome,
+    usesXdgData,
+    usesXdgState,
+    usesXdgCache,
+    usesXdg: usesXdgData || usesXdgState || usesXdgCache,
+  };
+});
+
+const setOrDeleteOmpEnv = (
+  env: NodeJS.ProcessEnv,
+  name: string,
+  value: string | undefined,
+  isWindows: boolean,
+) => {
+  if (isWindows) {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === name) delete env[key];
+    }
+  } else {
+    delete env[name];
+  }
+  if (value !== undefined) env[name] = value;
+};
+
+export const applyOmpPinnedProfile = (
+  env: NodeJS.ProcessEnv,
+  profile: OmpPinnedProfile,
+  isWindows: boolean,
+  pinHostXdg = false,
+): void => {
+  setOrDeleteOmpEnv(env, "OMP_PROFILE", profile.ompProfile, isWindows);
+  setOrDeleteOmpEnv(env, "PI_PROFILE", profile.piProfile, isWindows);
+  setOrDeleteOmpEnv(env, "PI_CONFIG_DIR", profile.piConfigDir, isWindows);
+  // Preserve an absent selector so OMP can apply its agent .env; pin HOME/USERPROFILE instead.
+  setOrDeleteOmpEnv(env, "PI_CODING_AGENT_DIR", profile.explicitAgentDir, isWindows);
+  if ((profile.explicitAgentDir === undefined || profile.usesXdg) && profile.home !== undefined) {
+    setOrDeleteOmpEnv(env, isWindows ? "USERPROFILE" : "HOME", profile.home, isWindows);
+  }
+  if (pinHostXdg && profile.isDefault) {
+    setOrDeleteOmpEnv(env, "XDG_DATA_HOME", profile.xdgDataHome, isWindows);
+    setOrDeleteOmpEnv(env, "XDG_STATE_HOME", profile.xdgStateHome, isWindows);
+    setOrDeleteOmpEnv(env, "XDG_CACHE_HOME", profile.xdgCacheHome, isWindows);
+    return;
+  }
+  if (profile.usesXdgData) setOrDeleteOmpEnv(env, "XDG_DATA_HOME", profile.xdgDataHome, isWindows);
+  if (profile.usesXdgState) {
+    setOrDeleteOmpEnv(env, "XDG_STATE_HOME", profile.xdgStateHome, isWindows);
+  }
+  if (profile.usesXdgCache) {
+    setOrDeleteOmpEnv(env, "XDG_CACHE_HOME", profile.xdgCacheHome, isWindows);
+  }
+};
+
+export const applyOmpPinnedProfileEffect = Effect.fnUntraced(function* (
+  env: NodeJS.ProcessEnv,
+  profile: OmpPinnedProfile,
+  path: Path.Path | undefined,
+  fileSystem: FileSystem.FileSystem | undefined,
+  isWindows: boolean,
+) {
+  applyOmpPinnedProfile(env, profile, isWindows, false);
+  if (!profile.isDefault || fileSystem === undefined) return;
+  for (const [name, hostValue, hostUsesXdg] of [
+    ["XDG_DATA_HOME", profile.xdgDataHome, profile.usesXdgData],
+    ["XDG_STATE_HOME", profile.xdgStateHome, profile.usesXdgState],
+    ["XDG_CACHE_HOME", profile.xdgCacheHome, profile.usesXdgCache],
+  ] as const) {
+    if (hostUsesXdg) continue;
+    const candidate = yield* resolveXdgProfilePath(
+      envValue(env, name, isWindows),
+      profile.activeProfile,
+      path,
+      profile.platform,
+      fileSystem,
+    );
+    if (candidate !== undefined) {
+      setOrDeleteOmpEnv(env, name, hostValue, isWindows);
+    }
+  }
+});
 
 export function makeOmpSessionFiles(input: {
   readonly fileSystem: FileSystem.FileSystem;

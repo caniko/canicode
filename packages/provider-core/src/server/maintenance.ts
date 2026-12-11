@@ -38,4 +38,6 @@ export interface ProviderMaintenanceCommandAction {
   readonly lockKey: string;
   /** The provider's environment, including its PATH and custom home. */
   readonly env?: NodeJS.ProcessEnv;
+  /** Whether to extend `process.env` when spawning with `env`. Defaults to `true`. */
+  readonly extendEnv?: boolean;
 }

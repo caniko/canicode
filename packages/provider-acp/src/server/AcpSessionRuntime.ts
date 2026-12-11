@@ -1125,12 +1125,48 @@ export interface AcpSessionRuntimeStartResult {
     | EffectAcpSchema.NewSessionResponse
     | EffectAcpSchema.ResumeSessionResponse;
   readonly modelConfigId: string | undefined;
+  readonly startupReplaysHistory?: true;
 }
 
 export interface AcpSessionActivationOptions {
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+}
+
+export interface AcpRequiredSelection {
+  readonly model: string;
+  readonly options: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+}
+
+export function exactSelectionError(
+  current: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+  required: AcpRequiredSelection,
+): EffectAcpErrors.AcpRequestError | undefined {
+  // Legacy session/set_model acknowledgements do not report an effective model.
+  const model = findModelConfigOption(current)?.currentValue;
+  if (model !== required.model) {
+    return EffectAcpErrors.AcpRequestError.invalidParams(
+      "The ACP session did not report the required model.",
+    );
+  }
+  for (const { id, value } of required.options) {
+    const option = findSessionConfigOption(current, id);
+    if (
+      option?.currentValue !== value ||
+      (option.type === "select" &&
+        !collectSessionConfigOptionValues(option).includes(option.currentValue))
+    ) {
+      return EffectAcpErrors.AcpRequestError.invalidParams(
+        `The ACP session did not report the required value for option '${id}'.`,
+      );
+    }
+  }
+  return undefined;
+}
+
+interface AcpDispatchOptions {
+  readonly requiredSelection?: AcpRequiredSelection;
 }
 
 export class AcpSessionRuntime extends Context.Service<
@@ -1207,7 +1243,7 @@ export class AcpSessionRuntime extends Context.Service<
      */
     readonly prompt: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
-      options?: {
+      options?: AcpDispatchOptions & {
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
       },
@@ -1240,6 +1276,7 @@ export class AcpSessionRuntime extends Context.Service<
     readonly request: (
       method: string,
       payload: unknown,
+      options?: AcpDispatchOptions,
     ) => Effect.Effect<unknown, EffectAcpErrors.AcpError>;
     readonly notify: (
       method: string,
@@ -1287,8 +1324,8 @@ interface AcpActivePrompt {
 }
 
 // A fiber stopped before its call began never settles queued, so its end counts too.
-const awaitPromptQueued = (prompt: AcpActivePrompt) =>
-  Effect.raceFirst(Deferred.await(prompt.queued), Fiber.await(prompt.fiber).pipe(Effect.asVoid));
+const awaitOutgoingQueued = <A, E>(queued: Deferred.Deferred<void>, fiber: Fiber.Fiber<A, E>) =>
+  Effect.raceFirst(Deferred.await(queued), Fiber.await(fiber).pipe(Effect.asVoid));
 
 export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   options: AcpSessionRuntimeOptions,
@@ -1322,6 +1359,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     [],
   );
   const notificationSemaphore = yield* Semaphore.make(1);
+  // Config writes must finish before strict dispatch, but their notifications must stay live.
+  const configWriteSemaphore = yield* Semaphore.make(1);
   const terminationErrorRef = yield* Ref.make<Option.Option<EffectAcpErrors.AcpError>>(
     Option.none(),
   );
@@ -2347,6 +2386,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           }),
         ),
       ),
+      configWriteSemaphore.withPermit,
     );
 
   const initializeOnce = Effect.gen(function* () {
@@ -2505,6 +2545,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         | EffectAcpSchema.LoadSessionResponse
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse;
+      let startupReplaysHistory: true | undefined;
       const additionalDirectories = sessionSetupFields(initializeResult);
       if (options.resumeSessionId) {
         sessionId = options.resumeSessionId;
@@ -2519,6 +2560,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             mcpServers: yield* resolveSessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.LoadSessionRequest;
           sessionSetupResult = yield* runLoadSessionWithReplayIdle(loadPayload, initializeResult);
+          startupReplaysHistory = true;
         } else if (initializeResult.agentCapabilities?.sessionCapabilities?.resume != null) {
           const resumePayload = {
             sessionId,
@@ -2552,7 +2594,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         sessionSetupResult = created;
       }
 
-      return { sessionId, sessionSetupResult };
+      return {
+        sessionId,
+        sessionSetupResult,
+        ...(startupReplaysHistory === true ? { startupReplaysHistory } : {}),
+      };
     });
 
     if (options.authenticateEagerly === true) {
@@ -2567,21 +2613,21 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         acp.agent.authenticate(authenticatePayload),
       );
     }
-    const { sessionId, sessionSetupResult } = yield* setupSession.pipe(
+    const setup = yield* setupSession.pipe(
       Effect.catchIf(
         (error) =>
           !(!isAcpAuthenticationRequired(error) || options.authenticateOnAuthRequired === false),
         (error) => authenticateAfterRequired(error).pipe(Effect.andThen(setupSession)),
       ),
     );
+    const { sessionSetupResult } = setup;
 
     yield* Ref.set(modeStateRef, parseSessionModeState(sessionSetupResult));
     yield* SubscriptionRef.set(configOptionsRef, sessionConfigOptionsFromSetup(sessionSetupResult));
 
     const nextState = {
-      sessionId,
+      ...setup,
       initializeResult,
-      sessionSetupResult,
       modelConfigId: extractModelConfigId(sessionSetupResult),
     } satisfies AcpStartedState;
     return nextState;
@@ -2678,7 +2724,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     // An agent drops a cancel that reaches it before the prompt it targets, so the cancel waits
     // until the prompt is queued, for at most the cancel timeout.
     const promptQueued = Option.isSome(activePrompt)
-      ? awaitPromptQueued(activePrompt.value).pipe(
+      ? awaitOutgoingQueued(activePrompt.value.queued, activePrompt.value.fiber).pipe(
           Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout),
         )
       : Effect.void;
@@ -2774,7 +2820,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ),
           ),
         ),
-        Effect.flatMap((response) => adoptSession(sessionId, response)),
+        Effect.flatMap((response) =>
+          notificationSemaphore.withPermit(adoptSession(sessionId, response)),
+        ),
         Effect.tap((started) => followLateSessionLoad(started)),
       ),
     resumeSession: (sessionId, activationOptions) =>
@@ -2797,7 +2845,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             }),
           ),
         ),
-        Effect.flatMap((response) => adoptSession(sessionId, response)),
+        Effect.flatMap((response) =>
+          notificationSemaphore.withPermit(adoptSession(sessionId, response)),
+        ),
       ),
     forkSession: (sessionId, activationOptions, meta) =>
       start.pipe(
@@ -2820,7 +2870,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             }),
           ),
         ),
-        Effect.flatMap((response) => adoptSession(response.sessionId, response)),
+        Effect.flatMap((response) =>
+          notificationSemaphore.withPermit(adoptSession(response.sessionId, response)),
+        ),
       ),
     listSessions: (cursor) => {
       const requestPayload = {
@@ -2937,34 +2989,53 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       promptSerializationSemaphore
         .withPermit(
           Effect.acquireUseRelease(
-            promptDispatchSemaphore.withPermit(
+            Effect.scoped(
               Effect.gen(function* () {
-                const started = yield* getStartedState;
-                yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
-                yield* Ref.set(assistantUpdatesOpenRef, true);
-                const requestPayload = {
-                  sessionId: started.sessionId,
-                  ...payload,
-                } satisfies EffectAcpSchema.PromptRequest;
-                const completed = yield* Deferred.make<void>();
-                const queued = yield* Deferred.make<void>();
-                const fiber = yield* runLoggedRequest(
-                  "session/prompt",
-                  requestPayload,
-                  acp.agent
-                    .prompt(requestPayload)
-                    .pipe(
-                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
-                      Effect.ensuring(Deferred.succeed(queued, undefined)),
-                    ),
-                ).pipe(Effect.forkIn(runtimeScope));
-                const active = { fiber, completed, queued } satisfies AcpActivePrompt;
-                yield* Ref.set(activePromptRef, Option.some(active));
+                const active = yield* promptDispatchSemaphore.withPermit(
+                  Effect.gen(function* () {
+                    if (promptOptions?.requiredSelection !== undefined) {
+                      yield* configWriteSemaphore.takeScoped(1);
+                    }
+                    // Hold the selection guards through enqueue, but let cancel start waiting
+                    // as soon as it can see the active prompt.
+                    yield* notificationSemaphore.takeScoped(1);
+                    const started = yield* getStartedState;
+                    if (promptOptions?.requiredSelection !== undefined) {
+                      const error = exactSelectionError(
+                        yield* SubscriptionRef.get(configOptionsRef),
+                        promptOptions.requiredSelection,
+                      );
+                      if (error !== undefined) return yield* error;
+                    }
+                    yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
+                    yield* Ref.set(assistantUpdatesOpenRef, true);
+                    const requestPayload = {
+                      sessionId: started.sessionId,
+                      ...payload,
+                    } satisfies EffectAcpSchema.PromptRequest;
+                    const completed = yield* Deferred.make<void>();
+                    const queued = yield* Deferred.make<void>();
+                    const fiber = yield* runLoggedRequest(
+                      "session/prompt",
+                      requestPayload,
+                      acp.agent
+                        .prompt(requestPayload)
+                        .pipe(
+                          Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
+                          Effect.ensuring(Deferred.succeed(queued, undefined)),
+                        ),
+                    ).pipe(Effect.forkIn(runtimeScope));
+                    const active = { fiber, completed, queued } satisfies AcpActivePrompt;
+                    yield* Ref.set(activePromptRef, Option.some(active));
+                    return active;
+                  }),
+                );
+                yield* awaitOutgoingQueued(active.queued, active.fiber);
                 if (promptOptions?.dispatched) {
                   yield* Deferred.succeed(promptOptions.dispatched, undefined);
                 }
                 return active;
-              }).pipe(notificationSemaphore.withPermit),
+              }),
             ),
             (activePrompt) => {
               const settled = joinPrompt(activePrompt.fiber).pipe(
@@ -3075,10 +3146,35 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.asVoid,
       ),
 
-    request: (method, payload) =>
-      ensureConnected.pipe(
-        Effect.andThen(runLoggedRequest(method, payload, acp.raw.request(method, payload))),
-      ),
+    request: (method, payload, dispatchOptions) => {
+      const request = acp.raw.request(method, payload);
+      const required = dispatchOptions?.requiredSelection;
+      return ensureConnected.pipe(
+        Effect.andThen(
+          required === undefined
+            ? runLoggedRequest(method, payload, request)
+            : Effect.gen(function* () {
+                const error = exactSelectionError(
+                  yield* SubscriptionRef.get(configOptionsRef),
+                  required,
+                );
+                if (error !== undefined) return yield* error;
+                const queued = yield* Deferred.make<void>();
+                const fiber = yield* runLoggedRequest(
+                  method,
+                  payload,
+                  request.pipe(Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued)),
+                ).pipe(Effect.forkChild);
+                yield* awaitOutgoingQueued(queued, fiber);
+                return fiber;
+              }).pipe(
+                notificationSemaphore.withPermit,
+                configWriteSemaphore.withPermit,
+                Effect.flatMap(Fiber.join),
+              ),
+        ),
+      );
+    },
     notify: (method, payload) =>
       ensureConnected.pipe(Effect.andThen(acp.raw.notify(method, payload))),
   } satisfies AcpSessionRuntime["Service"];

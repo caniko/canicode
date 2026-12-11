@@ -35,17 +35,20 @@ const piTurnErrorDetail = (errorMessage: string | undefined) => {
 
 export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* (
   piSettings: PiSettings,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv) = process.env,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const resolveEnvironment = () =>
+    typeof environment === "function" ? environment() : environment;
 
   const runPiJson: TextGenerationOperations.Runner = Effect.fn("PiTextGeneration.runPiJson")(
     function* (request) {
+      const currentEnvironment = resolveEnvironment();
       const { operation, cwd, prompt, modelSelection } = request;
       const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
       if (thinking !== undefined && isPiThinkingLevel(thinking)) {
-        const output = yield* runPiVersionCommand(piSettings, environment, cwd).pipe(
+        const output = yield* runPiVersionCommand(piSettings, currentEnvironment, cwd).pipe(
           Effect.timeoutOption(4_000),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
@@ -75,7 +78,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
       }
       const launch = buildPiRpcLaunch({
         launchArgs: resolvedLaunchArgs.args,
-        environment,
+        environment: currentEnvironment,
         mcpSession: undefined,
         extensionPath: undefined,
         ephemeral: true,
@@ -89,6 +92,8 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         args: launch.args,
         cwd,
         env: launch.env,
+        lookupEnv: currentEnvironment,
+        untrustedCwd: true,
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
       if (modelSelection.model !== "default") {

@@ -1,4 +1,5 @@
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
+import { mediaMimeType, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
@@ -17,6 +18,7 @@ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -187,6 +189,8 @@ const CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME = cn(
  */
 export function ChatMarkdownImage(props: {
   readonly src: string | null;
+  readonly fileName?: string | undefined;
+  readonly mimeType?: string | undefined;
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
   readonly alt: string;
@@ -208,15 +212,19 @@ export function ChatMarkdownImage(props: {
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = props.src ?? loadedSrc;
+  const fileName = props.fileName ?? "";
+  const mimeType =
+    props.mimeType ?? mediaMimeTypeFromExtension(fileName.slice(fileName.lastIndexOf(".")));
   const failed = props.sourceFailed === true || (src !== null && failedSrc === src);
   const settled = src !== null && !failed && (!props.standalone || loadedSrc !== null);
   // Cached images are complete before `onLoad` can fire.
   const markLoadedIfComplete = (image: HTMLImageElement | null) => {
-    if (!image) return;
-    if (image.complete && image.naturalWidth > 0) setLoadedSrc(image.currentSrc || image.src);
+    if (!image || src === null) return;
+    if (image.complete && image.naturalWidth > 0) setLoadedSrc(src);
     markdownImageItems.set(image, {
       src,
       name: props.alt.trim() || "image",
+      ...(mimeType ? { mimeType } : {}),
       actionsSource: props.actionsSource,
       ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
     });
@@ -232,31 +240,7 @@ export function ChatMarkdownImage(props: {
     },
   });
 
-  if (settled) {
-    return (
-      <MediaActions source={props.actionsSource}>
-        <img
-          {...props.imageProps}
-          ref={markLoadedIfComplete}
-          src={src}
-          alt={props.alt}
-          data-markdown-copy={props.copyMarkdown}
-          decoding="async"
-          loading="lazy"
-          draggable={false}
-          className={cn(
-            CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
-            props.className,
-            props.onImageExpand && "cursor-zoom-in",
-          )}
-          style={props.style}
-          {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
-          {...imageEvents(src)}
-        />
-      </MediaActions>
-    );
-  }
-  if (!props.standalone) {
+  if (!props.standalone && (src === null || failed)) {
     return failed ? (
       <ChatMarkdownImageFallback
         alt={props.alt}
@@ -274,34 +258,55 @@ export function ChatMarkdownImage(props: {
       />
     );
   }
+  const framed = props.standalone && !settled;
   return (
     <MediaActions source={props.actionsSource}>
       <span
-        id={props.imageProps?.id}
-        data-markdown-copy={props.copyMarkdown}
-        className={cn(
-          CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME,
-          CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME,
-          "relative",
-        )}
-        style={props.frameStyle ?? props.style}
-        {...(failed
-          ? { role: "alert" as const }
-          : { role: "status" as const, "aria-label": gt`Loading image` })}
+        id={framed ? props.imageProps?.id : undefined}
+        data-markdown-copy={framed ? props.copyMarkdown : undefined}
+        className={
+          framed
+            ? cn(
+                CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME,
+                CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME,
+                "relative",
+              )
+            : "inline"
+        }
+        style={framed ? (props.frameStyle ?? props.style) : undefined}
+        {...(framed
+          ? failed
+            ? { role: "alert" as const }
+            : { role: "status" as const, "aria-label": gt`Loading image` }
+          : {})}
       >
         {failed ? (
           <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted-foreground">
             <ChatMarkdownMediaUnavailableLabel alt={props.alt} detail={props.unavailableDetail} />
           </span>
         ) : src !== null ? (
-          <img
+          <AttachmentImage
+            {...(settled ? props.imageProps : undefined)}
             ref={markLoadedIfComplete}
+            name={fileName}
+            mimeType={mimeType ?? undefined}
             src={src}
             alt={props.alt}
+            data-markdown-copy={settled ? props.copyMarkdown : undefined}
             decoding="async"
             loading="lazy"
             draggable={false}
-            className="invisible absolute inset-0 size-full"
+            className={
+              settled
+                ? cn(
+                    CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
+                    props.className,
+                    props.onImageExpand && "cursor-zoom-in",
+                  )
+                : "invisible absolute inset-0 size-full"
+            }
+            style={settled ? props.style : undefined}
+            {...(settled ? expandableMarkdownImageProps(props.onImageExpand, props.alt, m) : {})}
             {...imageEvents(src)}
           />
         ) : null}
@@ -501,10 +506,24 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     );
   }
 
+  const fileName =
+    "path" in resource
+      ? resource.path
+      : resource._tag === "attachment"
+        ? resource.fileName
+        : undefined;
+  const mimeType =
+    resource._tag === "attachment"
+      ? resource.mimeType
+      : resource._tag === "github-media"
+        ? (mediaMimeType(props.originalUrl ?? resource.url) ?? undefined)
+        : undefined;
   return (
     <ChatMarkdownImage
       key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
       src={src}
+      fileName={fileName}
+      mimeType={mimeType}
       sourceFailed={unavailable}
       unavailableDetail={unavailableDetail}
       alt={props.alt}

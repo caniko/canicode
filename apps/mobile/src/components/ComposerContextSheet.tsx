@@ -4,7 +4,6 @@ import { Button } from "./ui/Button";
 import * as Dialog from "./ui/Dialog";
 import { useOpenPullRequest } from "../native/useOpenPullRequest";
 import { SourceFileSurface } from "../features/files/SourceFileSurface";
-import { filePreviewKind } from "@t3tools/shared/filePreview";
 import type {
   ComposerContextRecord,
   ElementContextSource,
@@ -23,11 +22,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ReviewCommentCard, useReviewCommentColors } from "../features/review/ReviewCommentCard";
 import { reviewCommentRangeText } from "../features/review/reviewCommentSelection";
 import {
-  composerAttachmentInlineUri,
   isFileBackedComposerAttachment,
   type DraftComposerAttachment,
 } from "../lib/composerImages";
-import { contextImageGallery } from "../lib/contextImageGallery";
+import { contextFilePreviewSource, contextImageGallery } from "../lib/contextImageGallery";
 import { FilePreviewModal, type FilePreviewSource } from "./ui/FilePreviewModal";
 import { VideoPreviewModal } from "./ui/VideoPreviewModal";
 import { ComposerContextAttachment } from "./ComposerContextAttachment";
@@ -134,7 +132,6 @@ export function ComposerContextSheet(props: {
       : undefined;
   if (record && !("payload" in record) && (record.kind === "image" || record.kind === "file")) {
     const mimeType = videoMimeType(record) ?? record.mimeType;
-    const previewKind = filePreviewKind(record, { richDocuments: false });
     const resource = {
       _tag: "attachment" as const,
       attachmentId: record.attachmentId,
@@ -167,27 +164,19 @@ export function ComposerContextSheet(props: {
           />
         );
       }
-    } else if (record.kind === "image" || previewKind === "image" || previewKind === "pdf") {
-      const inlineUri = composerAttachmentInlineUri(localAttachment);
-      const source = localFile
-        ? { attachment: localFile }
-        : inlineUri
-          ? { uri: inlineUri }
-          : remoteSource;
+    } else {
+      const source = contextFilePreviewSource(record, localAttachment, props.environmentId);
       if (source) {
         return (
           <OpenedFilePreview
             key={record.contextId}
             source={{
-              kind: record.kind === "image" || previewKind === "image" ? "image" : "pdf",
-              name: record.name,
               ...source,
               gallery: contextImageGallery(
                 props.records ?? [],
                 props.attachments ?? [],
                 props.environmentId,
               ),
-              actionsSource: { name: record.name, mimeType, ...source },
             }}
             onRequestClose={props.onClose}
           />

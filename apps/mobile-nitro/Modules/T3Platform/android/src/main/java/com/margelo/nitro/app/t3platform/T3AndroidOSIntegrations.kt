@@ -275,15 +275,9 @@ internal object T3AndroidIncomingShareStore {
     index: Int,
   ): IncomingSharePayload? {
     val resolver = context.contentResolver
-    val mime = resolver.getType(uri)
+    val reportedMime = resolver.getType(uri)
       ?: fallbackMime?.takeUnless { it == "*/*" }
       ?: "application/octet-stream"
-    val shareType = when {
-      mime.startsWith("image/") -> "image"
-      mime.startsWith("video/") -> "video"
-      mime.startsWith("audio/") -> "audio"
-      else -> "file"
-    }
     var displayName: String? = null
     runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -293,10 +287,21 @@ internal object T3AndroidIncomingShareStore {
         }
       }
     }
-    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+    val isJxl = reportedMime.substringBefore(';').trim().equals("image/jxl", ignoreCase = true) ||
+      displayName?.endsWith(".jxl", ignoreCase = true) == true ||
+      uri.lastPathSegment?.endsWith(".jxl", ignoreCase = true) == true
+    val mime = if (isJxl) "image/jxl" else reportedMime
+    val shareType = when {
+      isJxl -> "file"
+      mime.startsWith("image/") -> "image"
+      mime.startsWith("video/") -> "video"
+      mime.startsWith("audio/") -> "audio"
+      else -> "file"
+    }
+    val ext = if (isJxl) "jxl" else MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
       ?: if (shareType == "image") "png" else "bin"
-    val safeName = (displayName?.trim()?.takeIf { it.isNotEmpty() }
-      ?: "shared-$shareType-${index + 1}.$ext")
+    val name = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "shared-$shareType-${index + 1}.$ext"
+    val safeName = (if (isJxl && !name.endsWith(".jxl", ignoreCase = true)) "$name.jxl" else name)
       .replace('/', '_')
       .replace(':', '_')
     val dest = File(batchDir, "$index-$safeName")

@@ -4,7 +4,10 @@ import { msg } from "gt-react-native";
 import { useRef } from "react";
 import { m } from "../i18n/messages";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type ServerConfig } from "@t3tools/contracts";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import {
+  clampFileAttachmentUploadBytes,
+  normalizedJxlUploadLimit,
+} from "@t3tools/client-runtime/state/attachments";
 import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { imageMimeType } from "@t3tools/shared/image";
 import type { ComposerTextPaste } from "../components/ComposerEditor";
@@ -34,6 +37,7 @@ export function useComposerAttachmentActions(props: {
 }) {
   const reservedNames = useRef(new Map<string, Set<string>>());
   const capabilities = props.serverConfig?.environment.capabilities;
+  const maxNormalizedJxlBytes = normalizedJxlUploadLimit(capabilities);
   const append = async (
     key: string,
     signal: AbortSignal,
@@ -80,6 +84,7 @@ export function useComposerAttachmentActions(props: {
       const result = await pickComposerMedia({
         existingCount: countComposerDraftAttachmentsAfterSelection(key, insertion),
         maxVideoBytes: capabilities?.fileAttachments?.maxUploadBytes,
+        maxNormalizedJxlBytes,
       });
       report(
         m(msg("Could not attach photo or video")),
@@ -92,7 +97,7 @@ export function useComposerAttachmentActions(props: {
     const key = props.draftKey;
     if (!key || props.locked) return;
     const maxBytes = capabilities?.fileAttachments?.maxUploadBytes;
-    if (maxBytes === undefined) {
+    if (maxBytes === undefined && maxNormalizedJxlBytes === undefined) {
       Dialog.alert(
         m(msg("Could not attach file")),
         m(msg("This server does not support file attachments.")),
@@ -103,7 +108,8 @@ export function useComposerAttachmentActions(props: {
     await withDraftOperation(key, async (signal) => {
       const result = await pickComposerFiles({
         existingCount: countComposerDraftAttachmentsAfterSelection(key, insertion),
-        maxBytes,
+        maxBytes: maxBytes ?? null,
+        maxNormalizedJxlBytes,
       });
       report(
         m(msg("Could not attach file")),
@@ -118,7 +124,7 @@ export function useComposerAttachmentActions(props: {
     const insertion = captureComposerDraftInsertion(key);
     return withDraftOperation(key, async (signal) => {
       try {
-        const result = await convertPastedImagesToAttachments({ uris });
+        const result = await convertPastedImagesToAttachments({ uris, maxNormalizedJxlBytes });
         const rejected = await append(key, signal, result.attachments, insertion);
         report(m(msg("Could not paste images")), result.error, rejected);
         if (signal.aborted) return false;
@@ -167,6 +173,7 @@ export function useComposerAttachmentActions(props: {
       const result = await convertPastedImagesToAttachments({
         uris: [file.uri],
         previewNames: [file.name],
+        maxNormalizedJxlBytes,
       }).finally(file.dispose);
       const rejected = await append(key, signal, result.attachments, insertion);
       if (!signal.aborted)

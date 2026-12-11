@@ -107,7 +107,11 @@ export interface AcpClientTerminals {
   readonly create: (
     request: EffectAcpSchema.CreateTerminalRequest,
     workspaceEnvironmentDelta?: WorkspaceEnvironmentDelta,
+    admitSpawn?: <A, E, R>(
+      spawn: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | EffectAcpErrors.AcpRequestError, R>,
   ) => Effect.Effect<EffectAcpSchema.CreateTerminalResponse, EffectAcpErrors.AcpRequestError>;
+  readonly checkCapacity: Effect.Effect<void, EffectAcpErrors.AcpRequestError>;
   readonly output: (
     request: EffectAcpSchema.TerminalOutputRequest,
   ) => Effect.Effect<EffectAcpSchema.TerminalOutputResponse, EffectAcpErrors.AcpRequestError>;
@@ -133,7 +137,9 @@ export interface AcpClientTerminalsOptions {
   /** Devin sends shell source in command, rather than an executable plus args. */
   readonly shellCommands?: boolean | undefined;
   readonly defaultCwd: string;
+  readonly canicodeHome?: string;
   readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly instanceEnvironment?: NodeJS.ProcessEnv | undefined;
   readonly environmentForSession?:
     | ((sessionId: string) => NodeJS.ProcessEnv | undefined)
     | undefined;
@@ -231,26 +237,31 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
     return Effect.succeed(terminal);
   };
 
-  const create: AcpClientTerminals["create"] = (request, workspaceEnvironmentDelta) =>
+  const checkCapacity = Effect.gen(function* () {
+    let unreleasedCount = 0;
+    let liveCount = 0;
+    for (const terminal of terminals.values()) {
+      if (terminal.released) continue;
+      unreleasedCount++;
+      if (terminal.exitStatus === undefined) liveCount++;
+    }
+    if (unreleasedCount >= MAX_UNRELEASED_TERMINALS) {
+      return yield* terminalRequestError(
+        `ACP terminal/create exceeded the limit of ${MAX_UNRELEASED_TERMINALS} unreleased terminals.`,
+      );
+    }
+    if (liveCount >= MAX_LIVE_TERMINALS) {
+      return yield* terminalRequestError(
+        `ACP terminal/create exceeded the limit of ${MAX_LIVE_TERMINALS} concurrent terminals.`,
+      );
+    }
+  });
+
+  const create: AcpClientTerminals["create"] = (request, workspaceEnvironmentDelta, admitSpawn) =>
     creationPermit.withPermit(
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const liveCount = Array.from(terminals.values()).filter(
-            (terminal) => !terminal.released && terminal.exitStatus === undefined,
-          ).length;
-          const unreleasedCount = Array.from(terminals.values()).filter(
-            (terminal) => !terminal.released,
-          ).length;
-          if (unreleasedCount >= MAX_UNRELEASED_TERMINALS) {
-            return yield* terminalRequestError(
-              `ACP terminal/create exceeded the limit of ${MAX_UNRELEASED_TERMINALS} unreleased terminals.`,
-            );
-          }
-          if (liveCount >= MAX_LIVE_TERMINALS) {
-            return yield* terminalRequestError(
-              `ACP terminal/create exceeded the limit of ${MAX_LIVE_TERMINALS} concurrent terminals.`,
-            );
-          }
+          yield* checkCapacity;
           const baseEnv = options.environment ?? (yield* HostProcess.Environment);
           const sessionEnvironment = options.environmentForSession?.(request.sessionId);
           const requestEnvironment = (request.env ?? []).map(
@@ -264,49 +275,80 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                   Object.entries(baseEnv).filter(
                     ([name]) =>
                       !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
-                      name.toUpperCase() !== "T3CODE_THREAD_ID",
+                      name.toUpperCase() !== "T3CODE_THREAD_ID" &&
+                      name.toUpperCase() !== "CANICODE_HOME",
                   ),
-                  Object.entries(sessionEnvironment ?? {}),
-                  requestEnvironment,
+                  Object.entries(sessionEnvironment ?? {}).filter(
+                    ([name]) => name.toUpperCase() !== "CANICODE_HOME",
+                  ),
+                  requestEnvironment.filter(([name]) => name.toUpperCase() !== "CANICODE_HOME"),
+                  ...(options.canicodeHome === undefined
+                    ? []
+                    : [[["CANICODE_HOME", options.canicodeHome] as const]]),
                 ])
               : composeWorkspaceConsumerEnv({
                   kind: "acp-terminal",
                   baseEnv,
+                  canicodeHome: options.canicodeHome,
                   isWindows,
                   delta: workspaceEnvironmentDelta,
                   ...(sessionEnvironment === undefined ? {} : { sessionEnv: sessionEnvironment }),
+                  ...(options.instanceEnvironment === undefined
+                    ? {}
+                    : { instanceEnv: options.instanceEnvironment }),
                   requestEnv: mergeEnvironments(isWindows, [requestEnvironment]),
                 }).env;
+          if (workspaceEnvironmentDelta !== undefined && sessionEnvironment !== undefined) {
+            const threadId = isWindows
+              ? Object.entries(sessionEnvironment).findLast(
+                  ([name]) => name.toUpperCase() === "T3CODE_THREAD_ID",
+                )?.[1]
+              : sessionEnvironment.T3CODE_THREAD_ID;
+            if (threadId !== undefined) environment.T3CODE_THREAD_ID = threadId;
+          }
           // Agents that send shell source write bash; Node's shell on Windows is cmd.exe.
           const gitExecutable =
             isWindows && options.shellCommands === true
-              ? yield* Effect.promise(async () => resolveExecutable("git", "win32", environment))
+              ? yield* Effect.promise(async () => {
+                  const gitEnv =
+                    workspaceEnvironmentDelta === undefined
+                      ? environment
+                      : composeWorkspaceConsumerEnv({
+                          kind: "provider",
+                          baseEnv,
+                          isWindows: true,
+                          delta: {},
+                          ...(options.instanceEnvironment === undefined
+                            ? {}
+                            : { instanceEnv: options.instanceEnvironment }),
+                        }).env;
+                  return resolveExecutable("git", "win32", gitEnv);
+                })
               : undefined;
           const posixShell =
             gitExecutable === undefined ? undefined : gitForWindowsBash(gitExecutable);
           const terminalScope = yield* Scope.make();
-          const child = yield* restore(
-            spawner
-              .spawn(
-                acpTerminalCommand({
-                  request,
-                  shellCommands: options.shellCommands,
-                  posixShell,
-                  defaultCwd: options.defaultCwd,
-                  environment,
-                  forceKillAfter,
-                }),
-              )
-              .pipe(
-                Effect.provideService(Scope.Scope, terminalScope),
-                Effect.mapError((cause) =>
-                  terminalRequestError(
-                    `Could not start terminal command '${request.command}'.`,
-                    cause,
-                  ),
+          const spawn = spawner
+            .spawn(
+              acpTerminalCommand({
+                request,
+                shellCommands: options.shellCommands,
+                posixShell,
+                defaultCwd: options.defaultCwd,
+                environment,
+                forceKillAfter,
+              }),
+            )
+            .pipe(
+              Effect.provideService(Scope.Scope, terminalScope),
+              Effect.mapError((cause) =>
+                terminalRequestError(
+                  `Could not start terminal command '${request.command}'.`,
+                  cause,
                 ),
               ),
-          ).pipe(
+            );
+          const child = yield* restore(admitSpawn ? admitSpawn(spawn) : spawn).pipe(
             Effect.onExit((exit) =>
               Exit.isFailure(exit) ? Scope.close(terminalScope, Exit.void) : Effect.void,
             ),
@@ -458,6 +500,7 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
 
   return {
     create: logged("terminal/create", create),
+    checkCapacity,
     output: logged("terminal/output", output),
     waitForExit: logged("terminal/wait_for_exit", waitForExit),
     kill: logged("terminal/kill", kill),

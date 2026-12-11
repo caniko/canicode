@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -60,6 +60,74 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
     expect(yield* registry.resolve(token)).toBeUndefined();
 
     timestamp += 2_000;
+  }),
+);
+
+it.effect("a bearer keeps its original operator-request run when a new run gets a grant", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const threadId = ThreadId.make("thread:operator-request");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const first = RunId.make("run:first");
+    const next = RunId.make("run:next");
+    const issue = (operatorRequestRunId: RunId) =>
+      registry.issue({ threadId, providerInstanceId, operatorRequestRunId });
+    const firstGrant = yield* issue(first);
+    const nextGrant = yield* issue(next);
+    yield* registry.touch(threadId);
+    for (const [runId, grant] of [
+      [first, firstGrant],
+      [next, nextGrant],
+    ] as const) {
+      const scope = yield* registry.resolve(
+        grant.config.authorizationHeader.slice("Bearer ".length),
+      );
+      expect(scope?.thread.operatorRequestRunId).toBe(runId);
+    }
+  }),
+);
+
+it.effect("rotates the create grant without changing the wrapped or direct credentials", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const threadId = ThreadId.make("thread:stdio");
+    const providerInstanceId = ProviderInstanceId.make("custom-codex");
+    const { config: direct } = yield* registry.issue({
+      threadId,
+      providerInstanceId,
+      issueWrappedCredential: true,
+    });
+    const issue = (runId: RunId) =>
+      registry
+        .issue({
+          threadId,
+          providerInstanceId,
+          operatorRequestCreateFor: { runId, providerSessionId: direct.providerSessionId },
+        })
+        .pipe(Effect.map(({ config }) => config.authorizationHeader));
+    const resolve = (authorization: string) =>
+      registry.resolve(authorization.slice("Bearer ".length));
+    const first = RunId.make("run:first");
+    const second = RunId.make("run:second");
+    const firstBearer = yield* issue(first);
+    expect(yield* resolve(firstBearer)).toMatchObject({
+      thread: { threadId, operatorRequestRunId: first },
+      toolPolicy: "operator-request-create",
+      capabilities: new Set(),
+    });
+    const secondBearer = yield* issue(second);
+    expect(yield* resolve(firstBearer)).toBeUndefined();
+    expect(yield* resolve(secondBearer)).toMatchObject({
+      thread: { threadId, operatorRequestRunId: second },
+      toolPolicy: "operator-request-create",
+    });
+    expect(yield* resolve(direct.authorizationHeader)).not.toHaveProperty("toolPolicy");
+    expect(yield* resolve(direct.wrappedAuthorizationHeader!)).toMatchObject({
+      toolPolicy: "wrapped",
+    });
+    yield* registry.revokeProviderSession(direct.providerSessionId);
+    expect(yield* resolve(secondBearer)).toBeUndefined();
+    expect(yield* resolve(direct.wrappedAuthorizationHeader!)).toBeUndefined();
   }),
 );
 

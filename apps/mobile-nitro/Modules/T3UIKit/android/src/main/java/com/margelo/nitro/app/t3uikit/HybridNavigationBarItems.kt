@@ -9,11 +9,13 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -133,6 +135,7 @@ private constructor(
 
   private var onTitleMenuSelected: Callback<(id: String) -> Unit>? = null
   private var onSearchTextChanged: Callback<(text: String) -> Unit>? = null
+  private var onSearchSubmit: Callback<(text: String) -> Unit>? = null
   private var onFilterSelected: Callback<(id: String) -> Unit>? = null
   private var onActionSelected: Callback<(id: String) -> Unit>? = null
   private var onStatusTitlePressed: Callback<() -> Unit>? = null
@@ -207,6 +210,10 @@ private constructor(
 
   override fun setOnSearchTextChanged(listener: Callback<(text: String) -> Unit>?) {
     onSearchTextChanged = listener
+  }
+
+  override fun setOnSearchSubmit(listener: Callback<(text: String) -> Unit>?) {
+    onSearchSubmit = listener
   }
 
   override fun setOnFilterSelected(listener: Callback<(id: String) -> Unit>?) {
@@ -438,6 +445,13 @@ private constructor(
           view.setHintTextColor(palette.headerMuted)
           view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
           view.background = null
+          view.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
+            val submit = onSearchSubmit
+            if (submit != null) submit.callAndForget(searchView.query?.toString() ?: "")
+            else searchView.setQuery(searchView.query, true)
+            true
+          }
         }
         is ImageView -> {
           view.setColorFilter(palette.headerFg)
@@ -574,13 +588,26 @@ private constructor(
       val searchItem = menu.add(Menu.NONE, ID_SEARCH, 0, searchText)
       searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW)
       tintedIcon(toolbar.context, "ic_t3_search", iconTint)?.let { searchItem.icon = it }
-      val searchView = SearchView(toolbar.context).apply {
+      val searchView = object : SearchView(toolbar.context) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+          val submit = onSearchSubmit
+          if (submit != null && findFocus() is EditText &&
+            (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+          ) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+              submit.callAndForget(query?.toString() ?: "")
+            }
+            return true
+          }
+          return super.dispatchKeyEvent(event)
+        }
+      }.apply {
         queryHint = searchText
         maxWidth = Integer.MAX_VALUE
         setOnQueryTextListener(
           object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
-              onSearchTextChanged?.callAndForget(query ?: "")
+              onSearchSubmit?.callAndForget(query ?: this@apply.query?.toString() ?: "")
               return true
             }
 

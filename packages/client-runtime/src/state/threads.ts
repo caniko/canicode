@@ -49,7 +49,7 @@ import {
   applyOrchestrationV2ProjectionEvent,
   restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
-import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
+import { MAX_IDLE_THREAD_SNAPSHOTS, THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
@@ -369,7 +369,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       )
     )
       return;
+    // The persistence worker loops on one fiber; each save needs its own ticket lifetime.
     yield* cache.saveThread(environmentId, snapshot).pipe(
+      Effect.forkChild({ startImmediately: true, uninterruptible: "inherit" }),
+      Effect.flatMap(Fiber.join),
       Effect.tap(() =>
         Effect.sync(() => {
           savedSnapshot = snapshot;
@@ -1340,11 +1343,44 @@ export function createEnvironmentThreadStateAtoms<R, E>(
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
+  const idleResumes = new Set<{ discard: () => void }>();
   const resumeFamily = Atom.family((key: string) =>
-    Atom.make((): ThreadResumeCache => ({
-      snapshot: undefined,
-      owner: undefined,
-    })).pipe(
+    Atom.make((get) => {
+      let snapshot: ThreadResumeSnapshot | undefined;
+      let discarded = false;
+      const resume = {
+        owner: undefined as object | undefined,
+        get snapshot() {
+          return snapshot;
+        },
+        set snapshot(value: ThreadResumeSnapshot | undefined) {
+          if (!discarded) snapshot = value;
+        },
+        activate() {
+          idleResumes.delete(resume);
+          discarded = false;
+        },
+        discard() {
+          discarded = true;
+          snapshot = undefined;
+        },
+        idle() {
+          if (discarded) return;
+          idleResumes.add(resume);
+          if (idleResumes.size <= MAX_IDLE_THREAD_SNAPSHOTS) return;
+          const oldest = idleResumes.values().next().value;
+          if (oldest) {
+            idleResumes.delete(oldest);
+            oldest.discard();
+          }
+        },
+      };
+      get.addFinalizer(() => {
+        idleResumes.delete(resume);
+        resume.discard();
+      });
+      return resume;
+    }).pipe(
       Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS),
       Atom.withLabel(`environment-thread-resume:${key}`),
     ),
@@ -1357,6 +1393,8 @@ export function createEnvironmentThreadStateAtoms<R, E>(
         (get) => {
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
+          resume.activate();
+          get.addFinalizer(resume.idle);
           const live = threadStateChanges(environmentId, threadId, resume);
           return resume.snapshot === undefined
             ? live

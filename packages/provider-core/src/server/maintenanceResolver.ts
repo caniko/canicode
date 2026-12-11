@@ -73,6 +73,7 @@ export interface ProviderMaintenanceResolutionContext {
   readonly resolvedCommandPath: string;
   readonly realCommandPath: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly extendEnv?: boolean;
   readonly platform: NodeJS.Platform;
 }
 
@@ -140,6 +141,7 @@ export function makeProviderMaintenanceCapabilities(input: {
   readonly updateCommand?: string;
   readonly platform?: NodeJS.Platform;
   readonly env?: NodeJS.ProcessEnv;
+  readonly extendEnv?: boolean;
   readonly latestVersion?: string | null;
   readonly lookupLatestVersion?: Effect.Effect<string | null>;
 }): ProviderMaintenanceCapabilities {
@@ -158,6 +160,7 @@ export function makeProviderMaintenanceCapabilities(input: {
           args: input.updateArgs,
           lockKey: input.updateLockKey,
           ...(input.env ? { env: input.env } : {}),
+          ...(input.extendEnv === undefined ? {} : { extendEnv: input.extendEnv }),
         };
   return {
     provider: input.provider,
@@ -413,21 +416,56 @@ export function parseHomebrewLatestVersion(
   return version === "latest" ? null : version;
 }
 
+function hasEnvKeyCaseInsensitive(
+  env: Readonly<Record<string, string | undefined>>,
+  canonicalUpper: string,
+): boolean {
+  return Object.keys(env).some(
+    (key) => key.toUpperCase() === canonicalUpper && env[key] !== undefined,
+  );
+}
+
+/**
+ * Windows libuv repopulates omitted `PATH` and `USERPROFILE` from the parent process env even
+ * when `extendEnv: false` is set. Explicitly materialize omitted keys so cleared/unwound values
+ * cannot leak back from the server's parent environment.
+ */
+export function withWindowsExtendEnvFalseGuards(
+  env: NodeJS.ProcessEnv,
+  fallbackHome: string,
+  platform: NodeJS.Platform,
+  extendEnv: boolean,
+): NodeJS.ProcessEnv {
+  if (platform !== "win32" || extendEnv) return env;
+  const missingPath = !hasEnvKeyCaseInsensitive(env, "PATH");
+  const missingUserProfile = !hasEnvKeyCaseInsensitive(env, "USERPROFILE");
+  if (!missingPath && !missingUserProfile) return env;
+  return {
+    ...env,
+    ...(missingPath ? { PATH: "" } : {}),
+    ...(missingUserProfile ? { USERPROFILE: fallbackHome } : {}),
+  };
+}
+
 export const runMaintenanceProbe = Effect.fn("runMaintenanceProbe")(function* (
   command: string,
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
   okExitCodes: ReadonlyArray<number> = [0],
   timeoutMs: number | null = PROBE_TIMEOUT_MS,
+  extendEnv = true,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const platform = yield* HostProcess.Platform;
+  const fallbackHome = yield* HostProcess.HomeDirectory;
+  const effectiveEnv = withWindowsExtendEnvFalseGuards(env, fallbackHome, platform, extendEnv);
   const collect = Effect.gen(function* () {
     // Windows package managers are `.cmd` shims that need the shell.
-    const resolved = yield* resolveSpawnCommand(command, args, { env, extendEnv: true });
+    const resolved = yield* resolveSpawnCommand(command, args, { env: effectiveEnv, extendEnv });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
-        env,
-        extendEnv: true,
+        env: effectiveEnv,
+        extendEnv,
         shell: resolved.shell,
       }),
     );
@@ -478,13 +516,24 @@ const decodePnpmList = Schema.decodeUnknownOption(
 const decodeNpmList = Schema.decodeUnknownOption(Schema.fromJsonString(GlobalPackageList));
 
 // Unlike the registry's latest tag, pnpm outdated respects minimumReleaseAge and its excludes.
+const maintenanceLookupEnv = Effect.fnUntraced(function* (
+  env: NodeJS.ProcessEnv | undefined,
+  extendEnv: boolean | undefined,
+): Effect.fn.Return<NodeJS.ProcessEnv> {
+  if (extendEnv === false && env !== undefined) {
+    return env;
+  }
+  return { ...(yield* HostProcess.Environment), ...env };
+});
+
 const resolvePnpmGlobalLatestVersion = Effect.fn("resolvePnpmGlobalLatestVersion")(function* (
   packageName: string,
   env: NodeJS.ProcessEnv,
+  extendEnv?: boolean,
 ) {
   // Match the updater's pnpm and environment.
   const pnpmPath = yield* resolveCommandPath("pnpm", {
-    env: { ...(yield* HostProcess.Environment), ...env },
+    env: yield* maintenanceLookupEnv(env, extendEnv),
   });
   if (!pnpmPath) return null;
   // Silent reporting keeps project package-manager warnings out of the JSON.
@@ -494,6 +543,8 @@ const resolvePnpmGlobalLatestVersion = Effect.fn("resolvePnpmGlobalLatestVersion
     env,
     // pnpm outdated exits 1 when updates are available.
     [0, 1],
+    PROBE_TIMEOUT_MS,
+    extendEnv ?? true,
   );
   const outdatedEntries = outdated ? Option.getOrUndefined(decodeOutdated(outdated)) : undefined;
   if (!outdatedEntries) return null;
@@ -504,6 +555,9 @@ const resolvePnpmGlobalLatestVersion = Effect.fn("resolvePnpmGlobalLatestVersion
     pnpmPath,
     ["ls", "-g", "--reporter=silent", "--depth", "0", "--json", packageName],
     env,
+    [0],
+    PROBE_TIMEOUT_MS,
+    extendEnv ?? true,
   );
   const listedEntries = listed ? Option.getOrUndefined(decodePnpmList(listed)) : undefined;
   return nonEmptyString(listedEntries?.[0]?.dependencies?.[packageName]?.version);
@@ -525,6 +579,7 @@ const runNpmGlobalLatestVersions = Effect.fn("runNpmGlobalLatestVersions")(funct
   npmPrefix: string,
   env: NodeJS.ProcessEnv,
   packageName: string,
+  extendEnv?: boolean,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -547,6 +602,7 @@ const runNpmGlobalLatestVersions = Effect.fn("runNpmGlobalLatestVersions")(funct
     // npm outdated exits 1 when updates are available.
     [0, 1],
     NPM_REGISTRY_PROBE_TIMEOUT,
+    extendEnv ?? true,
   );
   const outdatedEntries = outdated ? Option.getOrUndefined(decodeOutdated(outdated)) : undefined;
   // npm prints failures such as an unreachable registry as `{"error": ...}`, also exiting 1.
@@ -563,6 +619,8 @@ const runNpmGlobalLatestVersions = Effect.fn("runNpmGlobalLatestVersions")(funct
     env,
     // npm ls still prints the tree but exits 1 when other globals have problems.
     [0, 1],
+    PROBE_TIMEOUT_MS,
+    extendEnv ?? true,
   );
   const listedEntries = listed ? Option.getOrUndefined(decodeNpmList(listed)) : undefined;
   for (const name of current) {
@@ -575,15 +633,21 @@ const resolveNpmGlobalLatestVersion = Effect.fn("resolveNpmGlobalLatestVersion")
   packageName: string,
   npmPrefix: string,
   env: NodeJS.ProcessEnv,
+  extendEnv?: boolean,
 ): Effect.fn.Return<string | null, never, ProviderMaintenanceResolverServices> {
   // Match the updater's npm and environment.
   const npmPath = yield* resolveCommandPath("npm", {
-    env: { ...(yield* HostProcess.Environment), ...env },
+    env: yield* maintenanceLookupEnv(env, extendEnv),
   });
   if (!npmPath) return null;
   // Claude's driver sets its own variables and drops ELECTRON_RUN_AS_NODE; npm reads neither.
   const npmEnv = Object.entries(env).filter(([name]) => !NPM_IGNORED_VARIABLE.test(name));
-  const key = [npmPath, npmPrefix, environmentCacheKey(Object.fromEntries(npmEnv))].join("\0");
+  const key = [
+    npmPath,
+    npmPrefix,
+    extendEnv === false ? "exact" : "extend",
+    environmentCacheKey(Object.fromEntries(npmEnv)),
+  ].join("\0");
   const versions = yield* Effect.acquireUseRelease(
     Effect.sync(() => {
       const running = npmGlobalLatestVersionRuns.get(key);
@@ -594,7 +658,9 @@ const resolveNpmGlobalLatestVersion = Effect.fn("resolveNpmGlobalLatestVersion")
     }),
     (claim) =>
       claim.own
-        ? runNpmGlobalLatestVersions(npmPath, npmPrefix, env, packageName).pipe(Effect.asSome)
+        ? runNpmGlobalLatestVersions(npmPath, npmPrefix, env, packageName, extendEnv).pipe(
+            Effect.asSome,
+          )
         : Deferred.await(claim.running),
     (claim, exit) =>
       claim.own
@@ -613,7 +679,7 @@ const resolveNpmGlobalLatestVersion = Effect.fn("resolveNpmGlobalLatestVersion")
   if (Option.isSome(versions) && versions.value.has(packageName)) {
     return versions.value.get(packageName) ?? null;
   }
-  return yield* resolveNpmGlobalLatestVersion(packageName, npmPrefix, env);
+  return yield* resolveNpmGlobalLatestVersion(packageName, npmPrefix, env, extendEnv);
 });
 
 // npm names the tarball `${name}-${version}.tgz`, dropping a scope's `@` and its `/`.
@@ -643,9 +709,21 @@ const decodeVitePlusCurrentEnv = Schema.decodeUnknownOption(
 // `@latest` the way install does. `--json=false` keeps its output to the tarball name.
 const resolveVitePlusInstallableLatestVersion = Effect.fn(
   "resolveVitePlusInstallableLatestVersion",
-)(function* (packageName: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
+)(function* (
+  packageName: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  extendEnv?: boolean,
+) {
   const path = yield* Path.Path;
-  const current = yield* runMaintenanceProbe("vp", ["env", "current", "--json"], env);
+  const current = yield* runMaintenanceProbe(
+    "vp",
+    ["env", "current", "--json"],
+    env,
+    [0],
+    PROBE_TIMEOUT_MS,
+    extendEnv ?? true,
+  );
   const node = current ? Option.getOrUndefined(decodeVitePlusCurrentEnv(current))?.node : undefined;
   if (!node?.installed || node.source === "system PATH" || !path.isAbsolute(node.bin_path)) {
     return null;
@@ -655,6 +733,9 @@ const resolveVitePlusInstallableLatestVersion = Effect.fn(
     npmPath,
     ["pack", "--dry-run", "--json=false", "--global", `${packageName}@latest`],
     env,
+    [0],
+    PROBE_TIMEOUT_MS,
+    extendEnv ?? true,
   );
   return packed ? parseNpmPackVersion(packed, packageName) : null;
 });
@@ -675,17 +756,25 @@ function parseBunOutdatedLatestVersion(output: string, packageName: string): str
 const resolveBunGlobalLatestVersion = Effect.fn("resolveBunGlobalLatestVersion")(function* (
   packageName: string,
   env: NodeJS.ProcessEnv,
+  extendEnv?: boolean,
 ) {
   // Match the updater's bun and environment.
   const bunPath = yield* resolveCommandPath("bun", {
-    env: { ...(yield* HostProcess.Environment), ...env },
+    env: yield* maintenanceLookupEnv(env, extendEnv),
   });
   if (!bunPath) return null;
   // FORCE_COLOR=1 draws the table with box characters and splits versions with ANSI codes.
-  const outdated = yield* runMaintenanceProbe(bunPath, ["outdated", "-g", packageName], {
-    ...env,
-    FORCE_COLOR: "0",
-  });
+  const outdated = yield* runMaintenanceProbe(
+    bunPath,
+    ["outdated", "-g", packageName],
+    {
+      ...env,
+      FORCE_COLOR: "0",
+    },
+    [0],
+    PROBE_TIMEOUT_MS,
+    extendEnv ?? true,
+  );
   // A missing row reads the same whether bun is current or its registry failed, so npm decides.
   return outdated ? parseBunOutdatedLatestVersion(outdated, packageName) : null;
 });
@@ -753,7 +842,14 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
     if (!misePath) return notOwned(context.realCommandPath);
     // Asked even off mise's usual paths, since `MISE_DATA_DIR` can put installs anywhere.
     const which = nonEmptyString(
-      yield* runMaintenanceProbe(misePath, ["which", miseTool], context.env),
+      yield* runMaintenanceProbe(
+        misePath,
+        ["which", miseTool],
+        context.env,
+        [0],
+        PROBE_TIMEOUT_MS,
+        context.extendEnv ?? true,
+      ),
     );
     const resolvedPath = which ? yield* realPath(which) : null;
     // Through a shim T3 Code runs whatever mise resolves; otherwise the configured binary.
@@ -765,6 +861,9 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
       misePath,
       ["ls", "--json", "--installed", miseTool],
       context.env,
+      [0],
+      PROBE_TIMEOUT_MS,
+      context.extendEnv ?? true,
     );
     if (!listing) return runsBinary ? manual(binaryPath) : notOwned(binaryPath);
     const isUnder = (path: string, dir: string) =>
@@ -795,7 +894,14 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
     // `mise upgrade <short name>` skips a tool configured by its backend name, like `npm:<pkg>`.
     const configured = Option.getOrUndefined(
       decodeMiseInstalls(
-        yield* runMaintenanceProbe(misePath, ["ls", "--json", "--installed"], context.env),
+        yield* runMaintenanceProbe(
+          misePath,
+          ["ls", "--json", "--installed"],
+          context.env,
+          [0],
+          PROBE_TIMEOUT_MS,
+          context.extendEnv ?? true,
+        ),
       ),
     );
     const configuredTool =
@@ -813,10 +919,18 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
       platform: context.platform,
       // Mise read its config from this environment, so the upgrade runs in it too.
       env: context.env,
+      ...(context.extendEnv === undefined ? {} : { extendEnv: context.extendEnv }),
       // Settings such as `minimum_release_age` can hold mise behind the registry,
       // so only mise can say what it installs. It may go to the network, so ask lazily.
       latestVersion: null,
-      lookupLatestVersion: runMaintenanceProbe(misePath, ["latest", miseTool], context.env).pipe(
+      lookupLatestVersion: runMaintenanceProbe(
+        misePath,
+        ["latest", miseTool],
+        context.env,
+        [0],
+        PROBE_TIMEOUT_MS,
+        context.extendEnv ?? true,
+      ).pipe(
         Effect.map((latest) => {
           const version = nonEmptyString(latest);
           return version && /^\S+$/.test(version) ? version : null;
@@ -931,6 +1045,9 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
         "choco",
         ["search", CHOCOLATEY_CLAUDE_PACKAGE_ID, "--exact", "--limit-output"],
         context.env,
+        [0],
+        PROBE_TIMEOUT_MS,
+        context.extendEnv ?? true,
       ).pipe(
         Effect.map((output) =>
           output ? parseChocolateyLatestVersion(output, CHOCOLATEY_CLAUDE_PACKAGE_ID) : null,
@@ -960,6 +1077,8 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
     });
   }
 
+  const extendEnvField = context.extendEnv === undefined ? {} : { extendEnv: context.extendEnv };
+  const fallbackHome = yield* HostProcess.HomeDirectory;
   const nativeUpdate = definition.nativeUpdate;
   const nativeEnv = nativeUpdate?.env;
   const native = nativeUpdate
@@ -971,8 +1090,18 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
         updateLockKey: `${definition.provider}-native`,
         platform: context.platform,
         ...(nativeEnv
-          ? { env: typeof nativeEnv === "function" ? nativeEnv(context) : nativeEnv }
-          : {}),
+          ? {
+              env: withWindowsExtendEnvFalseGuards(
+                typeof nativeEnv === "function" ? nativeEnv(context) : nativeEnv,
+                fallbackHome,
+                context.platform,
+                context.extendEnv ?? true,
+              ),
+              ...extendEnvField,
+            }
+          : context.extendEnv === false
+            ? { env: context.env, extendEnv: false }
+            : {}),
       })
     : manual;
   // A native-looking launcher can still delegate to an npm-owned install.
@@ -999,10 +1128,12 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       updateArgs: ["i", "-g", packageName],
       updateLockKey: "vite-plus-global",
       env: context.env,
+      ...extendEnvField,
       lookupLatestVersion: resolveVitePlusInstallableLatestVersion(
         packageName,
         context.env,
         context.platform,
+        context.extendEnv,
       ).pipe(Effect.provideContext(services)),
     });
     return {
@@ -1023,14 +1154,24 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       updateArgs: ["i", "-g", `${packageName}@latest`],
       updateLockKey: "bun-global",
       env: context.env,
-      lookupLatestVersion: resolveBunGlobalLatestVersion(packageName, context.env).pipe(
-        Effect.provideContext(services),
-      ),
+      ...extendEnvField,
+      lookupLatestVersion: resolveBunGlobalLatestVersion(
+        packageName,
+        context.env,
+        context.extendEnv,
+      ).pipe(Effect.provideContext(services)),
     });
   }
   if (commandPaths.some(isPnpmGlobalCommandPath)) {
     // pnpm 10 skips unapproved scripts; the approval flag requires 10.4+.
-    const pnpmVersion = yield* runMaintenanceProbe("pnpm", ["--version"], context.env);
+    const pnpmVersion = yield* runMaintenanceProbe(
+      "pnpm",
+      ["--version"],
+      context.env,
+      [0],
+      PROBE_TIMEOUT_MS,
+      context.extendEnv ?? true,
+    );
     const allowBuild =
       pnpmVersion !== null && satisfiesSemverRange(pnpmVersion, ">=10.4.0")
         ? [`--allow-build=${packageName}`]
@@ -1043,9 +1184,12 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       updateArgs: ["add", "-g", ...allowBuild, `${packageName}@latest`],
       updateLockKey: "pnpm-global",
       env: context.env,
-      lookupLatestVersion: resolvePnpmGlobalLatestVersion(packageName, context.env).pipe(
-        Effect.provideContext(services),
-      ),
+      ...extendEnvField,
+      lookupLatestVersion: resolvePnpmGlobalLatestVersion(
+        packageName,
+        context.env,
+        context.extendEnv,
+      ).pipe(Effect.provideContext(services)),
     });
   }
 
@@ -1057,6 +1201,7 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       updateArgs: ["global", "add", `${packageName}@latest`],
       updateLockKey: "yarn-global",
       env: context.env,
+      ...extendEnvField,
     });
   }
   if (yield* isVoltaPackageInstall(context, packageName)) {
@@ -1067,6 +1212,7 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       updateArgs: ["install", `${packageName}@latest`],
       updateLockKey: "volta",
       env: context.env,
+      ...extendEnvField,
     });
   }
 
@@ -1090,12 +1236,16 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       ],
       updateLockKey: `npm-global:${normalizeCommandPath(npmPrefix)}`,
       env: context.env,
+      ...extendEnvField,
       // Inside min-release-age `@latest` installs an older release than the
       // registry's tag, so only npm's own answer is worth advertising.
       latestVersion: null,
-      lookupLatestVersion: resolveNpmGlobalLatestVersion(packageName, npmPrefix, context.env).pipe(
-        Effect.provideContext(services),
-      ),
+      lookupLatestVersion: resolveNpmGlobalLatestVersion(
+        packageName,
+        npmPrefix,
+        context.env,
+        context.extendEnv,
+      ).pipe(Effect.provideContext(services)),
     });
     return {
       ...capabilities,
@@ -1144,7 +1294,14 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
       return null;
     }
     const brewPrefix = nonEmptyString(
-      yield* runMaintenanceProbe(brewPath, ["--prefix"], context.env),
+      yield* runMaintenanceProbe(
+        brewPath,
+        ["--prefix"],
+        context.env,
+        [0],
+        PROBE_TIMEOUT_MS,
+        context.extendEnv ?? true,
+      ),
     );
     const realBrewPrefix = brewPrefix
       ? yield* fileSystem.realPath(brewPrefix).pipe(Effect.orElseSucceed(() => brewPrefix))
@@ -1165,12 +1322,16 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
       updateArgs: args,
       updateLockKey: "homebrew",
       updateCommand: ["brew", ...args].join(" "),
+      ...(context.extendEnv === false ? { env: context.env, extendEnv: false } : {}),
       // Brew's release can lag npm; only its own channel can say what upgrade installs.
       latestVersion: null,
       lookupLatestVersion: runMaintenanceProbe(
         brewPath,
         ["info", "--json=v2", homebrew.name],
         context.env,
+        [0],
+        PROBE_TIMEOUT_MS,
+        context.extendEnv ?? true,
       ).pipe(
         Effect.map((info) => (info ? parseHomebrewLatestVersion(info, homebrew) : null)),
         Effect.provideContext(services),
@@ -1225,7 +1386,14 @@ export const resolveMacPortsOwner = Effect.fn("resolveMacPortsOwner")(function* 
       normalizeCommandPath(commandPath).startsWith(prefix),
     );
     if (owned.length === 0) continue;
-    const output = yield* runMaintenanceProbe(portPath, ["provides", ...owned], context.env);
+    const output = yield* runMaintenanceProbe(
+      portPath,
+      ["provides", ...owned],
+      context.env,
+      [0],
+      PROBE_TIMEOUT_MS,
+      context.extendEnv ?? true,
+    );
     // A failed registry lookup is no proof that the files are free to update.
     if (output === null) return "";
     const name = /\bis provided by: (\S+)/.exec(output)?.[1];
@@ -1328,12 +1496,18 @@ function environmentCacheKey(env: NodeJS.ProcessEnv): string {
 const withConfiguredNpmVersionLookup = Effect.fn("withConfiguredNpmVersionLookup")(function* (
   capabilities: ProviderMaintenanceCapabilities,
   npmCacheDir: string | undefined,
+  fallbackEnv?: NodeJS.ProcessEnv,
+  extendEnv?: boolean,
 ) {
   const packageName = capabilities.packageName;
   if (!packageName || capabilities.latestVersion !== undefined) {
     return capabilities;
   }
-  const env = { ...(yield* HostProcess.Environment), ...capabilities.update?.env };
+  const effectiveExtendEnv = capabilities.update?.extendEnv ?? extendEnv;
+  const env =
+    effectiveExtendEnv === false
+      ? (capabilities.update?.env ?? fallbackEnv ?? {})
+      : { ...(yield* HostProcess.Environment), ...capabilities.update?.env };
   const npmPath = yield* resolveCommandPath("npm", { env });
   if (!npmPath) return capabilities;
   const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
@@ -1350,6 +1524,7 @@ const withConfiguredNpmVersionLookup = Effect.fn("withConfiguredNpmVersionLookup
       cacheDir ? { ...env, npm_config_cache: cacheDir } : env,
       [0],
       NPM_REGISTRY_PROBE_TIMEOUT,
+      effectiveExtendEnv ?? true,
     ).pipe(
       Effect.onInterrupt(() =>
         cacheDir
@@ -1404,6 +1579,8 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     options?: {
       readonly binaryPath?: string | null;
       readonly env?: NodeJS.ProcessEnv;
+      /** Set false when `env` is a complete cleaned environment that must not inherit raw process env. */
+      readonly extendEnv?: boolean;
       /** Where configured npm lookups keep their npm cache, apart from the user's. */
       readonly npmCacheDir?: string;
     },
@@ -1413,7 +1590,18 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
       return yield* resolver.resolve(null);
     }
 
-    const env = options?.env ?? (yield* readCommandLookupEnv);
+    const platform = yield* HostProcess.Platform;
+    const fallbackHome = yield* HostProcess.HomeDirectory;
+    const rawEnv = options?.env ?? (yield* readCommandLookupEnv);
+    const env =
+      options?.env === undefined
+        ? rawEnv
+        : withWindowsExtendEnvFalseGuards(
+            rawEnv,
+            fallbackHome,
+            platform,
+            options.extendEnv ?? true,
+          );
     const resolvedCommandPath = yield* resolveCommandPath(binaryPath, { env });
     if (!resolvedCommandPath) {
       return yield* resolver.resolve(null);
@@ -1431,12 +1619,31 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
       resolvedCommandPath,
       realCommandPath,
       env,
-      platform: yield* HostProcess.Platform,
+      ...(options?.extendEnv === undefined ? {} : { extendEnv: options.extendEnv }),
+      platform,
     });
   },
   (effect, _resolver, options) =>
     Effect.flatMap(effect, (capabilities) =>
-      withConfiguredNpmVersionLookup(capabilities, options?.npmCacheDir),
+      Effect.gen(function* () {
+        const platform = yield* HostProcess.Platform;
+        const fallbackHome = yield* HostProcess.HomeDirectory;
+        const guardedFallbackEnv =
+          options?.env === undefined
+            ? undefined
+            : withWindowsExtendEnvFalseGuards(
+                options.env,
+                fallbackHome,
+                platform,
+                options.extendEnv ?? true,
+              );
+        return yield* withConfiguredNpmVersionLookup(
+          capabilities,
+          options?.npmCacheDir,
+          guardedFallbackEnv,
+          options?.extendEnv,
+        );
+      }),
     ),
 );
 

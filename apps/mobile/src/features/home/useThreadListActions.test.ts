@@ -1,4 +1,8 @@
 import { makeThreadShellFixture } from "../../test-fixtures";
+import {
+  adjacentThreadMoveDestination,
+  computeVisibleThreadMoveAvailability,
+} from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
@@ -310,6 +314,32 @@ describe("pinned thread operation permissions", () => {
       expect.objectContaining({ action: "reorderPin", environmentId: primaryEnvironmentId }),
     ]);
   });
+
+  it.each(["up", "down"] as const)("moves %s past a hidden Paperclip pin", async (direction) => {
+    const pinnedAt = "2026-09-02T00:00:00.000Z";
+    const first = makeThread({ id: ThreadId.make("first"), pinnedAt, pinOrderKey: "g" });
+    const hidden = makeThread({
+      id: ThreadId.make("hidden"),
+      pinnedAt,
+      pinOrderKey: "m",
+      tags: ["paperclip"],
+    });
+    const last = makeThread({ id: ThreadId.make("last"), pinnedAt, pinOrderKey: "s" });
+    state.shells = [first, hidden, last];
+    const [moved, neighbor] = direction === "up" ? [last, first] : [first, last];
+    const destination = adjacentThreadMoveDestination([first, last], moved, direction);
+    expect(await useThreadListActions().moveThread(moved, destination!)).toBe(true);
+    expect(state.requests).toEqual([
+      expect.objectContaining({
+        action: "reorderPin",
+        input: { threadId: moved.id, orderKey: expect.any(String) },
+      }),
+    ]);
+    const key = state.requests[0]!.input.orderKey!;
+    expect(direction === "up" ? key < neighbor.pinOrderKey! : key > neighbor.pinOrderKey!).toBe(
+      true,
+    );
+  });
 });
 
 describe("thread reorder connection availability", () => {
@@ -343,6 +373,34 @@ describe("thread reorder connection availability", () => {
     expect(new Set(state.requests.map(({ environmentId }) => environmentId))).toEqual(
       new Set([primaryEnvironmentId, otherEnvironmentId]),
     );
+  });
+
+  it("disables Move Down when a hidden keyless pin would need an offline write", async () => {
+    const pinnedAt = "2026-09-02T00:00:00.000Z";
+    const first = makeThread({ id: ThreadId.make("first"), pinnedAt, pinOrderKey: "g" });
+    const last = makeThread({ id: ThreadId.make("last"), pinnedAt, pinOrderKey: "m" });
+    const hidden = makeThread({
+      id: ThreadId.make("hidden"),
+      environmentId: otherEnvironmentId,
+      pinnedAt,
+      tags: ["paperclip"],
+    });
+    state.shells = [first, last, hidden];
+    state.scopes.get(otherEnvironmentId)?.add(AuthOrchestrationOperateScope);
+    state.connectedEnvironmentIds = [primaryEnvironmentId];
+    const visible = [first, last];
+    const availability = computeVisibleThreadMoveAvailability({
+      allThreads: state.shells,
+      ordered: state.shells,
+      visible,
+      section: "pinned",
+      reorderableEnvironmentIds: new Set(state.connectedEnvironmentIds),
+    });
+    expect(availability.get(`${primaryEnvironmentId}:${first.id}`)?.canMoveDown).toBe(false);
+    expect(availability.get(`${primaryEnvironmentId}:${last.id}`)?.canMoveUp).toBe(true);
+    const destination = adjacentThreadMoveDestination(visible, first, "down");
+    expect(await useThreadListActions().moveThread(first, destination!)).toBe(false);
+    expect(state.requests).toEqual([]);
   });
 
   it("moves an active thread past a cached offline neighbor by writing only itself", async () => {

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type ProjectImportItem,
   ProjectId,
   type ProjectMutation,
   type ProjectSnapshot,
@@ -14,11 +15,6 @@ import * as Schema from "effect/Schema";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
-export const ImportProjects = Schema.fromJsonString(
-  Schema.Array(Schema.Struct({ title: Schema.String, workspaceRoot: Schema.String })),
-);
-
-type ImportProject = (typeof ImportProjects.Type)[number];
 export type ImportResult = {
   readonly workspaceRoot: string;
 } & (
@@ -39,7 +35,7 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
   E extends Error,
   R,
 >(
-  projects: ReadonlyArray<ImportProject>,
+  projects: ReadonlyArray<ProjectImportItem>,
   snapshot: ProjectSnapshot,
   dispatch: (command: ProjectMutation) => Effect.Effect<void, E, R>,
   report: (result: ImportResult) => void,
@@ -58,7 +54,7 @@ export const importProjects = Effect.fn("ProjectImport.importProjects")(function
   const missing = new Map<string, boolean>();
   const moved = new Set<ProjectId>();
 
-  const importOne = Effect.fn("ProjectImport.importOne")(function* (entry: ImportProject) {
+  const importOne = Effect.fn("ProjectImport.importOne")(function* (entry: ProjectImportItem) {
     if (entry.workspaceRoot.trim() === "") return "skipped" as const;
     const workspaceRoot = yield* roots.normalizeWorkspaceRoot(entry.workspaceRoot).pipe(
       Effect.catchTags({

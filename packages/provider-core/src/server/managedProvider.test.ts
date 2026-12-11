@@ -18,7 +18,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
-import { makeManagedServerProvider } from "./managedProvider.ts";
+import {
+  getProviderAccountSwitchVersion,
+  getProviderBackendFingerprint,
+  makeManagedServerProvider,
+  tagProviderBackendFingerprint,
+} from "./managedProvider.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -1121,6 +1126,493 @@ describe("makeManagedServerProvider", () => {
           );
           const refreshed = yield* hybrid.refresh;
           assert.deepStrictEqual(refreshed.versionAdvisory, behindAdvisory);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
+    "rejects a late OAuth usage probe after a gateway switch removes email and workspaceId",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const usageStarted = yield* Deferred.make<void>();
+          const releaseUsage = yield* Deferred.make<void>();
+          const checkCount = yield* Ref.make(0);
+          const oauthSnapshot: ServerProvider = {
+            ...refreshedSnapshot,
+            auth: {
+              status: "authenticated",
+              type: "claudeai",
+              email: "alice@example.com",
+              workspaceId: "org-1",
+              label: "Pro",
+            },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:00:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 10,
+                  resetsAt: "2026-04-10T05:00:00.000Z",
+                },
+              ],
+            },
+          };
+          const gatewaySnapshot: ServerProvider = {
+            ...refreshedSnapshot,
+            checkedAt: "2026-04-10T00:01:00.000Z",
+            auth: {
+              status: "authenticated",
+              type: "customEndpoint",
+              endpoint: "https://gw.example",
+              label: "Custom API endpoint",
+            },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:01:00.000Z",
+              windows: [],
+              unavailable: {
+                reason: "probeFailed",
+                message: "Usage probe unavailable on custom gateway.",
+              },
+            },
+          };
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.updateAndGet(checkCount, (n) => n + 1).pipe(
+              Effect.map((n) => (n === 1 ? oauthSnapshot : gatewaySnapshot)),
+            ),
+            checkUsageLimits: Deferred.succeed(usageStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseUsage)),
+              Effect.as({
+                usageLimits: {
+                  checkedAt: "2026-04-10T00:02:00.000Z",
+                  windows: [
+                    {
+                      id: "five_hour",
+                      kind: "session",
+                      label: "5h",
+                      usedPercent: 55,
+                      resetsAt: "2026-04-10T05:00:00.000Z",
+                    },
+                  ],
+                },
+                auth: {
+                  email: "alice@example.com",
+                  workspaceId: "org-1",
+                  label: "Pro",
+                },
+              }),
+            ),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          const lateUsageFiber = yield* provider.refreshUsage!.pipe(Effect.forkChild);
+          yield* Deferred.await(usageStarted);
+          yield* provider.refresh;
+          yield* Deferred.succeed(releaseUsage, undefined);
+          yield* Fiber.join(lateUsageFiber);
+          const finalSnapshot = yield* provider.getSnapshot;
+          assert.strictEqual(finalSnapshot.auth.type, "customEndpoint");
+          assert.strictEqual(finalSnapshot.auth.endpoint, "https://gw.example");
+          assert.strictEqual(finalSnapshot.auth.label, "Custom API endpoint");
+          assert.isUndefined(finalSnapshot.auth.email);
+          assert.isUndefined(finalSnapshot.auth.workspaceId);
+          assert.strictEqual(finalSnapshot.usageLimits?.unavailable?.reason, "probeFailed");
+          assert.deepStrictEqual(finalSnapshot.usageLimits?.windows, []);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
+    "rejects a late usage result that would overwrite an identity first established during the probe",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const usageStarted = yield* Deferred.make<void>();
+          const releaseUsage = yield* Deferred.make<void>();
+          const checkCount = yield* Ref.make(0);
+          const unidentifiedSnapshot: ServerProvider = {
+            ...refreshedSnapshot,
+            auth: { status: "authenticated", type: "claudeai" },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:00:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 10,
+                  resetsAt: "2026-04-10T05:00:00.000Z",
+                },
+              ],
+            },
+          };
+          const bobSnapshot: ServerProvider = {
+            ...refreshedSnapshot,
+            checkedAt: "2026-04-10T00:01:00.000Z",
+            auth: {
+              status: "authenticated",
+              type: "claudeai",
+              email: "bob@example.com",
+              workspaceId: "org-bob",
+              label: "Max",
+            },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:01:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 25,
+                  resetsAt: "2026-04-10T05:00:00.000Z",
+                },
+              ],
+            },
+          };
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.updateAndGet(checkCount, (n) => n + 1).pipe(
+              Effect.map((n) => (n === 1 ? unidentifiedSnapshot : bobSnapshot)),
+            ),
+            checkUsageLimits: Deferred.succeed(usageStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseUsage)),
+              Effect.as({
+                usageLimits: {
+                  checkedAt: "2026-04-10T00:02:00.000Z",
+                  windows: [
+                    {
+                      id: "five_hour",
+                      kind: "session",
+                      label: "5h",
+                      usedPercent: 90,
+                      resetsAt: "2026-04-10T05:00:00.000Z",
+                    },
+                  ],
+                },
+                auth: {
+                  email: "alice@example.com",
+                  workspaceId: "org-alice",
+                  label: "Pro",
+                },
+              }),
+            ),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          const lateUsageFiber = yield* provider.refreshUsage!.pipe(Effect.forkChild);
+          yield* Deferred.await(usageStarted);
+          yield* provider.refresh;
+          yield* Deferred.succeed(releaseUsage, undefined);
+          yield* Fiber.join(lateUsageFiber);
+          const finalSnapshot = yield* provider.getSnapshot;
+          assert.strictEqual(finalSnapshot.auth.email, "bob@example.com");
+          assert.strictEqual(finalSnapshot.auth.workspaceId, "org-bob");
+          assert.strictEqual(finalSnapshot.usageLimits?.windows[0]?.usedPercent, 25);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
+    "drops OAuth limits when a usage-only probe observes a gateway switch and fences late A->B->A usage probes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // Part 1: Usage-only refresh observes switch from OAuth to customEndpoint gateway
+          // returning probeFailed -> must drop old OAuth limits and email instead of preserving them.
+          const oauthSnapshot: ServerProvider = {
+            ...refreshedSnapshot,
+            auth: {
+              status: "authenticated",
+              type: "claudeai",
+              email: "alice@example.com",
+              workspaceId: "org-alice",
+              label: "Pro",
+            },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:00:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 42,
+                  resetsAt: "2026-04-10T05:00:00.000Z",
+                },
+              ],
+            },
+          };
+          const gatewayProvider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed(oauthSnapshot),
+            checkUsageLimits: Effect.succeed({
+              usageLimits: {
+                checkedAt: "2026-04-10T00:02:00.000Z",
+                windows: [],
+                unavailable: { reason: "probeFailed" as const },
+              },
+              auth: {
+                status: "authenticated" as const,
+                type: "customEndpoint",
+                endpoint: "https://gateway.example",
+                email: null,
+                workspaceId: null,
+                label: "Custom API endpoint",
+              },
+            }),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(gatewayProvider.streamChanges, 1).pipe(Stream.runDrain);
+          yield* gatewayProvider.refreshUsage!;
+          const afterGatewayUsage = yield* gatewayProvider.getSnapshot;
+          assert.strictEqual(afterGatewayUsage.auth.type, "customEndpoint");
+          assert.strictEqual(afterGatewayUsage.auth.endpoint, "https://gateway.example");
+          assert.isUndefined(afterGatewayUsage.auth.email);
+          assert.isUndefined(afterGatewayUsage.auth.workspaceId);
+          assert.strictEqual(afterGatewayUsage.usageLimits?.unavailable?.reason, "probeFailed");
+          assert.deepStrictEqual(afterGatewayUsage.usageLimits?.windows, []);
+
+          // Part 2: A -> B -> A full refresh cycle while an A usage probe is in flight must fence
+          // out the late A usage result via monotonic `accountSwitchVersion`.
+          const usageStarted = yield* Deferred.make<void>();
+          const releaseUsage = yield* Deferred.make<void>();
+          const checkCount = yield* Ref.make(0);
+          const bobSnapshot: ServerProvider = {
+            ...refreshedSnapshot,
+            checkedAt: "2026-04-10T00:01:00.000Z",
+            auth: {
+              status: "authenticated",
+              type: "claudeai",
+              email: "bob@example.com",
+              workspaceId: "org-bob",
+            },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:01:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 10,
+                  resetsAt: "2026-04-10T05:00:00.000Z",
+                },
+              ],
+            },
+          };
+          const aliceReturnedSnapshot: ServerProvider = {
+            ...oauthSnapshot,
+            checkedAt: "2026-04-10T00:03:00.000Z",
+            usageLimits: {
+              checkedAt: "2026-04-10T00:03:00.000Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 15,
+                  resetsAt: "2026-04-10T05:00:00.000Z",
+                },
+              ],
+            },
+          };
+          const roundTripProvider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.updateAndGet(checkCount, (n) => n + 1).pipe(
+              Effect.map((n) =>
+                n === 1 ? oauthSnapshot : n === 2 ? bobSnapshot : aliceReturnedSnapshot,
+              ),
+            ),
+            checkUsageLimits: Deferred.succeed(usageStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseUsage)),
+              Effect.as({
+                usageLimits: {
+                  checkedAt: "2026-04-10T00:04:00.000Z",
+                  windows: [
+                    {
+                      id: "five_hour",
+                      kind: "session",
+                      label: "5h",
+                      usedPercent: 99,
+                      resetsAt: "2026-04-10T05:00:00.000Z",
+                    },
+                  ],
+                },
+                auth: {
+                  status: "authenticated" as const,
+                  type: "claudeai",
+                  email: "alice@example.com",
+                  workspaceId: "org-alice",
+                },
+              }),
+            ),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(roundTripProvider.streamChanges, 1).pipe(Stream.runDrain);
+          const staleUsageFiber = yield* roundTripProvider.refreshUsage!.pipe(Effect.forkChild);
+          yield* Deferred.await(usageStarted);
+          yield* roundTripProvider.refresh; // A -> B
+          yield* roundTripProvider.refresh; // B -> A (fresh 15%)
+          yield* Deferred.succeed(releaseUsage, undefined);
+          yield* Fiber.join(staleUsageFiber);
+          const afterRoundTrip = yield* roundTripProvider.getSnapshot;
+          assert.strictEqual(afterRoundTrip.usageLimits?.windows[0]?.usedPercent, 15);
+
+          // Part 3 (R49): Same-origin gateway path switch (identical display origin, no email/org,
+          // distinct private backendFingerprint) must drop old limits on probeFailed and advance
+          // the switch version.
+          const gwPathASnapshot = tagProviderBackendFingerprint(
+            {
+              ...refreshedSnapshot,
+              auth: {
+                status: "authenticated",
+                type: "customEndpoint",
+                endpoint: "https://gw.example",
+                label: "Custom API endpoint",
+              },
+              usageLimits: {
+                checkedAt: "2026-04-10T00:00:00.000Z",
+                windows: [
+                  {
+                    id: "five_hour",
+                    kind: "session",
+                    label: "5h",
+                    usedPercent: 77,
+                    resetsAt: "2026-04-10T05:00:00.000Z",
+                  },
+                ],
+              },
+            },
+            "fp-team-a",
+          );
+          const sameOriginProvider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed(gwPathASnapshot),
+            checkUsageLimits: Effect.succeed({
+              usageLimits: {
+                checkedAt: "2026-04-10T00:05:00.000Z",
+                windows: [],
+                unavailable: { reason: "probeFailed" as const },
+              },
+              auth: {
+                status: "unknown" as const,
+                type: "customEndpoint",
+                endpoint: "https://gw.example",
+                email: null,
+                workspaceId: null,
+                label: "Custom API endpoint",
+                backendFingerprint: "fp-team-b",
+              },
+            }),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(sameOriginProvider.streamChanges, 1).pipe(Stream.runDrain);
+          yield* sameOriginProvider.refreshUsage!;
+          const afterPathSwitch = yield* sameOriginProvider.getSnapshot;
+          assert.strictEqual(afterPathSwitch.auth.status, "unknown");
+          assert.strictEqual(afterPathSwitch.auth.endpoint, "https://gw.example");
+          assert.strictEqual(afterPathSwitch.usageLimits?.unavailable?.reason, "probeFailed");
+          assert.deepStrictEqual(afterPathSwitch.usageLimits?.windows, []);
+          assert.strictEqual(getProviderBackendFingerprint(afterPathSwitch), "fp-team-b");
+
+          // Part 4 (R50): Cloning snapshots during enrichment and live usage-limit updates must
+          // preserve backendFingerprint & accountSwitchVersion tags, and live applyUsageLimits
+          // must drop frames fenced to an older accountSwitchVersion or foreign backendFingerprint.
+          const fencedProvider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed(gwPathASnapshot),
+            enrichSnapshot: ({ snapshot, publishSnapshot }) =>
+              publishSnapshot({ ...snapshot, message: "enriched" }),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(fencedProvider.streamChanges, 2).pipe(Stream.runDrain);
+          const enriched = yield* fencedProvider.getSnapshot;
+          assert.strictEqual(enriched.message, "enriched");
+          assert.strictEqual(getProviderBackendFingerprint(enriched), "fp-team-a");
+          const fence = yield* fencedProvider.currentAccountFence!;
+          assert.strictEqual(fence.backendFingerprint, "fp-team-a");
+          assert.strictEqual(getProviderAccountSwitchVersion(enriched), fence.accountSwitchVersion);
+
+          // Live report matching fence is accepted and preserves WeakMap tags.
+          yield* fencedProvider.applyUsageLimits({
+            checkedAt: "2026-04-10T00:02:00.000Z",
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5h",
+                usedPercent: 42,
+                resetsAt: "2026-04-10T05:00:00.000Z",
+              },
+            ],
+            expectedAccountSwitchVersion: fence.accountSwitchVersion,
+            expectedBackendFingerprint: "fp-team-a",
+          });
+          const afterMatchingLive = yield* fencedProvider.getSnapshot;
+          assert.strictEqual(afterMatchingLive.usageLimits?.windows[0]?.usedPercent, 42);
+          assert.strictEqual(getProviderBackendFingerprint(afterMatchingLive), "fp-team-a");
+          assert.strictEqual(
+            getProviderAccountSwitchVersion(afterMatchingLive),
+            fence.accountSwitchVersion,
+          );
+
+          // Live report with foreign backendFingerprint or stale accountSwitchVersion is dropped.
+          yield* fencedProvider.applyUsageLimits({
+            checkedAt: "2026-04-10T00:03:00.000Z",
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5h",
+                usedPercent: 99,
+                resetsAt: "2026-04-10T05:00:00.000Z",
+              },
+            ],
+            expectedAccountSwitchVersion: fence.accountSwitchVersion,
+            expectedBackendFingerprint: "fp-foreign-gateway",
+          });
+          yield* fencedProvider.applyUsageLimits({
+            checkedAt: "2026-04-10T00:04:00.000Z",
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5h",
+                usedPercent: 88,
+                resetsAt: "2026-04-10T05:00:00.000Z",
+              },
+            ],
+            expectedAccountSwitchVersion: fence.accountSwitchVersion - 1,
+            expectedBackendFingerprint: "fp-team-a",
+          });
+          const afterFencedDrops = yield* fencedProvider.getSnapshot;
+          assert.strictEqual(afterFencedDrops.usageLimits?.windows[0]?.usedPercent, 42);
+          assert.strictEqual(getProviderBackendFingerprint(afterFencedDrops), "fp-team-a");
         }),
       ).pipe(Effect.provide(layerAlwaysRunTest)),
   );

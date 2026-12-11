@@ -300,6 +300,9 @@ export function layerWithRegistry<Error>(
     readonly wrapProjectionStore?: (
       store: ProjectionStore.ProjectionStoreV2Shape,
     ) => ProjectionStore.ProjectionStoreV2Shape;
+    readonly wrapProjectStore?: (
+      store: ProjectStore.ProjectStoreV2["Service"],
+    ) => ProjectStore.ProjectStoreV2["Service"];
     readonly managedPolicy?: ManagedPolicyDocument;
     /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
     readonly providerInstances?: Partial<
@@ -375,10 +378,18 @@ export function layerWithRegistry<Error>(
             return wrapProjectionStore(yield* ProjectionStore.ProjectionStoreV2);
           }),
         ).pipe(Layer.provide(ProjectionStore.layer));
+  const wrapProjectStore = options.wrapProjectStore;
+  const layerProjectStore =
+    wrapProjectStore === undefined
+      ? ProjectStore.layer
+      : Layer.effect(
+          ProjectStore.ProjectStoreV2,
+          Effect.map(ProjectStore.ProjectStoreV2, wrapProjectStore),
+        ).pipe(Layer.provide(ProjectStore.layer));
   const layerStores = Layer.mergeAll(
     EventStore.layer,
     layerProjectionStore,
-    ProjectStore.layer,
+    layerProjectStore,
     CommandReceiptStore.layer,
     layerEffectOutboxProvided,
     TurnItemPositionStore.layer,
@@ -386,8 +397,32 @@ export function layerWithRegistry<Error>(
   const layerEventSinkProvided = EventSink.layerFromStores.pipe(
     Layer.provide(Layer.mergeAll(layerStores, layerDatabase, ThreadViewers.layer)),
   );
+  const layerProviderInstances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(
+    options.providerInstances ?? { getInstance: () => Effect.undefined },
+  );
+  const layerWorkspaceFolders = WorkspaceFolders.layer.pipe(
+    Layer.provide(layerStores),
+    Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+    Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(layerDatabase))),
+  );
   const layerRuntime = RuntimePolicy.layerEnforcingCeiling.pipe(
-    Layer.provide(Layer.merge(layerRuntimeBase, layerServerSettings)),
+    Layer.provide(
+      Layer.merge(
+        wrapProjectStore === undefined
+          ? layerRuntimeBase
+          : RuntimePolicy.layerFromProjectStore.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  layerStores,
+                  layerServerSettings,
+                  layerProviderInstances,
+                  layerWorkspaceFolders,
+                ),
+              ),
+            ),
+        layerServerSettings,
+      ),
+    ),
   );
   const layerCommandReceiptStoreProvided = CommandReceiptStore.layer.pipe(
     Layer.provide(layerDatabase),
@@ -395,9 +430,7 @@ export function layerWithRegistry<Error>(
   const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(
-          options.providerInstances ?? { getInstance: () => Effect.undefined },
-        ),
+        layerProviderInstances,
         layerStores,
         layerEventSinkProvided,
         IdAllocator.layer,
@@ -419,17 +452,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        layerCheckpointStore,
-        IdAllocator.layer,
-        WorkspaceFolders.layer.pipe(
-          Layer.provide(layerStores),
-          Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-          Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(layerDatabase))),
-        ),
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(layerCheckpointStore, IdAllocator.layer, layerWorkspaceFolders)),
   );
   const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
     Layer.provide(IdAllocator.layer),
@@ -483,6 +506,7 @@ export function layerWithRegistry<Error>(
   const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerProvidedRegistry,
         layerContextHandoffServiceProvided,
         layerEventSinkProvided,
         IdAllocator.layer,

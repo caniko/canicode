@@ -348,7 +348,13 @@ export function createComposerDraftContextHistory() {
         const saved = files.get(record.attachmentId)?.attachment;
         liveIds.add(record.attachmentId);
         return saved
-          ? [{ ...saved, uploadedAttachmentId: undefined, uploadEnvironmentId: undefined }]
+          ? [
+              {
+                ...stripAttachmentUploadReference(saved),
+                uploadedAttachmentId: undefined,
+                uploadEnvironmentId: undefined,
+              },
+            ]
           : [];
       });
       return { context, attachments };
@@ -1628,7 +1634,10 @@ export function setComposerDraftAttachmentUpload(
     if (!draft || !previous) return current;
     if (
       previous.uploadedAttachmentId === attachment.uploadedAttachmentId &&
-      previous.uploadEnvironmentId === attachment.uploadEnvironmentId
+      previous.uploadEnvironmentId === attachment.uploadEnvironmentId &&
+      (previous.type !== "image" ||
+        attachment.type !== "image" ||
+        previous.uploadedDescriptor === attachment.uploadedDescriptor)
     )
       return current;
     return {
@@ -1641,6 +1650,9 @@ export function setComposerDraftAttachmentUpload(
                 ...candidate,
                 uploadedAttachmentId: attachment.uploadedAttachmentId,
                 uploadEnvironmentId: attachment.uploadEnvironmentId,
+                ...(candidate.type === "image" && attachment.type === "image"
+                  ? { uploadedDescriptor: attachment.uploadedDescriptor }
+                  : {}),
               }
             : candidate,
         ),
@@ -1810,6 +1822,15 @@ export function restoreComposerDraftSnapshotState(
 function stripAttachmentUploadReference(
   attachment: DraftComposerAttachment,
 ): DraftComposerAttachment {
+  if (attachment.type === "image") {
+    const {
+      uploadedAttachmentId: _id,
+      uploadEnvironmentId: _environmentId,
+      uploadedDescriptor: _descriptor,
+      ...rest
+    } = attachment;
+    return rest;
+  }
   const { uploadedAttachmentId: _id, uploadEnvironmentId: _environmentId, ...rest } = attachment;
   return rest;
 }

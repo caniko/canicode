@@ -8,6 +8,7 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ChatImageAttachment,
   type EnvironmentId,
   type PastedTextAttachmentSource,
   type UploadChatImageAttachment,
@@ -17,6 +18,7 @@ import type { DocumentPickerResult } from "expo-document-picker";
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
 import { estimateBase64ByteSize } from "./base64";
+import { stageComposerJxlFile } from "./composer-image-schema";
 import {
   COMPOSER_ATTACHMENT_DIRECTORY,
   isComposerAttachmentFileRetained,
@@ -24,7 +26,13 @@ import {
 } from "./composerAttachmentFiles";
 import { imageMimeType, imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
-import { fitComposerImage, renderPhoto } from "./composerImageFit";
+import {
+  fitComposerImage,
+  isJxlBytes,
+  isJxlSource,
+  renderPhoto,
+  withNormalizedJxl,
+} from "./composerImageFit";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
 import { writeFileAtomically } from "./atomic-file";
@@ -38,6 +46,7 @@ export interface DraftComposerImageAttachment extends Omit<UploadChatImageAttach
   readonly contentDigest?: string;
   readonly uploadedAttachmentId?: string;
   readonly uploadEnvironmentId?: EnvironmentId;
+  readonly uploadedDescriptor?: ChatImageAttachment;
 }
 
 export interface DraftComposerFileAttachment {
@@ -229,29 +238,30 @@ export async function persistComposerAttachmentFile(
   return destination.uri;
 }
 
-async function ownedComposerImageAttachment(input: {
-  readonly fileUri: string;
-  readonly name: string;
-  readonly mimeType: string;
-  readonly contentDigest?: string;
-}): Promise<DraftComposerImageAttachment> {
+async function ownedComposerImageAttachment(
+  input: {
+    readonly fileUri: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly contentDigest?: string;
+  },
+  maxBytes = PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+): Promise<DraftComposerImageAttachment> {
   try {
     const { File } = await import("expo-file-system");
     const sizeBytes = new File(input.fileUri).size;
     if (sizeBytes === null || sizeBytes <= 0) {
       throw new Error(m(msg`'${{ name: input.name }}' is empty or could not be read.`));
     }
-    if (sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-      throw new Error(
-        fileAttachmentTooLargeMessage(input.name, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES, m),
-      );
+    if (sizeBytes > maxBytes) {
+      throw new Error(fileAttachmentTooLargeMessage(input.name, maxBytes, m));
     }
     return {
       ...input,
       id: uuidv4(),
       type: "image",
       sizeBytes,
-      previewUri: input.fileUri,
+      previewUri: input.mimeType === "image/jxl" ? "" : input.fileUri,
     };
   } catch (error) {
     await removePersistedComposerAttachmentFile(input.fileUri);
@@ -311,7 +321,8 @@ export async function createComposerFileAttachment(input: {
 
 export async function pickComposerFiles(input: {
   readonly existingCount: number;
-  readonly maxBytes?: number;
+  readonly maxBytes?: number | null;
+  readonly maxNormalizedJxlBytes?: number;
   readonly acceptSelection?: () => boolean;
 }): Promise<{
   readonly files: ReadonlyArray<DraftComposerAttachment>;
@@ -345,9 +356,10 @@ export async function pickComposerFiles(input: {
     return { files: [], error: null };
   }
 
-  const maxBytes = clampFileAttachmentUploadBytes(
-    input.maxBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  );
+  const maxBytes =
+    input.maxBytes === null
+      ? 0
+      : clampFileAttachmentUploadBytes(input.maxBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES);
   const attachments: DraftComposerAttachment[] = [];
   let error: string | null = null;
   let exceededAttachmentLimit = false;
@@ -359,6 +371,42 @@ export async function pickComposerFiles(input: {
     // SAF can return blank display names, but the wire contract rejects them; fill before persisting.
     const name = file.name.trim().length > 0 ? file.name : "file";
     try {
+      const jxl = isJxlSource(file.mimeType, name, file.uri);
+      if (jxl) {
+        const normalized = await persistNormalizedJxl(file.uri, name);
+        if (normalized !== null) {
+          attachments.push(normalized);
+          continue;
+        }
+        const androidLimit = await androidJxlLimit(input.maxNormalizedJxlBytes);
+        if (input.maxBytes === null && androidLimit === undefined) {
+          error = m(msg("This server does not support file attachments."));
+          continue;
+        }
+        const attachment = await createComposerFileAttachment({
+          uri: file.uri,
+          name:
+            androidLimit !== undefined && !/\.jxl$/i.test(name)
+              ? `${name.replace(/\.[^.]+$/, "")}.jxl`
+              : name,
+          mimeType: "image/jxl",
+          sizeBytes: file.size ?? null,
+          maxBytes: Math.max(maxBytes, androidLimit ?? 0),
+        });
+        if (androidLimit !== undefined && attachment.sizeBytes <= androidLimit) {
+          attachments.push(stageComposerJxlFile(attachment));
+        } else if (attachment.sizeBytes <= maxBytes) {
+          attachments.push(attachment);
+        } else {
+          await removePersistedComposerAttachmentFile(attachment.fileUri);
+          throw new Error(fileAttachmentTooLargeMessage(name, maxBytes, m));
+        }
+        continue;
+      }
+      if (input.maxBytes === null) {
+        error = m(msg("This server does not support file attachments."));
+        continue;
+      }
       const mimeType = imageMimeType({ name, mimeType: file.mimeType ?? "" });
       const attachment = await createComposerFileAttachment({
         uri: file.uri,
@@ -407,6 +455,32 @@ export async function pickComposerFiles(input: {
   return { files: attachments, error };
 }
 
+function persistNormalizedJxl(uri: string, name: string) {
+  return withNormalizedJxl(uri, name, async (image) => {
+    const fileUri = await persistComposerAttachmentFile(
+      image.uri,
+      image.name,
+      PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+    );
+    return ownedComposerImageAttachment({ fileUri, name: image.name, mimeType: image.mimeType });
+  });
+}
+
+async function androidJxlLimit(maxNormalizedJxlBytes: number | undefined) {
+  if (maxNormalizedJxlBytes === undefined) return undefined;
+  // Pure draft-model callers can run outside React Native.
+  const { Platform } = await import("react-native");
+  return Platform.OS === "android" ? maxNormalizedJxlBytes : undefined;
+}
+
+async function persistJxlForServer(uri: string, name: string, limit: number | undefined) {
+  const maxBytes = await androidJxlLimit(limit);
+  if (maxBytes === undefined) return null;
+  const jxlName = /\.jxl$/i.test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.jxl`;
+  const fileUri = await persistComposerAttachmentFile(uri, jxlName, maxBytes);
+  return ownedComposerImageAttachment({ fileUri, name: jxlName, mimeType: "image/jxl" }, maxBytes);
+}
+
 async function loadImagePicker() {
   try {
     return await import("expo-image-picker");
@@ -415,7 +489,10 @@ async function loadImagePicker() {
   }
 }
 
-export async function pickComposerImages(input: { readonly existingCount: number }): Promise<{
+export async function pickComposerImages(input: {
+  readonly existingCount: number;
+  readonly maxNormalizedJxlBytes?: number;
+}): Promise<{
   readonly images: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
 }> {
@@ -429,6 +506,7 @@ export async function pickComposerImages(input: { readonly existingCount: number
 export async function pickComposerMedia(input: {
   readonly existingCount: number;
   readonly maxVideoBytes?: number;
+  readonly maxNormalizedJxlBytes?: number;
   readonly acceptSelection?: () => boolean;
 }): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -465,6 +543,8 @@ export async function pickComposerMedia(input: {
       // Base64 makes iOS decode all full-size photos and stalls JS with large strings; read bytes only as needed.
       base64: false,
       quality: 1,
+      preferredAssetRepresentationMode:
+        imagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
       shouldDownloadFromNetwork: true,
     });
   } catch (error) {
@@ -494,6 +574,22 @@ export async function pickComposerMedia(input: {
       break;
     }
     const mimeType = asset.mimeType?.toLowerCase();
+    if (isJxlSource(mimeType, asset.fileName, asset.uri)) {
+      const name = asset.fileName?.trim() || "image.jxl";
+      try {
+        const normalized =
+          (await persistJxlForServer(asset.uri, name, input.maxNormalizedJxlBytes)) ??
+          (await persistNormalizedJxl(asset.uri, name));
+        if (normalized === null) {
+          error = m(msg`Failed to read '${{ name }}'.`);
+        } else {
+          attachments.push(normalized);
+        }
+      } catch {
+        error = m(msg`Failed to read '${{ name }}'.`);
+      }
+      continue;
+    }
     if (asset.type === "video" || mimeType?.startsWith("video/")) {
       if (input.maxVideoBytes === undefined) {
         error = m(msg("Video attachments are unavailable here."));
@@ -526,11 +622,39 @@ export async function pickComposerMedia(input: {
     const name = asset.fileName?.trim() || "image";
     // Android content streams can exceed their reported size; measure the file before loading bytes into JS.
     let sourceBytes: number | null = null;
+    let headerIsJxl = false;
     try {
-      const { File } = await import("expo-file-system");
-      sourceBytes = new File(asset.uri).size;
+      const { File, FileMode } = await import("expo-file-system");
+      const file = new File(asset.uri);
+      sourceBytes = file.size;
+      try {
+        const handle = file.open(FileMode.ReadOnly);
+        try {
+          headerIsJxl = isJxlBytes(await handle.readBytes(12));
+        } finally {
+          handle.close();
+        }
+      } catch {
+        // Content URIs without random read access fall through to the regular path.
+      }
     } catch {
       sourceBytes = null;
+    }
+    // Expo's quality: 1 fallback can copy raw JXL bytes under a .jpg name when original copy fails.
+    if (headerIsJxl) {
+      try {
+        const normalized =
+          (await persistJxlForServer(asset.uri, name, input.maxNormalizedJxlBytes)) ??
+          (await persistNormalizedJxl(asset.uri, name));
+        if (normalized === null) {
+          error = m(msg`Failed to read '${{ name }}'.`);
+        } else {
+          attachments.push(normalized);
+        }
+      } catch {
+        error = m(msg`Failed to read '${{ name }}'.`);
+      }
+      continue;
     }
     // Pass through supported, under-cap originals unchanged to preserve transparency and animation.
     const originalMimeType =
@@ -599,7 +723,7 @@ export async function pickComposerMedia(input: {
 }
 
 function mimeTypeFromUri(uri: string): string {
-  const ext = uri.split(".").pop()?.toLowerCase();
+  const ext = uri.split(/[?#]/, 1)[0]?.split(".").pop()?.toLowerCase();
   switch (ext) {
     case "png":
       return "image/png";
@@ -612,6 +736,8 @@ function mimeTypeFromUri(uri: string): string {
       return "image/webp";
     case "heic":
       return "image/heic";
+    case "jxl":
+      return "image/jxl";
     default:
       return "image/png";
   }
@@ -635,6 +761,7 @@ export async function convertPastedImagesToAttachments(input: {
   readonly uris: ReadonlyArray<string>;
   readonly existingCount?: number;
   readonly previewNames?: ReadonlyArray<string>;
+  readonly maxNormalizedJxlBytes?: number;
 }): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
@@ -656,6 +783,44 @@ export async function convertPastedImagesToAttachments(input: {
       const file = new File(uri);
       const reportedMimeType = file.type;
       const originalName = input.previewNames?.[index];
+      const uriMime = mimeTypeFromUri(uri);
+      if (isJxlSource(reportedMimeType, originalName) || uriMime === "image/jxl") {
+        const staged = await persistJxlForServer(
+          uri,
+          originalName || "pasted-image.jxl",
+          input.maxNormalizedJxlBytes,
+        );
+        if (staged !== null) {
+          attachments.push(staged);
+          continue;
+        }
+        const normalized = await withNormalizedJxl(
+          uri,
+          originalName || "pasted-image.jxl",
+          async (image) => {
+            const base64 = await new File(image.uri).base64();
+            const { CryptoDigestAlgorithm, digestStringAsync } = await import("expo-crypto");
+            const contentDigest = await digestStringAsync(CryptoDigestAlgorithm.SHA256, base64);
+            const fileUri = await persistComposerAttachmentFile(
+              image.uri,
+              image.name,
+              PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+            );
+            return ownedComposerImageAttachment({
+              fileUri,
+              name: image.name,
+              mimeType: image.mimeType,
+              contentDigest,
+            });
+          },
+        );
+        if (normalized === null) {
+          error = m(msg("Could not read a pasted image."));
+        } else {
+          attachments.push(normalized);
+        }
+        continue;
+      }
       const previewBase64 = originalName === undefined ? undefined : await file.base64();
       const sourceMimeType =
         previewBase64 !== undefined
@@ -664,7 +829,7 @@ export async function convertPastedImagesToAttachments(input: {
             ) ?? "image/*")
           : reportedMimeType?.startsWith("image/")
             ? reportedMimeType
-            : mimeTypeFromUri(uri);
+            : uriMime;
       let mimeType = isProviderSendTurnSupportedImageMimeType(sourceMimeType)
         ? sourceMimeType
         : "image/jpeg";

@@ -29,9 +29,11 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { copyThreadTranscript } from "../lib/copyThreadTranscript";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { isThreadEligibleForWorkspaceMove } from "@t3tools/client-runtime/thread-workspace-move";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
@@ -158,8 +160,7 @@ export function useThreadActionMenu(input: {
       snoozePresets,
       canShareWithGuest,
       canMoveWorkspace:
-        thread.lineage.relationshipToParent !== "subagent" &&
-        threadCanStartHandoff(thread.handoff) &&
+        isThreadEligibleForWorkspaceMove(thread) &&
         readCanMoveThreadWorkspace(threadRef.environmentId),
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
@@ -338,6 +339,14 @@ export function useThreadActionMenu(input: {
           return;
         case "copy-thread-id":
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+          return;
+        case "copy-transcript-ai":
+        case "copy-transcript-human":
+          await copyThreadTranscript({
+            ...threadRef,
+            workspaceRoot: thread.worktreePath ?? projectCwd,
+            format: action === "copy-transcript-ai" ? "ai" : "human",
+          });
           return;
         case "archive": {
           if (confirmThreadArchive) {

@@ -1,6 +1,7 @@
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isThreadWorking as isSidebarThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { partitionThreadList } from "@t3tools/client-runtime/state/thread-list";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import { AsyncResult } from "effect/reactivity";
@@ -27,7 +28,9 @@ import {
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
+  resolveProjectFolderDropAction,
   groupSidebarThreadsByProject,
+  findEmptyProjectDropTargets,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -43,6 +46,165 @@ import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures
 import { resolveSidebarRouteReveal } from "./sidebar/routeReveal";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
+
+describe("resolveProjectFolderDropAction", () => {
+  const project = { environmentId: localEnvironmentId, id: ProjectId.make("destination") };
+  const remoteEnvironmentId = EnvironmentId.make("remote");
+  const thread = makeThreadFixture({ environmentId: localEnvironmentId });
+  const rooted = { ...thread, projectId: project.id };
+  const worktree = { ...rooted, id: ThreadId.make("worktree"), worktreePath: "/checkout/worktree" };
+  const targetGroup = { memberProjects: [project] };
+  const canMoveInEnvironment = (environmentId: EnvironmentId) =>
+    environmentId === localEnvironmentId;
+
+  it("moves only threads not already based at the destination root", () => {
+    expect(
+      resolveProjectFolderDropAction({
+        draggedThreads: [thread, rooted, worktree],
+        targetGroup,
+        canMoveInEnvironment,
+      }),
+    ).toEqual({ kind: "move", project, threads: [thread, worktree] });
+    expect(
+      resolveProjectFolderDropAction({
+        draggedThreads: [rooted],
+        targetGroup,
+        canMoveInEnvironment,
+      }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("asks which local checkout to use, excluding scratch, archived and remote members", () => {
+    const checkout = { ...project, id: ProjectId.make("another-checkout") };
+    const archivedAt = "2026-01-02T00:00:00.000Z";
+    expect(
+      resolveProjectFolderDropAction({
+        draggedThreads: [thread],
+        targetGroup: {
+          memberProjects: [
+            project,
+            checkout,
+            { ...project, id: ProjectId.make("scratch"), isScratch: true },
+            { ...project, id: ProjectId.make("archived"), archivedAt },
+            { ...project, id: ProjectId.make("remote"), environmentId: remoteEnvironmentId },
+          ],
+        },
+        canMoveInEnvironment,
+      }),
+    ).toEqual({
+      kind: "choose-checkout",
+      candidateProjectIds: [project.id, checkout.id],
+      threads: [thread],
+    });
+  });
+
+  it.each([
+    ["empty", []],
+    ["mixed environments", [thread, { ...thread, environmentId: remoteEnvironmentId }]],
+    ["archived thread", [thread, { ...thread, archivedAt: "2026-01-02T00:00:00.000Z" }]],
+    [
+      "subagent",
+      [
+        thread,
+        { ...thread, lineage: { ...thread.lineage, relationshipToParent: "subagent" as const } },
+      ],
+    ],
+  ] as const)("rejects an entire %s drag", (_name, draggedThreads) => {
+    expect(
+      resolveProjectFolderDropAction({ draggedThreads, targetGroup, canMoveInEnvironment }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it.each(["running", "queued"] as const)("rejects a drag containing a %s thread", (status) => {
+    const busy = {
+      ...worktree,
+      runtime: {
+        status,
+        activeRunId: RunId.make("move-busy"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+    };
+    expect(
+      resolveProjectFolderDropAction({
+        draggedThreads: [thread, busy],
+        targetGroup,
+        canMoveInEnvironment,
+      }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("rejects unpermitted moves and folders with no checkout in the source environment", () => {
+    expect(
+      resolveProjectFolderDropAction({
+        draggedThreads: [thread],
+        targetGroup,
+        canMoveInEnvironment: () => false,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      resolveProjectFolderDropAction({
+        draggedThreads: [thread],
+        targetGroup: { memberProjects: [{ ...project, environmentId: remoteEnvironmentId }] },
+        canMoveInEnvironment,
+      }),
+    ).toEqual({ kind: "none" });
+  });
+});
+
+it("offers unrendered local folders, including those with only settled or archived threads", () => {
+  const folder = (
+    projectKey: string,
+    options: { environmentId?: EnvironmentId; archived?: boolean; isScratch?: boolean } = {},
+  ) => {
+    const environmentId = options.environmentId ?? localEnvironmentId;
+    const projectId = ProjectId.make(projectKey);
+    return {
+      projectKey,
+      archived: options.archived ?? false,
+      memberProjectRefs: [{ environmentId, projectId }],
+      memberProjects: [{ environmentId, ...(options.isScratch && { isScratch: true as const }) }],
+    };
+  };
+  const rendered = folder("rendered");
+  const empty = folder("empty");
+  const settledOnly = folder("settled-only");
+  const archivedOnly = folder("archived-only");
+  const groups = [
+    empty,
+    rendered,
+    folder("remote", { environmentId: EnvironmentId.make("remote") }),
+    folder("archived", { archived: true }),
+    settledOnly,
+    folder("scratch", { isScratch: true }),
+    archivedOnly,
+  ];
+  const now = "2026-01-02T00:00:00.000Z";
+  const { activeThreads } = partitionThreadList({
+    now,
+    threads: [
+      makeThreadFixture({ ...rendered.memberProjectRefs[0], id: ThreadId.make("active") }),
+      makeThreadFixture({
+        ...settledOnly.memberProjectRefs[0],
+        id: ThreadId.make("settled"),
+        settledOverride: "settled",
+      }),
+      makeThreadFixture({
+        ...archivedOnly.memberProjectRefs[0],
+        id: ThreadId.make("archived"),
+        archivedAt: now,
+      }),
+    ],
+  });
+  const renderedFolders = groupSidebarThreadsByProject(groups, activeThreads, () => false);
+  expect(findEmptyProjectDropTargets(groups, renderedFolders, localEnvironmentId)).toEqual([
+    empty,
+    settledOnly,
+    archivedOnly,
+  ]);
+});
 
 describe("deleteSelectedThreadEntries", () => {
   const entries = [{ threadKey: "one" }, { threadKey: "two" }, { threadKey: "three" }] as const;

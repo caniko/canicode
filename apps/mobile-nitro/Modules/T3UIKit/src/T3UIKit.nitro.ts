@@ -21,6 +21,12 @@ export interface AttachmentPickerOptions {
   readonly selectionLimit: number;
   /** Lets the photo picker offer videos too. */
   readonly includeVideos: boolean;
+  /** Allows import of raw JPEG XL without sending it through a native image decoder. */
+  readonly allowRawJxl: boolean;
+  /** Maximum bytes for files and videos that are kept as-is. */
+  readonly maxFileBytes: number;
+  /** Maximum bytes for raw JPEG XL sent to the server's image normalizer. */
+  readonly maxNormalizedImageBytes: number;
   /** Images over this, or of another format, are rendered again as JPEG until they fit. */
   readonly maxImageBytes: number;
   /** Longer PNG and JPEG edges are scaled down to this. */
@@ -214,6 +220,9 @@ export declare class T3UIKit extends HybridObject {
    * swiping between them: images, videos, PDFs, text and other documents it can draw.
    */
   previewCacheFiles(paths: string[], names: string[], index: number): void;
+
+  /** Opens a cached file without attempting to decode it on Android. */
+  openCacheFile(path: string, name: string): void;
 
   /** A light impact haptic, like apps/mobile's on list actions. */
   impactHaptic(): void;

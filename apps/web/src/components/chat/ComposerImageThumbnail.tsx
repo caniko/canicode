@@ -5,6 +5,7 @@ import { cn } from "~/lib/utils";
 import {
   createComposerImageThumbnail,
   isHeicImageFile,
+  isJxlImageFile,
   MAX_COMPRESSIBLE_SOURCE_BYTES,
   readComposerImageThumbnail,
 } from "../../lib/imageCompression";
@@ -33,7 +34,12 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
     let disposed = false;
     let localUrl: string | undefined;
     const cached = readComposerImageThumbnail(file);
-    if (file.size <= MAX_COMPRESSIBLE_SOURCE_BYTES && !isHeicImageFile(file) && !cached) {
+    if (
+      file.size <= MAX_COMPRESSIBLE_SOURCE_BYTES &&
+      !isHeicImageFile(file) &&
+      !isJxlImageFile(file) &&
+      !cached
+    ) {
       localUrl = URL.createObjectURL(file);
       setPreview({ file, src: localUrl });
     }

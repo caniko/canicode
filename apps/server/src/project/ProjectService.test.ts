@@ -768,6 +768,56 @@ it.effect("keeps project snapshots available when optional metadata enrichment f
   }),
 );
 
+it.effect.each(["active", "archived"] as const)(
+  "missing-folder repair does not move a project with an admitted %s thread",
+  (location) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("project:repair-paperclip");
+      const replacement = yield* fs.makeTempDirectoryScoped();
+      const workspaceRoot = path.join(replacement, "missing");
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+          ...projection,
+          getShellSnapshot: (options) =>
+            Effect.map(projection.getShellSnapshot(options), (snapshot) => {
+              assert.equal(options?.projectId, projectId);
+              const rows = [
+                { paperclipPolicy: { workspaceRoot } },
+              ] as unknown as typeof snapshot.threads;
+              return {
+                ...snapshot,
+                threads: location === "active" ? rows : [],
+                archivedThreads: location === "archived" ? rows : [],
+              };
+            }),
+        }),
+      );
+      yield* service.create({
+        commandId: CommandId.make("command:repair-paperclip:create"),
+        projectId,
+        title: "Admitted project",
+        workspaceRoot,
+      });
+      const error = yield* service
+        .update({
+          commandId: CommandId.make("command:repair-paperclip:move"),
+          projectId,
+          workspaceRoot: replacement,
+          expectedMissingWorkspaceRoot: workspaceRoot,
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProjectInvalidError");
+      assert.include(error.message, "Paperclip checkout");
+      assert.equal(
+        Option.getOrThrow(yield* service.getById(projectId)).workspaceRoot,
+        workspaceRoot,
+      );
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 it.effect("serializes two projects claiming the same workspace root", () =>
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
@@ -806,3 +856,267 @@ it.effect("serializes two projects claiming the same workspace root", () =>
     assert.equal((yield* Fiber.join(second))._tag, "ProjectConflictError");
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
+
+it.live("serializes a symlinked create racing a canonical import", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "project-race-" }));
+    const checkout = path.join(root, "checkout");
+    const alias = path.join(root, "alias");
+    yield* fs.makeDirectory(checkout);
+    yield* fs.symlink(checkout, alias);
+
+    const eventSink = yield* EventSink.EventSinkV2;
+    const createReachedCommit = yield* Deferred.make<void>();
+    const releaseCreate = yield* Deferred.make<void>();
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(EventSink.EventSinkV2, {
+        ...eventSink,
+        commitProjectCommand: (input) =>
+          Deferred.succeed(createReachedCommit, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseCreate)),
+            Effect.andThen(eventSink.commitProjectCommand(input)),
+          ),
+      }),
+    );
+    const create = yield* service
+      .create({
+        commandId: CommandId.make("command:race:create-alias"),
+        projectId: ProjectId.make("project:race:alias"),
+        workspaceRoot: alias,
+        title: "Owner",
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(createReachedCommit);
+    const importing = yield* service
+      .importProjects([{ workspaceRoot: checkout, title: "Imported" }])
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(releaseCreate, undefined);
+    const owner = yield* Fiber.join(create);
+    assert.deepEqual((yield* Fiber.join(importing)).results, [
+      { workspaceRoot: checkout, status: "existing" },
+    ]);
+    assert.deepEqual(
+      (yield* service.snapshot).projects.map(({ id }) => id),
+      [owner.id],
+    );
+    const otherRoot = path.join(root, "other");
+    yield* fs.makeDirectory(otherRoot);
+    const other = yield* service.create({
+      commandId: CommandId.make("command:race:create-other"),
+      projectId: ProjectId.make("project:race:other"),
+      workspaceRoot: otherRoot,
+      title: "Other",
+    });
+    const conflict = yield* service
+      .update({
+        commandId: CommandId.make("command:race:move-other"),
+        projectId: other.id,
+        workspaceRoot: checkout,
+      })
+      .pipe(Effect.flip);
+    assert.equal(conflict._tag, "ProjectConflictError");
+    assert.equal(Option.getOrThrow(yield* service.getById(other.id)).workspaceRoot, otherRoot);
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.live(
+  "rolls back every pending project, event, and receipt if one batch row cannot be written",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const service = yield* ProjectService.ProjectService;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "project-batch-" }),
+      );
+      const first = path.join(root, "first");
+      const second = path.join(root, "second");
+      yield* fs.makeDirectory(first);
+      yield* fs.makeDirectory(second);
+      yield* sql`
+      CREATE TRIGGER fail_second_import BEFORE INSERT ON projection_projects
+      WHEN NEW.title = 'Second'
+      BEGIN SELECT RAISE(ABORT, 'injected row failure'); END
+    `;
+      const items = [
+        { workspaceRoot: first, title: "First" },
+        { workspaceRoot: second, title: "Second" },
+        { workspaceRoot: `${first}/`, title: "Duplicate" },
+      ];
+      const rejected = yield* service.importProjects(items);
+      assert.equal(rejected.failed, 3);
+      assert.deepEqual(
+        rejected.results.map(({ workspaceRoot, status }) => ({ workspaceRoot, status })),
+        items.map(({ workspaceRoot }) => ({ workspaceRoot, status: "failed" })),
+      );
+      assert.isEmpty((yield* service.snapshot).projects);
+      assert.isEmpty(
+        yield* sql`SELECT sequence FROM orchestration_events WHERE aggregate_kind = 'project'`,
+      );
+      assert.isEmpty(
+        yield* sql`SELECT command_id FROM orchestration_command_receipts WHERE aggregate_kind = 'project'`,
+      );
+      yield* sql`DROP TRIGGER fail_second_import`;
+      const retried = yield* service.importProjects(items);
+      assert.equal(retried.created, 2);
+      assert.equal(retried.existing, 1);
+      assert.lengthOf((yield* service.snapshot).projects, 2);
+    }).pipe(Effect.provide(Layer.provideMerge(layerTest, NodeServices.layer))),
+);
+
+it.live(
+  "importProjects is idempotent, preserves archived state, handles missing roots, and serializes concurrent imports",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpRoot = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-" }),
+      );
+      const repoA = path.join(tmpRoot, "repo-a");
+      const repoB = path.join(tmpRoot, "repo-b");
+      const repoALink = path.join(tmpRoot, "repo-a-link");
+      const missing = path.join(tmpRoot, "does-not-exist");
+      yield* fs.makeDirectory(repoA, { recursive: true });
+      yield* fs.makeDirectory(repoB, { recursive: true });
+      yield* fs.symlink(repoA, repoALink);
+
+      const service = yield* ProjectService.make;
+
+      const first = yield* service.importProjects([
+        { title: " ", workspaceRoot: `${repoA}/` },
+        { title: "Missing", workspaceRoot: missing },
+      ]);
+      assert.equal(first.created, 1);
+      assert.equal(first.failed, 1);
+      assert.deepEqual(first.results[0], { workspaceRoot: `${repoA}/`, status: "created" });
+      assert.equal(first.results[1]?.status, "failed");
+
+      const snapAfterFirst = yield* service.snapshot;
+      const projectA = snapAfterFirst.projects[0]!;
+      yield* service.update({
+        commandId: CommandId.make("command:archive:a"),
+        projectId: projectA.id,
+        archived: true,
+      });
+
+      const repeat = yield* service.importProjects([
+        { title: "Different Title", workspaceRoot: repoALink },
+      ]);
+      assert.equal(repeat.existing, 1);
+      assert.equal(repeat.created, 0);
+      assert.deepEqual(repeat.results[0], { workspaceRoot: repoALink, status: "existing" });
+
+      const snapAfterRepeat = yield* service.snapshot;
+      const reloadedA = snapAfterRepeat.projects.find((p) => p.id === projectA.id)!;
+      assert.equal(reloadedA.title, "repo-a");
+      assert.isNotNull(reloadedA.archivedAt);
+
+      const [race1, race2] = yield* Effect.all(
+        [
+          service.importProjects([{ title: "Repo B", workspaceRoot: repoB }]),
+          service.importProjects([{ title: "Repo B 2", workspaceRoot: repoB }]),
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.equal(race1.created + race2.created, 1);
+      assert.equal(race1.existing + race2.existing, 1);
+
+      const projectB = (yield* service.snapshot).projects.find(
+        (project) => project.id !== projectA.id,
+      )!;
+      const repoBLink = path.join(tmpRoot, "repo-b-link");
+      yield* fs.symlink(repoB, repoBLink);
+      yield* service.update({
+        commandId: CommandId.make("command:legacy-symlink:b"),
+        projectId: projectB.id,
+        workspaceRoot: repoBLink,
+      });
+      assert.deepEqual(
+        (yield* service.importProjects([{ title: "Repo B", workspaceRoot: repoB }])).results,
+        [{ workspaceRoot: repoB, status: "existing" }],
+      );
+      yield* service.delete({
+        commandId: CommandId.make("command:delete:b"),
+        projectId: projectB.id,
+      });
+      const deleted = yield* service.importProjects([{ title: "Repo B", workspaceRoot: repoB }]);
+      assert.deepEqual(deleted.results, [{ workspaceRoot: repoB, status: "existing" }]);
+      assert.isFalse(
+        (yield* service.snapshot).projects.some((project) => project.id === projectB.id),
+      );
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("does not move a missing project to a distinct clone with the same remote", () => {
+  const metadata = Layer.merge(
+    Layer.effect(
+      RepositoryIdentityResolver.RepositoryIdentityResolver,
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return {
+          resolve: (workspaceRoot) =>
+            fs.exists(workspaceRoot).pipe(
+              Effect.map((exists) =>
+                exists
+                  ? {
+                      canonicalKey: "example.test/org/repository",
+                      locator: {
+                        source: "git-remote" as const,
+                        remoteName: "origin",
+                        remoteUrl: "https://example.test/org/repository",
+                      },
+                      rootPath: workspaceRoot,
+                    }
+                  : null,
+              ),
+              Effect.orElseSucceed(() => null),
+            ),
+        };
+      }),
+    ).pipe(Layer.provide(NodeServices.layer)),
+    Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+      invalidate: () => Effect.void,
+      resolvePath: () => Effect.succeed(null),
+    }),
+  );
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-clone-" });
+    const root = yield* fs.realPath(tmp);
+    const original = path.join(root, "original");
+    const clone = path.join(root, "clone");
+    const service = yield* ProjectService.ProjectService;
+    yield* fs.makeDirectory(original);
+    yield* service.importProjects([{ title: "Original", workspaceRoot: original }]);
+    const project = (yield* service.snapshot).projects[0]!;
+    const page = yield* service.listPage({ cursor: 0, limit: 1 });
+    assert.equal(page.projects[0]?.repositoryIdentity?.canonicalKey, "example.test/org/repository");
+    yield* service.update({
+      commandId: CommandId.make("command:archive:original"),
+      projectId: project.id,
+      archived: true,
+    });
+    yield* fs.remove(original);
+    yield* fs.makeDirectory(clone);
+
+    const summary = yield* service.importProjects([
+      { title: "Missing original", workspaceRoot: original },
+      { title: "Clone", workspaceRoot: clone },
+    ]);
+    assert.equal(summary.moved, 0);
+    assert.equal(summary.results[0]?.status, "failed");
+    assert.deepEqual(summary.results[1], { workspaceRoot: clone, status: "created" });
+    const after = (yield* service.snapshot).projects;
+    assert.lengthOf(after, 2);
+    const preserved = after.find((entry) => entry.id === project.id);
+    assert.equal(preserved?.workspaceRoot, original);
+    assert.equal(preserved?.title, "Original");
+    assert.isNotNull(preserved?.archivedAt);
+    assert.equal(after.find((entry) => entry.id !== project.id)?.workspaceRoot, clone);
+  }).pipe(Effect.provide(layerTestFor(metadata).pipe(Layer.provideMerge(NodeServices.layer))));
+});

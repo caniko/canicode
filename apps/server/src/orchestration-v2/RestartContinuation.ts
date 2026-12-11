@@ -21,6 +21,7 @@ import type {
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { AuthorizedMessageThread } from "./PaperclipDispatchPolicy.ts";
 import {
   type BackgroundWorkLossCause,
   awaitingProviderThreadId,
@@ -146,6 +147,7 @@ function hasOpenAwaitedWork(
   const openItem = projection.turnItems.some((item) => {
     if (item.status !== "pending" && item.status !== "running" && item.status !== "waiting")
       return false;
+    if (item.type === "operator_request") return false;
     if (
       item.type === "subagent" &&
       item.origin === "app_owned" &&
@@ -360,6 +362,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         restartContinuationOfRunId: input.sourceRunId,
       })
       .pipe(
+        Effect.provideService(AuthorizedMessageThread, input.threadId),
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success
         // cleanup so delegated children recover without futile retries.
         Effect.catchTags({

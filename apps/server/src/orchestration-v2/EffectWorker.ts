@@ -33,6 +33,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { AuthorizedMessageThread } from "./PaperclipDispatchPolicy.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -292,6 +293,9 @@ export const layerExecutor: Layer.Layer<
                 providerSessionId: request.providerSessionId,
                 providerThreadId: request.providerThreadId,
                 providerTurnId: request.providerTurnId,
+                ...(request.expectedRunId === undefined
+                  ? {}
+                  : { expectedRunId: request.expectedRunId }),
                 ...(request.subagent === undefined
                   ? {}
                   : {
@@ -352,6 +356,9 @@ export const layerExecutor: Layer.Layer<
                           threadId: effect.threadId,
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
+                          ...(request.expectedRunId === undefined
+                            ? {}
+                            : { expectedRunId: request.expectedRunId }),
                         }),
                 ),
                 Effect.mapError(
@@ -463,6 +470,7 @@ export const layerExecutor: Layer.Layer<
                           : { linkedSender: message.linkedSender }),
                       })
                       .pipe(
+                        Effect.provideService(AuthorizedMessageThread, effect.threadId),
                         // A disabled instance cannot retry this completed turn; its result stands.
                         Effect.catchTags({
                           ThreadManagementProviderInstanceDisabledError: (disabledError) =>
@@ -750,6 +758,7 @@ export const layerExecutor: Layer.Layer<
               .stopDelegatedTasks({
                 threadId: effect.threadId,
                 commandId: effect.commandId,
+                runId: effect.request.expectedRunId,
                 reason: effect.request.reason,
               })
               .pipe(

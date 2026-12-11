@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { ThreadTag } from "./threadTags.ts";
 
 export const OrchestrationThreadSearchSource = Schema.Literals(["user", "assistant"]);
 export type OrchestrationThreadSearchSource = typeof OrchestrationThreadSearchSource.Type;
@@ -15,9 +16,16 @@ export type OrchestrationThreadSearchSource = typeof OrchestrationThreadSearchSo
 /** Longer queries are cut to this before they are sent. */
 export const THREAD_SEARCH_QUERY_MAX_LENGTH = 200;
 
+export const ThreadTagFilter = Schema.Struct({
+  requiredTag: Schema.optionalKey(ThreadTag),
+  excludedTag: Schema.optionalKey(ThreadTag),
+});
+export type ThreadTagFilter = typeof ThreadTagFilter.Type;
+
 // The server's SQLite client is synchronous and single-connection. Bound both
 // scan input and response size so a search cannot monopolize that connection.
 export const OrchestrationSearchThreadsInput = Schema.Struct({
+  ...ThreadTagFilter.fields,
   query: TrimmedString.check(
     Schema.isMinLength(2),
     Schema.isMaxLength(THREAD_SEARCH_QUERY_MAX_LENGTH),

@@ -71,6 +71,9 @@ export const layer = Layer.effect(
         withSnapshot: serverSettings.withSettingsSnapshot,
         changes: serverSettings.streamChanges,
         subscribe: serverSettings.subscribeChanges,
+        ...(serverSettings.managedPolicy?.limits?.maxRuntimeMode === undefined
+          ? {}
+          : { managedRuntimeModeCeiling: serverSettings.managedPolicy.limits.maxRuntimeMode }),
       },
       shouldRunBackgroundWork: backgroundPolicy.shouldRunScopeWork,
       ...Option.match(lifecycleEvents, {

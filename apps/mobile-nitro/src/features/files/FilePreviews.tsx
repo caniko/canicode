@@ -24,6 +24,7 @@ import {
   shareUrl,
 } from "../../ui/uikit.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
+import { rawFileDownloadMenuItems } from "./rawJxlDownload.ts";
 
 export type ImageGalleryItem = {
   readonly title: string;
@@ -83,6 +84,24 @@ export function ExternalFilePreview(props: {
             onPress={() => shareUrl(url)}
           />
         </View>
+      )}
+    </View>
+  );
+}
+
+export function RawFileDownload({ url }: { readonly url: string | null }) {
+  const m = useMessages();
+  const [download] = rawFileDownloadMenuItems(url, m);
+  return (
+    <View layout={{ flex: 1, justifyContent: "center", alignItems: "center", gap: 16 }}>
+      <ListMessage icon="doc" title={m(msg("Preview not available here"))} />
+      {download && (
+        <Button
+          label={download.title}
+          icon={download.icon}
+          tone="primary"
+          onPress={download.onPress}
+        />
       )}
     </View>
   );

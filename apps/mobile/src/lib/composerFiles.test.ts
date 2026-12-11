@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   readBase64: vi.fn(),
   manipulate: vi.fn(),
   release: vi.fn(),
+  platform: { OS: "ios" },
+  normalizeJpegXL: vi.fn(),
 }));
 
 vi.mock("expo-file-system", () => {
@@ -85,7 +87,14 @@ vi.mock("expo-file-system", () => {
   };
 });
 
-vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: mocks.pickMedia }));
+vi.mock("react-native", () => ({ Platform: mocks.platform }));
+vi.mock("expo", () => ({
+  requireNativeModule: () => ({ normalizeJpegXL: mocks.normalizeJpegXL }),
+}));
+vi.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: mocks.pickMedia,
+  UIImagePickerPreferredAssetRepresentationMode: { Current: "current" },
+}));
 vi.mock("expo-document-picker", () => ({ getDocumentAsync: mocks.pickFile }));
 vi.mock("expo-image-manipulator", () => ({
   SaveFormat: { JPEG: "jpeg", PNG: "png", WEBP: "webp" },
@@ -123,8 +132,136 @@ describe("composer file attachments", () => {
     mocks.size.mockReset();
     mocks.readBase64.mockReset();
     mocks.manipulate.mockReset();
+    mocks.platform.OS = "ios";
+    mocks.normalizeJpegXL.mockReset();
     imageFiles.clear();
     sizeOtherFilesAs(42);
+  });
+
+  it("attaches a normalized JPEG XL document under the measured JPEG size and name", async () => {
+    const uri = "file:///picker/art.JXL";
+    const rendered = "file:///cache/transcoded.jpg";
+    imageFiles.set(uri, "/wpBQkM=");
+    imageFiles.set(rendered, "/9j/2Q==");
+    mocks.normalizeJpegXL.mockResolvedValue(rendered);
+    mocks.pickFile.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri, name: "art.JXL", mimeType: "application/octet-stream", size: 5 }],
+    });
+
+    const result = await pickComposerFiles({ existingCount: 0 });
+    expect(result).toEqual({
+      files: [
+        expect.objectContaining({
+          type: "image",
+          name: "art.jpg",
+          mimeType: "image/jpeg",
+          sizeBytes: 4,
+          fileUri: `${STORED}-art.jpg`,
+        }),
+      ],
+      error: null,
+    });
+    expect(imageFiles.get(`${STORED}-art.jpg`)).toBe("/9j/2Q==");
+    expect(mocks.delete).toHaveBeenCalledWith(rendered);
+    expect(mocks.readBase64).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ios", "oversized"],
+    ["ios", "corrupt"],
+    ["android", "unsupported"],
+  ])(
+    "keeps a %s %s JPEG XL document as a file and rejects it in Photos",
+    async (platform, reason) => {
+      const uri = "file:///picker/art.jxl";
+      const document = { uri, name: "art.jxl", mimeType: "", size: 42 };
+      mocks.platform.OS = platform;
+      mocks.normalizeJpegXL.mockRejectedValue(new Error(reason));
+      mocks.pickFile.mockResolvedValue({ canceled: false, assets: [document] });
+      mocks.pickMedia.mockResolvedValue({
+        canceled: false,
+        assets: [{ uri, fileName: document.name, type: "image", mimeType: "image/jxl" }],
+      });
+
+      const documents = await pickComposerFiles({ existingCount: 0 });
+      expect(documents).toEqual({
+        files: [
+          expect.objectContaining({
+            type: "file",
+            name: "art.jxl",
+            mimeType: "image/jxl",
+            sizeBytes: 42,
+          }),
+        ],
+        error: null,
+      });
+      expect(isComposerImageAttachment(documents.files[0]!)).toBe(false);
+      expect(await pickComposerImages({ existingCount: 0 })).toEqual({
+        images: [],
+        error: "Failed to read 'art.jxl'.",
+      });
+      if (platform === "android") expect(mocks.normalizeJpegXL).not.toHaveBeenCalled();
+      expect(mocks.readBase64).not.toHaveBeenCalled();
+      expect(mocks.manipulate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stages raw Android JPEG XL from Photos and Files when normalization is available", async () => {
+    const uri = "file:///picker/art.jxl";
+    mocks.platform.OS = "android";
+    mocks.pickFile.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri, name: "art.jxl", size: 42, mimeType: "application/octet-stream" }],
+    });
+    mocks.pickMedia.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri, fileName: "art.jxl", type: "image", mimeType: "image/jxl" }],
+    });
+    const image = expect.objectContaining({
+      type: "image",
+      name: "art.jxl",
+      mimeType: "image/jxl",
+      sizeBytes: 42,
+      previewUri: "",
+      fileUri: `${STORED}-art.jxl`,
+    });
+    const limits = { existingCount: 0, maxNormalizedJxlBytes: 42 };
+    expect(await pickComposerFiles({ ...limits, maxBytes: null })).toEqual({
+      files: [image],
+      error: null,
+    });
+    expect(await pickComposerImages(limits)).toEqual({ images: [image], error: null });
+    expect(mocks.normalizeJpegXL).not.toHaveBeenCalled();
+    expect(mocks.manipulate).not.toHaveBeenCalled();
+  });
+
+  it("uses the current original representation for a JPEG XL Photos result", async () => {
+    const uri = "file:///picker/asset.JXL";
+    const rendered = "file:///cache/transcoded.jpg";
+    imageFiles.set(rendered, "/9j/2Q==");
+    mocks.normalizeJpegXL.mockResolvedValue(rendered);
+    mocks.pickMedia.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri, fileName: "art", type: "image" }],
+    });
+
+    const result = await pickComposerImages({ existingCount: 0 });
+    expect(result).toEqual({
+      images: [expect.objectContaining({ name: "art.jpg", mimeType: "image/jpeg", sizeBytes: 4 })],
+      error: null,
+    });
+    expect(mocks.pickMedia).toHaveBeenCalledWith(
+      expect.objectContaining({
+        base64: false,
+        preferredAssetRepresentationMode: "current",
+      }),
+    );
+    expect(mocks.normalizeJpegXL).toHaveBeenCalledWith(
+      uri,
+      2000,
+      PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+    );
   });
 
   describe("photo library image conversion", () => {

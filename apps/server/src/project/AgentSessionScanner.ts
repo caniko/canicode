@@ -30,9 +30,18 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
+import {
+  hasWorktreeConfigExtension,
+  isBareGitConfig,
+  parseCoreWorktreeFromGitConfig,
+  parseOriginUrlFromGitConfig,
+} from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import {
+  anchorResolvedExecutablePath,
+  readBoundedRegularFileDetailed,
+} from "@t3tools/shared/shell";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
 
 import * as ServerConfig from "../config.ts";
@@ -40,12 +49,26 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
+import {
+  anchorClaudeHomeInEnvironment,
+  anchorClaudeHomePath,
+  claudeUnwoundHomeDirectory,
+  isCwdDependentClaudePath,
+} from "../provider/Drivers/ClaudeHome.ts";
+import { claudeEnvValue } from "../provider/Drivers/ClaudeSkills.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
+import { resolvePiSessionDirs } from "@t3tools/provider-pi/server/usage";
 import * as ServerSettings from "../serverSettings.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { parseGitfileTarget } from "./worktreeContainer.ts";
+import {
+  parseGitfileTarget,
+  resolveGitDirectoryPointer,
+  resolveGitDirectoryPointerDetailed,
+  resolveGitFilePointerDetailed,
+  stripGitMetadataTrailingNewlines,
+} from "./worktreeContainer.ts";
 import {
   createTranscriptJsonReader,
   createTranscriptJsonSelector,
@@ -1023,8 +1046,28 @@ export const make = Effect.gen(function* () {
   const listDirectory = (directory: string) =>
     fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
 
+  const isNotFoundError = (error: unknown): boolean =>
+    typeof error === "object" &&
+    error !== null &&
+    "reason" in error &&
+    typeof (error as { readonly reason?: unknown }).reason === "object" &&
+    (error as { readonly reason?: { readonly _tag?: unknown } | null }).reason?._tag === "NotFound";
+
   const statOption = (target: string) =>
     fileSystem.stat(target).pipe(Effect.asSome, Effect.orElseSucceed(Option.none));
+
+  const readGitPath = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    read.pipe(
+      Effect.match({
+        onSuccess: (value) => ({ kind: "ok" as const, value }),
+        onFailure: (error) =>
+          isNotFoundError(error) ? ({ kind: "notFound" } as const) : ({ kind: "failed" } as const),
+      }),
+      Effect.timeoutOption(GIT_FILE_READ_DEADLINE),
+      Effect.map((outcome) =>
+        Option.isSome(outcome) ? outcome.value : ({ kind: "failed" } as const),
+      ),
+    );
 
   const transcriptChunkReader = Effect.fn("AgentSessionScanner.transcriptChunkReader")(function* (
     file: FileSystem.File,
@@ -1068,6 +1111,19 @@ export const make = Effect.gen(function* () {
     return `path:${normalizeProjectPathForComparison(realPath)}`;
   });
 
+  const readGitDirectoryIdentity = (target: string) =>
+    readGitPath(
+      Effect.gen(function* () {
+        const stats = yield* fileSystem.stat(target);
+        if (stats.type !== "Directory") return undefined;
+        if (Option.isSome(stats.ino) && stats.ino.value > 0n) {
+          return `inode:${stats.dev}:${stats.ino.value}`;
+        }
+        const realPath = yield* fileSystem.realPath(target);
+        return `path:${normalizeProjectPathForComparison(realPath)}`;
+      }),
+    );
+
   /** Stats a directory that may be offered as a project, or none when it is missing or excluded. */
   const projectDirectoryStats = Effect.fn("AgentSessionScanner.projectDirectoryStats")(function* (
     directory: string,
@@ -1087,20 +1143,50 @@ export const make = Effect.gen(function* () {
   // each phase that touches them.
   const blockedGitFilePaths = new Map<string, number>();
 
-  /** Reads small files without the libuv pool; "" when missing, unreadable or blocked. */
-  const readGitFiles = Effect.fn("AgentSessionScanner.readGitFiles")(function* (
+  type GitFileReadResult =
+    | { readonly kind: "ok"; readonly content: string }
+    | { readonly kind: "notFound" }
+    | { readonly kind: "failed" };
+
+  /** Reads small files without the libuv pool, distinguishing clean NotFound from I/O or timeout failure (R66). */
+  const readGitFilesDetailed = Effect.fn("AgentSessionScanner.readGitFilesDetailed")(function* (
     filePaths: ReadonlyArray<string>,
   ) {
     const unique = Array.from(new Set(filePaths));
     const now = yield* Clock.currentTimeMillis;
     const contents = yield* Effect.forEach(
       unique,
-      (filePath) => {
-        // No privacy prompts or FIFOs to block open() here.
+      (filePath): Effect.Effect<GitFileReadResult> => {
+        // R36 + R66 + R67: Bound Windows git metadata reads by BOTH bytes AND deadline so a
+        // stalled UNC commondir fails cleanly instead of hanging directory classification.
         if (isWindows) {
-          return fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
+          if ((blockedGitFilePaths.get(filePath) ?? 0) > now) {
+            return Effect.succeed<GitFileReadResult>({ kind: "failed" });
+          }
+          blockedGitFilePaths.delete(filePath);
+          return Effect.promise(() =>
+            readBoundedRegularFileDetailed(filePath, MAX_GIT_FILE_BYTES),
+          ).pipe(
+            Effect.timeoutOption(GIT_FILE_READ_DEADLINE),
+            Effect.map((maybe): GitFileReadResult => {
+              if (Option.isNone(maybe)) {
+                if (blockedGitFilePaths.size >= MAX_BLOCKED_GIT_FILE_PATHS) {
+                  blockedGitFilePaths.delete(blockedGitFilePaths.keys().next().value!);
+                }
+                blockedGitFilePaths.set(filePath, now + BLOCKED_GIT_FILE_RETRY_MS);
+                return { kind: "failed" };
+              }
+              const detailed = maybe.value;
+              if (detailed.status === "ok") return { kind: "ok", content: detailed.content };
+              if (detailed.status === "not-found") return { kind: "notFound" };
+              return { kind: "failed" };
+            }),
+            Effect.orElseSucceed((): GitFileReadResult => ({ kind: "failed" })),
+          );
         }
-        if ((blockedGitFilePaths.get(filePath) ?? 0) > now) return Effect.succeed("");
+        if ((blockedGitFilePaths.get(filePath) ?? 0) > now) {
+          return Effect.succeed<GitFileReadResult>({ kind: "failed" });
+        }
         blockedGitFilePaths.delete(filePath);
         return processRunner
           .run({
@@ -1109,24 +1195,188 @@ export const make = Effect.gen(function* () {
             timeout: GIT_FILE_READ_DEADLINE,
             timeoutBehavior: "timedOutResult",
             maxOutputBytes: MAX_GIT_FILE_BYTES,
-            outputMode: "truncate",
+            outputMode: "error",
           })
           .pipe(
-            Effect.map((result) => {
+            Effect.flatMap((result): Effect.Effect<GitFileReadResult> => {
               if (result.timedOut) {
                 if (blockedGitFilePaths.size >= MAX_BLOCKED_GIT_FILE_PATHS) {
                   blockedGitFilePaths.delete(blockedGitFilePaths.keys().next().value!);
                 }
                 blockedGitFilePaths.set(filePath, now + BLOCKED_GIT_FILE_RETRY_MS);
+                return Effect.succeed({ kind: "failed" });
               }
-              return result.code === 0 ? result.stdout : "";
+              if (result.stdoutTruncated) {
+                return Effect.succeed({ kind: "failed" });
+              }
+              if (result.code === 0) {
+                return Effect.succeed({ kind: "ok", content: result.stdout });
+              }
+              return fileSystem.stat(filePath).pipe(
+                Effect.match({
+                  onSuccess: (): GitFileReadResult => ({ kind: "failed" }),
+                  onFailure: (error): GitFileReadResult =>
+                    isNotFoundError(error) ? { kind: "notFound" } : { kind: "failed" },
+                }),
+                Effect.timeoutOption("100 millis"),
+                Effect.map((outcome): GitFileReadResult =>
+                  Option.isSome(outcome) ? outcome.value : { kind: "failed" },
+                ),
+              );
             }),
-            Effect.orElseSucceed(() => ""),
+            Effect.orElseSucceed((): GitFileReadResult => ({ kind: "failed" })),
           );
       },
       { concurrency: isWindows ? 1 : GIT_FILE_READ_CONCURRENCY },
     );
     return new Map(unique.map((filePath, index) => [filePath, contents[index]!]));
+  });
+
+  /** Reads small files without the libuv pool; "" when missing, unreadable or blocked. */
+  const readGitFiles = Effect.fn("AgentSessionScanner.readGitFiles")(function* (
+    filePaths: ReadonlyArray<string>,
+  ) {
+    const detailed = yield* readGitFilesDetailed(filePaths);
+    return new Map(
+      Array.from(detailed.entries(), ([filePath, outcome]) => [
+        filePath,
+        outcome.kind === "ok" ? outcome.content : "",
+      ]),
+    );
+  });
+
+  const resolveGitDirBounded = (baseDir: string, rawTarget: string) =>
+    resolveGitDirectoryPointer(baseDir, rawTarget, isWindows).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.timeoutOption("1000 millis"),
+      Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : undefined)),
+    );
+
+  const resolveGitFileBounded = (baseDir: string, rawTarget: string) =>
+    resolveGitFilePointerDetailed(baseDir, rawTarget, isWindows).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.timeoutOption("1000 millis"),
+      Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : undefined)),
+    );
+
+  /**
+   * Resolves a linked worktree's main checkout from its common Git directory, honoring
+   * `extensions.worktreeConfig` + `<commonGitDir>/config.worktree` (treating ONLY NotFound as
+   * absent), explicit `core.worktree` with verified `.git` backlink, and any known non-linked
+   * checkout sharing the same common Git directory, bounded under a single deadline (R64–R66).
+   */
+  const resolveCommonGitMainCheckout = Effect.fn(
+    "AgentSessionScanner.resolveCommonGitMainCheckout",
+  )(function* (commonGitDir: string, configText: string, knownNonLinkedMain?: string | null) {
+    const empty = { bare: false, mainCheckout: null as string | null };
+    if (configText.trim().length === 0) {
+      return empty;
+    }
+    const maybeResolved = yield* Effect.gen(function* () {
+      let effectiveConfig = configText;
+      if (hasWorktreeConfigExtension(configText)) {
+        const wtConfigPath = path.join(commonGitDir, "config.worktree");
+        const wtStatOutcome = yield* fileSystem.stat(wtConfigPath).pipe(
+          Effect.map((info) => ({ kind: "ok" as const, info })),
+          Effect.catch((error) =>
+            Effect.succeed(
+              isNotFoundError(error)
+                ? ({ kind: "notFound" as const } as const)
+                : ({ kind: "error" as const } as const),
+            ),
+          ),
+        );
+        if (wtStatOutcome.kind === "error") {
+          return empty;
+        }
+        if (wtStatOutcome.kind === "ok") {
+          if (wtStatOutcome.info.type !== "File") {
+            return empty;
+          }
+          const wtConfigText = (yield* readGitFiles([wtConfigPath])).get(wtConfigPath) ?? "";
+          if (wtConfigText.length === 0 && wtStatOutcome.info.size > 0n) {
+            return empty;
+          }
+          if (wtConfigText.trim().length > 0) {
+            effectiveConfig = `${configText}\n${wtConfigText}`;
+          }
+        }
+      }
+      if (isBareGitConfig(effectiveConfig)) {
+        return { bare: true, mainCheckout: null as string | null };
+      }
+      const commonGitDirIdentity = yield* directoryIdentity(commonGitDir);
+      const coreWorktree = parseCoreWorktreeFromGitConfig(effectiveConfig);
+      if (coreWorktree !== null) {
+        // R65 + R66 + R67: Resolve `core.worktree` physically without lexical `..` folding.
+        const candidateMain = yield* resolveGitDirectoryPointer(
+          commonGitDir,
+          coreWorktree,
+          isWindows,
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        if (candidateMain === undefined) {
+          return empty;
+        }
+        const mainDotGit = path.join(candidateMain, ".git");
+        const mainDotGitStats = yield* statOption(mainDotGit);
+        if (Option.isSome(mainDotGitStats) && mainDotGitStats.value.type === "Directory") {
+          if ((yield* directoryIdentity(mainDotGit)) === commonGitDirIdentity) {
+            return { bare: false, mainCheckout: candidateMain };
+          }
+        } else if (Option.isSome(mainDotGitStats) && mainDotGitStats.value.type === "File") {
+          const mainTarget = parseGitfileTarget(
+            (yield* readGitFiles([mainDotGit])).get(mainDotGit) ?? "",
+          );
+          if (mainTarget !== undefined) {
+            const resolvedMainTarget = yield* resolveGitDirectoryPointer(
+              candidateMain,
+              mainTarget,
+              isWindows,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
+            if (
+              resolvedMainTarget !== undefined &&
+              (yield* directoryIdentity(resolvedMainTarget)) === commonGitDirIdentity
+            ) {
+              return { bare: false, mainCheckout: candidateMain };
+            }
+          }
+        }
+        return empty;
+      }
+      if (knownNonLinkedMain) {
+        return { bare: false, mainCheckout: knownNonLinkedMain };
+      }
+      const canonicalCommon = yield* fileSystem
+        .realPath(commonGitDir)
+        .pipe(Effect.orElseSucceed(() => commonGitDir));
+      if (path.basename(commonGitDir) === ".git" && path.basename(canonicalCommon) === ".git") {
+        const mainCheckoutRoot = path.dirname(canonicalCommon);
+        const mainDotGit = path.join(mainCheckoutRoot, ".git");
+        const [mainStats, mainDotGitStats] = yield* Effect.all([
+          statOption(mainCheckoutRoot),
+          statOption(mainDotGit),
+        ]);
+        if (
+          Option.isSome(mainStats) &&
+          mainStats.value.type === "Directory" &&
+          Option.isSome(mainDotGitStats) &&
+          mainDotGitStats.value.type === "Directory" &&
+          (yield* directoryIdentity(mainDotGit)) === commonGitDirIdentity
+        ) {
+          return { bare: false, mainCheckout: mainCheckoutRoot };
+        }
+      }
+      return empty;
+    }).pipe(Effect.timeoutOption("1000 millis"));
+    return Option.isSome(maybeResolved) ? maybeResolved.value : empty;
   });
 
   /** Reads every directory's git identity in three phases of concurrent reads. */
@@ -1151,40 +1401,69 @@ export const make = Effect.gen(function* () {
     const pointers: Array<{ directory: string; gitPath: string }> = [];
     for (const directory of directories) {
       const gitPath = path.join(directory, ".git");
-      const gitStats = yield* statOption(gitPath);
-      if (Option.isNone(gitStats)) identities.set(directory, { _tag: "NotGit" });
-      else if (gitStats.value.type === "Directory") {
+      const gitStats = yield* readGitPath(fileSystem.stat(gitPath));
+      if (gitStats.kind === "notFound") identities.set(directory, { _tag: "NotGit" });
+      if (gitStats.kind !== "ok") continue;
+      if (gitStats.value.type === "Directory") {
         repositories.push({ directory, gitDir: gitPath, worktreeGitDir: null });
       } else pointers.push({ directory, gitPath });
     }
 
     const pointerTexts = yield* readGitFiles(pointers.map(({ gitPath }) => gitPath));
-    const linkedWorktrees: Array<{ directory: string; gitDir: string }> = [];
+    const gitfileEntries: Array<{ directory: string; gitDir: string }> = [];
     for (const { directory, gitPath } of pointers) {
       const target = parseGitfileTarget(pointerTexts.get(gitPath) ?? "");
       if (target === undefined) {
         identities.set(directory, { _tag: "NotGit" });
         continue;
       }
-      const gitDir = path.resolve(directory, target);
-      if (/[\\/]worktrees[\\/][^\\/]+[\\/]?$/.test(gitDir)) {
-        linkedWorktrees.push({ directory, gitDir });
-      } else repositories.push({ directory, gitDir, worktreeGitDir: null });
+      const resolvedGitDir = yield* resolveGitDirBounded(directory, target);
+      if (resolvedGitDir === undefined) {
+        continue;
+      }
+      gitfileEntries.push({ directory, gitDir: resolvedGitDir });
     }
 
-    const commonDirTexts = yield* readGitFiles(
-      linkedWorktrees.map(({ gitDir }) => path.join(gitDir, "commondir")),
+    // R65 + R66 + R67: Classify linked worktrees vs `--separate-git-dir` repositories strictly from
+    // `<gitDir>/commondir` (distinguishing clean NotFound from I/O failure and requiring physical
+    // directory resolution so broken intermediate pointers never look like valid repositories).
+    const commonDirResults = yield* readGitFilesDetailed(
+      gitfileEntries.map(({ gitDir }) => path.join(gitDir, "commondir")),
     );
-    for (const { directory, gitDir } of linkedWorktrees) {
-      const commonDir = (commonDirTexts.get(path.join(gitDir, "commondir")) ?? "").trim();
+    for (const { directory, gitDir } of gitfileEntries) {
+      const outcome = commonDirResults.get(path.join(gitDir, "commondir"));
+      if (outcome === undefined || outcome.kind === "failed") {
+        continue;
+      }
+      const commonDir =
+        outcome.kind === "notFound" ? "" : stripGitMetadataTrailingNewlines(outcome.content);
       if (commonDir.length === 0) {
-        identities.set(directory, { _tag: "Worktree", gitDir, mainCheckout: null, git: null });
-      } else
+        repositories.push({ directory, gitDir, worktreeGitDir: null });
+      } else {
+        const resolvedCommon = yield* resolveGitDirBounded(gitDir, commonDir);
+        if (resolvedCommon === undefined) {
+          continue;
+        }
         repositories.push({
           directory,
-          gitDir: path.resolve(gitDir, commonDir),
+          gitDir: resolvedCommon,
           worktreeGitDir: gitDir,
         });
+      }
+    }
+
+    // R66: Record any known non-linked checkout per physical common Git directory first so a
+    // linked worktree of a `--separate-git-dir /srv/storage/.git` repo prefers the real checkout
+    // over `dirname(commonGitDir)`.
+    const knownNonLinkedMainByCommonId = new Map<string, string>();
+    for (const { directory, gitDir, worktreeGitDir } of repositories) {
+      if (worktreeGitDir !== null) continue;
+      const identity = yield* readGitDirectoryIdentity(gitDir);
+      if (identity.kind !== "ok" || identity.value === undefined) continue;
+      const commonId = identity.value;
+      if (!knownNonLinkedMainByCommonId.has(commonId)) {
+        knownNonLinkedMainByCommonId.set(commonId, directory);
+      }
     }
 
     const configTexts = yield* readGitFiles(
@@ -1199,17 +1478,25 @@ export const make = Effect.gen(function* () {
         repository: repositoryPathFromRemoteUrl(originUrl),
       };
       // Bare repositories have no main checkout, so offer their linked worktrees independently.
-      if (worktreeGitDir !== null && !isBareGitConfig(configText)) {
-        identities.set(directory, {
-          _tag: "Worktree",
-          gitDir: worktreeGitDir,
-          // Only a common dir named .git sits inside its main checkout, and an
-          // unreadable config can't rule out a bare repository.
-          mainCheckout:
-            configText.length > 0 && path.basename(gitDir) === ".git" ? path.dirname(gitDir) : null,
-          git,
-        });
-        continue;
+      // R64 + R66: Use the shared `resolveCommonGitMainCheckout` helper so import classification
+      // honors `extensions.worktreeConfig`, explicit `core.worktree`, and known separate-git-dir mains.
+      if (worktreeGitDir !== null) {
+        const identity = yield* readGitDirectoryIdentity(gitDir);
+        if (identity.kind !== "ok" || identity.value === undefined) continue;
+        const resolved = yield* resolveCommonGitMainCheckout(
+          gitDir,
+          configText,
+          knownNonLinkedMainByCommonId.get(identity.value),
+        );
+        if (!resolved.bare) {
+          identities.set(directory, {
+            _tag: "Worktree",
+            gitDir: worktreeGitDir,
+            mainCheckout: resolved.mainCheckout,
+            git,
+          });
+          continue;
+        }
       }
       identities.set(directory, { _tag: "Repository", git });
     }
@@ -1575,16 +1862,22 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.orElseSucceed((): ReadonlyMap<string, string> => new Map()));
   });
 
-  const resolveClaudeConfigDir = (homePath: string, environmentHome?: string): string => {
+  const resolveClaudeConfigDir = (
+    homePath: string,
+    environmentHome?: string,
+    baseHome = homeDir,
+  ): string => {
     const configured = homePath.trim();
     if (configured.length > 0) {
-      return path.resolve(expandHomePath(configured, homeDir));
+      return path.resolve(expandHomePath(configured, baseHome));
     }
     const fromEnvironment = environmentHome?.trim() ?? "";
     if (fromEnvironment.length > 0) {
-      return path.resolve(expandHomePath(fromEnvironment, homeDir));
+      // Inherited env vars are not shell-expanded, so a literal `~` stays literal; explicit
+      // instance overrides are already expanded by mergeProviderInstanceEnvironment.
+      return path.resolve(fromEnvironment);
     }
-    return path.join(homeDir, ".claude");
+    return path.join(baseHome, ".claude");
   };
 
   const discoverClaudeTranscripts = Effect.fn("AgentSessionScanner.discoverClaudeTranscripts")(
@@ -1931,6 +2224,7 @@ export const make = Effect.gen(function* () {
       ({ source }) => `${source.providerInstanceId}\0${source.filePath}`,
     );
     const raw: Array<RawCandidate> = [];
+    const scannedClaudeHomeIdentities = new Set<string>();
     let truncated = false;
     let metadataTruncated = false;
 
@@ -1963,32 +2257,72 @@ export const make = Effect.gen(function* () {
       });
       const homes: Array<{ homePath: string; providerInstanceId: ProviderInstanceId }> = [];
       const seenHomes = new Set<string>();
+      const unwoundHostEnvironment =
+        source === "pi" || source === "claudeAgent"
+          ? composeWorkspaceConsumerEnv({
+              kind: "provider",
+              baseEnv: hostEnvironment,
+              isWindows,
+              delta: {},
+            }).env
+          : hostEnvironment;
+      const unwoundHomeDir =
+        source === "pi" || source === "claudeAgent"
+          ? claudeUnwoundHomeDirectory(hostEnvironment, unwoundHostEnvironment, homeDir, isWindows)
+          : homeDir;
       for (const { instanceId, config: instance } of instances) {
-        const environmentHome = (name: "CLAUDE_CONFIG_DIR" | "CODEX_HOME") => {
+        const environmentHome = (name: "CODEX_HOME") => {
           const configured = instance.environment?.findLast(
             (variable) => variable.name === name,
           )?.value;
           return typeof configured === "string" ? configured : hostEnvironment[name];
         };
 
-        let homePath: string;
+        let homePaths: ReadonlyArray<string>;
         if (source === "pi") {
           const environment = yield* mergeProviderInstanceEnvironment(
             instance.environment,
+            unwoundHostEnvironment,
+          ).pipe(Effect.provideService(HostProcess.HomeDirectory, unwoundHomeDir));
+          const piInstanceHome = claudeUnwoundHomeDirectory(
             hostEnvironment,
-          ).pipe(Effect.provideService(HostProcess.HomeDirectory, homeDir));
-          homePath = resolvePiSessionsDir(
             environment,
-            piHome(environment, homeDir, platform),
-            path,
+            unwoundHomeDir,
+            isWindows,
           );
+          const launchArgs =
+            typeof (instance.config as Record<string, unknown> | undefined)?.launchArgs === "string"
+              ? ((instance.config as Record<string, unknown>).launchArgs as string)
+              : "";
+          // S299: Share Pi's session-root resolver with usage scanning so absolute/home-relative
+          // `--session-dir` overrides are discovered alongside terminal sessions.
+          homePaths = resolvePiSessionDirs({
+            config: { launchArgs },
+            environment,
+            home: piInstanceHome,
+            path,
+            platform,
+          });
         } else if (source === "claudeAgent") {
           const config = decodeClaudeSettings(instance.config ?? {});
           if (Option.isNone(config)) continue;
-          homePath = resolveClaudeConfigDir(
-            config.value.homePath,
-            environmentHome("CLAUDE_CONFIG_DIR"),
+          const environment = yield* mergeProviderInstanceEnvironment(
+            instance.environment,
+            unwoundHostEnvironment,
+          ).pipe(Effect.provideService(HostProcess.HomeDirectory, unwoundHomeDir));
+          const claudeInstanceHome = claudeUnwoundHomeDirectory(
+            hostEnvironment,
+            environment,
+            unwoundHomeDir,
+            isWindows,
           );
+          homePaths = [
+            resolveClaudeConfigDir(
+              config.value.homePath,
+              claudeEnvValue(environment, "CLAUDE_CONFIG_DIR", isWindows),
+              claudeInstanceHome,
+            ),
+          ];
         } else {
           const config = decodeCodexSettings(instance.config ?? {});
           if (Option.isNone(config)) continue;
@@ -2002,13 +2336,19 @@ export const make = Effect.gen(function* () {
           const layout = yield* resolveCodexHomeLayout(codexSettings).pipe(
             Effect.provideService(Path.Path, path),
           );
-          homePath = layout.sharedHomePath;
+          homePaths = [layout.sharedHomePath];
         }
 
-        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
-        if (seenHomes.has(homeKey)) continue;
-        seenHomes.add(homeKey);
-        homes.push({ homePath, providerInstanceId: instanceId });
+        for (const homePath of homePaths) {
+          const homeIdentity = yield* directoryIdentity(homePath);
+          const homeKey = `${source}\0${homeIdentity}`;
+          if (seenHomes.has(homeKey)) continue;
+          seenHomes.add(homeKey);
+          if (source === "claudeAgent") {
+            scannedClaudeHomeIdentities.add(homeIdentity);
+          }
+          homes.push({ homePath, providerInstanceId: instanceId });
+        }
       }
 
       const transcriptCandidates: Array<TranscriptCandidate> = [];
@@ -2081,14 +2421,447 @@ export const make = Effect.gen(function* () {
       metadataTruncated ||= metadataBudget.truncated;
     }
 
-    return { candidates: raw, truncated: truncated || metadataTruncated, metadataTruncated };
+    return {
+      candidates: raw,
+      truncated: truncated || metadataTruncated,
+      metadataTruncated,
+      scannedClaudeHomeIdentities,
+    };
+  });
+
+  const MAX_LINKED_WORKTREE_ROOTS = 64;
+
+  const collectLinkedWorktreeRoots = Effect.fn("AgentSessionScanner.collectLinkedWorktreeRoots")(
+    function* (root: string, budgetRemaining: number, seenCommonGitDirs: Set<string>) {
+      const gitPath = path.join(root, ".git");
+      const gitStats = yield* readGitPath(fileSystem.stat(gitPath));
+      if (gitStats.kind !== "ok") {
+        return { roots: [], entryCount: 0, truncated: gitStats.kind === "failed" };
+      }
+      let commonGitDir: string | undefined;
+      let isLinkedWorktree = false;
+      if (gitStats.value.type === "Directory") {
+        commonGitDir = gitPath;
+      } else if (gitStats.value.type === "File") {
+        const pointer = (yield* readGitFilesDetailed([gitPath])).get(gitPath);
+        const target = pointer?.kind === "ok" ? parseGitfileTarget(pointer.content) : undefined;
+        if (target === undefined) {
+          return { roots: [], entryCount: 0, truncated: true };
+        }
+        const resolvedGitDir = yield* resolveGitDirBounded(root, target);
+        if (resolvedGitDir === undefined) {
+          return { roots: [], entryCount: 0, truncated: true };
+        }
+        const gitDir = resolvedGitDir;
+        // R49 + R66 + R67: Determine linked-worktree vs `--separate-git-dir` from `commondir`
+        // physically without folding `..` across symlinks or treating failed reads as absent.
+        const commonDirPath = path.join(gitDir, "commondir");
+        const commonDirOutcome = (yield* readGitFilesDetailed([commonDirPath])).get(commonDirPath);
+        if (commonDirOutcome === undefined || commonDirOutcome.kind === "failed") {
+          return { roots: [], entryCount: 0, truncated: true };
+        }
+        const commonDir =
+          commonDirOutcome.kind === "notFound"
+            ? undefined
+            : stripGitMetadataTrailingNewlines(commonDirOutcome.content);
+        if (commonDir !== undefined) {
+          isLinkedWorktree = true;
+          const resolvedCommon =
+            commonDir === "" ? undefined : yield* resolveGitDirBounded(gitDir, commonDir);
+          if (resolvedCommon === undefined) {
+            return { roots: [], entryCount: 0, truncated: true };
+          }
+          commonGitDir = resolvedCommon;
+        } else {
+          commonGitDir = gitDir;
+        }
+      }
+      if (commonGitDir === undefined) {
+        return { roots: [], entryCount: 0, truncated: true };
+      }
+      // S281: Deduplicate by physical common Git directory before charging the 64-entry budget so
+      // multiple known checkouts of the same repository do not exhaust the budget for later repos.
+      const identity = yield* readGitDirectoryIdentity(commonGitDir);
+      if (identity.kind !== "ok" || identity.value === undefined) {
+        return { roots: [], entryCount: 0, truncated: true };
+      }
+      const commonGitDirIdentity = identity.value;
+      if (seenCommonGitDirs.has(commonGitDirIdentity)) {
+        return { roots: [] as ReadonlyArray<string>, entryCount: 0, truncated: false };
+      }
+      seenCommonGitDirs.add(commonGitDirIdentity);
+      const roots: Array<string> = [];
+      const seen = new Set<string>();
+      let truncated = false;
+      // R47: Resolve symlinks to their physical directory before expanding a relative
+      // `CLAUDE_CONFIG_DIR` (matching live Claude sessions and UsageService) so symlinked
+      // checkouts never scan an unrelated profile on the lexical side of the symlink.
+      const pushRootWithRealPath = Effect.fnUntraced(function* (candidate: string) {
+        const resolved = yield* readGitPath(fileSystem.realPath(candidate));
+        if (resolved.kind !== "ok") {
+          truncated = true;
+          return;
+        }
+        const realCandidate = resolved.value;
+        if (!seen.has(realCandidate)) {
+          seen.add(realCandidate);
+          roots.push(realCandidate);
+        }
+      });
+      // S273 + R61: When starting from a linked worktree, establish the main checkout root from
+      // Git `[core]` config (`bare` / `worktree` + verified backlink) rather than assuming
+      // `dirname(commonGitDir)` is a checkout for `--separate-git-dir /srv/storage/.git`.
+      if (isLinkedWorktree) {
+        const configPath = path.join(commonGitDir, "config");
+        const config = (yield* readGitFilesDetailed([configPath])).get(configPath);
+        if (config?.kind === "failed") {
+          truncated = true;
+        } else if (config?.kind === "ok") {
+          const resolved = yield* resolveCommonGitMainCheckout(commonGitDir, config.content);
+          if (!resolved.bare && resolved.mainCheckout !== null) {
+            yield* pushRootWithRealPath(resolved.mainCheckout);
+          }
+        }
+      }
+      const worktreesDir = path.join(commonGitDir, "worktrees");
+      const entriesRead = yield* readGitPath(fileSystem.readDirectory(worktreesDir));
+      truncated ||= entriesRead.kind === "failed";
+      const allEntries = entriesRead.kind === "ok" ? entriesRead.value : [];
+      const allowed = Math.max(0, budgetRemaining);
+      truncated ||= allEntries.length > allowed;
+      const entries = allEntries.slice(0, allowed);
+      if (entries.length === 0) {
+        return { roots: roots as ReadonlyArray<string>, entryCount: 0, truncated };
+      }
+      const gitdirFiles = entries.map((entry) => ({
+        entryDir: path.join(worktreesDir, entry),
+        gitdirPath: path.join(worktreesDir, entry, "gitdir"),
+      }));
+      const gitdirTexts = yield* readGitFilesDetailed(
+        gitdirFiles.map(({ gitdirPath }) => gitdirPath),
+      );
+      const candidates: Array<{
+        readonly entryDir: string;
+        readonly targetDotGit: string;
+        readonly worktreeRoot: string;
+      }> = [];
+      for (const { entryDir, gitdirPath } of gitdirFiles) {
+        const gitdir = gitdirTexts.get(gitdirPath);
+        if (gitdir?.kind !== "ok") {
+          truncated ||= gitdir?.kind === "failed";
+          continue;
+        }
+        const rawGitdir = stripGitMetadataTrailingNewlines(gitdir.content);
+        if (rawGitdir.length === 0) continue;
+        // R66 + R67: Resolve worktree `gitdir` pointers physically; skip broken/missing targets.
+        const resolvedGitfile = yield* resolveGitFileBounded(entryDir, rawGitdir);
+        truncated ||= resolvedGitfile === undefined || resolvedGitfile.kind === "error";
+        if (resolvedGitfile === undefined || resolvedGitfile.kind !== "ok") continue;
+        candidates.push({
+          entryDir,
+          targetDotGit: resolvedGitfile.filePath,
+          worktreeRoot: resolvedGitfile.parentDir,
+        });
+      }
+      // R60 + R66 + R67: Verify each linked worktree's `.git` gitfile still points back to `entryDir`
+      // using physical directory pointer resolution (no lexical fallback).
+      const backlinkTexts = yield* readGitFilesDetailed(
+        candidates.map(({ targetDotGit }) => targetDotGit),
+      );
+      for (const { entryDir, targetDotGit, worktreeRoot } of candidates) {
+        const backlink = backlinkTexts.get(targetDotGit);
+        if (backlink?.kind !== "ok") {
+          truncated ||= backlink?.kind === "failed";
+          continue;
+        }
+        const backlinkTarget = parseGitfileTarget(backlink.content);
+        if (backlinkTarget === undefined) continue;
+        const backlinkResolution = yield* resolveGitDirectoryPointerDetailed(
+          worktreeRoot,
+          backlinkTarget,
+          isWindows,
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.timeoutOption(GIT_FILE_READ_DEADLINE),
+          Effect.map(Option.getOrUndefined),
+        );
+        truncated ||= backlinkResolution === undefined || backlinkResolution.kind === "error";
+        if (backlinkResolution?.kind !== "ok") continue;
+        const [entryIdentity, backlinkIdentity] = yield* Effect.all([
+          readGitDirectoryIdentity(entryDir),
+          readGitDirectoryIdentity(backlinkResolution.path),
+        ]);
+        if (entryIdentity.kind !== "ok" || backlinkIdentity.kind !== "ok") {
+          truncated = true;
+          continue;
+        }
+        if (entryIdentity.value === undefined || entryIdentity.value !== backlinkIdentity.value)
+          continue;
+        yield* pushRootWithRealPath(worktreeRoot);
+      }
+      return { roots: roots as ReadonlyArray<string>, entryCount: entries.length, truncated };
+    },
+  );
+
+  const collectWorkspaceRelativeClaudeCandidates = Effect.fn(
+    "AgentSessionScanner.collectWorkspaceRelativeClaudeCandidates",
+  )(function* (
+    workspaceRoots: ReadonlyArray<string>,
+    alreadyScannedClaudeIdentities: ReadonlySet<string>,
+  ) {
+    const emptyResult = { candidates: [] as ReadonlyArray<RawCandidate>, truncated: false };
+    if (workspaceRoots.length === 0) return emptyResult;
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
+    );
+    const instances: Array<{
+      readonly instanceId: ProviderInstanceId;
+      readonly config: ProviderInstanceConfig;
+    }> = Object.entries(settings.providerInstances)
+      .filter(
+        ([, instance]) =>
+          instance.driver === "claudeAgent" && resolveProviderInstanceEnabled(instance),
+      )
+      .map(([instanceId, config]) => ({
+        instanceId: ProviderInstanceId.make(instanceId),
+        config,
+      }));
+    if (!Object.hasOwn(settings.providerInstances, "claudeAgent")) {
+      const defaultInstance = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        config: { driver: ProviderDriverKind.make("claudeAgent") },
+      };
+      if (resolveProviderInstanceEnabled(defaultInstance.config)) {
+        instances.push(defaultInstance);
+      }
+    }
+    // S336: Anchor cwd-relative host HOME/USERPROFILE before expanding `~` in instance overrides
+    // so onboarding discovery searches the exact same profile tree as Claude launch.
+    const unwoundHostEnvironment = anchorClaudeHomeInEnvironment(
+      composeWorkspaceConsumerEnv({
+        kind: "provider",
+        baseEnv: hostEnvironment,
+        isWindows,
+        delta: {},
+      }).env,
+      platform,
+      path,
+    );
+    const rawUnwoundHomeDir = claudeUnwoundHomeDirectory(
+      hostEnvironment,
+      unwoundHostEnvironment,
+      homeDir,
+      isWindows,
+    );
+    const unwoundHomeDir = isCwdDependentClaudePath(rawUnwoundHomeDir, isWindows)
+      ? anchorClaudeHomePath(rawUnwoundHomeDir, platform, path)
+      : rawUnwoundHomeDir;
+    const relativeInstances: Array<{
+      readonly instanceId: ProviderInstanceId;
+      readonly fromEnvironment: string;
+    }> = [];
+    for (const { instanceId, config: instance } of instances) {
+      const config = decodeClaudeSettings(instance.config ?? {});
+      if (Option.isNone(config) || config.value.homePath.trim().length > 0) continue;
+      const environment = yield* mergeProviderInstanceEnvironment(
+        instance.environment,
+        unwoundHostEnvironment,
+      ).pipe(Effect.provideService(HostProcess.HomeDirectory, unwoundHomeDir));
+      const fromEnvironment = claudeEnvValue(environment, "CLAUDE_CONFIG_DIR", isWindows)?.trim();
+      if (
+        fromEnvironment === undefined ||
+        !isCwdDependentClaudeConfigDir(fromEnvironment, isWindows)
+      ) {
+        continue;
+      }
+      relativeInstances.push({ instanceId, fromEnvironment });
+    }
+    // S230: Skip linked-worktree git metadata reads entirely when no Claude instance uses a
+    // cwd-relative profile directory.
+    if (relativeInstances.length === 0) return emptyResult;
+
+    const expandedRoots: Array<string> = [];
+    const seenRootPaths = new Set<string>();
+    const addRoot = (candidate: string) => {
+      if (!seenRootPaths.has(candidate)) {
+        seenRootPaths.add(candidate);
+        expandedRoots.push(candidate);
+      }
+    };
+    let linkedBudget = MAX_LINKED_WORKTREE_ROOTS;
+    let linkedWorktreesTruncated = false;
+    const seenCommonGitDirs = new Set<string>();
+    // R46 + R47 + R63: Resolve symlink targets to physical directories first, and inspect
+    // non-linked checkouts (including `--separate-git-dir` main checkouts) BEFORE linked worktrees
+    // so a known main checkout claims its common Git directory before any linked worktree runs.
+    const nonLinkedRoots: Array<string> = [];
+    const linkedOrOtherRoots: Array<string> = [];
+    for (const workspaceRoot of workspaceRoots) {
+      const resolution = yield* readGitPath(fileSystem.realPath(workspaceRoot));
+      if (resolution.kind !== "ok") {
+        linkedWorktreesTruncated ||= resolution.kind === "failed";
+        continue;
+      }
+      const realWorkspaceRoot = resolution.value;
+      addRoot(realWorkspaceRoot);
+      const gitPath = path.join(realWorkspaceRoot, ".git");
+      const gitStats = yield* readGitPath(fileSystem.stat(gitPath));
+      if (gitStats.kind === "failed") {
+        linkedWorktreesTruncated = true;
+      } else if (gitStats.kind === "ok" && gitStats.value.type === "Directory") {
+        nonLinkedRoots.push(realWorkspaceRoot);
+      } else if (gitStats.kind === "ok" && gitStats.value.type === "File") {
+        const pointerText = (yield* readGitFiles([gitPath])).get(gitPath) ?? "";
+        const target = parseGitfileTarget(pointerText);
+        if (target !== undefined) {
+          const resolvedGitDir = yield* resolveGitDirBounded(realWorkspaceRoot, target);
+          if (resolvedGitDir !== undefined) {
+            const commonDirPath = path.join(resolvedGitDir, "commondir");
+            const commonDirOutcome = (yield* readGitFilesDetailed([commonDirPath])).get(
+              commonDirPath,
+            );
+            if (commonDirOutcome?.kind === "notFound") {
+              nonLinkedRoots.push(realWorkspaceRoot);
+              continue;
+            }
+            linkedWorktreesTruncated ||= commonDirOutcome?.kind !== "ok";
+          }
+        }
+        linkedOrOtherRoots.push(realWorkspaceRoot);
+      } else {
+        linkedOrOtherRoots.push(realWorkspaceRoot);
+      }
+    }
+    for (const realWorkspaceRoot of [...nonLinkedRoots, ...linkedOrOtherRoots]) {
+      const linked = yield* collectLinkedWorktreeRoots(
+        realWorkspaceRoot,
+        linkedBudget,
+        seenCommonGitDirs,
+      );
+      if (linked.truncated) linkedWorktreesTruncated = true;
+      linkedBudget = Math.max(0, linkedBudget - linked.entryCount);
+      for (const linkedRoot of linked.roots) addRoot(linkedRoot);
+    }
+
+    const homes: Array<{ homePath: string; providerInstanceId: ProviderInstanceId }> = [];
+    // S228: Deduplicate physical profile roots across both global and workspace-relative passes so
+    // the same transcript cannot be imported twice under different provider instances.
+    const seenHomes = new Set<string>(alreadyScannedClaudeIdentities);
+    for (const { instanceId, fromEnvironment } of relativeInstances) {
+      seenHomes.add(
+        yield* directoryIdentity(
+          isWindows
+            ? anchorResolvedExecutablePath(fromEnvironment, "win32")
+            : path.resolve(fromEnvironment),
+        ),
+      );
+      for (const workspaceRoot of expandedRoots) {
+        const resolved = resolveWorkspaceRelativeClaudeConfigDir(
+          fromEnvironment,
+          workspaceRoot,
+          isWindows,
+          (base, target) => path.resolve(base, target),
+        );
+        if (resolved === undefined) continue;
+        const identity = yield* directoryIdentity(resolved);
+        if (seenHomes.has(identity)) continue;
+        seenHomes.add(identity);
+        homes.push({ homePath: resolved, providerInstanceId: instanceId });
+      }
+    }
+    if (homes.length === 0) {
+      return { candidates: [] as ReadonlyArray<RawCandidate>, truncated: linkedWorktreesTruncated };
+    }
+    const runtimeRows = yield* runtimes
+      .list()
+      .pipe(
+        Effect.mapError(
+          (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
+        ),
+      );
+    const importedByFile = Map.groupBy(
+      runtimeRows.flatMap((runtime) => {
+        const payload = decodeImportedTranscriptPayload(runtime.runtimePayload);
+        if (Option.isNone(payload) || payload.value.cwd === undefined) return [];
+        const cwd = payload.value.cwd;
+        return (payload.value.importedTranscripts ?? []).map((source) => ({ cwd, source }));
+      }),
+      ({ source }) => `${source.providerInstanceId}\0${source.filePath}`,
+    );
+    const transcriptCandidates: Array<TranscriptCandidate> = [];
+    const shares = splitOperationBudget(MAX_DISCOVERY_OPERATIONS_PER_SOURCE, homes.length);
+    let discoveryTruncated = false;
+    for (const [index, home] of homes.entries()) {
+      const operationBudget = shares[index] ?? 0;
+      if (operationBudget === 0) {
+        discoveryTruncated = true;
+        continue;
+      }
+      const result = yield* discoverClaudeTranscripts(
+        home.homePath,
+        home.providerInstanceId,
+        operationBudget,
+      );
+      if (result.truncated) discoveryTruncated = true;
+      transcriptCandidates.push(...result.transcripts);
+    }
+    transcriptCandidates.sort(
+      (left, right) => right.mtimeMs - left.mtimeMs || left.filePath.localeCompare(right.filePath),
+    );
+    const selectedTranscripts = selectMetadataTranscripts(transcriptCandidates);
+    const transcriptCapTruncated = selectedTranscripts.length < transcriptCandidates.length;
+    const metadataBudget: MetadataReadBudget = {
+      bytesRemaining: MAX_METADATA_BYTES_PER_SOURCE,
+      operationsRemaining: MAX_METADATA_OPERATIONS_PER_SOURCE,
+      recordsRemaining: MAX_METADATA_RECORDS_PER_SOURCE,
+      truncated: false,
+    };
+    const candidates = yield* groupTranscriptsByCwd(
+      "claudeAgent",
+      selectedTranscripts,
+      metadataBudget,
+      importedByFile,
+    );
+    return {
+      candidates,
+      truncated:
+        linkedWorktreesTruncated ||
+        discoveryTruncated ||
+        transcriptCapTruncated ||
+        metadataBudget.truncated,
+    };
   });
 
   let cachedCandidates: Effect.Success<ReturnType<typeof collectCandidates>> | null = null;
 
   const scan: AgentSessionScanner["Service"]["scan"] = Effect.gen(function* () {
     cachedCandidates = yield* collectCandidates();
-    const { candidates: raw, truncated } = cachedCandidates;
+    // Resolve persisted roots first so onboarding scan also discovers linked-worktree-only
+    // relative Claude profiles (S219) when any instance uses a cwd-dependent `CLAUDE_CONFIG_DIR`.
+    const importedProjects = yield* projectStore
+      .listShells()
+      .pipe(
+        Effect.mapError(
+          (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
+        ),
+      );
+    const knownScanRoots = new Set<string>();
+    for (const project of importedProjects) {
+      knownScanRoots.add(path.resolve(expandHomePath(project.workspaceRoot, homeDir)));
+    }
+    for (const candidate of cachedCandidates.candidates) {
+      const expanded = expandHomePath(candidate.cwd.trim(), homeDir);
+      if (path.isAbsolute(expanded)) knownScanRoots.add(path.resolve(expanded));
+    }
+    const workspaceRelativeForScan = yield* collectWorkspaceRelativeClaudeCandidates(
+      [...knownScanRoots],
+      cachedCandidates.scannedClaudeHomeIdentities,
+    );
+    const raw =
+      workspaceRelativeForScan.candidates.length === 0
+        ? cachedCandidates.candidates
+        : [...cachedCandidates.candidates, ...workspaceRelativeForScan.candidates];
+    const truncated = cachedCandidates.truncated || workspaceRelativeForScan.truncated;
 
     const merged = new Map<
       string,
@@ -2135,13 +2908,6 @@ export const make = Effect.gen(function* () {
     }
 
     // Resolve persisted roots too; transcripts may use different symlinks to the same directory.
-    const importedProjects = yield* projectStore
-      .listShells()
-      .pipe(
-        Effect.mapError(
-          (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
-        ),
-      );
     const importedProjectsByRoot = new Map<string, (typeof importedProjects)[number]>();
     for (const project of importedProjects) {
       const projectRoot = path.resolve(expandHomePath(project.workspaceRoot, homeDir));
@@ -2201,7 +2967,14 @@ export const make = Effect.gen(function* () {
     if (cachedCandidates === null || cachedCandidates.metadataTruncated) {
       cachedCandidates = yield* collectCandidates();
     }
-    const { candidates } = cachedCandidates;
+    const workspaceRelativeClaude = yield* collectWorkspaceRelativeClaudeCandidates(
+      [realRoot],
+      cachedCandidates.scannedClaudeHomeIdentities,
+    );
+    const candidates =
+      workspaceRelativeClaude.candidates.length === 0
+        ? cachedCandidates.candidates
+        : [...cachedCandidates.candidates, ...workspaceRelativeClaude.candidates];
 
     // The scan counts a linked worktree's sessions toward its main checkout, so import them with it.
     const candidateDirectories = candidates.flatMap((candidate) => {
@@ -2495,6 +3268,36 @@ export const make = Effect.gen(function* () {
 
   return AgentSessionScanner.of({ scan, recentThreads });
 });
+
+/**
+ * Reports whether a `CLAUDE_CONFIG_DIR` environment value depends on the process working directory
+ * (including Windows drive-relative `D:dir` and root-relative `\dir` forms that `path.isAbsolute`
+ * treats as absolute).
+ */
+export function isCwdDependentClaudeConfigDir(value: string, isWindows: boolean): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  return isWindows
+    ? !/^[a-zA-Z]:[\\/]/.test(trimmed) && !/^[\\/]{2}/.test(trimmed)
+    : !trimmed.startsWith("/");
+}
+
+/**
+ * Resolves a cwd-dependent `CLAUDE_CONFIG_DIR` value against `workspaceRoot` using platform-exact
+ * anchoring, returning `undefined` when the value is already fully anchored.
+ */
+export function resolveWorkspaceRelativeClaudeConfigDir(
+  value: string,
+  workspaceRoot: string,
+  isWindows: boolean,
+  resolvePosix: (base: string, target: string) => string,
+): string | undefined {
+  const trimmed = value.trim();
+  if (!isCwdDependentClaudeConfigDir(trimmed, isWindows)) return undefined;
+  return isWindows
+    ? anchorResolvedExecutablePath(trimmed, "win32", workspaceRoot)
+    : resolvePosix(workspaceRoot, trimmed);
+}
 
 export const layer = Layer.effect(AgentSessionScanner, make).pipe(
   Layer.provide(ProcessRunner.layer),

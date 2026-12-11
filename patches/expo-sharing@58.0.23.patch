@@ -191,6 +191,88 @@ index 943c263c0cf58be595bfc9745c91827da81befec..3a99a1822beb25fea3835123b9a4ad7a
    const { uuid: sharedGroupUuid } = xcodeProject.addPbxGroup(sharedFiles, 'shared', 'shared');
  
    if (mainGroupUuid && sharedGroupUuid) {
+diff --git a/plugin/template-files/ios/ShareIntoViewController.swift b/plugin/template-files/ios/ShareIntoViewController.swift
+--- a/plugin/template-files/ios/ShareIntoViewController.swift
++++ b/plugin/template-files/ios/ShareIntoViewController.swift
+@@ -106,8 +106,18 @@ class ShareIntoViewController: SLComposeServiceViewController {
+       return await handleFile(provider, type: .video, utType: .movie)
+     }
+ 
+-    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+-      return await handleFile(provider, type: .image, utType: .image)
++    let jpegXLIdentifier = "public.jpeg-xl"
++    let hasJxl = provider.registeredTypeIdentifiers.contains(jpegXLIdentifier)
++    if hasJxl, let payload = await copyJxlRepresentation(provider, identifier: jpegXLIdentifier) {
++      return payload
++    }
++
++    if hasJxl || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
++      let fallback = provider.registeredTypeIdentifiers.first {
++        $0 != jpegXLIdentifier && UTType($0)?.conforms(to: .image) == true
++      }
++      guard let identifier = fallback ?? (hasJxl ? nil : UTType.image.identifier) else { return nil }
++      return await handleFile(provider, type: .image, utType: .image, identifier: identifier)
+     }
+ 
+     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) ||
+@@ -162,10 +172,25 @@ class ShareIntoViewController: SLComposeServiceViewController {
+     }
+   }
+ 
+-  private func handleFile(_ provider: NSItemProvider, type: ShareType, utType: UTType) async -> SharePayload? {
++  private func copyJxlRepresentation(_ provider: NSItemProvider, identifier: String) async -> SharePayload? {
++    await withCheckedContinuation { continuation in
++      provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, _ in
++        // The temporary URL expires when this callback returns.
++        let payload = url.flatMap { self.copyAndProcessFile(url: $0, type: .image, isJxl: true) }
++        continuation.resume(returning: payload)
++      }
++    }
++  }
++
++  private func handleFile(
++    _ provider: NSItemProvider,
++    type: ShareType,
++    utType: UTType,
++    identifier explicitIdentifier: String? = nil
++  ) async -> SharePayload? {
+     return await withCheckedContinuation { continuation in
+-      let identifier = provider.registeredTypeIdentifiers.first { providerIdentifier in
++      let identifier = explicitIdentifier ?? provider.registeredTypeIdentifiers.first { providerIdentifier in
+         UTType(providerIdentifier)?.conforms(to: utType) ?? false
+       } ?? utType.identifier
+ 
+       provider.loadItem(forTypeIdentifier: identifier, options: nil) { item, _ in
+@@ -201,14 +226,18 @@ class ShareIntoViewController: SLComposeServiceViewController {
+ 
+   // MARK: - File Management
+ 
+-  private func copyAndProcessFile(url: URL, type: ShareType) -> SharePayload? {
+-    let fileName = safeShareFileName(url.lastPathComponent, fallback: UUID().uuidString)
++  nonisolated private func copyAndProcessFile(url: URL, type: ShareType, isJxl: Bool = false) -> SharePayload? {
++    let name = safeShareFileName(url.lastPathComponent, fallback: UUID().uuidString)
++    let fileName = isJxl && url.pathExtension.lowercased() != "jxl" ? "\(name).jxl" : name
+     guard let destinationURL = try? ShareIntoFileStore(appGroupId: appGroupId)?.makeDestination(fileName: fileName) else {
+       return nil
+     }
+ 
+     do {
+       try FileManager.default.copyItem(at: url, to: destinationURL)
++      if isJxl {
++        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationURL.path)
++      }
+     } catch {
+       print("Error copying file: \(error)")
+       try? FileManager.default.removeItem(at: destinationURL.deletingLastPathComponent())
+@@ -217,7 +246,7 @@ class ShareIntoViewController: SLComposeServiceViewController {
+ 
+     let size = try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? Int
+     let fileExt = destinationURL.pathExtension
+-    let mimeType = UTType(filenameExtension: fileExt)?.preferredMIMEType ?? "application/octet-stream"
++    let mimeType = isJxl ? "image/jxl" : UTType(filenameExtension: fileExt)?.preferredMIMEType ?? "application/octet-stream"
+ 
+     let metadata = ShareMetadata(
+       originalName: fileName,
 diff --git a/src/Sharing.types.ts b/src/Sharing.types.ts
 index 1393ffaf5857bc2972f6138a1909b5ce294e4a8f..6a346f7bc6ef22aef0946d2da705ea629dec431d 100644
 --- a/src/Sharing.types.ts

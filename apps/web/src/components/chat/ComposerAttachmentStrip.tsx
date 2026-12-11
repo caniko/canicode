@@ -32,6 +32,7 @@ import {
 } from "../../lib/attachmentUploadState";
 import { useAttachmentUploadProgress } from "../../hooks/useAttachmentUploadProgress";
 import { isHeicImageFile } from "../../lib/imageCompression";
+import { isJxlImageFile } from "../../lib/jxlDecoder";
 import {
   type PendingSnapShotAnimation,
   scheduleSnapShotAnimationDestination,
@@ -261,7 +262,9 @@ export function ComposerAttachmentMediaRow({
                     alt={image.name}
                     className="h-full w-full object-cover"
                     fallback={
-                      ready && isHeicImageFile({ name: ready.name, type: ready.mimeType }) ? (
+                      ready &&
+                      (isHeicImageFile({ name: ready.name, type: ready.mimeType }) ||
+                        isJxlImageFile({ name: ready.name, type: ready.mimeType })) ? (
                         <AttachmentImage
                           name={ready.name}
                           mimeType={ready.mimeType}
@@ -656,7 +659,8 @@ export function ComposerRestingImagePreviews({
               alt=""
               className="size-full object-cover"
               fallback={
-                isHeicImageFile({ name: image.name, type: image.mimeType }) ? (
+                isHeicImageFile({ name: image.name, type: image.mimeType }) ||
+                isJxlImageFile({ name: image.name, type: image.mimeType }) ? (
                   <AttachmentImage
                     name={image.name}
                     mimeType={image.mimeType}

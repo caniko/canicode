@@ -7,6 +7,7 @@ type UploadOptions = {
   signal: AbortSignal;
   onProgress?: (progress: { bytesSent: number; totalBytes: number }) => void;
 };
+type UploadResponse = { status: number; body?: string };
 type DraftFault = "decode" | "read" | "write" | null;
 
 const native = vi.hoisted(() => ({
@@ -18,8 +19,7 @@ const native = vi.hoisted(() => ({
   nextId: 0,
   nextUuid: 0,
   remove: Symbol("remove"),
-  transfer:
-    vi.fn<(uri: string, url: string, options: UploadOptions) => Promise<{ status: number }>>(),
+  transfer: vi.fn<(uri: string, url: string, options: UploadOptions) => Promise<UploadResponse>>(),
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -109,10 +109,9 @@ vi.mock("./workspace", async () => {
     workspaceConnections: { environmentsAtom: Atom.make([{ environmentId: "environment-1" }]) },
   };
 });
-vi.mock("./server", async () => {
-  const { Atom } = await import("effect/reactivity");
-  return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
-});
+vi.mock("./server", () => ({
+  serverEnvironment: { configValueAtom: () => uploadConfigAtom },
+}));
 vi.mock("./git", () => ({ gitEnvironment: {} }));
 vi.mock("./threads", () => ({ threadEnvironment: {} }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
@@ -212,7 +211,12 @@ import { prepareQueuedMessageAttachments } from "./threadOutboxDelivery";
 const environmentId = EnvironmentId.make("environment-1");
 const draftKey = "environment-1:thread-1";
 const draftsUri = "file:///documents/composer-drafts/drafts.json";
-const config = { environment: { capabilities: {} } };
+const config = {
+  environment: {
+    capabilities: { normalizedImageUploads: { mimeTypes: ["image/jxl"], maxUploadBytes: 11 } },
+  },
+} as const;
+const uploadConfigAtom = Atom.make(config);
 const image: DraftComposerAttachment = {
   id: "image-1",
   type: "image",
@@ -348,6 +352,67 @@ it("keeps an upload running when its message is sent mid-upload and records it o
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   );
   expect(queued?.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
+});
+
+it.each([
+  ["image/jxl", 2],
+  ["image/png", 3],
+] as const)("limits three simultaneous %s uploads to %i", async (mimeType, limit) => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let active = 0;
+  let peak = 0;
+  native.transfer.mockImplementation(async (_uri, url) => {
+    peak = Math.max(peak, ++active);
+    if (active >= limit) started.resolve();
+    await finish.promise;
+    active--;
+    return mimeType === "image/jxl"
+      ? {
+          status: 200,
+          body: JSON.stringify({
+            attachment: {
+              type: "image",
+              id: url.split("/").at(-1),
+              name: "canonical.png",
+              mimeType: "image/png",
+              sizeBytes: 400,
+            },
+          }),
+        }
+      : { status: 204 };
+  });
+  const attachments = Array.from({ length: 3 }, (_, index) => {
+    const name = `source-${index}.${mimeType === "image/jxl" ? "jxl" : "png"}`;
+    const fileUri = `file:///documents/${name}`;
+    native.files.set(fileUri, new Uint8Array([1, 2, 3]));
+    return {
+      type: "image",
+      id: name,
+      name,
+      mimeType,
+      sizeBytes: 3,
+      fileUri,
+      previewUri: fileUri,
+    } as const;
+  });
+  const { queue, dispose } = createComposerAttachmentUploadWorker(
+    Atom.make(attachments.map((attachment) => ({ environmentId, attachment }))),
+  );
+  try {
+    await started.promise;
+    expect(native.nextId).toBe(limit);
+    finish.resolve();
+    await queue.settled();
+    expect(peak).toBe(limit);
+    expect(native.transfer).toHaveBeenCalledTimes(3);
+    expect(
+      attachments.map(({ id }) => queue.status(composerAttachmentUploadKey(environmentId, id))),
+    ).toEqual([{ status: "ready" }, { status: "ready" }, { status: "ready" }]);
+  } finally {
+    finish.resolve();
+    dispose();
+  }
 });
 
 it.each(["http", "permission"] as const)(

@@ -37,6 +37,10 @@ final class HybridModalScreen: HybridModalScreenSpec {
     }
   }
 
+  var dismissable = true {
+    didSet { container.isModalInPresentation = !dismissable }
+  }
+
   private var needsSheetUpdate = false
 
   override init() throws {
@@ -169,7 +173,7 @@ private final class ModalScreenController: UIViewController, UIAdaptivePresentat
     if #available(iOS 26.0, *) {
       let close = UIBarButtonItem(
         image: UIImage(systemName: "xmark"),
-        primaryAction: UIAction { [weak self] _ in self?.onDismiss?.callAndForget(()) })
+        primaryAction: UIAction { [weak self] _ in self?.requestDismissal() })
       close.accessibilityLabel = "Close"
       close.sharesBackground = false
       root.navigationItem.leftBarButtonItem = close
@@ -180,11 +184,16 @@ private final class ModalScreenController: UIViewController, UIAdaptivePresentat
     } else {
       root.navigationItem.leftBarButtonItem = UIBarButtonItem(
         systemItem: .close,
-        primaryAction: UIAction { [weak self] _ in self?.onDismiss?.callAndForget(()) })
+        primaryAction: UIAction { [weak self] _ in self?.requestDismissal() })
     }
   }
 
   private weak var closeButtonRoot: UIViewController?
+
+  private func requestDismissal() {
+    guard !isModalInPresentation else { return }
+    onDismiss?.callAndForget(())
+  }
 
   /// UIKit drives the sheet from its content scroll view: pulling a list scrolled to its top
   /// lowers the sheet a detent. A custom container doesn't forward it, so this finds the visible

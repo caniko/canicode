@@ -7,6 +7,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { AppBar } from "../../components/ui/AppBar";
+import { useClearHomeThreadReveal } from "../home/home-list-options";
 import {
   StackActions,
   useIsFocused,
@@ -102,11 +103,18 @@ import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
 import { useSelectedThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
-import { useMissingWorkspace } from "./useThreadWorkspace";
+import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace";
+import {
+  isThreadEligibleForWorkspaceMove,
+  isThreadIdleForWorkspaceMove,
+} from "@t3tools/client-runtime/thread-workspace-move";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { threadEnvironment } from "../../state/threads";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
@@ -448,6 +456,14 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     environmentId !== null && threadIdRaw !== null
       ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
       : null;
+  const clearReveal = useClearHomeThreadReveal();
+  const clearRevealOnRouteChange = useEffectEvent((key: string) => clearReveal?.(key));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deep links can bypass workspace selection
+  useEffect(() => {
+    if (routeThreadKey !== null && props.inspectorPresentation === undefined) {
+      clearRevealOnRouteChange(routeThreadKey);
+    }
+  }, [routeThreadKey, props.inspectorPresentation]);
   const selectedThreadKey =
     selectedThread === null
       ? null
@@ -585,22 +601,44 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 }
 
 function ThreadRouteHeader(
-  props: Omit<ComponentProps<typeof ThreadHeader>, "subtitle"> & {
+  props: Omit<
+    ComponentProps<typeof ThreadHeader>,
+    "subtitle" | "onMoveWorkspace" | "moveWorkspaceDisabled"
+  > & {
+    readonly thread: EnvironmentThreadShell;
     readonly project: EnvironmentProject | null;
     readonly statusLabel: string | null;
     readonly environmentLabel: string | null;
     readonly originLabel: string | null;
   },
 ) {
+  const navigation = useNavigation();
   const projects = useProjects();
   const projectGroupingSettings = useMobileProjectGroupingSettings();
-  const { project, statusLabel, environmentLabel, originLabel, ...headerProps } = props;
+  const { thread, project, statusLabel, environmentLabel, originLabel, ...headerProps } = props;
+  const canMoveWorkspace = useCanMoveThreadWorkspace(thread.environmentId);
   const projectTitle = project
     ? resolveProjectDisplayTitle(project, projects, projectGroupingSettings)
     : null;
   const subtitle =
     statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
-  return <ThreadHeader {...headerProps} subtitle={subtitle} />;
+  return (
+    <ThreadHeader
+      {...headerProps}
+      subtitle={subtitle}
+      moveWorkspaceDisabled={!isThreadIdleForWorkspaceMove(thread)}
+      onMoveWorkspace={
+        !props.draft && canMoveWorkspace && isThreadEligibleForWorkspaceMove(thread)
+          ? () =>
+              navigation.navigate("ThreadWorkspace", {
+                environmentId: thread.environmentId,
+                threadId: thread.id,
+                mode: "project",
+              })
+          : undefined
+      }
+    />
+  );
 }
 
 function ThreadRouteContent(
@@ -1355,6 +1393,7 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
+              thread={selectedThread}
               title={selectedThread.title}
               project={selectedThreadProject}
               statusLabel={threadStatusLabel}
@@ -1363,6 +1402,10 @@ function ThreadRouteContent(
               gitControls={threadGitControlProps}
               hasThreadCwd={selectedThreadCwd !== null}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
+              transcriptThreadRef={selectedThreadDetailRef}
+              transcriptWorkspaceRoot={
+                selectedThreadCwd ?? selectedThreadProject?.workspaceRoot ?? null
+              }
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
               onReturnToThread={props.onReturnToThread}

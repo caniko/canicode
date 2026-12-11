@@ -588,8 +588,7 @@ impl Lifecycle {
     }
 
     fn running(&self) -> Result<Option<RuntimeRecord>> {
-        let Some(record) =
-            read_json::<RuntimeRecord>(&self.home.join("userdata/server.json"))?
+        let Some(record) = read_json::<RuntimeRecord>(&self.home.join("userdata/server.json"))?
         else {
             return Ok(None);
         };
@@ -648,15 +647,20 @@ fn home_directory_name(version: &str) -> &'static str {
 }
 
 pub(crate) fn home() -> Result<PathBuf> {
+    home_with_override(None)
+}
+
+pub(crate) fn home_with_override(override_home: Option<PathBuf>) -> Result<PathBuf> {
     let user_home = env::home_dir()
         .context("No user home directory")?
         .canonicalize()?;
-    let requested = env::var_os("CANICODE_HOME")
-        .filter(|home| !home.is_empty())
-        .map_or_else(
-            || user_home.join(home_directory_name(built_version())),
-            PathBuf::from,
-        );
+    let requested = override_home
+        .or_else(|| {
+            env::var_os("CANICODE_HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| user_home.join(home_directory_name(built_version())));
     claim_home(&requested, &user_home)
 }
 
@@ -794,6 +798,13 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let mut tempfile =
         tempfile::NamedTempFile::new_in(path.parent().context("Missing data directory")?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     serde_json::to_writer(&mut tempfile, value)?;
     tempfile.write_all(b"\n")?;
     tempfile.as_file().sync_all()?;
@@ -1230,8 +1241,14 @@ mod tests {
     #[test]
     fn selects_the_same_home_channel_as_the_server() {
         assert_eq!(home_directory_name("0.1.14"), ".canicode-v2");
-        assert_eq!(home_directory_name("0.1.14-nightly.20261206"), ".canicode-v2-nightly");
-        assert_eq!(home_directory_name("0.1.14-preview.3"), ".canicode-v2-preview");
+        assert_eq!(
+            home_directory_name("0.1.14-nightly.20261206"),
+            ".canicode-v2-nightly"
+        );
+        assert_eq!(
+            home_directory_name("0.1.14-preview.3"),
+            ".canicode-v2-preview"
+        );
         assert_eq!(home_directory_name("0.1.14-pr.3"), ".canicode-v2-preview");
     }
 
@@ -1241,7 +1258,10 @@ mod tests {
         let home = user_home.path().join(".canicode-v2");
         fs::create_dir(&home)?;
         let canonical = claim_home(&home, user_home.path())?;
-        assert_eq!(fs::read(canonical.join(".product-identity"))?, b"canicode\n");
+        assert_eq!(
+            fs::read(canonical.join(".product-identity"))?,
+            b"canicode\n"
+        );
         fs::write(home.join("server.log"), "existing")?;
         assert_eq!(claim_home(&home, user_home.path())?, canonical);
         assert_eq!(fs::read_to_string(home.join("server.log"))?, "existing");
@@ -1282,7 +1302,10 @@ mod tests {
         let launcher = std::process::id();
         let birth = process_birth(launcher).context("launcher identity")?;
         let server_birth = process_birth(pid).context("server identity")?;
-        assert_eq!(launched_server_birth(launcher, birth, launcher), Some(birth));
+        assert_eq!(
+            launched_server_birth(launcher, birth, launcher),
+            Some(birth)
+        );
         assert_eq!(
             launched_server_birth(launcher, birth, pid),
             Some(server_birth)

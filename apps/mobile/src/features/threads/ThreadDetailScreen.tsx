@@ -198,6 +198,7 @@ import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
+import { CopyThreadTranscriptButton } from "./CopyThreadTranscriptButton";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { ProviderSubagentBar } from "./ProviderSubagentBar";
 import { ThreadCreationFailedCard } from "./ThreadCreationFailedCard";
@@ -1019,10 +1020,12 @@ function ThreadDetailBody(
     ) ||
     (props.historyControls?.hasMoreHistory === true &&
       props.selectedThread.latestUserMessageAt !== null);
+  const transcriptThreadRef = props.draftMode ? null : props.selectedThreadDetailRef;
   const composerOverlapHeight =
     composerHeight ??
     COMPOSER_COLLAPSED_CHROME +
       (!isProviderSubagent && (deviceType === "pad" || hasSidebarTabBar) ? 14 : 0) +
+      (transcriptThreadRef === null ? 0 : 36) +
       composerBottomInset;
   // The last collapse toggle; it only applies to the request it was made on.
   const [userInputToggle, setUserInputToggle] = useState<{
@@ -1035,6 +1038,14 @@ function ThreadDetailBody(
     activeUserInputRequestId !== null ||
     props.creationState?.kind === "failed" ||
     threadHandoffClosesComposer(props.selectedThread.handoff);
+  const transcriptCopy = transcriptThreadRef ? (
+    <View className="self-start pl-3">
+      <CopyThreadTranscriptButton
+        threadRef={transcriptThreadRef}
+        workspaceRoot={props.threadCwd ?? props.projectWorkspaceRoot}
+      />
+    </View>
+  ) : null;
   const pendingMessageEditBlocked =
     composerSlotHidden ||
     queuedRunEditBlockedReason(
@@ -1768,6 +1779,7 @@ function ThreadDetailBody(
                       });
                     }}
                   />
+                  {composerSlotHidden ? transcriptCopy : null}
                   <ComposerPanels
                     className="w-full"
                     style={Platform.OS === "android" ? composerPanelsHeightStyle : undefined}
@@ -1945,6 +1957,7 @@ function ThreadDetailBody(
                       </Animated.View>
                     ) : null}
                   </ComposerPanels>
+                  {composerSlotHidden ? null : transcriptCopy}
                 </View>
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
