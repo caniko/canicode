@@ -18,6 +18,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   EventId,
   NodeId,
   MessageId,
@@ -111,12 +112,46 @@ const rig = Effect.gen(function* () {
         },
       ],
     });
-  return { sink, sql, core, db, time, threadId, runId, finish };
+  const capture = (unchanged: boolean) => {
+    const id = CheckpointId.make("checkpoint");
+    return sink.commitCommand({
+      commandId: CommandId.make("command:capture"),
+      commandType: "checkpoint.capture",
+      acceptedAt: time,
+      threadId,
+      effects: [],
+      ...(unchanged ? { unchangedCheckpointId: id } : {}),
+      events: [
+        {
+          type: "checkpoint.captured",
+          threadId,
+          runId,
+          id: EventId.make("saved"),
+          occurredAt: time,
+          payload: {
+            id,
+            threadId,
+            scopeId: CheckpointScopeId.make("scope"),
+            runId,
+            nodeId: NodeId.make("node"),
+            parentCheckpointId: null,
+            ordinalWithinScope: 1,
+            appRunOrdinal: 1,
+            ref: CheckpointRef.make("revision"),
+            status: "ready",
+            files: [],
+            capturedAt: time,
+          },
+        },
+      ],
+    });
+  };
+  return { sink, sql, core, db, time, threadId, runId, finish, capture };
 });
 
 it.effect("H3-03 persists semantic state only at a ready workspace boundary", () =>
   Effect.gen(function* () {
-    const { sink, sql, core, db, time, threadId, runId } = yield* rig;
+    const { sink, sql, core, db, time, threadId, runId, capture } = yield* rig;
     const reason = yield* Config.String("CANICODE_TEST_BOUNDARY").pipe(
       Config.withDefault("CHECKPOINT_REQUIRED"),
     );
@@ -158,31 +193,10 @@ it.effect("H3-03 persists semantic state only at a ready workspace boundary", ()
     yield* db.finish(attempt, { adapter: "reader", kind: "verified_no_effect", ref: "receipt" });
     yield* core.verify(threadId, "lint", "revision", "report", 0);
     assert.deepStrictEqual(yield* sql`SELECT state FROM core_checkpoint`, [{ state: "preparing" }]);
-    yield* sink.write({
-      events: [
-        {
-          type: "checkpoint.captured",
-          threadId,
-          runId,
-          id: EventId.make("saved"),
-          occurredAt: time,
-          payload: {
-            id: CheckpointId.make("checkpoint"),
-            threadId,
-            scopeId: CheckpointScopeId.make("scope"),
-            runId,
-            nodeId: NodeId.make("node"),
-            parentCheckpointId: null,
-            ordinalWithinScope: 1,
-            appRunOrdinal: 1,
-            ref: CheckpointRef.make("revision"),
-            status: "ready",
-            files: [],
-            capturedAt: time,
-          },
-        },
-      ],
-    });
+    yield* capture(false);
+    assert.deepStrictEqual(yield* sql`SELECT current_revision_id FROM core_objective`, [
+      { current_revision_id: "revision" },
+    ]);
     const rows = yield* sql<{
       body: string;
     }>`SELECT payload_json AS body FROM core_checkpoint c JOIN core_event e ON e.event_id=c.semantic_ref WHERE c.state='committed' AND revision_id='revision'`;
@@ -440,6 +454,78 @@ it.effect(
       yield* core.reserve(batch(a, b, isolated("c"), isolated("d")));
       assert.equal((yield* sql`SELECT * FROM core_outbox`).length, 4);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("only definitive launch rejection retires work and unstarted siblings", () =>
+  Effect.gen(function* () {
+    const { sql, core, db, finish } = yield* rig;
+    const rejected = child("a");
+    const sibling = child("b");
+    const accepted = child("c");
+    const group = batch(rejected, sibling, accepted);
+    yield* core.reserve(group);
+    yield* core.launch("parent", rejected);
+    yield* core.launch("parent", accepted);
+    yield* db.addGate({
+      id: "inspection:b",
+      objective: "parent",
+      revision: "rev",
+      authority: "primary",
+      kind: "required_check",
+    });
+    yield* db.rejectLaunch("parent", "command:a", rejected.id, null);
+    assert.deepStrictEqual(yield* sql`SELECT state FROM core_outbox ORDER BY action_key`, [
+      { state: "in_flight" },
+      { state: "pending" },
+      { state: "in_flight" },
+    ]);
+    yield* sql`INSERT INTO orchestration_command_receipts
+      (command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status)
+      VALUES ('command:c','thread','parent','delegated_task.request','2026-01-01',0,'accepted')`;
+    yield* db.rejectLaunch("parent", "command:c", accepted.id, "provider_disabled");
+    yield* db.rejectLaunch("parent", "command:a", rejected.id, "provider_disabled");
+    yield* db.rejectLaunch("parent", "command:a", rejected.id, "provider_disabled");
+    yield* core.reserve(group);
+    assert.isTrue(yield* Effect.isFailure(core.launch("parent", sibling)));
+    assert.deepStrictEqual(yield* sql`SELECT state FROM core_outbox ORDER BY action_key`, [
+      { state: "dead" },
+      { state: "dead" },
+      { state: "in_flight" },
+    ]);
+    assert.deepStrictEqual(yield* db.blockers("parent"), {
+      gates: [],
+      operations: [],
+      work: [{ work_item_id: "c" }],
+    });
+    assert.equal(
+      (yield* Effect.flip(core.prepareSettlement("active", "parent"))).message,
+      "PENDING_GATE",
+    );
+    assert.deepStrictEqual(yield* core.delivery(accepted.node, "completed"), [accepted.node]);
+    yield* finish(accepted.id);
+    yield* core.prepareSettlement("retired", "parent");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a durable dispatch rejection frees the reservation without replay", () =>
+  Effect.gen(function* () {
+    const { sink, db, core, threadId, time } = yield* rig;
+    const task = child("rejected");
+    yield* core.reserve(batch(task));
+    yield* core.launch(threadId, task);
+    const commandId = CommandId.make("refused");
+    yield* sink.commitRejectedCommand({
+      commandId,
+      threadId,
+      commandType: "delegated_task.request",
+      rejectedAt: time,
+      error: "refused",
+    });
+    yield* core.expire("2099-01-01T00:00:00Z");
+    yield* db.rejectLaunch(threadId, commandId, task.id, null);
+    assert.isTrue(yield* Effect.isFailure(core.launch(threadId, task)));
+    yield* core.prepareSettlement("after-rejection", threadId);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect(
@@ -824,6 +910,118 @@ it.effect(
         { status: "skipped_unapproved" },
       ]);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("only scoped host evidence retires a lost setup attempt without replay", () =>
+  Effect.gen(function* () {
+    const { core, db, sql, finish } = yield* rig;
+    const binding = "a".repeat(64);
+    const a = child("a");
+    const b = child("b");
+    yield* core.reserve(batch(a, b));
+    const loseSetup = (task: Child, skipped: boolean) =>
+      Effect.gen(function* () {
+        yield* core.launch("parent", task);
+        if (skipped) yield* core.recordSetup(task.id, binding, null, "skipped_unapproved");
+        const grant = `grant:${task.id}`;
+        yield* db.issue("operator", {
+          id: grant,
+          objective: "parent",
+          thread: task.id,
+          capability: task.permissions,
+          binding,
+          expires: "2099-01-01T00:00:00Z",
+          authorization: { kind: "setup" },
+        });
+        const attempt = yield* core.recordSetup(task.id, binding, grant, "running");
+        yield* core.finishSetup(task.id, binding, attempt, null, "terminal:lost");
+        return { grant, attempt };
+      });
+    const first = yield* loseSetup(b, false);
+    const second = yield* loseSetup(a, true);
+    yield* db.addGate({
+      id: "unrelated",
+      objective: "parent",
+      revision: "rev",
+      kind: "human_approval",
+      authority: "setup-approver",
+    });
+    const entry = {
+      objective: "parent",
+      revision: "rev",
+      thread: a.id,
+      binding,
+      issuer: "operator",
+      expires: "2099-01-01T00:00:00Z",
+      uncertain: {
+        kind: "verified_no_effect",
+        operation: second.attempt.key,
+        attempt: `${second.attempt.key}:${second.attempt.ordinal}`,
+        evidence: "inspection:cleanup-a",
+      },
+    };
+    const config = (disposition: Record<string, unknown>) => ({
+      CANICODE_SETUP_DISPOSITIONS: JSON.stringify([{ ...entry, ...disposition }]),
+    });
+    const settle = (id: string, disposition: Record<string, unknown>) =>
+      core
+        .prepareSettlement(id, "parent")
+        .pipe(Effect.provideService(HostProcess.Environment, config(disposition)), Effect.flip);
+    assert.equal((yield* settle("while-running", {})).message, "PENDING_GATE");
+    assert.lengthOf((yield* db.blockers("parent")).operations, 2);
+
+    yield* finish(b.id, "cancelled").pipe(Effect.provideService(HostProcess.Environment, {}));
+    yield* finish(a.id, "failed").pipe(Effect.provideService(HostProcess.Environment, config({})));
+    assert.deepStrictEqual((yield* db.blockers("parent")).operations, [
+      { logical_operation_id: first.attempt.key },
+    ]);
+    assert.deepStrictEqual((yield* db.blockers("parent")).gates, [{ gate_id: "unrelated" }]);
+    assert.equal(
+      (yield* Effect.flip(core.recordSetup(a.id, binding, second.grant, "running"))).message,
+      "REPLAY_DENIED",
+    );
+
+    const forB = {
+      thread: b.id,
+      uncertain: {
+        ...entry.uncertain,
+        operation: first.attempt.key,
+        attempt: `${first.attempt.key}:${first.attempt.ordinal}`,
+        evidence: "inspection:cleanup-b",
+      },
+    };
+    for (const bad of [
+      { ...forB, revision: "stale" },
+      { ...forB, binding: "wrong-closure" },
+      { ...forB, expires: "1970-01-01T00:00:00Z" },
+      { ...forB, uncertain: undefined },
+      { ...forB, uncertain: { ...forB.uncertain, attempt: `${first.attempt.key}:1` } },
+      { ...forB, uncertain: { ...forB.uncertain, operation: second.attempt.key } },
+      { ...forB, uncertain: { ...forB.uncertain, evidence: " " } },
+    ]) {
+      assert.equal((yield* settle("rejected-proof", bad)).message, "PENDING_GATE");
+      assert.deepStrictEqual((yield* db.blockers("parent")).operations, [
+        { logical_operation_id: first.attempt.key },
+      ]);
+    }
+    assert.equal((yield* settle("operator-cleanup", forB)).message, "PENDING_GATE");
+    assert.deepStrictEqual((yield* db.blockers("parent")).operations, []);
+    assert.deepStrictEqual((yield* db.blockers("parent")).gates, [{ gate_id: "unrelated" }]);
+    assert.equal(
+      (yield* Effect.flip(core.recordSetup(b.id, binding, first.grant, "running"))).message,
+      "REPLAY_DENIED",
+    );
+    assert.deepStrictEqual(yield* sql`SELECT DISTINCT status FROM core_setup_run`, [
+      { status: "cancelled" },
+    ]);
+    assert.deepStrictEqual(
+      yield* sql`SELECT json_extract(payload_json,'$.evidence') AS evidence
+        FROM core_event WHERE event_type='setup.disposed' ORDER BY aggregate_sequence`,
+      [{ evidence: entry.uncertain.evidence }, { evidence: forB.uncertain.evidence }],
+    );
+    yield* db.resolve("setup-approver", "unrelated", "rev", "independent-proof");
+    yield* core.prepareSettlement("ready", "parent");
+  }).pipe(Effect.provide(layer)),
 );
 
 it.live(
@@ -1348,7 +1546,7 @@ for (const [name, report] of [
 ] as const) {
   policyTest(`P2-07 reviewer terminal report: ${name}`, () =>
     Effect.gen(function* () {
-      const { core, db, sql, finish, planned } = yield* policyRig;
+      const { core, db, sql, finish, planned, capture } = yield* policyRig;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* fs.makeTempFileScoped();
       const host = { ...environment, CANICODE_REVIEW_ASSESSMENTS_FILE: path };
@@ -1369,8 +1567,18 @@ for (const [name, report] of [
       const reviewer = yield* planned("reviewer", true, fs).pipe(
         Effect.provideService(HostProcess.Environment, host),
       );
+      if (name === "clean") {
+        const refused = { ...reviewer, id: "refused", key: "refused", node: "node:refused" };
+        yield* core.reserve({ ...batch(refused), id: "refused-group" });
+        yield* core.launch("parent", refused);
+        yield* db.rejectLaunch("parent", "refused-command", refused.id, "runtime_mode_refused");
+        assert.deepStrictEqual((yield* db.blockers("parent")).gates, [
+          { gate_id: "review:parent" },
+        ]);
+      }
       yield* core.reserve(batch(reviewer));
       yield* core.launch("parent", reviewer);
+      if (name === "clean") yield* capture(true);
       if (name === "already verified" || name === "failed check")
         yield* core.verify(
           "parent",

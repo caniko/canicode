@@ -65,6 +65,14 @@ const decodeSetupDispositions = Schema.decodeEffect(
         binding: Schema.String,
         issuer: Schema.String,
         expires: Schema.String,
+        uncertain: Schema.optionalKey(
+          Schema.Struct({
+            kind: Schema.Literal("verified_no_effect"),
+            operation: Schema.String,
+            attempt: Schema.String,
+            evidence: Schema.String,
+          }),
+        ),
       }),
     ),
   ),
@@ -371,8 +379,95 @@ export class CoreSink {
     });
     const reconcileSetup = Effect.fn("Core.reconcileSetup")(function* (
       owner: string,
-      terminal?: { thread: string; evidence: string },
+      scope?: { thread: string; stopEvidence?: string },
     ) {
+      const config = (yield* HostProcess.Environment).CANICODE_SETUP_DISPOSITIONS;
+      const dispositions = config
+        ? yield* decodeSetupDispositions(config).pipe(Effect.orElseSucceed(() => []))
+        : [];
+      const time = yield* Clock.currentTimeMillis;
+      if (dispositions.some((entry) => entry.uncertain)) {
+        const uncertain = yield* sql<{
+          revision: string;
+          thread: string;
+          binding: string;
+          operation: string;
+          attempt: string;
+          result: string;
+          stopped: string | null;
+        }>`SELECT o.current_revision_id AS revision,t.task_id AS thread,r.closure_sha256 AS binding,
+          op.logical_operation_id AS operation,a.attempt_id AS attempt,r.evidence_ref AS result,
+          CASE WHEN s.status IN ('completed','failed','cancelled','interrupted')
+            THEN 'subagent:' || s.subagent_id || ':' || s.completed_at END AS stopped
+        FROM core_objective o JOIN core_operation op USING(objective_id)
+        JOIN core_setup_run r ON r.logical_operation_id=op.logical_operation_id
+          AND r.work_item_id=op.work_item_id AND r.required=1 AND r.status='uncertain'
+        JOIN core_attempt a ON a.logical_operation_id=op.logical_operation_id
+          AND a.attempt_ordinal=op.transient_retries_used AND a.state='uncertain'
+        JOIN core_task t ON t.task_id=a.task_id AND t.work_item_id=op.work_item_id AND t.role!='main'
+        JOIN core_grant sg ON sg.grant_id=r.setup_grant_id AND sg.objective_id=o.objective_id
+          AND sg.scope_type='setup' AND sg.scope_id=t.task_id AND sg.grant_kind='setup'
+          AND sg.binding_digest=r.closure_sha256 AND sg.capability_snapshot_ref=t.permission_snapshot_ref
+        LEFT JOIN orchestration_v2_projection_subagents s ON s.subagent_id=t.execution_profile_ref
+          AND s.thread_id=t.parent_task_id AND s.child_thread_id=t.task_id AND s.origin='app_owned'
+        WHERE o.objective_id=${owner} AND op.operation_kind='worktree_setup'
+          AND op.effect_state='uncertain' AND r.evidence_ref='setup-result:' || a.attempt_id
+          AND (${scope?.thread ?? null} IS NULL OR t.task_id=${scope?.thread ?? null})`;
+        for (const {
+          revision,
+          thread,
+          binding,
+          operation,
+          attempt,
+          result,
+          stopped,
+        } of uncertain) {
+          const stop = scope?.stopEvidence ?? stopped;
+          if (!stop) continue;
+          const entry = dispositions.find(
+            (entry) =>
+              entry.objective === owner &&
+              entry.revision === revision &&
+              entry.thread === thread &&
+              entry.binding === binding &&
+              entry.issuer.trim() &&
+              Date.parse(entry.expires) > time &&
+              entry.uncertain?.operation === operation &&
+              entry.uncertain.attempt === attempt &&
+              entry.uncertain.evidence.trim(),
+          );
+          if (!entry?.uncertain) continue;
+          const gate = `setup:${thread}`;
+          const receipt = `setup-disposition:${digest([entry, stop])}`;
+          yield* db.event(owner, receipt, "setup.disposed", {
+            gate,
+            revision,
+            thread,
+            binding,
+            operation,
+            attempt,
+            result,
+            stop,
+            reason: "host_verified_no_effect",
+            evidence: entry.uncertain.evidence,
+            issuer: entry.issuer,
+          });
+          // Operator cleanup retires this attempt; it never grants another execution.
+          yield* sql`UPDATE core_operation SET effect_state='failed_no_effect',
+            replay_evidence_kind='verified_no_effect',replay_evidence_ref=${receipt},
+            evidence_adapter_id='setup',retry_limit=transient_retries_used,version=version+1
+            WHERE logical_operation_id=${operation} AND effect_state='uncertain'`;
+          yield* sql`UPDATE core_attempt SET state='cancelled',receipt_ref=${receipt}
+            WHERE attempt_id=${attempt} AND state='uncertain'`;
+          yield* sql`UPDATE core_setup_run SET status='cancelled',evidence_ref=${receipt}
+            WHERE logical_operation_id=${operation} AND status='uncertain'`;
+          const [gateRow] = yield* sql`UPDATE core_gate SET revision_id=${revision},status='pending'
+            WHERE gate_id=${gate} AND objective_id=${owner} AND kind='human_approval'
+              AND authority_ref='setup-approver' AND status IN ('pending','stale') RETURNING gate_id`;
+          if (gateRow && !(yield* db.resolve("setup-approver", gate, revision, receipt)).length)
+            return yield* denied("STALE_REVISION");
+        }
+      }
       const candidates = yield* sql<{
         gate_id: string;
         objective_id: string;
@@ -416,16 +511,10 @@ export class CoreSink {
         LEFT JOIN core_event saved ON saved.event_id=g.resolution_evidence_ref
           AND saved.event_type='setup.disposed' AND saved.objective_id=g.objective_id
         WHERE g.objective_id=${owner}
-          AND (${terminal?.thread ?? null} IS NULL OR t.task_id=${terminal?.thread ?? null})
+          AND (${scope?.thread ?? null} IS NULL OR t.task_id=${scope?.thread ?? null})
           AND g.kind='human_approval' AND g.authority_ref='setup-approver'
           AND (g.status='pending' OR (g.status='stale' AND saved.event_id IS NOT NULL))
           AND op.effect_state IN ('failed_no_effect','succeeded') AND op.evidence_adapter_id='setup'`;
-      if (!candidates.length) return;
-      const config = (yield* HostProcess.Environment).CANICODE_SETUP_DISPOSITIONS;
-      const dispositions = config
-        ? yield* decodeSetupDispositions(config).pipe(Effect.orElseSucceed(() => []))
-        : [];
-      const time = yield* Clock.currentTimeMillis;
       for (const candidate of candidates) {
         const {
           gate_id: gate,
@@ -434,12 +523,13 @@ export class CoreSink {
           task_id: thread,
           binding,
         } = candidate;
-        const stopped = terminal?.evidence ?? candidate.stopped;
+        const stopped = scope?.stopEvidence ?? candidate.stopped;
         const skipped = candidate.status === "skipped_unapproved";
         const host =
           (skipped || candidate.status === "failed") && candidate.completed
             ? dispositions.find(
                 (entry) =>
+                  !entry.uncertain &&
                   entry.objective === objective &&
                   entry.revision === revision &&
                   entry.thread === thread &&
@@ -583,7 +673,9 @@ export class CoreSink {
         FROM core_task source
         JOIN core_work_item origin ON origin.work_item_id=source.work_item_id JOIN core_group g ON g.group_id=origin.group_id
         JOIN core_work_item w ON w.group_id=g.group_id JOIN core_task t ON t.task_id=w.active_task_id
+        JOIN core_outbox launch ON launch.action_key='launch:' || t.task_id
         WHERE source.execution_profile_ref=${node} AND source.role!='main'
+          AND (g.state='blocked' OR launch.state!='dead')
           AND (g.wake_policy='group_all' OR t.task_id=source.task_id) ORDER BY w.child_key`;
       if (slots[0]?.expired) return [];
       if (slots[0]?.wake_policy !== "group_all") return [node];
@@ -707,7 +799,10 @@ export class CoreSink {
         }),
       );
     this.checkpoint = checkpoint;
-    this.project = Effect.fn("Core.project")(function* (e: OrchestrationV2DomainEvent) {
+    this.project = Effect.fn("Core.project")(function* (
+      e: OrchestrationV2DomainEvent,
+      unchangedSnapshot = false,
+    ) {
       if (e.type === "thread.settled") {
         const { owner } = yield* context(e.threadId);
         const blockers = yield* db.blockers(owner);
@@ -753,7 +848,7 @@ export class CoreSink {
         if (e.payload.status !== "completed")
           yield* reconcileSetup(group.objective_id, {
             thread: e.payload.childThreadId,
-            evidence: e.id,
+            stopEvidence: e.id,
           });
         const at = yield* now;
         const expired =
@@ -830,8 +925,10 @@ export class CoreSink {
         const run = e.payload.runId;
         if ((yield* sql`SELECT 1 FROM core_event WHERE event_id=${`boundary:${run}`}`).length)
           yield* checkpoint(e.threadId, run, e.payload.ref, "CHECKPOINT_REQUIRED", e.payload.files);
-        const owner = yield* context(e.threadId);
-        if (owner.role === "main") yield* db.advance(owner.owner, e.payload.ref);
+        if (!unchangedSnapshot) {
+          const owner = yield* context(e.threadId);
+          if (owner.role === "main") yield* db.advance(owner.owner, e.payload.ref);
+        }
       }
     });
     const verify = Effect.fn("Core.verify")(function* (
@@ -1004,6 +1101,7 @@ export class CoreSink {
           yield* sql`UPDATE core_setup_run SET status=${status},evidence_ref=${receipt} WHERE setup_run_id=${attempt.key}`;
           if (skipped) yield* requireSetupApproval(thread, task.objective_id);
           if (status === "succeeded") yield* reconcileSetup(task.objective_id);
+          if (status === "uncertain") yield* reconcileSetup(task.objective_id, { thread });
         }),
       );
       if (!skipped && exit !== null)

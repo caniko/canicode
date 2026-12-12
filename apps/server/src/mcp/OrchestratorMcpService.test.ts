@@ -4109,6 +4109,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         ] as const;
         for (const testCase of cases) {
           const commands: Array<unknown> = [];
+          let disabledAtDispatch = false;
           const task = {
             id: taskId,
             threadId: parentThreadId,
@@ -4137,13 +4138,20 @@ describe("OrchestratorMcpService provider resolution", () => {
                     : childProjection,
                 ),
               dispatch: (command) =>
-                Effect.sync(() => {
-                  commands.push(command);
-                  return {
-                    sequence: 1,
-                    storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
-                  } as never;
-                }),
+                disabledAtDispatch
+                  ? Effect.fail(
+                      new ThreadManagementService.ThreadManagementProviderInstanceDisabledError({
+                        projectId,
+                        instanceId: codexInstanceId,
+                      }),
+                    )
+                  : Effect.sync(() => {
+                      commands.push(command);
+                      return {
+                        sequence: 1,
+                        storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                      } as never;
+                    }),
             }),
             ServerSettings.layerTest(),
             providerRegistryLayer([
@@ -4257,6 +4265,17 @@ describe("OrchestratorMcpService provider resolution", () => {
               );
               assert.equal(denied.message, "AUTHORIZATION_REQUIRED");
               assert.deepEqual(commands, []);
+              disabledAtDispatch = true;
+              const refused = yield* Effect.flip(
+                service.delegateTask(scope, {
+                  task: "Review the change.",
+                  target: yield* decodeTarget(testCase.target),
+                  clientRequestId: "disabled-at-dispatch",
+                }),
+              );
+              disabledAtDispatch = false;
+              assert.include(refused.message, "disabled");
+              assert.deepEqual((yield* (yield* core).ledger.blockers(parentThreadId)).work, []);
             }
             yield* service.delegateTask(scope, {
               task: "Review the change.",

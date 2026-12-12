@@ -4152,7 +4152,23 @@ const make = Effect.gen(function* () {
                     Paperclip.AuthorizedDelegationParent,
                     scoped ? parent.thread.id : undefined,
                   ),
+                  Effect.tapError((error) =>
+                    core && !isRetryOfAcceptedDelegation
+                      ? core.ledger.rejectLaunch(
+                          parent.thread.id,
+                          commandId,
+                          child.id,
+                          error._tag === "ThreadManagementProviderInstanceDisabledError"
+                            ? "provider_disabled"
+                            : error._tag === "OrchestratorThreadAboveModeLimitError" ||
+                                error._tag === "OrchestratorRuntimeModeAboveCeilingError"
+                              ? "runtime_mode_refused"
+                              : null,
+                        )
+                      : Effect.void,
+                  ),
                   Effect.mapError((error) =>
+                    isThreadManagementError(error) &&
                     error._tag === "ThreadManagementProviderInstanceDisabledError"
                       ? threadManagementFailure(error)
                       : delegationFailure(error),

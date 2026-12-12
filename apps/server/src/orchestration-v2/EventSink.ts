@@ -1,4 +1,5 @@
 import {
+  type CheckpointId,
   CommandId,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
@@ -218,6 +219,7 @@ export interface EventSinkV2Shape {
     readonly acceptedAt: DateTime.Utc;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+    readonly unchangedCheckpointId?: CheckpointId;
     readonly cancelUnsettledEffects?: {
       readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
       readonly reason: string;
@@ -483,7 +485,10 @@ const layerBase: Layer.Layer<
 
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-      Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+      Effect.fnUntraced(function* (
+        storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+        unchangedCheckpointId?: CheckpointId,
+      ) {
         for (const { event } of storedEvents) {
           // A capture commits repository snapshots before the root. Only the root advances the session.
           if (
@@ -496,7 +501,10 @@ const layerBase: Layer.Layer<
             )
           )
             continue;
-          yield* core.project(event);
+          yield* core.project(
+            event,
+            event.type === "checkpoint.captured" && event.payload.id === unchangedCheckpointId,
+          );
         }
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
@@ -928,7 +936,7 @@ const layerBase: Layer.Layer<
               new Error(`Command ${input.commandId} produced no orchestration events.`),
             );
           }
-          const outcomes = yield* applyStoredEvents(storedEvents);
+          const outcomes = yield* applyStoredEvents(storedEvents, input.unchangedCheckpointId);
           yield* effectOutbox.enqueue(input.effects);
           // Settling a merge-back removes its retention edge. Record cleanup in the same
           // transaction so hard purge cannot delete the attachment references first.

@@ -220,6 +220,70 @@ export function ledger(sql: SqlClient.SqlClient) {
     }>`SELECT work_item_id FROM core_work_item WHERE objective_id=${owner} AND group_id IS NOT NULL AND state NOT IN ('completed','cancelled','failed')`;
     return { gates, operations, work };
   });
+  const rejectLaunch = (
+    parent: string,
+    commandId: string,
+    childId: string,
+    refusal: "provider_disabled" | "runtime_mode_refused" | null,
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const [launch] = yield* sql<{ group_id: string; objective_id: string }>`
+          SELECT w.group_id,w.objective_id
+          FROM core_task t JOIN core_work_item w ON w.active_task_id=t.task_id
+          JOIN core_group g ON g.group_id=w.group_id
+          JOIN core_outbox o ON o.action_key='launch:' || t.task_id AND o.event_id=w.group_id
+          LEFT JOIN orchestration_command_receipts r ON r.command_id=${commandId}
+          WHERE t.task_id=${childId} AND t.parent_task_id=${parent}
+            AND t.state='launching' AND o.action_kind='delegate' AND o.delivery_attempts=1
+            AND ((w.state='reserved' AND o.state='in_flight' AND w.lease_epoch=t.lease_epoch)
+              OR (g.state='blocked' AND w.state='blocked' AND o.state='uncertain'
+                AND w.lease_epoch=t.lease_epoch+1))
+            AND (r.command_id IS NULL AND ${refusal} IS NOT NULL
+              OR r.status='rejected' AND r.aggregate_kind='thread' AND r.aggregate_id=${parent}
+                AND r.command_type='delegated_task.request')
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=t.task_id)`;
+        if (!launch) return;
+        const { group_id: group, objective_id: owner } = launch;
+        const affected = yield* sql<{ task_id: string }>`
+          SELECT t.task_id FROM core_task t
+          JOIN core_work_item w ON w.active_task_id=t.task_id
+          JOIN core_outbox o ON o.action_key='launch:' || t.task_id AND o.event_id=w.group_id
+          WHERE w.group_id=${group} AND t.parent_task_id=${parent}
+            AND o.action_kind='delegate' AND (t.task_id=${childId}
+              OR (w.state='reserved' AND w.lease_epoch=t.lease_epoch
+                AND t.state='reserved' AND o.state='pending' AND o.delivery_attempts=0))
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=t.task_id)
+          ORDER BY t.task_id`;
+        const evidence = `launch-rejected:${childId}`;
+        yield* event(owner, evidence, "delegation.launch_rejected", {
+          childId,
+          commandId,
+          refusal,
+          unlaunched: affected.flatMap(({ task_id }) => (task_id === childId ? [] : [task_id])),
+        });
+        for (const { task_id: id } of affected) {
+          const state = id === childId ? "failed" : "cancelled";
+          yield* sql`UPDATE core_work_item SET state=${state},lease_epoch=lease_epoch+(state='reserved') WHERE active_task_id=${id}`;
+          yield* sql`UPDATE core_task SET state=${state} WHERE task_id=${id}`;
+          yield* sql`UPDATE core_outbox SET state='dead',receipt_ref=${evidence} WHERE action_key=${`launch:${id}`}`;
+          yield* sql`DELETE FROM core_gate WHERE gate_id=${`inspection:${id}`} AND objective_id=${owner}
+            AND kind='required_check' AND authority_ref='primary' AND status IN ('pending','stale')`;
+          const [cycle] = yield* sql<{ review_cycle_id: string }>`
+            DELETE FROM core_review_cycle WHERE reviewer_task_id=${id} AND objective_id=${owner}
+              AND state='reserved' AND finding_report_ref IS NULL RETURNING review_cycle_id`;
+          // Material risk still requires review, but this launch used no review pass.
+          if (cycle)
+            yield* sql`UPDATE core_outbox SET state='pending',receipt_ref=NULL
+              WHERE action_key=${cycle.review_cycle_id} AND action_kind='policy.review'
+                AND state='acknowledged' AND receipt_ref=${id}`;
+        }
+        yield* sql`UPDATE core_group SET state='failed' WHERE group_id=${group}
+          AND state IN ('reserved','running')
+          AND NOT EXISTS (SELECT 1 FROM core_work_item WHERE group_id=${group}
+            AND state NOT IN ('completed','cancelled','failed'))`;
+      }),
+    );
   const start = (taskId: string, epoch: number, kind: string, request: unknown) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -325,6 +389,7 @@ export function ledger(sql: SqlClient.SqlClient) {
     addGate,
     resolve,
     blockers,
+    rejectLaunch,
     start,
     finish,
     advance,
