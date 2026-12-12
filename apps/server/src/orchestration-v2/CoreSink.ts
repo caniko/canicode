@@ -611,19 +611,16 @@ export class CoreSink {
       yield* expire(yield* now, owner);
       const { gates, operations, work } = yield* db.blockers(owner);
       if (gates.some((g) => g.gate_id === `review:${owner}`)) {
-        const revision = row.current_revision_id;
-        const results = yield* pack.pendingVerification(owner, revision);
-        for (const result of results) {
-          yield* verify(
+        yield* pack.settleReview(owner, row.current_revision_id, (revision, result) =>
+          verify(
             owner,
             `review-check:${digest([owner, revision, result])}`,
             revision,
             result.evidence,
             result.exitCode,
             result.check,
-          );
-        }
-        if (results.length) yield* pack.resolveReview(owner, revision);
+          ),
+        );
       }
       const pending =
         yield* sql`SELECT gate_id,objective_id,revision_id,kind,authority_ref,status,version,NULL AS resolution_evidence FROM core_gate WHERE objective_id=${owner} AND status!='satisfied'`;

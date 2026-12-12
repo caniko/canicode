@@ -37,16 +37,21 @@ const riskScope = Schema.Struct({
   evidence: TrimmedNonEmptyString,
 });
 const assessment = Schema.Struct({ objective: TrimmedNonEmptyString, scope: riskScope });
+const verification = Schema.Struct({
+  check: TrimmedNonEmptyString,
+  exitCode: Schema.Int,
+  evidence: TrimmedNonEmptyString,
+});
 const hostAssessment = Schema.Struct({
   ...assessment.fields,
-  verification: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        check: TrimmedNonEmptyString,
-        exitCode: Schema.Int,
-        evidence: TrimmedNonEmptyString,
-      }),
-    ),
+  verification: Schema.optionalKey(Schema.Array(verification)),
+  postFix: Schema.optionalKey(
+    Schema.Struct({
+      reviewer: TrimmedNonEmptyString,
+      revision: TrimmedNonEmptyString,
+      defects: Schema.NonEmptyArray(TrimmedNonEmptyString),
+      verification: Schema.Array(verification),
+    }),
   ),
 });
 const decodeAssessments = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(hostAssessment)));
@@ -536,30 +541,63 @@ export function policySink(
       WHERE reviewer_task_id=${task}`;
     if (!verdict.blocking.length) yield* resolveReview(owner, revision);
   });
-  const pendingVerification = Effect.fn("Policy.pendingVerification")(function* (
+  const settleReview = Effect.fn("Policy.settleReview")(function* <E>(
     owner: string,
     revision: string,
+    verify: (revision: string, result: typeof verification.Type) => Effect.Effect<void, E>,
   ) {
-    if ((yield* resolveReview(owner, revision)) !== "needs_checks") return [];
-    const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
-    const entry = yield* readAssessment(owner, revision, Option.getOrUndefined(fs));
+    const status = yield* resolveReview(owner, revision);
+    if (status === "verified") return;
     const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
+    const baseline = scope.revision;
+    if (baseline === revision && status !== "needs_checks") return;
+    const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const entry = yield* readAssessment(owner, baseline, Option.getOrUndefined(fs));
     if (digest(scope) !== digest(entry.scope)) return yield* denied("STALE_REVISION");
-    return entry.verification?.filter((v) => scope.checks.includes(v.check)) ?? [];
+    if (baseline === revision) {
+      for (const result of entry.verification ?? [])
+        if (scope.checks.includes(result.check)) yield* verify(revision, result);
+      yield* resolveReview(owner, revision);
+      return;
+    }
+
+    const fix = entry.postFix;
+    if (!fix || fix.revision !== revision) return;
+    const [cycle] = yield* sql<{
+      review_cycle_id: string;
+      automatic_passes_consumed: number;
+      blocking: number;
+    }>`
+      SELECT c.review_cycle_id,c.automatic_passes_consumed,json_array_length(e.payload_json,'$.result.blocking') AS blocking
+      FROM core_review_cycle c JOIN core_event e ON e.event_id=c.finding_report_ref
+      WHERE c.review_cycle_id=${`review:${owner}`} AND c.objective_id=${owner}
+        AND c.reviewed_revision_id=${baseline} AND c.reviewer_task_id=${fix.reviewer}
+        AND c.state='completed' AND c.automatic_passes_consumed=1
+        AND e.objective_id=c.objective_id AND e.event_type='policy.review'`;
+    if (!cycle || cycle.blocking !== fix.defects.length) return yield* denied("MISSING_REVIEW");
+    // Later receipts may fill gaps, but cannot swap a failed check for a different one.
+    yield* sql.withTransaction(
+      db.event(owner, `${cycle.review_cycle_id}:checks`, "policy.review_checks", {
+        baseline,
+        reviewer: fix.reviewer,
+        defects: fix.defects,
+      }),
+    );
+    for (const result of entry.verification ?? [])
+      if (scope.checks.includes(result.check)) yield* verify(baseline, result);
+    for (const result of fix.verification) yield* verify(revision, result);
+    yield* regression(owner, baseline, revision, scope.checks, fix, cycle);
   });
   const regression = (
     owner: string,
     baseline: string,
     revision: string,
-    defects: readonly string[],
+    required: readonly string[],
+    fix: NonNullable<typeof hostAssessment.Type.postFix>,
+    cycle: { review_cycle_id: string; automatic_passes_consumed: number },
   ) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        const [cycle] = yield* sql<{
-          review_cycle_id: string;
-          automatic_passes_consumed: number;
-        }>`SELECT * FROM core_review_cycle WHERE objective_id=${owner} AND reviewed_revision_id=${baseline} AND state='completed'`;
-        if (!cycle || !defects.length) return yield* denied("MISSING_REVIEW");
         const rows = yield* sql<{
           check_id: string;
           revision_id: string;
@@ -567,35 +605,64 @@ export function policySink(
           check_version: string;
           environment_sha256: string;
           command_sha256: string;
-        }>`SELECT * FROM core_check_result WHERE objective_id=${owner} AND revision_id IN (${baseline},${revision})`;
-        const checks = (rev: string) =>
-          Object.fromEntries(
-            rows
-              .filter((r) => r.revision_id === rev)
-              .map((r) => [
-                digest([r.check_id, r.check_version, r.environment_sha256, r.command_sha256]),
-                r.status,
-              ]),
-          );
-        const candidate = checks(revision);
-        for (const id of defects)
-          candidate[id] =
-            rows.find((r) => r.revision_id === revision && r.check_id === id)?.status ?? "unrun";
-        const { result } = yield* evaluate(
+        }>`SELECT check_id,revision_id,status,check_version,environment_sha256,command_sha256
+          FROM core_check_result WHERE objective_id=${owner} AND revision_id IN (${baseline},${revision})
+          ORDER BY check_id,check_result_id`;
+        // A later pass must not erase a failure. Compare like-for-like checks separately
+        // from the operator's per-finding checks, which may be new in the fix.
+        const baselineChecks: Record<string, string> = {};
+        const candidate: Record<string, string> = {};
+        const missing = new Set(required);
+        const named = new Set([...required, ...fix.defects]);
+        for (const r of rows) {
+          const identity = digest([
+            r.check_id,
+            r.check_version,
+            r.environment_sha256,
+            r.command_sha256,
+          ]);
+          if (r.revision_id === baseline) {
+            missing.delete(r.check_id);
+            if (r.status === "passed") {
+              baselineChecks[identity] = r.status;
+              named.delete(r.check_id);
+            }
+          } else {
+            const name = `check:${r.check_id}`;
+            if (!candidate[identity] || r.status !== "passed") candidate[identity] = r.status;
+            if (!candidate[name] || r.status !== "passed") candidate[name] = r.status;
+          }
+        }
+        if (missing.size) return yield* denied("TARGETED_CHECK_REQUIRED");
+        const defects = Array.from(named, (id) => `check:${id}`);
+        const { result, snapshot } = yield* evaluate(
           "evaluate_regression",
           { candidate_revision_id: revision, candidate_checks: candidate },
           {
             ...cycle,
             baseline_revision_id: baseline,
-            baseline_checks: checks(baseline),
+            baseline_checks: baselineChecks,
             defect_checks: defects,
           },
         );
+        const admission = yield* decodePrediction(yield* facts(`prediction:${fix.reviewer}`));
+        if (snapshot !== admission.snapshot) return yield* denied("STALE_POLICY");
         const delta = yield* Schema.decodeUnknownEffect(deltaSchema)(result);
-        const key = `${delta.cycle}:delta:${revision}`;
-        yield* db.event(owner, key, "policy.regression", { baseline, revision, defects, delta });
+        if (delta.cycle !== cycle.review_cycle_id) return yield* denied("MISSING_REVIEW");
+        const comparison = {
+          baseline,
+          revision,
+          reviewer: fix.reviewer,
+          defects: fix.defects,
+          baselineChecks,
+          candidate,
+        };
+        const key = `${delta.cycle}:delta:${digest(comparison)}`;
+        yield* db.event(owner, key, "policy.regression", { ...comparison, delta });
         if (!delta.failed.length && delta.regression === null) {
-          yield* sql`UPDATE core_gate SET revision_id=${revision},status='pending' WHERE gate_id=${delta.cycle} AND objective_id=${owner} AND authority_ref='verification'`;
+          yield* sql`UPDATE core_gate SET revision_id=${revision},status='pending'
+            WHERE gate_id=${delta.cycle} AND objective_id=${owner}
+            AND authority_ref='verification' AND status IN ('pending','stale')`;
           if (!(yield* db.resolve("verification", delta.cycle, revision, key)).length)
             return yield* denied("STALE_REVISION");
         }
@@ -758,9 +825,7 @@ export function policySink(
     inspect,
     recover,
     risk,
-    pendingVerification,
-    resolveReview,
-    regression,
+    settleReview,
     start,
     step,
     rollback,

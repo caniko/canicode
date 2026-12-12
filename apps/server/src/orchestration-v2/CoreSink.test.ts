@@ -1158,16 +1158,16 @@ policyTest(
   "P2-02 P2-03 P2-06 P2-07 P2-08 a fix consumes no second review and cannot erase a failing check or human gate",
   () =>
     Effect.gen(function* () {
-      const { db, sql, core, planned, pack, finish } = yield* policyRig;
+      const { db, sql, core, planned, finish } = yield* policyRig;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* fs.makeTempFileScoped();
+      const host = { ...environment, CANICODE_REVIEW_ASSESSMENTS_FILE: path };
       const assess = (id: string) =>
-        planned(id, true, fs).pipe(
-          Effect.provideService(HostProcess.Environment, {
-            ...environment,
-            CANICODE_REVIEW_ASSESSMENTS_FILE: path,
-          }),
-        );
+        planned(id, true, fs).pipe(Effect.provideService(HostProcess.Environment, host));
+      const settle = (id: string) =>
+        core
+          .prepareSettlement(id, "parent")
+          .pipe(Effect.provideService(HostProcess.Environment, host));
       const scope = {
         revision: "rev",
         evidence: "diff:base..rev",
@@ -1210,14 +1210,6 @@ policyTest(
         [{ evidence: scope.evidence }],
       );
       assert.deepStrictEqual(yield* sql`SELECT * FROM core_check_result`, []);
-      yield* core.verify("parent", "base", "rev", "proof", 0, "contract");
-      yield* db.addGate({
-        id: "human",
-        objective: "parent",
-        revision: "rev",
-        authority: "operator",
-        kind: "human_approval",
-      });
       yield* finish(
         "reviewer",
         "completed",
@@ -1243,20 +1235,71 @@ policyTest(
         FROM core_event WHERE event_id='review:parent:report'`,
         [{ blocking: 1 }],
       );
-      assert.isTrue(yield* Effect.isFailure(core.prepareSettlement("blocked", "parent")));
+      assert.equal((yield* Effect.flip(settle("blocked"))).message, "PENDING_GATE");
+      const contract = { check: "contract", exitCode: 0, evidence: "ci:contract" };
+      const defect = { check: "defect", exitCode: 0, evidence: "ci:defect" };
+      const submit = (
+        revision: string,
+        verification: (typeof contract)[],
+        reviewer = "reviewer",
+        defects = ["defect"],
+      ) =>
+        fs.writeFileString(
+          path,
+          JSON.stringify([
+            {
+              objective: "parent",
+              scope,
+              verification: [contract],
+              postFix: { revision, reviewer, defects, verification },
+            },
+          ]),
+        );
+      const deltas = sql`SELECT json_extract(payload_json,'$.revision') AS revision,
+        json_array_length(payload_json,'$.delta.failed') AS failed
+        FROM core_event WHERE event_type='policy.regression' ORDER BY aggregate_sequence`;
       yield* db.advance("parent", "fix");
-      yield* core.verify("parent", "fixed", "fix", "proof", 0, "defect");
-      const removed = yield* pack.regression("parent", "rev", "fix", ["defect"]);
-      assert.equal(removed.failed.length, 1);
-      yield* core.verify("parent", "broken", "bad", "proof", 1, "contract");
-      assert.equal((yield* pack.regression("parent", "rev", "bad", ["defect"])).failed.length, 2);
-      yield* core.verify("parent", "restored", "green", "proof", 0, "contract");
-      yield* core.verify("parent", "defect", "green", "proof", 0, "defect");
+      yield* submit("old", [contract, defect]);
+      assert.equal((yield* Effect.flip(settle("stale"))).message, "PENDING_GATE");
+      yield* submit("fix", [contract, defect], "other");
+      assert.equal((yield* Effect.flip(settle("wrong-reviewer"))).message, "MISSING_REVIEW");
+      yield* submit("fix", [contract, defect], "reviewer", ["defect", "extra"]);
+      assert.equal((yield* Effect.flip(settle("wrong-count"))).message, "MISSING_REVIEW");
+      assert.deepStrictEqual(yield* sql`SELECT * FROM core_check_result`, []);
+      yield* submit("fix", [defect]);
+      assert.equal((yield* Effect.flip(settle("removed"))).message, "PENDING_GATE");
+      assert.equal((yield* Effect.flip(settle("replay"))).message, "PENDING_GATE");
+      yield* submit("fix", [contract], "reviewer", ["contract"]);
+      assert.equal((yield* Effect.flip(settle("substitution"))).message, "IDEMPOTENCY_CONFLICT");
+      assert.deepStrictEqual(yield* deltas, [{ revision: "fix", failed: 1 }]);
+      yield* db.advance("parent", "bad");
+      yield* submit("bad", [{ ...contract, exitCode: 1 }]);
+      assert.equal((yield* Effect.flip(settle("regressed"))).message, "PENDING_GATE");
+      assert.deepStrictEqual(yield* deltas, [
+        { revision: "fix", failed: 1 },
+        { revision: "bad", failed: 2 },
+      ]);
+      yield* submit("bad", [contract, defect]);
+      assert.equal((yield* Effect.flip(settle("conflict"))).message, "PENDING_GATE");
       yield* db.advance("parent", "green");
-      assert.deepStrictEqual(
-        (yield* pack.regression("parent", "rev", "green", ["defect"])).failed,
-        [],
-      );
+      yield* db.addGate({
+        id: "human",
+        objective: "parent",
+        revision: "green",
+        authority: "operator",
+        kind: "human_approval",
+      });
+      yield* submit("green", [contract]);
+      assert.equal((yield* Effect.flip(settle("missing-defect"))).message, "PENDING_GATE");
+      yield* submit("green", [contract, defect]);
+      assert.equal((yield* Effect.flip(settle("needs-human"))).message, "PENDING_GATE");
+      assert.deepStrictEqual(yield* deltas, [
+        { revision: "fix", failed: 1 },
+        { revision: "bad", failed: 2 },
+        { revision: "bad", failed: 1 },
+        { revision: "green", failed: 1 },
+        { revision: "green", failed: 0 },
+      ]);
       assert.isTrue(
         yield* Effect.isFailure(
           core.reserve({
@@ -1272,6 +1315,8 @@ policyTest(
       assert.deepStrictEqual(yield* sql`SELECT gate_id FROM core_gate WHERE status='pending'`, [
         { gate_id: "human" },
       ]);
+      yield* db.resolve("operator", "human", "green", "operator:approval");
+      yield* settle("verified");
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.merge(policyLayer, NodeServices.layer)),
