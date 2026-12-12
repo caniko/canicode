@@ -1110,7 +1110,14 @@ describe("source control tools", () => {
           addressedProject: (id) => Effect.succeed(id === sibling.id ? sibling : undefined),
           list: ({ projectId }) => {
             expect(projectId).toBe(sibling.id);
-            return Effect.succeed({ entries: [], errors: [], nextCursors: {}, truncated: false });
+            return Effect.succeed({
+              viewers: {},
+              providers: [],
+              entries: [],
+              errors: [],
+              nextCursors: {},
+              truncated: false,
+            });
           },
         },
         git: {
