@@ -34,6 +34,15 @@ export type Scope = {
   readonly isolation: "read_only" | "shared_workspace" | "worktree";
   readonly paths: readonly string[];
 };
+
+// No provider binds all writes to a delegated path list. A worktree changes
+// the checkout, and plan mode changes interaction, not filesystem access.
+export function isUnrestrictedWriteScope(scope: Scope): boolean {
+  if (scope.isolation === "read_only") return false;
+  if (scope.paths.length === 0) return scope.isolation === "worktree";
+  return scope.paths.length === 1 && scope.paths[0] === ".";
+}
+
 export type Role = "main" | "coordinator" | "leaf" | "reviewer";
 export interface Child {
   id: string;

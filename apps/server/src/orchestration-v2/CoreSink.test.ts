@@ -656,6 +656,11 @@ it.effect(
         });
       }
       yield* db.replace("a", 0, { ...child("replacement"), scope: a.scope }, "owner-stopped");
+      assert.include(String(yield* Effect.flip(core.checkDelegatedRuntime("a"))), "STALE_OWNER");
+      assert.include(
+        String(yield* Effect.flip(core.checkDelegatedRuntime("replacement"))),
+        "WRITE_SCOPE_UNSUPPORTED",
+      );
       assert.equal((yield* Effect.flip(db.start("a", 0, "write", {}))).message, "STALE_OWNER");
       assert.equal(
         (yield* Effect.flip(db.start("replacement", 1, "fetch", { object: "input" }))).message,
@@ -1180,6 +1185,7 @@ it.effect("C2-07 expired groups fence stale owners and publish a blocked bundle"
       { state: "dead" },
     ]);
     assert.isTrue(yield* Effect.isFailure(core.launch("parent", unsent)));
+    assert.include(String(yield* Effect.flip(core.checkDelegatedRuntime("a"))), "STALE_OWNER");
     assert.deepStrictEqual(yield* core.delivery(a.node, "completed"), []);
     yield* finish("a");
     assert.equal(yield* db.task("a"), undefined);

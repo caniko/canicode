@@ -3982,6 +3982,16 @@ export const layerWithOptions = (
           const opened = sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              yield* (yield* eventSink.core).checkDelegatedRuntime(input.threadId).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionOpenError({
+                      instanceId: input.modelSelection.instanceId,
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
+              );
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(

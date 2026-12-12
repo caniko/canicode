@@ -1452,6 +1452,62 @@ it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
 );
 
 it.effect(
+  "refuses persisted restricted delegations before opening or sharing a provider session",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const core = yield* sink.core;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const parent = ThreadId.make("scope-parent");
+        const threadId = ThreadId.make("scope-child");
+        yield* sink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parent, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, delegatedBy: parent, now }),
+          ],
+        });
+        yield* core.reserve({
+          id: "scope-group",
+          parent,
+          revision: "rev",
+          grouped: false,
+          children: [
+            {
+              id: threadId,
+              key: "child",
+              node: "scope-node",
+              role: "leaf",
+              scope: { isolation: "shared_workspace", paths: ["pkg/a"] },
+              route: "route",
+              effort: "medium",
+              capability: "v1",
+              permissions: "restricted",
+              grant: null,
+              request: {},
+            },
+          ],
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: parent,
+        });
+        const request = { threadId, providerSessionId, modelSelection, runtimePolicy };
+        for (const openCount of [0, 1]) {
+          if (openCount) yield* manager.open({ ...request, threadId: parent });
+          const rejected = yield* manager.open(request).pipe(Effect.flip);
+          assert.propertyVal(rejected, "_tag", "ProviderSessionOpenError");
+          assert.include(String(rejected.cause), "WRITE_SCOPE_UNSUPPORTED");
+          assert.equal((yield* Ref.get(state)).openCount, openCount);
+        }
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect(
   "does not reuse a live provider session lacking the requested native-subagent restrictions",
   () =>
     Effect.gen(function* () {

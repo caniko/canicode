@@ -1544,6 +1544,15 @@ describe("OrchestratorMcpService provider resolution", () => {
             },
           });
           assert.equal(replay.taskId, accepted.taskId);
+          const restrictedReplay = yield* service
+            .delegateTask(paperclipScope, {
+              ...args,
+              target: sol,
+              clientRequestId: "sol-receipt",
+              writeScope: { isolation: "read_only", paths: [] },
+            })
+            .pipe(Effect.flip);
+          assert.equal(restrictedReplay.code, "capability_denied");
 
           const [solCommandId, solTask] = [...receipts.entries()].find(
             ([, task]) => task.id === accepted.taskId,
@@ -4335,6 +4344,30 @@ describe("OrchestratorMcpService provider resolution", () => {
               "commissioned" in testCase ? primary.options : inherited.options,
             );
             if (testCase.name === "partial override") {
+              const restricted = { isolation: "shared_workspace", paths: ["pkg/a"] } as const;
+              const whole = { isolation: "shared_workspace", paths: ["."] } as const;
+              const first = { childKey: "first", task: "First", writeScope: whole };
+              for (const input of [
+                { writeScope: restricted },
+                { writeScope: { isolation: "read_only", paths: [] } },
+                { isolation: "worktree", writeScope: { isolation: "worktree", paths: ["src"] } },
+                { writeScope: restricted, target: { environmentId: EnvironmentId.make("remote") } },
+                { writeScope: restricted, children: [first] },
+                {
+                  children: [first, { childKey: "second", task: "Second", writeScope: restricted }],
+                },
+              ] as const) {
+                const refusal = yield* service
+                  .delegateTask(scope, {
+                    task: "Inspect the change.",
+                    ...input,
+                  })
+                  .pipe(Effect.flip);
+                assert.equal(refusal.code, "capability_denied");
+                assert.include(refusal.message, "cannot enforce");
+              }
+              assert.deepEqual(commands, []);
+              assert.deepEqual(yield* sql`SELECT task_id FROM core_task`, []);
               const denied = yield* Effect.flip(
                 service.delegateTask(scope, {
                   task: "Review the change.",
@@ -4360,6 +4393,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               target: yield* decodeTarget(testCase.target),
               mode: "async",
               clientRequestId: testCase.name,
+              ...(testCase.name === "partial override"
+                ? { writeScope: { isolation: "shared_workspace" as const, paths: ["."] } }
+                : {}),
             } as const;
             if ("reviewer" in testCase) {
               const ledger = (yield* core).ledger;
@@ -4376,39 +4412,14 @@ describe("OrchestratorMcpService provider resolution", () => {
                 "DELEGATION_DENIED",
               );
               assert.isUndefined(yield* ledger.task(parentThreadId));
-              const fs = yield* FileSystem.FileSystem;
-              const path = yield* fs.makeTempFileScoped();
-              yield* fs.writeFileString(
-                path,
-                JSON.stringify([
-                  {
-                    objective: parentThreadId,
-                    scope: {
-                      revision: parentThreadId,
-                      base: "base",
-                      behavior: ["persistence"],
-                      rationale: "durable write",
-                      checks: ["contract"],
-                      requirements: ["at most once"],
-                      interfaces: ["store"],
-                      evidence: "diff",
-                    },
-                  },
-                ]),
-              );
-              yield* service.delegateTask(scope, request).pipe(
-                Effect.provideService(HostProcess.Environment, {
-                  ...(yield* HostProcess.Environment),
-                  CANICODE_REVIEW_ASSESSMENTS_FILE: path,
-                }),
-              );
-              assert.equal((yield* ledger.task(parentThreadId))?.role, "main");
-              assert.deepEqual((yield* ledger.blockers(parentThreadId)).gates, [
-                { gate_id: `review:${parentThreadId}` },
-              ]);
-            } else {
-              yield* service.delegateTask(scope, delegation);
+              const refusal = yield* service.delegateTask(scope, request).pipe(Effect.flip);
+              assert.equal(refusal.code, "capability_denied");
+              assert.include(refusal.message, "cannot enforce");
+              assert.deepEqual(commands, []);
+              assert.isUndefined(yield* ledger.task(parentThreadId));
+              return;
             }
+            yield* service.delegateTask(scope, delegation);
             const launched = commands[0] as { modelSelection: unknown; commandId: CommandId };
             assert.deepEqual(launched.modelSelection, testCase.expected, testCase.name);
             if ("ledgerEffort" in testCase) {
@@ -4449,7 +4460,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   );
   const deployment = HostProcess.Environment.defaultValue().CANICODE_TEST_POLICY;
   it.live.skipIf(!deployment)(
-    "P1-03 first-turn review and delegated effort use the authenticated parent selection",
+    "P1-03 delegated effort uses the authenticated parent selection and review requires isolation",
     delegatedOptions(deployment),
   );
 

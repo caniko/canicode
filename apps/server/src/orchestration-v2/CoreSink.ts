@@ -13,6 +13,7 @@ import {
   encode,
   ledger,
   now,
+  isUnrestrictedWriteScope,
   type Attempt,
   type Child,
   type Role,
@@ -39,6 +40,11 @@ const unavailable = {
   implementation: "builtin",
   result: null,
 } as const;
+const writeScope = Schema.Struct({
+  isolation: Schema.Literals(["shared_workspace", "worktree", "read_only"]),
+  paths: Schema.Array(Schema.String),
+});
+const decodeWriteScope = Schema.decodeEffect(Schema.fromJsonString(writeScope));
 const decodeChild = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -50,10 +56,7 @@ const decodeChild = Schema.decodeEffect(
       admission: Schema.optionalKey(Admission),
       effort: Schema.String,
       grant: Schema.NullOr(Schema.String),
-      scope: Schema.Struct({
-        isolation: Schema.Literals(["shared_workspace", "worktree", "read_only"]),
-        paths: Schema.Array(Schema.String),
-      }),
+      scope: writeScope,
       permissions: Schema.String,
       capability: Schema.String,
       request: Schema.Unknown,
@@ -137,6 +140,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
 
 export class CoreSink {
   readonly ledger;
+  readonly checkDelegatedRuntime;
   readonly recordUsage;
   readonly policy;
   readonly reserve;
@@ -189,6 +193,21 @@ export class CoreSink {
       );
     const pack = policySink(sql, db, native);
     this.policy = pack;
+    // Queued or resumed children may have been admitted by an older server.
+    // A fenced task must not be mistaken for an ordinary, unscoped thread.
+    this.checkDelegatedRuntime = Effect.fn("Core.checkDelegatedRuntime")(function* (
+      thread: string,
+    ) {
+      const [binding] = yield* sql<{ current: number; write_scope_json: string }>`
+        SELECT w.write_scope_json,
+          (w.active_task_id=t.task_id AND w.lease_epoch=t.lease_epoch) AS current
+        FROM core_task t JOIN core_work_item w USING(work_item_id)
+        WHERE t.task_id=${thread} AND t.role!='main'`;
+      if (!binding) return;
+      if (!binding.current) return yield* denied("STALE_OWNER");
+      if (!isUnrestrictedWriteScope(yield* decodeWriteScope(binding.write_scope_json)))
+        return yield* denied("WRITE_SCOPE_UNSUPPORTED");
+    });
     const context = Effect.fn("Core.context")(function* (thread: string) {
       const task = yield* db.task(thread);
       return {
