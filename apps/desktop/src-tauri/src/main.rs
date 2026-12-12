@@ -54,6 +54,21 @@ fn same_origin(url: &Url, trusted: &Url) -> bool {
         && url.password().is_none()
 }
 
+#[cfg(target_os = "linux")]
+fn emit_window_state(
+    window: &tauri::WebviewWindow,
+    state: gtk::gdk::WindowState,
+) -> tauri::Result<()> {
+    use gtk::gdk::WindowState;
+    window.emit(
+        "canicode:window-state",
+        serde_json::json!({
+            "maximized": state.contains(WindowState::MAXIMIZED),
+            "fullscreen": state.contains(WindowState::FULLSCREEN),
+        }),
+    )
+}
+
 fn create_window(app: &AppHandle) -> Result<()> {
     let config = app
         .config()
@@ -83,7 +98,10 @@ fn create_window(app: &AppHandle) -> Result<()> {
         include_str!("../js/desktop-bridge.js")
     );
     let opener = app.clone();
-    let window = WebviewWindowBuilder::from_config(app, config)?
+    let builder = WebviewWindowBuilder::from_config(app, config)?;
+    #[cfg(target_os = "linux")]
+    let builder = builder.decorations(false);
+    let window = builder
         .initialization_script(script)
         .disable_drag_drop_handler()
         .on_navigation(move |url| same_origin(url, &origin))
@@ -101,6 +119,22 @@ fn create_window(app: &AppHandle) -> Result<()> {
             }
         })
         .build()?;
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::{gdk::WindowState, prelude::WidgetExt};
+        let frame = window.clone();
+        window
+            .gtk_window()?
+            .connect_window_state_event(move |_, event| {
+                if event
+                    .changed_mask()
+                    .intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN)
+                {
+                    let _ = emit_window_state(&frame, event.new_window_state());
+                }
+                gtk::glib::Propagation::Proceed
+            });
+    }
     let badge_clear = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
@@ -110,6 +144,7 @@ fn create_window(app: &AppHandle) -> Result<()> {
         WindowEvent::Focused(true) => {
             let _ = badge_clear.emit("canicode:badge-clear", ());
         }
+        #[cfg(not(target_os = "linux"))]
         WindowEvent::Resized(_) => {
             if let Ok(fullscreen) = badge_clear.is_fullscreen() {
                 let _ = badge_clear.emit("canicode:fullscreen", fullscreen);

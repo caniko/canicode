@@ -11,7 +11,7 @@
 
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));
-/* Window Controls Overlay: active when Electron exposes native titlebar control geometry. */
+/* Window Controls Overlay: native caption buttons or Canicode's client-side frame. */
 @custom-variant wco (&:is(.wco, .wco *));
 
 /* Secondary hovering pointers reveal sidebar actions on touch-primary devices. */
@@ -172,6 +172,50 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-native-controls-inset: calc(
     100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) + 0.75rem
   );
+}
+
+.canicode-frame.wco {
+  --native-titlebar-height: var(--caption-height);
+  --workspace-topbar-height: var(--caption-height);
+  --workspace-native-controls-inset: calc(var(--caption-width) + 0.75rem);
+  --workspace-controls-right: var(--workspace-native-controls-inset);
+}
+
+.canicode-window-controls:not([hidden]) {
+  position: fixed;
+  z-index: 110;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  width: var(--caption-width);
+  height: var(--caption-height);
+  color: var(--foreground);
+  user-select: none;
+}
+
+.canicode-window-controls button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.canicode-window-controls button:hover {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.canicode-window-controls button:last-child:hover {
+  color: white;
+  background: #c42b1c;
+}
+
+.canicode-window-controls button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 /* The font tokens are declared outside the inline theme so utilities reference

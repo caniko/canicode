@@ -130,6 +130,7 @@ impl State {
         Ok(json!({
             "branding": {"baseName": "Canicode", "displayName": "Canicode", "stageLabel": "Beta"},
             "platform": crate::platform(), "arch": arch, "version": env!("CARGO_PKG_VERSION"),
+            "windowControls": window_controls(),
             "locale": sys_locale::get_locale(), "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
             "localEnabled": local.enabled, "localBootstraps": target(&local),
             "environmentId": local.server.as_ref().map(|(_, id)| id),
@@ -237,9 +238,28 @@ pub(crate) fn reveal_window(app: AppHandle) -> Ipc<()> {
     crate::reveal(&app).map_err(err)
 }
 
+fn window_controls() -> Value {
+    #[cfg(target_os = "linux")]
+    {
+        let label = |text| gtk::glib::dgettext(Some("gtk30"), text).to_string();
+        json!({
+            "minimize": label("Minimize"),
+            "maximize": label("Maximize"),
+            "restore": label("Restore"),
+            "close": label("Close"),
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    Value::Null
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum WindowAction {
+    #[cfg(target_os = "linux")]
+    StartDragging,
+    #[cfg(target_os = "linux")]
+    SyncState,
     Minimize,
     ToggleMaximize,
     Hide,
@@ -255,6 +275,18 @@ pub(crate) fn window_action(
     value: Option<Value>,
 ) -> Ipc<()> {
     match action {
+        #[cfg(target_os = "linux")]
+        WindowAction::StartDragging => window.start_dragging().map_err(err),
+        #[cfg(target_os = "linux")]
+        WindowAction::SyncState => {
+            use gtk::prelude::WidgetExt;
+            let surface = window
+                .gtk_window()
+                .map_err(err)?
+                .window()
+                .ok_or("Window not realized")?;
+            crate::emit_window_state(&window, surface.state()).map_err(err)
+        }
         WindowAction::Minimize => window.minimize().map_err(err),
         WindowAction::ToggleMaximize => {
             if window.is_maximized().map_err(err)? {
@@ -270,7 +302,9 @@ pub(crate) fn window_action(
                 .and_then(Value::as_bool)
                 .ok_or("Missing fullscreen state")?;
             window.set_fullscreen(enabled).map_err(err)?;
-            window.emit("canicode:fullscreen", enabled).map_err(err)
+            #[cfg(not(target_os = "linux"))]
+            window.emit("canicode:fullscreen", enabled).map_err(err)?;
+            Ok(())
         }
         WindowAction::Zoom => {
             let zoom = value

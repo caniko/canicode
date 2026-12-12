@@ -127,6 +127,89 @@
   let zoom = state.zoom;
   let localUpdate = Promise.resolve();
 
+  const overlay = state.windowControls ? new EventTarget() : null;
+  const captionWidth = 128;
+  const captionHeight = 44;
+  if (overlay) {
+    overlay.visible = !fullscreen;
+    overlay.getTitlebarAreaRect = () =>
+      fullscreen
+        ? new DOMRect()
+        : new DOMRect(0, 0, window.innerWidth - captionWidth, captionHeight);
+  }
+
+  const fullscreenListeners = new Set();
+  function setFullscreen(value) {
+    if (fullscreen === value) return;
+    fullscreen = value;
+    if (overlay) {
+      overlay.visible = !value;
+      overlay.dispatchEvent(new Event("geometrychange"));
+    }
+    for (const listener of fullscreenListeners) listener(value);
+  }
+
+  function installWindowControls(labels) {
+    const controls = document.createElement("div");
+    const root = document.documentElement;
+    root.classList.add("canicode-frame");
+    root.style.setProperty("--caption-width", `${captionWidth}px`);
+    root.style.setProperty("--caption-height", `${captionHeight}px`);
+    controls.className = "canicode-window-controls drag-region";
+    function button(label, action, path) {
+      const element = document.createElement("button");
+      element.type = "button";
+      element.title = label;
+      element.setAttribute("aria-label", label);
+      element.innerHTML = `<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25"><path d="${path}"/></svg>`;
+      element.addEventListener("click", action);
+      controls.append(element);
+      return element;
+    }
+
+    const { minimize, toggleMaximize, closeWindow } = window.canicodeDesktop;
+    button(labels.minimize, minimize, "M2 6h8");
+    const maximizePath = "M2.5 2.5h7v7h-7z";
+    const maximize = button(labels.maximize, toggleMaximize, maximizePath);
+    button(labels.close, closeWindow, "M2 2l8 8M2 10l8-8");
+    document.body.append(controls);
+
+    const registrations = new Set();
+    subscribe(
+      "canicode:window-state",
+      ({ maximized, fullscreen }) => {
+        controls.hidden = fullscreen;
+        const label = maximized ? labels.restore : labels.maximize;
+        maximize.title = label;
+        maximize.setAttribute("aria-label", label);
+        maximize
+          .querySelector("path")
+          .setAttribute("d", maximized ? "M1.5 4.5h6v6h-6zM4.5 3V1.5h6v6H9" : maximizePath);
+        setFullscreen(fullscreen);
+      },
+      registrations,
+    );
+    void Promise.all(registrations).then(() => changeWindow("sync-state"));
+
+    // WebKitGTK ignores Chromium's app-region CSS. Hand the gesture to the
+    // compositor once, leaving header controls and draggable tabs alone.
+    document.addEventListener("mousedown", (event) => {
+      if (fullscreen || event.defaultPrevented || event.button !== 0) return;
+      const target = event.target;
+      if (
+        !target.closest(".drag-region") ||
+        target.closest(
+          'button, a, input, textarea, select, label, summary, [contenteditable], [role="button"], [role="tab"], [draggable="true"], [data-drag-region-clipped-no-drag], [class~="[-webkit-app-region:no-drag]"]',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (event.detail === 2) void toggleMaximize();
+      else void changeWindow("start-dragging");
+    });
+  }
+
   async function readMedia(url) {
     try {
       const target = new URL(url);
@@ -441,11 +524,10 @@
     onSnapShotEvent: noSubscription,
     onQuitShortcut: noSubscription,
     getWindowFullscreenState: () => fullscreen,
-    onWindowFullscreenStateChange: (listener) =>
-      subscribe("canicode:fullscreen", (value) => {
-        fullscreen = value;
-        listener(value);
-      }),
+    onWindowFullscreenStateChange(listener) {
+      fullscreenListeners.add(listener);
+      return () => fullscreenListeners.delete(listener);
+    },
     getWindowZoomFactor: () => zoom,
     getUpdateState: unavailable(updateState),
     setUpdateChannel: unavailable(updateState),
@@ -472,13 +554,11 @@
     desktopBridge: { value: Object.freeze(desktopBridge) },
     canicodeDesktop: {
       value: Object.freeze({
+        windowControlsOverlay: overlay,
         minimize: () => changeWindow("minimize"),
         toggleMaximize: () => changeWindow("toggle-maximize"),
         closeWindow: () => changeWindow("hide"),
-        async setFullscreen(value) {
-          await changeWindow("fullscreen", value);
-          fullscreen = value;
-        },
+        setFullscreen: (value) => changeWindow("fullscreen", value),
         async setZoomFactor(value) {
           await changeWindow("zoom", value);
           zoom = value;
@@ -493,9 +573,13 @@
       }),
     },
   });
-  subscribe("canicode:fullscreen", (value) => {
-    fullscreen = value;
-  });
+  if (state.windowControls) {
+    window.addEventListener("DOMContentLoaded", () => installWindowControls(state.windowControls), {
+      once: true,
+    });
+  } else {
+    subscribe("canicode:fullscreen", setFullscreen);
+  }
   subscribe("canicode:pairing", showPairing);
   if (!state.primaryPaste) {
     window.addEventListener(

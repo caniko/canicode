@@ -26,7 +26,14 @@ function getWindowControlsOverlay(): WindowControlsOverlayLike | null {
     return null;
   }
 
-  return (navigator as NavigatorWithWindowControlsOverlay).windowControlsOverlay ?? null;
+  const shell = globalThis as typeof globalThis & {
+    canicodeDesktop?: { windowControlsOverlay: WindowControlsOverlayLike | null };
+  };
+  return (
+    shell.canicodeDesktop?.windowControlsOverlay ??
+    (navigator as NavigatorWithWindowControlsOverlay).windowControlsOverlay ??
+    null
+  );
 }
 
 /** Height of the native caption strip drawn over the page, or 0 when the window has none. */
