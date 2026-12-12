@@ -75,7 +75,11 @@ const rig = Effect.gen(function* () {
   const time = yield* DateTime.now;
   const threadId = ThreadId.make("parent");
   const runId = RunId.make("run");
-  const finish = (key: string, status: "completed" | "cancelled" | "failed" = "completed") =>
+  const finish = (
+    key: string,
+    status: "completed" | "cancelled" | "failed" = "completed",
+    result: string = status,
+  ) =>
     sink.write({
       events: [
         {
@@ -99,7 +103,7 @@ const rig = Effect.gen(function* () {
             title: null,
             model: null,
             status,
-            result: status,
+            result,
             startedAt: time,
             completedAt: time,
             updatedAt: time,
@@ -260,6 +264,41 @@ it.effect(
         ],
       );
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("late wire receipts preserve the original objective without renewing a lease", () =>
+  Effect.gen(function* () {
+    const { core, db, sql, finish } = yield* rig;
+    const a = child("a");
+    const b = child("b");
+    yield* core.reserve(batch(a, b));
+    yield* core.launch("parent", a);
+    yield* db.replace("b", 0, { ...child("replacement"), scope: b.scope }, "owner-stopped");
+    yield* core.expire("2099-01-01T00:00:00.000Z");
+    const usage = {
+      inputTokens: 100,
+      cachedReadTokens: null,
+      cachedWriteTokens: null,
+      outputTokens: 5,
+      thoughtTokens: null,
+    };
+    for (const id of ["a", "b"]) {
+      yield* core.recordUsage(id, "instance", [{ requestId: id, usage }]);
+      assert.isUndefined(yield* db.task(id));
+    }
+    yield* finish("a", "cancelled");
+    yield* core.recordUsage("a", "instance", [{ requestId: "a", usage }]);
+    assert.deepStrictEqual(
+      yield* sql`SELECT task_id,objective_id,input_tokens,cached_input_tokens FROM core_usage ORDER BY task_id`,
+      [
+        { task_id: "a", objective_id: "parent", input_tokens: 100, cached_input_tokens: null },
+        { task_id: "b", objective_id: "parent", input_tokens: 100, cached_input_tokens: null },
+      ],
+    );
+    assert.deepStrictEqual(yield* sql`SELECT objective_id FROM core_objective`, [
+      { objective_id: "parent" },
+    ]);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect(
@@ -732,6 +771,55 @@ it.live("C6-01 C6-04 pinned audit order and stable action keys survive event red
   ),
 );
 
+it.effect(
+  "C4-03 only matching abandonment retires a skipped setup gate, including legacy rows",
+  () =>
+    Effect.gen(function* () {
+      const { core, db, sql, finish } = yield* rig;
+      const binding = "a".repeat(64);
+      const a = child("a");
+      const b = child("b");
+      yield* core.reserve(batch(a, b));
+      for (const task of [a, b]) {
+        yield* core.launch("parent", task);
+        yield* core.recordSetup(task.id, binding, null, "skipped_unapproved");
+      }
+      yield* sql`UPDATE core_gate SET revision_id='parent'`;
+      yield* finish("a", "cancelled");
+      yield* finish("b");
+      assert.deepStrictEqual((yield* db.blockers("parent")).gates, [{ gate_id: "setup:b" }]);
+      const settle = (id: string, revision: string, closure: string) =>
+        core.prepareSettlement(id, "parent").pipe(
+          Effect.provideService(HostProcess.Environment, {
+            CANICODE_SETUP_DISPOSITIONS: JSON.stringify([
+              {
+                objective: "parent",
+                revision,
+                thread: "b",
+                binding: closure,
+                issuer: "operator",
+                expires: "2099-01-01T00:00:00Z",
+              },
+            ]),
+          }),
+        );
+      assert.equal(
+        (yield* Effect.flip(settle("wrong", "rev", "different"))).message,
+        "PENDING_GATE",
+      );
+      yield* settle("ok", "rev", binding);
+      yield* db.advance("parent", "next");
+      assert.equal((yield* Effect.flip(settle("stale", "rev", binding))).message, "PENDING_GATE");
+      yield* settle("renewed", "next", binding);
+      assert.deepStrictEqual(yield* sql`SELECT DISTINCT resolved_by FROM core_gate`, [
+        { resolved_by: "setup-approver" },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT DISTINCT status FROM core_setup_run`, [
+        { status: "skipped_unapproved" },
+      ]);
+    }).pipe(Effect.provide(layer)),
+);
+
 it.live(
   "C4-01 C4-02 C4-03 C4-04 C4-05 C4-06 approved setup is scoped, rechecked, and not blindly repeated",
   () =>
@@ -780,9 +868,14 @@ it.live(
       const ask = (id: string, allowed = true) =>
         delegatedSetup(core, id, dir, dir, command, config, Effect.succeed(allowed));
       assert.equal((yield* ask("denied", false))?.status, "skipped_unapproved");
+      assert.equal((yield* ask("allowed", false))?.status, "skipped_unapproved");
       const allowed = yield* ask("allowed");
       assert(allowed?.status === "running");
       assert(yield* allowed.recheck);
+      assert.deepStrictEqual(
+        yield* sql`SELECT status FROM core_gate WHERE gate_id='setup:allowed'`,
+        [{ status: "pending" }],
+      );
       const output = NodeChildProcess.execFileSync("sh", ["-c", allowed.command], {
         cwd: dir,
         encoding: "utf8",
@@ -790,6 +883,10 @@ it.live(
       assert.equal(output, "prepared\n");
       yield* allowed.onOutput(output);
       yield* allowed.finish(0, output);
+      assert.deepStrictEqual(
+        yield* sql`SELECT status,resolved_by FROM core_gate WHERE gate_id='setup:allowed'`,
+        [{ status: "satisfied", resolved_by: "setup-approver" }],
+      );
       const failed = yield* ask("failed");
       assert(failed?.status === "running");
       const result = NodeChildProcess.spawnSync("sh", ["-c", failed.command], {
@@ -1061,7 +1158,7 @@ policyTest(
   "P2-02 P2-03 P2-06 P2-07 P2-08 a fix consumes no second review and cannot erase a failing check or human gate",
   () =>
     Effect.gen(function* () {
-      const { db, sql, core, planned, pack } = yield* policyRig;
+      const { db, sql, core, planned, pack, finish } = yield* policyRig;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* fs.makeTempFileScoped();
       const assess = (id: string) =>
@@ -1099,12 +1196,14 @@ policyTest(
       assert.isTrue(yield* Effect.isFailure(core.reserve(batch(yield* assess("cosmetic")))));
       assert.deepStrictEqual((yield* db.blockers("parent")).gates, []);
       yield* fs.writeFileString(path, JSON.stringify([{ objective: "parent", scope }]));
-      const request = batch(yield* assess("reviewer"));
+      const reviewer = yield* assess("reviewer");
+      const request = batch(reviewer);
       yield* db.advance("parent", "moved");
       assert.isTrue(yield* Effect.isFailure(core.reserve(request)));
       yield* db.advance("parent", "rev");
       yield* core.reserve(request);
       yield* core.reserve(request);
+      yield* core.launch("parent", reviewer);
       assert.deepStrictEqual((yield* db.blockers("parent")).gates, [{ gate_id: "review:parent" }]);
       assert.deepStrictEqual(
         yield* sql`SELECT json_extract(payload_json,'$.evidence') AS evidence FROM core_event WHERE event_id='risk:parent'`,
@@ -1119,20 +1218,32 @@ policyTest(
         authority: "operator",
         kind: "human_approval",
       });
-      const verdict = yield* pack.review("parent", "rev", {
-        limits: "static only",
-        findings: [
-          {
-            revision: "rev",
-            location: "store:12",
-            requirement: "at most once",
-            consequence: "duplicate",
-            proof: "static_counterexample",
-            evidence: "trace",
-          },
-        ],
-      });
-      assert.equal(verdict.blocking.length, 1);
+      yield* finish(
+        "reviewer",
+        "completed",
+        JSON.stringify({
+          cycle: "review:parent",
+          revision: "rev",
+          complete: true,
+          limits: "static only",
+          findings: [
+            {
+              revision: "rev",
+              location: "store:12",
+              requirement: "at most once",
+              consequence: "duplicate",
+              proof: "static_counterexample",
+              evidence: "trace",
+            },
+          ],
+        }),
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT json_array_length(payload_json,'$.result.blocking') AS blocking
+        FROM core_event WHERE event_id='review:parent:report'`,
+        [{ blocking: 1 }],
+      );
+      assert.isTrue(yield* Effect.isFailure(core.prepareSettlement("blocked", "parent")));
       yield* db.advance("parent", "fix");
       yield* core.verify("parent", "fixed", "fix", "proof", 0, "defect");
       const removed = yield* pack.regression("parent", "rev", "fix", ["defect"]);
@@ -1167,6 +1278,112 @@ policyTest(
       Effect.provideService(HostProcess.Environment, environment),
     ),
 );
+
+const cleanReport = {
+  cycle: "review:parent",
+  revision: "rev",
+  complete: true,
+  limits: "static only",
+  findings: [],
+};
+for (const [name, report] of [
+  ["wrong cycle", { ...cleanReport, cycle: "review:other" }],
+  ["wrong revision", { ...cleanReport, revision: "old" }],
+  ["incomplete", { ...cleanReport, complete: false }],
+  ["self-attested checks", { ...cleanReport, verification: [{ check: "contract", exitCode: 0 }] }],
+  ["already verified", cleanReport],
+  ["failed check", cleanReport],
+  ["clean", cleanReport],
+] as const) {
+  policyTest(`P2-07 reviewer terminal report: ${name}`, () =>
+    Effect.gen(function* () {
+      const { core, db, sql, finish, planned } = yield* policyRig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* fs.makeTempFileScoped();
+      const host = { ...environment, CANICODE_REVIEW_ASSESSMENTS_FILE: path };
+      const entry = {
+        objective: "parent",
+        scope: {
+          revision: "rev",
+          base: "base",
+          behavior: ["persistence"],
+          rationale: "durable write",
+          checks: ["contract"],
+          requirements: ["at most once"],
+          interfaces: ["store"],
+          evidence: "diff",
+        },
+      };
+      yield* fs.writeFileString(path, JSON.stringify([entry]));
+      const reviewer = yield* planned("reviewer", true, fs).pipe(
+        Effect.provideService(HostProcess.Environment, host),
+      );
+      yield* core.reserve(batch(reviewer));
+      yield* core.launch("parent", reviewer);
+      if (name === "already verified" || name === "failed check")
+        yield* core.verify(
+          "parent",
+          "initial",
+          "rev",
+          "ci:initial",
+          name === "failed check" ? 1 : 0,
+          "contract",
+        );
+      yield* finish("reviewer", "completed", JSON.stringify(report));
+      const settle = (id: string) =>
+        core
+          .prepareSettlement(id, "parent")
+          .pipe(Effect.provideService(HostProcess.Environment, host));
+      if (name === "already verified") {
+        assert.deepStrictEqual((yield* db.blockers("parent")).gates, []);
+        yield* settle("verified");
+        return;
+      }
+      assert.equal((yield* Effect.flip(settle("no-check"))).message, "PENDING_GATE");
+      if (name !== "failed check")
+        assert.deepStrictEqual(yield* sql`SELECT * FROM core_check_result`, []);
+      yield* fs.writeFileString(
+        path,
+        JSON.stringify([
+          { ...entry, verification: [{ check: "contract", exitCode: 0, evidence: "ci:contract" }] },
+        ]),
+      );
+      if (name === "failed check") {
+        assert.equal((yield* Effect.flip(settle("conflict"))).message, "PENDING_GATE");
+        assert.deepStrictEqual((yield* db.blockers("parent")).gates, [
+          { gate_id: "review:parent" },
+        ]);
+        return;
+      }
+      if (name !== "clean") {
+        assert.equal((yield* Effect.flip(settle("not-clean"))).message, "PENDING_GATE");
+        assert.deepStrictEqual(yield* sql`SELECT state FROM core_review_cycle`, [
+          { state: "inconclusive" },
+        ]);
+        return;
+      }
+      yield* db.addGate({
+        id: "external",
+        objective: "parent",
+        revision: "rev",
+        authority: "forge",
+        kind: "external_review",
+      });
+      assert.equal((yield* Effect.flip(settle("external"))).message, "PENDING_GATE");
+      assert.deepStrictEqual((yield* db.blockers("parent")).gates, [{ gate_id: "external" }]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT check_id,status,evidence_ref FROM core_check_result`,
+        [{ check_id: "contract", status: "passed", evidence_ref: "ci:contract" }],
+      );
+      yield* db.resolve("forge", "external", "rev", "approval");
+      yield* settle("done");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(policyLayer, NodeServices.layer)),
+      Effect.provideService(HostProcess.Environment, environment),
+    ),
+  );
+}
 
 policyTest(
   "P3-02 P3-04 verified progress and Git rollback preserve the original baseline and unrelated edits",

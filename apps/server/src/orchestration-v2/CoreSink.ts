@@ -6,6 +6,7 @@ import { coreDecision, type wireTurn } from "../native/NativeProtocol.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   denied,
   digest,
@@ -54,6 +55,20 @@ const decodeChild = Schema.decodeEffect(
   ),
 );
 const policy = "1.1";
+const decodeSetupDispositions = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        objective: Schema.String,
+        revision: Schema.String,
+        thread: Schema.String,
+        binding: Schema.String,
+        issuer: Schema.String,
+        expires: Schema.String,
+      }),
+    ),
+  ),
+);
 export const checkpointRequired = (message: string) =>
   /\b(?:HARD_)?CHECKPOINT_REQUIRED\b/.test(message);
 
@@ -133,7 +148,11 @@ export class CoreSink {
     ) =>
       sql.withTransaction(
         Effect.gen(function* () {
-          const owner = yield* db.root(thread, thread, instance);
+          // A fenced or replaced task still owns its provider requests, but cannot execute.
+          const [task] = yield* sql<{ objective_id: string }>`
+            SELECT w.objective_id FROM core_task t JOIN core_work_item w USING(work_item_id)
+            WHERE t.task_id=${thread}`;
+          const owner = task?.objective_id ?? (yield* db.root(thread, thread, instance));
           for (const { requestId, usage } of requests) {
             const id = `usage:${digest([instance, requestId])}`;
             if (
@@ -332,6 +351,134 @@ export class CoreSink {
         return yield* denied("IDEMPOTENCY_CONFLICT");
       return child;
     });
+    const requireSetupApproval = Effect.fn("Core.requireSetupApproval")(function* (
+      thread: string,
+      owner: string,
+    ) {
+      const id = `setup:${thread}`;
+      if ((yield* sql`SELECT 1 FROM core_gate WHERE gate_id=${id}`).length) return;
+      const [objective] = yield* sql<{ current_revision_id: string }>`
+        SELECT current_revision_id FROM core_objective WHERE objective_id=${owner}`;
+      if (!objective) return yield* denied("STALE_OWNER");
+      yield* db.addGate({
+        id,
+        objective: owner,
+        revision: objective.current_revision_id,
+        kind: "human_approval",
+        authority: "setup-approver",
+      });
+    });
+    const reconcileSetup = Effect.fn("Core.reconcileSetup")(function* (
+      owner: string,
+      terminal?: { thread: string; evidence: string },
+    ) {
+      const candidates = yield* sql<{
+        gate_id: string;
+        objective_id: string;
+        current_revision_id: string;
+        task_id: string;
+        binding: string;
+        status: string;
+        stopped: string | null;
+        completed: string | null;
+        success: string | null;
+        previous: string | null;
+      }>`SELECT g.gate_id,g.objective_id,o.current_revision_id,t.task_id,
+          r.closure_sha256 AS binding,r.status,
+          CASE WHEN t.state='replaced' THEN replacement.event_id
+            WHEN s.status IN ('failed','cancelled','interrupted')
+            THEN 'subagent:' || s.subagent_id || ':' || s.completed_at END AS stopped,
+          CASE WHEN s.status='completed'
+            THEN 'subagent:' || s.subagent_id || ':' || s.completed_at END AS completed,
+          CASE WHEN r.status='succeeded' AND op.effect_state='succeeded' AND a.task_id=t.task_id
+            AND sg.grant_id IS NOT NULL AND a.receipt_ref=r.evidence_ref
+            THEN r.evidence_ref END AS success,
+          CASE WHEN json_extract(saved.payload_json,'$.reason')!='host_abandonment'
+            THEN saved.event_id END AS previous
+        FROM core_gate g JOIN core_objective o USING(objective_id)
+        JOIN core_task t ON t.task_id=substr(g.gate_id,7) AND g.gate_id='setup:' || t.task_id AND t.role!='main'
+        LEFT JOIN core_event replacement ON replacement.event_id='replace:' || t.task_id
+          AND replacement.objective_id=g.objective_id AND replacement.event_type='task.replaced'
+        JOIN core_work_item w ON w.work_item_id=t.work_item_id AND w.objective_id=g.objective_id
+        JOIN core_setup_run r ON r.work_item_id=w.work_item_id AND r.required=1
+        JOIN core_operation op ON op.logical_operation_id=r.logical_operation_id
+          AND op.work_item_id=w.work_item_id AND op.operation_kind='worktree_setup'
+        JOIN core_attempt a ON a.logical_operation_id=op.logical_operation_id
+          AND a.attempt_ordinal=op.transient_retries_used AND (a.task_id=t.task_id OR replacement.event_id IS NOT NULL)
+        LEFT JOIN core_grant sg ON sg.grant_id=r.setup_grant_id
+          AND sg.objective_id=g.objective_id AND sg.scope_type='setup'
+          AND sg.scope_id=t.task_id AND sg.grant_kind='setup'
+          AND sg.binding_digest=r.closure_sha256
+          AND sg.capability_snapshot_ref=t.permission_snapshot_ref
+        LEFT JOIN orchestration_v2_projection_subagents s ON s.subagent_id=t.execution_profile_ref
+          AND s.thread_id=t.parent_task_id AND s.child_thread_id=t.task_id AND s.origin='app_owned'
+        LEFT JOIN core_event saved ON saved.event_id=g.resolution_evidence_ref
+          AND saved.event_type='setup.disposed' AND saved.objective_id=g.objective_id
+        WHERE g.objective_id=${owner}
+          AND (${terminal?.thread ?? null} IS NULL OR t.task_id=${terminal?.thread ?? null})
+          AND g.kind='human_approval' AND g.authority_ref='setup-approver'
+          AND (g.status='pending' OR (g.status='stale' AND saved.event_id IS NOT NULL))
+          AND op.effect_state IN ('failed_no_effect','succeeded') AND op.evidence_adapter_id='setup'`;
+      if (!candidates.length) return;
+      const config = (yield* HostProcess.Environment).CANICODE_SETUP_DISPOSITIONS;
+      const dispositions = config
+        ? yield* decodeSetupDispositions(config).pipe(Effect.orElseSucceed(() => []))
+        : [];
+      const time = yield* Clock.currentTimeMillis;
+      for (const candidate of candidates) {
+        const {
+          gate_id: gate,
+          objective_id: objective,
+          current_revision_id: revision,
+          task_id: thread,
+          binding,
+        } = candidate;
+        const stopped = terminal?.evidence ?? candidate.stopped;
+        const skipped = candidate.status === "skipped_unapproved";
+        const host =
+          (skipped || candidate.status === "failed") && candidate.completed
+            ? dispositions.find(
+                (entry) =>
+                  entry.objective === objective &&
+                  entry.revision === revision &&
+                  entry.thread === thread &&
+                  entry.binding === binding &&
+                  entry.issuer.trim() &&
+                  Date.parse(entry.expires) > time,
+              )
+            : undefined;
+        const abandonment =
+          skipped || candidate.status === "failed" || stopped?.startsWith("replace:")
+            ? stopped
+            : null;
+        const evidence = candidate.success ?? abandonment ?? (host ? candidate.completed : null);
+        const reason = candidate.success
+          ? "approved_setup"
+          : abandonment
+            ? "app_abandonment"
+            : "host_abandonment";
+        if (!candidate.previous && !evidence) continue;
+        const receipt =
+          candidate.previous ??
+          `setup-disposition:${digest([gate, revision, reason, evidence, host])}`;
+        if (!candidate.previous)
+          yield* db.event(objective, receipt, "setup.disposed", {
+            gate,
+            revision,
+            thread,
+            binding,
+            reason,
+            evidence,
+            issuer: reason === "host_abandonment" ? host?.issuer : null,
+          });
+        // Setup is bound to the task's checked-out closure, not to the parent's checkpoint.
+        // Rebase only this gate (including legacy rows that used the objective ID as a revision).
+        yield* sql`UPDATE core_gate SET revision_id=${revision},status='pending'
+          WHERE gate_id=${gate} AND status IN ('pending','stale')`;
+        if (!(yield* db.resolve("setup-approver", gate, revision, receipt)).length)
+          return yield* denied("STALE_REVISION");
+      }
+    });
     const retireExpired = Effect.fn("Core.retireExpired")(function* (
       task: string,
       evidence: string | null,
@@ -396,6 +543,7 @@ export class CoreSink {
             AND (${owner} IS NULL OR g.objective_id=${owner})`;
           for (const { task_id, node, completed_at } of stopped)
             yield* retireExpired(task_id, `subagent:${node}:${completed_at}`);
+          if (owner !== null) yield* reconcileSetup(owner);
           return groups;
         }),
       );
@@ -461,7 +609,22 @@ export class CoreSink {
       }>`SELECT current_revision_id FROM core_objective WHERE objective_id=${owner}`;
       if (!row) return;
       yield* expire(yield* now, owner);
-      const { operations, work } = yield* db.blockers(owner);
+      const { gates, operations, work } = yield* db.blockers(owner);
+      if (gates.some((g) => g.gate_id === `review:${owner}`)) {
+        const revision = row.current_revision_id;
+        const results = yield* pack.pendingVerification(owner, revision);
+        for (const result of results) {
+          yield* verify(
+            owner,
+            `review-check:${digest([owner, revision, result])}`,
+            revision,
+            result.evidence,
+            result.exitCode,
+            result.check,
+          );
+        }
+        if (results.length) yield* pack.resolveReview(owner, revision);
+      }
       const pending =
         yield* sql`SELECT gate_id,objective_id,revision_id,kind,authority_ref,status,version,NULL AS resolution_evidence FROM core_gate WHERE objective_id=${owner} AND status!='satisfied'`;
       const hook = yield* evaluate("before_thread_settle", id, thread, {
@@ -589,6 +752,11 @@ export class CoreSink {
           JOIN core_group g USING(group_id) WHERE t.task_id=${e.payload.childThreadId}
           AND t.parent_task_id=${e.threadId} AND t.execution_profile_ref=${e.payload.id}`;
         if (!group || e.payload.threadId !== e.threadId) return;
+        if (e.payload.status !== "completed")
+          yield* reconcileSetup(group.objective_id, {
+            thread: e.payload.childThreadId,
+            evidence: e.id,
+          });
         const at = yield* now;
         const expired =
           group.state === "blocked" ||
@@ -598,7 +766,8 @@ export class CoreSink {
           yield* retireExpired(e.payload.childThreadId, e.id);
           return;
         }
-        if (yield* pack.terminal(e.payload.childThreadId, e.id, e.payload.status)) return;
+        if (yield* pack.terminal(e.payload.childThreadId, e.id, e.payload.status, e.payload.result))
+          return;
         const state =
           e.payload.status === "completed"
             ? "completed"
@@ -740,7 +909,7 @@ export class CoreSink {
         yield* sql.withTransaction(hook.audit);
       }
     });
-    this.setup = Effect.fn("Core.setup")(function* (thread: string, binding: string) {
+    const setup = Effect.fn("Core.setup")(function* (thread: string, binding: string) {
       const task = yield* db.task(thread);
       if (!task) return undefined;
       const time = yield* now;
@@ -749,6 +918,7 @@ export class CoreSink {
       }>`SELECT grant_id FROM core_grant WHERE objective_id=${task.objective_id} AND scope_type='setup' AND scope_id=${thread} AND grant_kind='setup' AND binding_digest=${binding} AND capability_snapshot_ref=${task.permission_snapshot_ref} AND approved_at<=${time} AND expires_at>${time} AND revoked_at IS NULL`;
       return grant?.grant_id;
     });
+    this.setup = setup;
     this.recordSetup = (
       thread: string,
       binding: string,
@@ -760,6 +930,8 @@ export class CoreSink {
         Effect.gen(function* () {
           const task = yield* db.task(thread);
           if (!task) return yield* denied("STALE_OWNER");
+          if (status === "running" && (!grant || (yield* setup(thread, binding)) !== grant))
+            return yield* denied("AUTHORIZATION_REQUIRED");
           const attempt = yield* db.start(thread, task.lease_epoch, "worktree_setup", { binding });
           yield* db.event(
             task.objective_id,
@@ -776,13 +948,7 @@ export class CoreSink {
               kind: "verified_no_effect",
               ref: binding,
             });
-            yield* db.addGate({
-              id: `setup:${thread}`,
-              objective: task.objective_id,
-              revision: task.objective_id,
-              kind: "human_approval",
-              authority: "setup-approver",
-            });
+            yield* requireSetupApproval(thread, task.objective_id);
           }
           return attempt;
         }),
@@ -807,6 +973,12 @@ export class CoreSink {
         Effect.gen(function* () {
           const task = yield* db.task(thread);
           if (!task) return yield* denied("STALE_OWNER");
+          if (thread !== attempt.taskId || attempt.hash !== digest({ binding }))
+            return yield* denied("INVALID_RECEIPT");
+          const [run] = yield* sql`SELECT 1 FROM core_setup_run
+            WHERE setup_run_id=${attempt.key} AND work_item_id=${task.work_item_id}
+            AND closure_sha256=${binding} AND status='running'`;
+          if (!run) return yield* denied("STALE_ATTEMPT");
           const status = skipped
             ? "skipped_unapproved"
             : exit === 0
@@ -832,6 +1004,8 @@ export class CoreSink {
                 : { adapter: "setup", kind: "confirmed_receipt", ref: receipt },
           );
           yield* sql`UPDATE core_setup_run SET status=${status},evidence_ref=${receipt} WHERE setup_run_id=${attempt.key}`;
+          if (skipped) yield* requireSetupApproval(thread, task.objective_id);
+          if (status === "succeeded") yield* reconcileSetup(task.objective_id);
         }),
       );
       if (!skipped && exit !== null)

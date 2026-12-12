@@ -71,7 +71,7 @@ pub fn server_observation(key:&str) -> TestResult<ScenarioObservation> {
             evidence.push(format!("{}: {}",file["name"],test["title"]));
         }
     }
-    let required = match key {"c3_04" => 2,"h3_03" => 6,_ => 1};
+    let required = match key {"c3_04"|"c4_03" => 2,"h3_03" => 6,"p2_07" => 8,_ => 1};
     if evidence.len()!=required {return Err(format!("{id}: missing or duplicate runtime observation: {evidence:?}").into());}
     let count = match key { "c2_01" => 2, "c2_06" => 3, _ => 1 };
     Ok(observed(key,(0..count).map(|_| AssertionReceipt{passed:true,evidence_refs:evidence.clone()}).collect()))
