@@ -1,4 +1,4 @@
-import { digest, type Child } from "../orchestration-v2/CoreLedger.ts";
+import { digest, isUnrestrictedWriteScope, type Child } from "../orchestration-v2/CoreLedger.ts";
 import {
   CommandId,
   ProviderDriverKind,
@@ -3777,11 +3777,23 @@ const make = Effect.gen(function* () {
         ) {
           return yield* failure("capability_denied", "DELEGATION_DENIED");
         }
+        if (nested && core) {
+          yield* core.checkDelegatedRuntime(parent.thread.id).pipe(Effect.mapError(refusal));
+        }
         const batch = request.children;
         if (batch && (!core || batch.length < 1 || batch.length > 32 || request.mode === "wait")) {
           return yield* failure(
             "invalid_request",
             "Expected 1–32 asynchronous children and a durable delegation service.",
+          );
+        }
+        if (
+          (request.writeScope && !isUnrestrictedWriteScope(request.writeScope)) ||
+          batch?.some((child) => child.writeScope && !isUnrestrictedWriteScope(child.writeScope))
+        ) {
+          return yield* failure(
+            "capability_denied",
+            "The provider cannot enforce a read-only or path-restricted delegation.",
           );
         }
         const dispatchKey = yield* requestKey(request.clientRequestId);
@@ -3934,9 +3946,8 @@ const make = Effect.gen(function* () {
                 role,
                 effort,
                 !!input.grantRef,
-                input.writeScope?.isolation === "read_only" &&
-                  input.runtimeMode === "approval-required" &&
-                  input.interactionMode === "plan",
+                // Only enforced isolation can attest to a read-only reviewer.
+                false,
                 parent.thread.id,
                 Option.getOrUndefined(fileSystemOption),
               )

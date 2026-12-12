@@ -149,6 +149,11 @@ any file the server's OS user can read (for example, artifacts an agent writes i
 or a folder a worktree links in from outside it). Writes stay inside the workspace root, symlinks
 included; see [`WorkspaceFileSystem.ts`](../../apps/server/src/workspace/WorkspaceFileSystem.ts).
 
+`delegate_task` rejects read-only and path-limited write scopes before dispatch. No current
+adapter enforces those limits across provider tools, subprocesses and MCP. Plan mode and
+approval prompts do not establish read-only access. Recheck stored delegations before workspace
+preparation and session attachment: queued work can outlive the server that admitted it.
+
 Signed asset URLs are bearer credentials for a single canonical file, rechecked by device/inode
 identity on serve ([`AssetAccess.ts`](../../apps/server/src/assets/AssetAccess.ts)). They never
 grant access to sibling files, with one exception: the URL of an HTML page opened from a workspace

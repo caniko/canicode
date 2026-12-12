@@ -3124,6 +3124,51 @@ it.live(
     ),
 );
 
+it.effect("checks a stored delegation before preparing its worktree or running setup", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const core = yield* launches.core!;
+    const children = ["restricted", "whole"].map((key) => ({
+      id: `thread:${key}`,
+      key,
+      node: `node:${key}`,
+      role: "leaf" as const,
+      scope: { isolation: "worktree" as const, paths: key === "whole" ? [] : ["src"] },
+      route: "route",
+      effort: "medium",
+      capability: "v1",
+      permissions: "restricted",
+      grant: null,
+      request: {},
+    }));
+    yield* core.reserve({
+      id: "group",
+      parent: "parent",
+      revision: "rev",
+      grouped: true,
+      children,
+    });
+    for (const child of children) {
+      const { threadId } = yield* launches.launch({
+        ...launchInput({
+          command: `launch:${child.key}`,
+          thread: child.id,
+          message: child.key,
+          workspace: { type: "worktree", baseRef: "main", branch: `feature/${child.key}` },
+        }),
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const projection = yield* preparationSettled(threadId);
+      const allowed = child.key === "whole";
+      assert.equal(projection.runs[0]?.status, allowed ? "starting" : "failed");
+      assert.equal(harness.createWorktree.mock.calls.length, allowed ? 1 : 0);
+      assert.equal(harness.runSetup.mock.calls.length, allowed ? 1 : 0);
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect(
   "a worktree launch runs the project's setup script only with project command permission",
   () => {
