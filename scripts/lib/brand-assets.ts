@@ -10,29 +10,6 @@ export const WEB_ICON_FILENAMES = {
   logoSvg: "canicode-logo.svg",
 } as const;
 
-const iosIcon = `${BRAND_ASSET_DIRECTORY}/icon-ios-1024.png` as const;
-const desktopIcon = `${BRAND_ASSET_DIRECTORY}/icon-1024.png` as const;
-const windowsIcon = `${BRAND_ASSET_DIRECTORY}/canicode.ico` as const;
-
-export const BRAND_ASSET_PATHS = {
-  // Expo's iOS icon setting accepts a PNG or an Icon Composer project.
-  developmentIconComposerProject: iosIcon,
-  developmentIosIconPng: iosIcon,
-  developmentUniversalIconPng: desktopIcon,
-  developmentDesktopIconPng: desktopIcon,
-  developmentWindowsIconIco: windowsIcon,
-  nightlyIconComposerProject: iosIcon,
-  nightlyIosIconPng: iosIcon,
-  nightlyMacIconPng: desktopIcon,
-  nightlyLinuxIconPng: desktopIcon,
-  nightlyWindowsIconIco: windowsIcon,
-  productionIconComposerProject: iosIcon,
-  productionIosIconPng: iosIcon,
-  productionMacIconPng: desktopIcon,
-  productionLinuxIconPng: desktopIcon,
-  productionWindowsIconIco: windowsIcon,
-} as const;
-
 export type WebAssetBrand = "development" | "nightly" | "production";
 
 export const WEB_ASSET_CHANNELS = ["latest", "nightly"] as const;

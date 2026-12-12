@@ -1,4 +1,4 @@
-# T3 Code Mobile
+# Canicode Mobile
 
 > [!NOTE]
 > To install the released app from the App Store or Google Play, see [Mobile app](../../docs/user/install.md#mobile-app). This guide covers building it from source.
@@ -8,11 +8,11 @@
 > [!NOTE]
 > Uses native modules so using Expo Go is not supported. You need to use the Expo Dev Client.
 
-This app has three variants:
+All three variants appear as **Canicode** on the home screen. You can install them side by side. The badge in the app header identifies the build:
 
-- `development`: Expo dev client, installable side-by-side as `T3 Code Dev`
-- `preview`: persistent internal preview build, installable side-by-side as `T3 Code Preview`
-- `production`: store/release build as `T3 Code`
+- `development`: Expo dev client (Dev)
+- `preview`: persistent internal preview build (Nightly)
+- `production`: store/release build (Beta)
 
 Run commands from `apps/mobile`.
 

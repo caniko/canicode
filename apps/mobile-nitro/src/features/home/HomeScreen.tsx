@@ -975,7 +975,7 @@ function ChatsContent() {
       <NavigationBar
         key={`search:${revealRevision}`}
         title={{
-          text: "T3 Code",
+          text: "Canicode",
           brand: true,
           ...(connectionStatus === null
             ? {}

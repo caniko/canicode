@@ -194,12 +194,12 @@ export function ThreadRowsScreen() {
     title: m(msg({ context: "sample thread title" })`Add dynamic workflows to mobile`),
     recede: true,
     project: {
-      title: "t3code",
-      projectIcon: { kind: "monogram", text: "T3", color: "blue" },
+      title: "canicode",
+      projectIcon: { kind: "monogram", text: "C²", color: "blue" },
       workspaceRoot: null,
       faviconPath: null,
     },
-    branch: "t3/mobile-workflows",
+    branch: "canicode/mobile-workflows",
     issues: [{ displayKey: "#41" }, { displayKey: "#42" }],
     pr: {
       icon: "arrow.triangle.merge",

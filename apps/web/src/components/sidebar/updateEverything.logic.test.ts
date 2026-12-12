@@ -224,7 +224,7 @@ describe("collectChannelSwitchTargets", () => {
       ["behind-desktop", "update T3 Code on that machine"],
       [
         "no-nightly",
-        "Example Corp manages T3 Code updates. Only stable releases can be installed.",
+        "Example Corp manages Canicode updates. Only stable releases can be installed.",
       ],
     ]);
   });

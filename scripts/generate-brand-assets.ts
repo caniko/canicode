@@ -159,6 +159,65 @@ function collectAssets(scratch: string, renderer: keyof typeof RENDERERS): Map<s
     assets.set(NodePath.join(ROOT, BRAND_ASSET_DIRECTORY, "web", name), webIcons[key]);
     assets.set(NodePath.join(ROOT, "apps/web/public", name), webIcons[key]);
   }
+
+  // The compact C² has heavier strokes and open counters for phone-sized artwork.
+  const mobile = NodeFS.readFileSync(
+    NodePath.join(ROOT, "assets/brand/canicode-mobile.svg"),
+    "utf8",
+  );
+  const mask = mobile.replaceAll(/fill="[^"]+"/g, 'fill="#FFFFFF"');
+  const glyph = viewBox(mask, "12 11 104 104");
+  const mobileTile = (radius: number) =>
+    mobile.replace(
+      "<path",
+      `<rect width="128" height="128" rx="${radius}" fill="${BACKGROUND}"/><path`,
+    );
+  const mobilePng = (svg: string, size: number) => rendition(rasterize(svg, [size]), size);
+  const launcher = mobilePng(viewBox(mobile, "-36 -36 200 200"), 432);
+  const themed = mobilePng(viewBox(mask, "-36 -36 200 200"), 432);
+  const header = mobilePng(mobileTile(32), 128);
+  const expo = NodePath.join(ROOT, "apps/mobile/assets");
+  const android = NodePath.join(ROOT, "apps/mobile-nitro/android/app/src/main/res");
+  const apple = NodePath.join(ROOT, "apps/mobile-nitro/ios");
+  assets.set(NodePath.join(expo, "canicode-icon.png"), mobilePng(mobileTile(0), 1024));
+  assets.set(NodePath.join(expo, "canicode-header.png"), header);
+  assets.set(NodePath.join(expo, "canicode-adaptive-foreground.png"), launcher);
+  assets.set(NodePath.join(expo, "canicode-adaptive-monochrome.png"), themed);
+  assets.set(NodePath.join(expo, "canicode-notification-icon.png"), mobilePng(glyph, 96));
+  assets.set(NodePath.join(android, "drawable-nodpi/ic_launcher_foreground.png"), launcher);
+  assets.set(NodePath.join(android, "drawable-nodpi/ic_launcher_monochrome.png"), themed);
+  assets.set(NodePath.join(android, "drawable-nodpi/canicode_header.png"), header);
+  assets.set(
+    NodePath.join(apple, "ReactNitro/AppIcon.icon/Assets/canicode.svg"),
+    Buffer.from(mobile),
+  );
+  assets.set(
+    NodePath.join(apple, "ReactNitro/Assets.xcassets/CanicodeHeader.imageset/canicode.svg"),
+    Buffer.from(mobileTile(32)),
+  );
+  assets.set(NodePath.join(expo, "widget/T3Mark.svg"), Buffer.from(glyph));
+  assets.set(
+    NodePath.join(apple, "ReactNitroWidgets/Assets.xcassets/T3Mark.imageset/T3Mark.svg"),
+    Buffer.from(glyph),
+  );
+  const paths = Array.from(glyph.matchAll(/ d="([^"]+)"/g), (match) => match[1]).join(" ");
+  const notification =
+    Buffer.from(`<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="104" android:viewportHeight="104">
+    <group android:translateX="-12" android:translateY="-11">
+        <path android:fillColor="#FFFFFF" android:pathData="${paths}" />
+    </group>
+</vector>
+`);
+  assets.set(NodePath.join(android, "drawable/agent_activity_mark.xml"), notification);
+  assets.set(
+    NodePath.join(
+      ROOT,
+      "apps/mobile/modules/t3-agent-notifications/android/src/main/res/drawable/agent_activity_mark.xml",
+    ),
+    notification,
+  );
   return assets;
 }
 

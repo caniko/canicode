@@ -38,6 +38,7 @@ import {
 import {
   Animated as NativeAnimated,
   type ColorValue,
+  Image as NativeImage,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -71,7 +72,7 @@ import {
 } from "@t3tools/client-runtime/work-log/command-label";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { T3Wordmark } from "../../components/T3Wordmark";
+import { withUniwind } from "uniwind";
 import { BrowserAppIcon } from "./BrowserAppIcon";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
@@ -127,6 +128,7 @@ import { useLinkedEnvironments } from "../../state/peerLinks";
 import { startShimmerSteps } from "./work-shimmer-steps";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 
+const BrandGlyph = withUniwind(NativeImage);
 const SHIMMER_WIDTH = 72;
 const SHIMMER_ICON_AND_GAP_WIDTH = 30;
 export const THREAD_DISCLOSURE_TRANSITION_MS = 180;
@@ -150,7 +152,11 @@ function WorkLogIcon(props: {
   const colorClassName = props.highlighted ? "accent-foreground" : props.colorClassName;
   if (props.icon === "t3-code") {
     return (
-      <T3Wordmark height={10} {...(colorClassName ? { colorClassName } : { color: props.color })} />
+      <BrandGlyph
+        source={require("../../../assets/canicode-notification-icon.png")}
+        style={{ width: 14, height: 14 }}
+        {...(colorClassName ? { tintColorClassName: colorClassName } : { tintColor: props.color })}
+      />
     );
   }
   if (props.icon === "computer") {

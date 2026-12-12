@@ -16,8 +16,8 @@
 
         <ImageView
             android:id="@+id/activity_widget_logo"
-            android:layout_width="20dp"
-            android:layout_height="14dp"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
             android:src="@drawable/agent_activity_mark"
             android:contentDescription="@string/app_name" />
 
@@ -27,7 +27,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
-            android:text="T3 Code"
+            android:text="Canicode"
             android:textSize="12sp"
             android:textStyle="bold"
             android:textColor="#FFFFFF"
@@ -46,7 +46,7 @@
         android:id="@+id/activity_widget_empty"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Open T3 Code to load agent activity"
+        android:text="Open Canicode to load agent activity"
         android:textSize="12sp"
         android:textColor="#8E8E93"
         android:maxLines="2"

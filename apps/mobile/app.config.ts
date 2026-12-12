@@ -1,6 +1,5 @@
 import type { ExpoConfig } from "expo/config";
 
-import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
 type AppVariant = "development" | "preview" | "production";
@@ -20,7 +19,6 @@ const runtimeVersionPolicy =
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
-const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveIcon = {
   backgroundColor: "#0B0F14",
   foregroundImage: "./assets/canicode-adaptive-foreground.png",
@@ -40,17 +38,14 @@ if (
 const VARIANT_CONFIG = {
   development: {
     iosBundleIdentifier: "dev.canicode.mobile.dev",
-    iosIcon: BRAND_ASSET_PATHS.developmentIconComposerProject,
     androidPackage: "dev.canicode.mobile.dev",
   },
   preview: {
     iosBundleIdentifier: "dev.canicode.mobile.nightly",
-    iosIcon: BRAND_ASSET_PATHS.nightlyIconComposerProject,
     androidPackage: "dev.canicode.mobile.nightly",
   },
   production: {
     iosBundleIdentifier: "dev.canicode.mobile",
-    iosIcon: BRAND_ASSET_PATHS.productionIconComposerProject,
     androidPackage: "dev.canicode.mobile",
   },
 } as const;
@@ -202,7 +197,6 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   updates: { enabled: false, checkAutomatically: "NEVER" },
   ios: {
-    icon: fromRepoRoot(variant.iosIcon),
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
@@ -348,10 +342,9 @@ const config: ExpoConfig = {
     [
       "expo-splash-screen",
       {
-        backgroundColor: "#ffffff",
-        dark: {
-          backgroundColor: "#0a0a0a",
-        },
+        backgroundColor: androidAdaptiveIcon.backgroundColor,
+        image: androidAdaptiveIcon.foregroundImage,
+        imageWidth: 168,
       },
     ],
     [
