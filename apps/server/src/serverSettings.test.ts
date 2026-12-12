@@ -838,7 +838,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "ghe.acme.test": "ghp_ghe",
         });
 
-        const cleared = yield* serverSettings.updateSettings({
+        yield* serverSettings.updateSettings({
           sourceControlHosts: {
             github: {
               tokens: {
@@ -1665,6 +1665,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         yield* serverSettings.getSettings,
         { secretReferences: true },
       );
+      assert.deepEqual(client.easDeviceHosts, []);
       assert.notInclude(JSON.stringify(client), "removed-bitbucket-token");
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
