@@ -59,6 +59,7 @@ export class ProviderHost extends Context.Service<
   {
     readonly paths: ProviderHostPaths;
     readonly openAcpWire?: (input: {
+      instanceId: string;
       binary: string;
       runtimeMode: RuntimeMode;
       threadId?: string;

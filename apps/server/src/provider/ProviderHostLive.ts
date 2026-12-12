@@ -22,6 +22,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import { CanicodeNativeClient, NativeError } from "../native/CanicodeNativeClient.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -46,6 +47,7 @@ export const layer = Layer.effect(
     const digest = yield* Digest.Digest;
     const fileSystem = yield* FileSystem.FileSystem;
     const native = Option.getOrUndefined(yield* Effect.serviceOption(CanicodeNativeClient));
+    const sink = Option.getOrUndefined(yield* Effect.serviceOption(EventSinkV2));
     const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
     // Optional so standalone provider layers in tests probe at once.
     const lifecycleEvents = yield* Effect.serviceOption(
@@ -66,9 +68,9 @@ export const layer = Layer.effect(
             openAcpWire: (input) =>
               Effect.acquireRelease(
                 Effect.gen(function* () {
-                  const { threadId, ...wire } = input;
+                  const { threadId, instanceId: _, ...wire } = input;
                   if (!threadId) return yield* native.openWire(wire);
-                  if (!sql)
+                  if (!sql || !sink)
                     return yield* new NativeError({
                       op: "policy.admission",
                       reason: "unavailable",
@@ -96,7 +98,17 @@ export const layer = Layer.effect(
                 Effect.map((endpoint) => ({
                   ...endpoint,
                   turn: (action: "begin" | "finish" | "cancel") =>
-                    native.wireTurn({ sessionId: endpoint.sessionId, action }),
+                    native.wireTurn({ sessionId: endpoint.sessionId, action }).pipe(
+                      Effect.tap(({ requests }) => {
+                        if (!input.threadId || !sink || !requests.length) return Effect.void;
+                        const thread = input.threadId;
+                        return sink.core.pipe(
+                          Effect.flatMap((core) =>
+                            core.recordUsage(thread, input.instanceId, requests),
+                          ),
+                        );
+                      }),
+                    ),
                 })),
               ),
           }),

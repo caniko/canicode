@@ -35,19 +35,19 @@ export const wireEndpoint = Schema.Struct({
   version: Schema.String,
   config: Schema.String,
 });
+const wireUsage = Schema.Struct({
+  inputTokens: Schema.NullOr(Schema.Int),
+  outputTokens: Schema.NullOr(Schema.Int),
+  cachedReadTokens: Schema.NullOr(Schema.Int),
+  cachedWriteTokens: Schema.NullOr(Schema.Int),
+  thoughtTokens: Schema.NullOr(Schema.Int),
+});
 export const wireTurn = Schema.Struct({
   failure: Schema.NullOr(Schema.String),
   effectiveEffort: Schema.NullOr(Schema.String),
   visualHeuristic: Schema.NullOr(Schema.String),
-  usage: Schema.NullOr(
-    Schema.Struct({
-      inputTokens: Schema.NullOr(Schema.Int),
-      outputTokens: Schema.NullOr(Schema.Int),
-      cachedReadTokens: Schema.NullOr(Schema.Int),
-      cachedWriteTokens: Schema.NullOr(Schema.Int),
-      thoughtTokens: Schema.NullOr(Schema.Int),
-    }),
-  ),
+  usage: Schema.NullOr(wireUsage),
+  requests: Schema.Array(Schema.Struct({ requestId: Schema.NonEmptyString, usage: wireUsage })),
 });
 export const sqliteHardDeleteThread = Schema.Struct({
   removed: Schema.Int,

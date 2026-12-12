@@ -888,6 +888,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(ProviderRegistry.layer),
   Layer.provideMerge(
     ProviderInstanceRegistryHydration.layer.pipe(
+      Layer.provide(RuntimeLayer.layerEventSink),
       Layer.provide(SqlitePersistence.layerConfig),
       Layer.provide(layerNativeTelemetry),
     ),

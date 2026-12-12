@@ -2,7 +2,7 @@ import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
-import { coreDecision } from "../native/NativeProtocol.ts";
+import { coreDecision, type wireTurn } from "../native/NativeProtocol.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -106,6 +106,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
 
 export class CoreSink {
   readonly ledger;
+  readonly recordUsage;
   readonly policy;
   readonly reserve;
   readonly accepted;
@@ -124,6 +125,32 @@ export class CoreSink {
   constructor(sql: SqlClient.SqlClient, native?: CanicodeNativeClient["Service"]) {
     const db = ledger(sql);
     this.ledger = db;
+    this.recordUsage = (
+      thread: string,
+      instance: string,
+      requests: typeof wireTurn.Type.requests,
+    ) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const owner = yield* db.root(thread, thread, instance);
+          for (const { requestId, usage } of requests) {
+            const id = `usage:${digest([instance, requestId])}`;
+            if (
+              !(yield* db.event(owner, id, "usage.recorded", {
+                thread,
+                instance,
+                requestId,
+                usage,
+              }))
+            )
+              continue;
+            yield* sql`INSERT INTO core_usage(usage_id,route_instance_id,provider_request_id,task_id,objective_id,
+          telemetry_json,input_tokens,cached_input_tokens,output_tokens,cost_kind)
+          VALUES(${id},${instance},${requestId},${thread},${owner},${encode(usage)},${usage.inputTokens},
+            ${usage.cachedReadTokens},${usage.outputTokens},'unknown')`;
+          }
+        }),
+      );
     const pack = policySink(sql, db, native);
     this.policy = pack;
     const context = Effect.fn("Core.context")(function* (thread: string) {

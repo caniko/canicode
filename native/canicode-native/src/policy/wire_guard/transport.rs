@@ -49,6 +49,7 @@ struct State {
     pending_tool: bool,
     failure: Option<&'static str>,
     usage: Option<Usage>,
+    requests: Vec<Value>,
     effective: Option<String>,
     hint: Option<&'static str>,
     cancel: CancellationToken,
@@ -76,7 +77,9 @@ impl State {
             "close" => self.cancel.cancel(),
             _ => anyhow::bail!("invalid or retired wire turn"),
         }
-        Ok(json!({"failure":self.failure, "usage":self.usage, "effectiveEffort":self.effective, "visualHeuristic": self.hint}))
+        let mut reply = json!({"failure":self.failure, "usage":self.usage, "effectiveEffort":self.effective, "visualHeuristic": self.hint});
+        reply["requests"] = Value::Array(std::mem::take(&mut self.requests));
+        Ok(reply)
     }
 }
 
@@ -295,6 +298,7 @@ impl<U: Upstream> Guard<U> {
         let usage = history.commit(&request, &response)?;
         {
             let mut state = self.state.lock().map_err(|_| "WIRE_UNAVAILABLE")?;
+            state.requests.push(json!({"requestId":response["id"], "usage":usage}));
             state.pending_tool = response["output"].as_array().is_some_and(|items|
                 items.iter().any(|item| item["type"] == "function_call"));
             if hint.is_some() { state.hint = hint; }

@@ -64,6 +64,7 @@ async fn only_the_owning_turn_can_deliver_validated_output() {
     assert!(receipt["failure"].is_null());
     assert_eq!(receipt["usage"]["cachedReadTokens"], 0);
     assert!(receipt["usage"]["cachedWriteTokens"].is_null());
+    assert_eq!(receipt["requests"], json!([{"requestId":"resp1", "usage":receipt["usage"]}]));
     assert_eq!(receipt["effectiveEffort"], "medium");
     let calls = transport.calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
@@ -75,7 +76,7 @@ async fn only_the_owning_turn_can_deliver_validated_output() {
     assert_eq!(calls[1].1["tools"], json!([{"type":"function","name":"read"}]));
     transition(&mut sessions, &second, "begin");
     assert_eq!(transition(&mut sessions, &second, "finish")["failure"], "UNVERIFIED_ROUTE");
-    transition(&mut sessions, &first, "close");
+    assert_eq!(transition(&mut sessions, &first, "close")["requests"], json!([]));
     assert_eq!(sessions.0.len(), 1);
 }
 

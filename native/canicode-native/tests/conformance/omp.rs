@@ -146,7 +146,7 @@ impl ProductionConformanceDriver for Driver {
                 .enable_all().build()?.block_on(output::evidence(name))?,
             name if name.starts_with("h6_") => output::visual(name)?,
             "h1_01" => {
-                let outcomes = ["default", "priority", "auto", "other", "batch", "flex"].map(|tier| {
+                let outcomes = ["default", "priority", "auto", "other", "batch", "flex", "fast", "ultrafast"].map(|tier| {
                     standard["service_tier"] = json!(tier);
                     history.compile(&profile, standard.clone(), None).map(|r| r.mode)
                 });

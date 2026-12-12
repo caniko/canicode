@@ -191,6 +191,75 @@ it.effect("H3-03 persists semantic state only at a ready workspace boundary", ()
 );
 
 it.effect(
+  "wire receipts keep absent usage distinct from zero and deduplicate by instance and request",
+  () =>
+    Effect.gen(function* () {
+      const { core, sql, threadId } = yield* rig;
+      const unknown = {
+        inputTokens: null,
+        outputTokens: null,
+        cachedReadTokens: null,
+        cachedWriteTokens: null,
+        thoughtTokens: null,
+      };
+      const requests = [
+        { requestId: "a", usage: unknown },
+        {
+          requestId: "b",
+          usage: { ...unknown, inputTokens: 100, outputTokens: 5, cachedReadTokens: 0 },
+        },
+        {
+          requestId: "c",
+          usage: { ...unknown, inputTokens: 110, outputTokens: 8, cachedReadTokens: 80 },
+        },
+      ];
+      yield* core.recordUsage(threadId, "route", requests);
+      yield* core.recordUsage(threadId, "route", requests);
+      assert.deepEqual(
+        yield* sql`SELECT provider_request_id,input_tokens,cached_input_tokens,output_tokens,cost_usd_micros,cost_kind FROM core_usage ORDER BY provider_request_id`,
+        [
+          {
+            provider_request_id: "a",
+            input_tokens: null,
+            cached_input_tokens: null,
+            output_tokens: null,
+            cost_usd_micros: null,
+            cost_kind: "unknown",
+          },
+          {
+            provider_request_id: "b",
+            input_tokens: 100,
+            cached_input_tokens: 0,
+            output_tokens: 5,
+            cost_usd_micros: null,
+            cost_kind: "unknown",
+          },
+          {
+            provider_request_id: "c",
+            input_tokens: 110,
+            cached_input_tokens: 80,
+            output_tokens: 8,
+            cost_usd_micros: null,
+            cost_kind: "unknown",
+          },
+        ],
+      );
+      const conflict = yield* Effect.flip(
+        core.recordUsage(threadId, "route", [{ requestId: "c", usage: unknown }]),
+      );
+      assert.equal(conflict.message, "IDEMPOTENCY_CONFLICT");
+      yield* core.recordUsage(threadId, "another", [{ requestId: "c", usage: unknown }]);
+      assert.deepEqual(
+        yield* sql`SELECT route_instance_id,cached_input_tokens FROM core_usage WHERE provider_request_id='c' ORDER BY route_instance_id`,
+        [
+          { route_instance_id: "another", cached_input_tokens: null },
+          { route_instance_id: "route", cached_input_tokens: 80 },
+        ],
+      );
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
   "C3-06 aggregate parent and native child observations stay attributable and unbilled",
   () =>
     Effect.gen(function* () {

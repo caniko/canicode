@@ -185,6 +185,7 @@ function makeOmpRuntime(
         managed && options.openWire
           ? yield* options
               .openWire({
+                instanceId: options.instanceId,
                 binary: resolved.spawn.command,
                 runtimeMode: input.runtimePolicy.runtimeMode,
                 ...(governed && input.threadId && input.modelSelection
