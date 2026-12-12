@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Tests use real Git worktrees and filesystem metadata to exercise trust and cache boundaries.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -12,6 +13,7 @@ import * as Effect from "effect/Effect";
 
 import {
   buildCleanDirenvProbeBaseline,
+  buildHookFreeBorrowedShellCommand,
   composeWorkspaceConsumerEnv,
   layerWorkspaceEnvironment,
   makeWorkspaceEnvironmentResolver,
@@ -19,7 +21,9 @@ import {
   runDirenvProcess,
   WorkspaceEnvironmentService,
   workspaceBaselineFingerprint,
+  type WorkspaceEnvironmentChangeEvent,
   type WorkspaceEnvironmentDelta,
+  type WorkspaceEnvironmentResolverOptions,
 } from "./workspaceEnvironment.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -69,6 +73,246 @@ async function exported(path: string, delta: WorkspaceEnvironmentDelta = {}, fil
     ...delta,
   });
 }
+
+describe("workspace environment review and approvals", () => {
+  it("only publishes changed redacted state, isolates listeners and stops after unsubscribe", async () => {
+    const resolver = makeWorkspaceEnvironmentResolver({
+      promotionActive: async () => false,
+      runDirenv: ([command]) =>
+        command === "status" ? Promise.resolve(report(rc, 0)) : exported(rc, { TOKEN: "secret" }),
+    });
+    const request = { cwd, baselineGeneration };
+    const events: WorkspaceEnvironmentChangeEvent[] = [];
+    resolver.subscribe(() => {
+      throw new Error("broken subscriber");
+    });
+    const unsubscribe = resolver.subscribe((event) => events.push(event));
+    const initial = await resolver.resolve(request);
+    await resolver.resolve(request);
+    await NodeFSP.appendFile(rc, "use flake\n");
+    const changed = await resolver.resolve(request);
+    await resolver.invalidate(cwd);
+    unsubscribe();
+    await resolver.resolve(request);
+    if (initial.status !== "ready" || changed.status !== "ready") throw new Error("expected ready");
+    expect(initial.generation).not.toBe(changed.generation);
+    expect(events).toEqual([
+      {
+        kind: "resolved",
+        cwd,
+        canonicalCwd: cwd,
+        status: "ready",
+        source: "approved-local",
+        generation: initial.generation,
+      },
+      {
+        kind: "resolved",
+        cwd,
+        canonicalCwd: cwd,
+        status: "ready",
+        source: "approved-local",
+        generation: changed.generation,
+      },
+      { kind: "invalidated", cwd, canonicalCwd: cwd },
+    ]);
+  });
+
+  it("inspects approved local state without running the hook and drops stale cache metadata", async () => {
+    const runDirenv = vi.fn<NonNullable<WorkspaceEnvironmentResolverOptions["runDirenv"]>>(
+      async ([command]) => (command === "status" ? report(rc, 0) : exported(rc)),
+    );
+    const resolver = makeWorkspaceEnvironmentResolver({
+      promotionActive: async () => false,
+      runDirenv,
+    });
+    const request = { cwd, baselineGeneration };
+    const cold = await resolver.inspect(request);
+    expect(cold).toMatchObject({
+      status: "ready",
+      source: "approved-local",
+      rcPath: rc,
+      canApprove: false,
+    });
+    expect(cold).not.toHaveProperty("generation");
+    expect(runDirenv.mock.calls.map(([args]) => args)).toEqual([["status", "--json"]]);
+
+    const reloaded = await resolver.reload(request);
+    expect(reloaded.generation).toBeDefined();
+    expect(await resolver.inspect(request)).toEqual(reloaded);
+    await NodeFSP.appendFile(rc, "# changed\n");
+    expect(await resolver.inspect(request)).toEqual(cold);
+    expect(runDirenv.mock.calls.filter(([[command]]) => command === "export")).toHaveLength(1);
+  });
+
+  it("refuses a stale revision and sends a clean environment to explicit allow", async () => {
+    let allowed = 1;
+    const runDirenv = vi.fn<NonNullable<WorkspaceEnvironmentResolverOptions["runDirenv"]>>(
+      async ([command], { env }) => {
+        if (command === "allow") {
+          expect(env).not.toHaveProperty("T3_ACP_MCP_TOKEN");
+          expect(env).not.toHaveProperty("T3CODE_THREAD_ID");
+          expect(env).not.toHaveProperty("DIRENV_DIFF");
+          allowed = 0;
+          return "";
+        }
+        return command === "status"
+          ? report(rc, allowed)
+          : exported(rc, { TOKEN: "exported-secret" });
+      },
+    );
+    const resolver = makeWorkspaceEnvironmentResolver({
+      hostEnvironment: { T3_ACP_MCP_TOKEN: "host-secret" },
+      promotionActive: async () => false,
+      runDirenv,
+    });
+    const events: WorkspaceEnvironmentChangeEvent[] = [];
+    resolver.subscribe((event) => events.push(event));
+    const request = {
+      cwd,
+      providerRoot: `${cwd}${NodePath.sep}.`,
+      baselineGeneration,
+      selectionVars: { T3CODE_THREAD_ID: "selection-secret" },
+    };
+    const initial = await resolver.inspect({ ...request, includeReview: true });
+    expect(initial).toMatchObject({ status: "not-allowed", canApprove: true });
+    if (!initial.review) throw new Error("expected review");
+    const content = "use flake\nexport API_TOKEN=edited-secret\n";
+    await NodeFSP.writeFile(rc, content);
+    const approval = { ...request, expectedRcPath: rc };
+    await expect(
+      resolver.approve({ ...approval, expectedRcRevision: initial.review.rcRevision }),
+    ).rejects.toThrow("changed since review");
+    const expectedRcRevision = NodeCrypto.createHash("sha256").update(content).digest("hex");
+    const otherRc = NodePath.join(cwd, ".other");
+    const alias = NodePath.join(root, "workspace-alias");
+    await NodeFSP.symlink(cwd, alias, "junction");
+    await expect(
+      resolver.approve({
+        ...approval,
+        expectedRcPath: NodePath.join(alias, ".envrc"),
+        expectedRcRevision,
+      }),
+    ).rejects.toThrow("changed since review");
+    await NodeFSP.writeFile(otherRc, content);
+    await expect(
+      resolver.approve({
+        ...approval,
+        expectedRcPath: otherRc,
+        expectedRcRevision,
+      }),
+    ).rejects.toThrow("changed since review");
+    await NodeFSP.rm(rc);
+    await expect(resolver.approve({ ...approval, expectedRcRevision })).rejects.toThrow(
+      "changed since review",
+    );
+    expect(runDirenv.mock.calls.some(([[command]]) => command === "allow")).toBe(false);
+    await NodeFSP.writeFile(rc, content);
+    const result = await resolver.approve({ ...approval, expectedRcRevision });
+    expect(
+      runDirenv.mock.calls.filter(([[command]]) => command === "allow").map(([args]) => args),
+    ).toEqual([["allow", rc]]);
+    expect(result).toMatchObject({ status: "ready", source: "approved-local", canApprove: false });
+    expect(result).not.toHaveProperty("delta");
+    expect(events.map(({ kind }) => kind)).toEqual(["invalidated", "resolved", "approved"]);
+  });
+
+  it.each(["edited", "replaced by a symlink", "removed"] as const)(
+    "revokes approval when the reviewed file is %s during allow",
+    async (change) => {
+      const original = await NodeFSP.readFile(rc);
+      const replacement = NodePath.join(root, ".envrc");
+      await NodeFSP.writeFile(replacement, original);
+      let allowed = 1;
+      const runDirenv = vi.fn<NonNullable<WorkspaceEnvironmentResolverOptions["runDirenv"]>>(
+        async ([command]) => {
+          if (command === "allow") {
+            allowed = 0;
+            if (change === "edited") {
+              await NodeFSP.appendFile(rc, "# edited\n");
+            } else {
+              await NodeFSP.rm(rc);
+              if (change === "replaced by a symlink")
+                await NodeFSP.symlink(replacement, rc, "file");
+            }
+          } else if (command === "deny") {
+            allowed = 2;
+          } else {
+            return report(rc, allowed);
+          }
+          return "";
+        },
+      );
+      const resolver = makeWorkspaceEnvironmentResolver({
+        hostEnvironment: { BASH_ENV: "/host/hook" },
+        promotionActive: async () => false,
+        runDirenv,
+      });
+      const events: WorkspaceEnvironmentChangeEvent[] = [];
+      resolver.subscribe((event) => events.push(event));
+      const request = { cwd, baselineGeneration };
+      await expect(
+        resolver.approve({
+          ...request,
+          expectedRcPath: rc,
+          expectedRcRevision: NodeCrypto.createHash("sha256").update(original).digest("hex"),
+        }),
+      ).rejects.toMatchObject({ _tag: "WorkspaceEnvironmentApprovalError", reason: "changed" });
+      expect(runDirenv.mock.calls.map(([args]) => args)).toEqual([
+        ["status", "--json"],
+        ["allow", rc],
+        ["deny", rc],
+      ]);
+      expect(runDirenv.mock.calls[2]?.[1].env).not.toHaveProperty("BASH_ENV");
+      expect(events).toEqual([{ cwd, canonicalCwd: cwd, kind: "invalidated" }]);
+      expect(await resolver.inspect(request)).toMatchObject({ status: "denied", canApprove: true });
+    },
+  );
+});
+
+describe("hook-free borrowed shell launches", () => {
+  it.each([
+    [
+      "bash",
+      ["--rcfile", ".bashrc", "-ilc", "echo --login", "-l"],
+      ["--noprofile", "--norc", "-ic", "echo --login", "-l"],
+      ["BASH_ENV", "ENV", "PROMPT_COMMAND"],
+    ],
+    [
+      "zsh",
+      ["-l", "-o", "nopromptsp"],
+      ["--no-rcs", "--no-globalrcs", "-o", "nopromptsp"],
+      ["ZDOTDIR", "ENV"],
+    ],
+    ["fish", ["--login", "-c", "echo hello"], ["--no-config", "-c", "echo hello"], []],
+    [
+      "nu",
+      ["--login", "-c", "print 1", "--env-config", "env.nu"],
+      ["--no-config-file", "-c", "print 1"],
+      [],
+    ],
+    [
+      "C:\\Program Files\\PowerShell\\pwsh.exe",
+      ["-Login", "-NoExit", "-Command", "echo '-Login'"],
+      ["-NoProfile", "-NoExit", "-Command", "echo '-Login'"],
+      [],
+    ],
+    ["sh", ["-l", "-c", "echo hello"], ["-c", "echo hello"], ["ENV", "BASH_ENV"]],
+  ] as const)(
+    "removes %s startup hooks without rewriting command text",
+    (shell, args, expected, envUnsets) => {
+      expect(buildHookFreeBorrowedShellCommand(shell, args)).toEqual({
+        args: expected,
+        hookFree: true,
+        envUnsets,
+      });
+    },
+  );
+
+  it("does not claim unknown shells or startup-option overrides are hook-free", () => {
+    expect(buildHookFreeBorrowedShellCommand("unknown", ["-l"]).hookFree).toBe(false);
+    expect(buildHookFreeBorrowedShellCommand("zsh", ["+o", "rcs"]).hookFree).toBe(false);
+  });
+});
 
 describe("workspace environment probing", () => {
   it.each([
@@ -671,7 +915,134 @@ async function borrowFixture(
   };
 }
 
+it("reviews a borrowed worktree without exposing env values, and reloads the provider", async () => {
+  const { resolver, request, exports, setWorktreeTrust } = await borrowFixture(() => ({
+    TOKEN: "exported-secret",
+  }));
+  const matching = await resolver.inspect({ ...request, includeReview: true });
+  expect(matching).toMatchObject({
+    status: "ready",
+    source: "borrowed-provider",
+    canApprove: true,
+    review: { matchesProvider: true },
+  });
+  expect(matching).not.toHaveProperty("delta");
+  expect(JSON.stringify(matching)).not.toMatch(/exported-secret|DIRENV_DIFF/);
+  expect(matching).not.toHaveProperty("generation");
+  expect(exports).toEqual([]);
+  const reloaded = await resolver.reload(request);
+  expect(reloaded.generation).toBeDefined();
+  expect(await resolver.inspect(request)).toMatchObject({
+    generation: reloaded.generation,
+    resolvedAtMs: reloaded.resolvedAtMs,
+  });
+  expect(exports).toEqual([request.providerRoot]);
+  const changedRc = NodePath.join(request.cwd, ".envrc");
+  const changedContent = `use flake\nexport TOKEN=embedded-secret\n${"# comment-secret\n".repeat(900)}`;
+  await NodeFSP.writeFile(changedRc, changedContent);
+  setWorktreeTrust(2);
+  const inspection = await resolver.inspect({ ...request, includeReview: true });
+  expect(inspection).toMatchObject({
+    status: "denied",
+    canApprove: true,
+    review: {
+      rcPath: changedRc,
+      rcRevision: NodeCrypto.createHash("sha256").update(changedContent).digest("hex"),
+      providerRcPath: rc,
+      matchesProvider: false,
+      truncated: true,
+      diffTruncated: true,
+    },
+  });
+  expect(inspection.review?.diffPreview).toContain("+use flake");
+  expect(inspection.review?.diffPreview).toContain("-strict_env");
+  expect(JSON.stringify(inspection)).not.toMatch(
+    /embedded-secret|comment-secret|exported-secret|DIRENV_DIFF/,
+  );
+});
+
 describe("verified worktree borrowing", () => {
+  it.each(["destination", "provider"] as const)(
+    "rejects a %s checkout whose admin directory is outside the worktree registry",
+    async (which) => {
+      const { resolver, request, exports } = await borrowFixture();
+      const target = which === "destination" ? request.cwd : NodePath.join(root, "linked-provider");
+      if (which === "provider") {
+        await run("git", ["worktree", "add", "--detach", "-q", target], {
+          cwd: request.providerRoot,
+        });
+      }
+      const candidate = which === "destination" ? request : { ...request, providerRoot: target };
+      expect(await resolver.inspect(candidate)).toMatchObject({
+        status: "ready",
+        source: "borrowed-provider",
+      });
+
+      const dotGit = NodePath.join(target, ".git");
+      const commonDir = NodePath.join(request.providerRoot, ".git");
+      const { stdout } = await run("git", ["rev-parse", "--absolute-git-dir"], { cwd: target });
+      const detachedAdminDir = NodePath.join(root, "unregistered");
+      await NodeFSP.rename(stdout.trimEnd(), detachedAdminDir);
+      await NodeFSP.writeFile(dotGit, `gitdir: ${detachedAdminDir}\n`);
+      await NodeFSP.writeFile(NodePath.join(detachedAdminDir, "commondir"), `${commonDir}\n`);
+
+      expect(await resolver.inspect(candidate)).toMatchObject({
+        status: "not-allowed",
+        canApprove: true,
+      });
+      expect(await resolver.resolveWithVerifiedBorrow(candidate)).toMatchObject({
+        status: "error",
+      });
+      expect(exports).toEqual([]);
+    },
+  );
+
+  it("invalidates borrowers and descendants after a provider or canonical parent is removed", async () => {
+    const { resolver, request, exports } = await borrowFixture();
+    const child = NodePath.join(request.providerRoot, "nested");
+    await NodeFSP.mkdir(child);
+    await NodeFSP.copyFile(rc, NodePath.join(child, ".envrc"));
+    const descendant = { cwd: child, baselineGeneration };
+    const borrowed = await resolver.resolveWithVerifiedBorrow(request);
+    const local = await resolver.resolve(descendant);
+    if (borrowed.status !== "ready" || local.status !== "ready") throw new Error("expected ready");
+    const events: WorkspaceEnvironmentChangeEvent[] = [];
+    resolver.subscribe((event) => {
+      if (event.kind === "invalidated") events.push(event);
+    });
+    const affected = [request.providerRoot, request.cwd, child].sort();
+    const invalidated = () =>
+      events
+        .splice(0)
+        .map(({ canonicalCwd }) => canonicalCwd)
+        .sort();
+
+    await resolver.invalidate(request.providerRoot);
+    expect(invalidated()).toEqual(affected);
+    await resolver.invalidate(request.providerRoot);
+    expect(invalidated()).toEqual([request.providerRoot, request.cwd].sort());
+    expect(await resolver.inspect(request)).not.toHaveProperty("generation");
+    expect(await resolver.inspect(descendant)).not.toHaveProperty("generation");
+    expect(exports).toEqual([request.providerRoot, child]);
+
+    const nextBorrowed = await resolver.resolveWithVerifiedBorrow(request);
+    const nextLocal = await resolver.resolve(descendant);
+    if (nextBorrowed.status !== "ready" || nextLocal.status !== "ready") {
+      throw new Error("expected ready after invalidation");
+    }
+    expect(nextBorrowed.generation).not.toBe(borrowed.generation);
+    expect(nextLocal.generation).not.toBe(local.generation);
+    await resolver.invalidate(root);
+    expect(invalidated()).toEqual([...affected, root].sort());
+    await resolver.resolveWithVerifiedBorrow(request);
+    await resolver.resolve(descendant);
+    const alias = NodePath.join(root, "provider-alias");
+    await NodeFSP.symlink(request.providerRoot, alias, "junction");
+    await NodeFSP.rm(request.providerRoot, { recursive: true });
+    await resolver.invalidate(alias, { canonicalCwd: request.providerRoot });
+    expect(invalidated()).toEqual(affected);
+  });
+
   it("borrows only a matching provider and rebinds explicit roots", async () => {
     const { resolver, exports, request } = await borrowFixture((provider) => ({
       PROJECT_ROOT: provider,

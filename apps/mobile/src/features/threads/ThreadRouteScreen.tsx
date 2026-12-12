@@ -104,6 +104,7 @@ import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-s
 import { useSelectedThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace";
+import { useCanOpenWorkspaceEnvironment } from "../../state/workspace-environment";
 import {
   isThreadEligibleForWorkspaceMove,
   isThreadIdleForWorkspaceMove,
@@ -603,7 +604,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 function ThreadRouteHeader(
   props: Omit<
     ComponentProps<typeof ThreadHeader>,
-    "subtitle" | "onMoveWorkspace" | "moveWorkspaceDisabled"
+    "subtitle" | "onMoveWorkspace" | "moveWorkspaceDisabled" | "onWorkspaceEnvironment"
   > & {
     readonly thread: EnvironmentThreadShell;
     readonly project: EnvironmentProject | null;
@@ -617,6 +618,7 @@ function ThreadRouteHeader(
   const projectGroupingSettings = useMobileProjectGroupingSettings();
   const { thread, project, statusLabel, environmentLabel, originLabel, ...headerProps } = props;
   const canMoveWorkspace = useCanMoveThreadWorkspace(thread.environmentId);
+  const canOpenWorkspaceEnvironment = useCanOpenWorkspaceEnvironment(thread.environmentId);
   const projectTitle = project
     ? resolveProjectDisplayTitle(project, projects, projectGroupingSettings)
     : null;
@@ -627,6 +629,18 @@ function ThreadRouteHeader(
       {...headerProps}
       subtitle={subtitle}
       moveWorkspaceDisabled={!isThreadIdleForWorkspaceMove(thread)}
+      onWorkspaceEnvironment={
+        canOpenWorkspaceEnvironment && (thread.worktreePath || project?.workspaceRoot)
+          ? () =>
+              navigation.dispatch(
+                StackActions.push("ThreadWorkspace", {
+                  environmentId: thread.environmentId,
+                  threadId: thread.id,
+                  mode: "environment",
+                }),
+              )
+          : undefined
+      }
       onMoveWorkspace={
         !props.draft && canMoveWorkspace && isThreadEligibleForWorkspaceMove(thread)
           ? () =>

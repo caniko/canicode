@@ -23,6 +23,15 @@ import { useEffect, useRef, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import * as Dialog from "../../components/ui/Dialog";
+import {
+  useWorkspaceEnvironmentReview,
+  useWorkspaceEnvironmentReviewAccess,
+  type WorkspaceEnvironmentState,
+  type WorkspaceEnvironmentTarget,
+} from "../../state/workspace-environment";
+import type { WorkspaceEnvironmentSnapshot } from "@t3tools/contracts";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -41,12 +50,13 @@ import {
   failedThreadWorkspaceMoves,
   useCanMoveThreadWorkspace,
   type useMissingWorkspace,
+  useThreadWorkspaceEnvironment,
 } from "./useThreadWorkspace";
 
 type WorkspaceTarget = {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly mode: "project" | "scratch";
+  readonly mode: "project" | "scratch" | "environment" | "review-environment";
 };
 
 export function MissingWorkspaceCard({
@@ -96,6 +106,197 @@ export function MissingWorkspaceCard({
         tone="text"
         onPress={workspace.check}
       />
+    </View>
+  );
+}
+
+function useWorkspaceStatusLabel(snapshot: WorkspaceEnvironmentSnapshot | undefined) {
+  const gt = useGT();
+  switch (snapshot?.status) {
+    case "ready":
+      return snapshot.source === "borrowed-provider"
+        ? gt`Using the primary checkout's environment`
+        : gt`Workspace environment approved`;
+    case "not-allowed":
+      return gt`.envrc needs approval`;
+    case "denied":
+      return gt`.envrc was denied`;
+    case "error":
+      return gt`Workspace environment failed`;
+    default:
+      return null;
+  }
+}
+
+export function WorkspaceEnvironmentCard({
+  thread,
+  workspace,
+  inline = false,
+}: {
+  readonly thread: EnvironmentThreadShell;
+  readonly workspace: WorkspaceEnvironmentState;
+  readonly inline?: boolean;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const status = useWorkspaceStatusLabel(workspace.snapshot);
+  const reload = workspace.reload;
+  if (!status && !reload && !workspace.loading && !workspace.failed) return null;
+  return (
+    <View
+      className={
+        workspace.blocked
+          ? "mb-2 gap-2 rounded-2xl border border-warning-border bg-warning p-3"
+          : "gap-2"
+      }
+    >
+      {status ? (
+        <Text
+          accessibilityRole={workspace.blocked ? "alert" : undefined}
+          className={
+            workspace.blocked ? "font-t3-medium text-warning-foreground" : "font-t3-medium"
+          }
+        >
+          {status}
+        </Text>
+      ) : null}
+      {!inline && workspace.failed ? (
+        <Text>{gt`Could not read the workspace environment.`}</Text>
+      ) : null}
+      {workspace.canReview ? (
+        <Button
+          label={gt`Review & approve .envrc`}
+          disabled={workspace.loading}
+          onPress={() =>
+            navigation.dispatch(
+              StackActions.push("ThreadWorkspace", {
+                environmentId: thread.environmentId,
+                threadId: thread.id,
+                mode: "review-environment",
+              } satisfies WorkspaceTarget),
+            )
+          }
+        />
+      ) : null}
+      {reload ? (
+        <Button
+          label={
+            inline
+              ? gt({ context: "verb, refresh workspace environment" })`Reload`
+              : gt`Reload workspace environment`
+          }
+          loading={workspace.loading}
+          disabled={workspace.loading}
+          tone="text"
+          onPress={async () => {
+            const result = await reload();
+            if (result === false) Dialog.alert(gt`Could not reload the workspace environment.`);
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function WorkspaceEnvironmentReviewBody({
+  target,
+  onClose,
+}: {
+  readonly target: WorkspaceEnvironmentTarget;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const { snapshot, review, error, approving, approved, confirm } =
+    useWorkspaceEnvironmentReview(target);
+  const status = useWorkspaceStatusLabel(snapshot);
+  return (
+    <>
+      <Text className="font-mono text-xs">{snapshot?.canonicalCwd ?? target.input.cwd}</Text>
+      {status ? (
+        <Text className={snapshot?.status === "denied" ? "text-warning-foreground" : undefined}>
+          {status}
+        </Text>
+      ) : null}
+      {error !== null ? (
+        <Text accessibilityRole="alert">
+          {errorDisplayMessage(error, messages) ?? gt`Could not load the .envrc review.`}
+        </Text>
+      ) : approved ? null : review ? (
+        <>
+          <Text className="font-mono text-xs">{review.rcPath}</Text>
+          <Text className="text-xs text-foreground-secondary">{gt`Reviewed revision`}</Text>
+          <Text selectable className="font-mono text-xs">
+            {review.rcRevision}
+          </Text>
+          <Text>{gt`Approving allows direnv to run this file as shell code.`}</Text>
+          <Text className="font-t3-medium">{gt`Redacted .envrc preview`}</Text>
+          <Text selectable className="rounded-xl bg-subtle p-3 font-mono text-xs">
+            {review.rcPreview}
+          </Text>
+          {review.truncated ? (
+            <Text accessibilityRole="alert">{gt`The preview is incomplete. Approval is unavailable.`}</Text>
+          ) : null}
+        </>
+      ) : (
+        <Text>{snapshot ? gt`No .envrc review available.` : gt`Reading .envrc…`}</Text>
+      )}
+      {confirm ? (
+        <Button
+          label={gt`Approve .envrc`}
+          tone="primary"
+          loading={approving}
+          disabled={approving}
+          onPress={confirm}
+        />
+      ) : null}
+      <Button
+        label={approved ? gt`Done` : gt`Cancel`}
+        tone="text"
+        disabled={approving}
+        onPress={onClose}
+      />
+    </>
+  );
+}
+
+function WorkspaceEnvironmentSheet({ environmentId, threadId, mode }: WorkspaceTarget) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const thread = useThreadShell({ environmentId, threadId });
+  const workspace = useThreadWorkspaceEnvironment(thread);
+  const canReview = useWorkspaceEnvironmentReviewAccess(environmentId);
+  const reviewMode = mode === "review-environment";
+  const close = () => navigation.goBack();
+  const title = reviewMode ? gt`Review & approve .envrc` : gt`Workspace environment`;
+  const target = workspace.target;
+  return (
+    <View collapsable={false} className="flex-1 bg-sheet">
+      <SheetHeader title={title} onClose={close} />
+      <ScreenContent>
+        <NativeScrollView
+          className="flex-1"
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerClassName="gap-3 px-5 pt-4 pb-6"
+        >
+          {reviewMode ? (
+            target && canReview ? (
+              <WorkspaceEnvironmentReviewBody
+                key={JSON.stringify(target.input)}
+                target={target}
+                onClose={close}
+              />
+            ) : (
+              <Text>{gt`No .envrc review available.`}</Text>
+            )
+          ) : thread && target ? (
+            <>
+              <Text className="font-mono text-xs">{target.input.cwd}</Text>
+              <WorkspaceEnvironmentCard thread={thread} workspace={workspace} />
+            </>
+          ) : null}
+        </NativeScrollView>
+      </ScreenContent>
     </View>
   );
 }
@@ -158,7 +359,21 @@ function WorkspaceBadge({ label }: { readonly label: string }) {
 }
 
 export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarget>) {
-  const { environmentId, threadId, mode } = route.params;
+  const { mode } = route.params;
+  return mode === "environment" || mode === "review-environment" ? (
+    <WorkspaceEnvironmentSheet {...route.params} />
+  ) : (
+    <ThreadWorkspaceMoveSheet {...route.params} mode={mode} />
+  );
+}
+
+function ThreadWorkspaceMoveSheet({
+  environmentId,
+  threadId,
+  mode,
+}: Omit<WorkspaceTarget, "mode"> & {
+  readonly mode: "project" | "scratch";
+}) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
@@ -221,7 +436,8 @@ export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarge
   };
   const title = mode === "scratch" ? gt`Continue without project` : gt`Move thread to project`;
   const submit = async (destination: ThreadWorkspaceMoveSelection | null) => {
-    if (destination === null || inFlight.current || !eligible || !idle || completed !== null) return;
+    if (destination === null || inFlight.current || !eligible || !idle || completed !== null)
+      return;
     const fail = (error: string) => {
       const attempt = { target: destination, error };
       failedThreadWorkspaceMoves.set(attemptKey, attempt);

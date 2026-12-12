@@ -102,7 +102,7 @@ const make = Effect.gen(function* () {
     }
     const runtime = Option.getOrUndefined(
       yield* providerSessions
-        .get(providerThread.providerSessionId)
+        .get(providerThread.providerSessionId, { forMcpApp: true })
         .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause))),
     );
     if (runtime === undefined) return yield* fail(input.threadId, "session-stopped");

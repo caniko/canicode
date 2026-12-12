@@ -499,6 +499,10 @@
       "types": "./src/state/workspace.ts",
       "default": "./src/state/workspace.ts"
     },
+    "./state/workspaceEnvironment": {
+      "types": "./src/state/workspaceEnvironment.ts",
+      "default": "./src/state/workspaceEnvironment.ts"
+    },
     "./state/thread-list": {
       "types": "./src/state/threadList.ts",
       "default": "./src/state/threadList.ts"

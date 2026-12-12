@@ -459,13 +459,14 @@ describe("finite environment subscription lifecycle", () => {
 
 describe("environment query lifecycle", () => {
   it.effect(
-    "terminal metadata retains known sessions until a new snapshot and keeps the manager identity",
+    "terminal metadata updates staleness without attachment and retains sessions across reconnects",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeEnvironmentQueryHarness(Effect.void);
         const started = yield* Queue.unbounded<void>();
         const events = yield* Queue.unbounded<TerminalMetadataStreamEvent>();
         const receivedCheckout = yield* Deferred.make<void>();
+        const receivedStale = yield* Deferred.make<void>();
         const receivedEmpty = yield* Deferred.make<void>();
         const checkout: TerminalSummary = {
           threadId: "thread-1",
@@ -473,6 +474,7 @@ describe("environment query lifecycle", () => {
           cwd: "/repo/root/packages/app",
           worktreePath: null,
           status: "running",
+          workspaceEnvironment: { status: "ready", applied: true, stale: false },
           pid: 123,
           exitCode: null,
           exitSignal: null,
@@ -500,8 +502,13 @@ describe("environment query lifecycle", () => {
           (result) => {
             if (!AsyncResult.isSuccess(result)) return;
             observed.push(result.value);
-            if (result.value.length > 0) Deferred.doneUnsafe(receivedCheckout, Exit.void);
-            else Deferred.doneUnsafe(receivedEmpty, Exit.void);
+            if (result.value[0]?.workspaceEnvironment?.stale) {
+              Deferred.doneUnsafe(receivedStale, Exit.void);
+            } else if (result.value.length > 0) {
+              Deferred.doneUnsafe(receivedCheckout, Exit.void);
+            } else {
+              Deferred.doneUnsafe(receivedEmpty, Exit.void);
+            }
           },
           { immediate: true },
         );
@@ -525,14 +532,21 @@ describe("environment query lifecycle", () => {
         expect(selectEnvironmentQueryData(registry.get(atom))).toEqual([checkout]);
         const initialSnapshotId = selectEnvironmentQueryData(registry.get(feed))?.snapshotId;
         expect(initialSnapshotId).toBe("manager-1");
+        const staleCheckout: TerminalSummary = {
+          ...checkout,
+          workspaceEnvironment: { status: "ready", applied: true, stale: true },
+        };
+        yield* Queue.offer(events, { type: "upsert", terminal: staleCheckout });
+        yield* Deferred.await(receivedStale);
+        expect(selectEnvironmentQueryData(registry.get(feed))?.terminals).toEqual([staleCheckout]);
 
         yield* SubscriptionRef.set(harness.supervisorSession, Option.some({ ...session }));
         yield* Queue.take(started);
-        expect(selectEnvironmentQueryData(registry.get(atom))).toEqual([checkout]);
+        expect(selectEnvironmentQueryData(registry.get(atom))).toEqual([staleCheckout]);
 
         yield* SubscriptionRef.update(harness.streamGeneration, (generation) => generation + 1);
         yield* Queue.take(started);
-        expect(selectEnvironmentQueryData(registry.get(atom))).toEqual([checkout]);
+        expect(selectEnvironmentQueryData(registry.get(atom))).toEqual([staleCheckout]);
 
         yield* Queue.offer(events, { type: "snapshot", terminals: [], managerId: "manager-1" });
         yield* Deferred.await(receivedEmpty);

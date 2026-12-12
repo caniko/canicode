@@ -203,6 +203,7 @@ function makeOmpRuntime(
                     options.stopExtension.extensionPath,
                   ],
                 }),
+            extendEnv: false,
             env,
           },
           customModels: readCustomModelEntries(options.settings.customModels).map(

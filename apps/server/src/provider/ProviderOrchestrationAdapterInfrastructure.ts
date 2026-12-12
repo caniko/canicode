@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -60,6 +61,17 @@ const resolveCursorWorkerLaunch = Effect.gen(function* () {
   };
 });
 
+export const layerWorkspaceEnvironment = Layer.unwrap(
+  Effect.gen(function* () {
+    const shared = yield* Effect.serviceOption(WorkspaceEnvironment.WorkspaceEnvironmentService);
+    if (Option.isSome(shared)) {
+      return Layer.succeed(WorkspaceEnvironment.WorkspaceEnvironmentService, shared.value);
+    }
+    const hostEnvironment = yield* HostProcess.Environment;
+    return WorkspaceEnvironment.layerWorkspaceEnvironment({ hostEnvironment });
+  }),
+);
+
 /** Reuse the continuation worker's exact layer reference so memoization shares one queue. */
 export const layer = Layer.mergeAll(
   ClaudeAdapterV2.layerQueryRunner,
@@ -75,11 +87,5 @@ export const layer = Layer.mergeAll(
   CursorSdk.layer,
   layerIdAllocator,
   ProviderContinuationRequests.layer,
-  Layer.unwrap(
-    HostProcess.Environment.pipe(
-      Effect.map((hostEnvironment) =>
-        WorkspaceEnvironment.layerWorkspaceEnvironment({ hostEnvironment }),
-      ),
-    ),
-  ),
+  layerWorkspaceEnvironment,
 );

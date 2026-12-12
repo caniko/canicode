@@ -2026,9 +2026,15 @@ export const layerQueryRunner: Layer.Layer<
             }
           : {}),
         [PortScanner.AGENT_THREAD_ENV]: input.threadId,
-        // Native --mcp-config stdio servers inherit the CLI environment.
-        ...McpProviderSession.operatorRequestCreateEnvironment(input.operatorRequestCreate),
       };
+      for (const name of Object.keys(queryEnv)) {
+        if (McpProviderSession.isBridgeCredentialVariable(name)) delete queryEnv[name];
+      }
+      // Native --mcp-config stdio servers inherit the CLI environment.
+      Object.assign(
+        queryEnv,
+        McpProviderSession.operatorRequestCreateEnvironment(input.operatorRequestCreate),
+      );
       // Claude keys task lists by session, so /clear would start an empty one.
       // Derive the override only from host+instance env so workspace .envrc cannot cross-wire threads.
       setOrDeleteClaudeEnv(
@@ -3704,12 +3710,18 @@ function claudeUserMcpServers(
             command: server.transport.command,
             args: [...server.transport.args],
             env: {
-              ...mcpServerVariableRecord(server.transport.env),
+              ...mcpServerVariableRecord(
+                server.transport.env.filter(
+                  ({ name }) => !McpProviderSession.isReservedBridgeVariable(name),
+                ),
+              ),
               ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
               ...(session.operatorRequestCreate === undefined
                 ? {}
                 : { [PortScanner.AGENT_THREAD_ENV]: session.threadId }),
-              ...McpProviderSession.operatorRequestCreateEnvironment(session.operatorRequestCreate),
+              // Claude inherits these from its CLI; stdio env supports strings, not unsets.
+              [McpProviderSession.OPERATOR_REQUEST_CREATE_ENDPOINT_ENV]: "",
+              [McpProviderSession.OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV]: "",
             },
           }
         : claudeHttpMcpServer(server.transport),
@@ -7363,13 +7375,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     resolvePhysicalWorkspaceSnapshot(targetCwd).pipe(
       Effect.map((outcome) => (outcome.kind === "ok" ? outcome.snapshot.physical : undefined)),
     );
-  const resolveWorkspaceDelta = Effect.fnUntraced(function* (resolvedCwd: string | undefined) {
+  const resolveWorkspaceDelta = Effect.fnUntraced(function* (
+    resolvedCwd: string | undefined,
+    providerRoot: string | undefined,
+  ) {
     if (workspaceEnvironment === undefined || resolvedCwd === undefined) {
       return {} as WorkspaceEnvironmentDelta;
     }
     const baselineGeneration = workspaceBaselineFingerprint(liveHostEnvironment, isWindows);
     const resolution = yield* Effect.suspend(() =>
-      workspaceEnvironment.resolve({ cwd: resolvedCwd, baselineGeneration }),
+      providerRoot !== undefined && providerRoot !== resolvedCwd
+        ? workspaceEnvironment.resolveWithVerifiedBorrow({
+            cwd: resolvedCwd,
+            providerRoot,
+            baselineGeneration,
+          })
+        : workspaceEnvironment.resolve({ cwd: resolvedCwd, baselineGeneration }),
     ).pipe(
       Effect.timeoutOption("160 seconds"),
       Effect.map((maybe): WorkspaceEnvironmentResolution =>
@@ -16784,7 +16805,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 // environment; never resolve or merge workspace direnv deltas (S139).
                 const workspaceDelta = managedEnvironmentLocked
                   ? ({} as WorkspaceEnvironmentDelta)
-                  : yield* resolveWorkspaceDelta(freshPhysicalCwd);
+                  : yield* resolveWorkspaceDelta(
+                      freshPhysicalCwd,
+                      turnInput.runtimePolicy.workspaceProviderRoot,
+                    );
                 return buildClaudeEnvironment(workspaceDelta);
               }),
             );

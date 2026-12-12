@@ -291,6 +291,7 @@ export interface AcpAdapterV2RuntimeInput {
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly withholdProjectStdio?: boolean;
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly workspaceEnvironmentDelta?: WorkspaceEnvironmentDelta;
   readonly resumeSessionId?: string;
@@ -1331,6 +1332,7 @@ interface AcpMcpContext {
   readonly servers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly withholdProjectStdio?: boolean;
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly endpoint?: string;
   readonly authorization?: string;
@@ -1386,6 +1388,7 @@ function acpUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   resolveCommand: (server: string, command: string) => string,
   canicodeHome: string | undefined,
+  inheritedBridgeMask: Readonly<Record<string, string>>,
 ): ReadonlyArray<EffectAcpSchema.McpServer> {
   return servers.map((server) =>
     server.transport.type === "stdio"
@@ -1395,7 +1398,12 @@ function acpUserMcpServers(
           command: resolveCommand(server.name, server.transport.command),
           args: [...server.transport.args],
           env: Object.entries({
-            ...mcpServerVariableRecord(server.transport.env),
+            ...mcpServerVariableRecord(
+              server.transport.env.filter(
+                ({ name }) => !McpProviderSession.isReservedBridgeVariable(name),
+              ),
+            ),
+            ...inheritedBridgeMask,
             ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
           }).map(([name, value]) => ({ name, value })),
         }
@@ -1418,6 +1426,7 @@ export function acpMcpContext(
   callLauncher: string | undefined,
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
   canicodeHome?: string,
+  hostEnvironment?: NodeJS.ProcessEnv,
 ): AcpMcpContext {
   if (session === undefined) {
     return {
@@ -1431,9 +1440,31 @@ export function acpMcpContext(
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
+  const processEnvironment: NodeJS.ProcessEnv = {
+    // Keep the terminal fallback for agents that don't expose the injected MCP tools.
+    T3CODE_THREAD_ID: session.threadId,
+    ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
+    T3_ACP_MCP_ENDPOINT: session.endpoint,
+    T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
+    T3_ACP_MCP_NODE: self.command,
+    ...(self.entrypoint === undefined ? {} : { T3_ACP_MCP_ENTRYPOINT: self.entrypoint }),
+    ...(callLauncher === undefined ? {} : { T3_ACP_MCP_CALL: callLauncher }),
+  };
+  // ACP has no env-unset field. Empty overrides prevent an agent that merges its
+  // own environment into stdio launches from passing on the terminal fallback.
+  const inheritedBridgeMask = Object.fromEntries(
+    [...Object.keys(hostEnvironment ?? {}), ...Object.keys(processEnvironment)]
+      .filter(McpProviderSession.isBridgeCredentialVariable)
+      .map((name) => [name, ""]),
+  );
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand, canicodeHome);
+  const userServers = acpUserMcpServers(
+    session.tools?.servers ?? [],
+    resolveCommand,
+    canicodeHome,
+    inheritedBridgeMask,
+  );
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const gatewayPrefix = `${session.endpoint}/up/`;
@@ -1445,6 +1476,7 @@ export function acpMcpContext(
       sourceServers.filter((server) => !isRouted(server)),
       resolveCommand,
       canicodeHome,
+      inheritedBridgeMask,
     ),
     ...sourceServers.filter(isRouted).map((server) => ({
       name: server.name,
@@ -1501,19 +1533,9 @@ export function acpMcpContext(
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     ...(bridgeToolExposure === undefined ? {} : { bridgeToolExposure }),
-    processEnvironment: {
-      // The thread id every process the agent starts inherits, so a tool run
-      // from its shell can find its T3 thread. Claude and Codex sessions set
-      // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
-      // because this package cannot reach apps/server).
-      T3CODE_THREAD_ID: session.threadId,
-      ...(canicodeHome === undefined ? {} : { CANICODE_HOME: canicodeHome }),
-      T3_ACP_MCP_ENDPOINT: session.endpoint,
-      T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
-      T3_ACP_MCP_NODE: self.command,
-      ...(self.entrypoint === undefined ? {} : { T3_ACP_MCP_ENTRYPOINT: self.entrypoint }),
-      ...(callLauncher === undefined ? {} : { T3_ACP_MCP_CALL: callLauncher }),
-    },
+    processEnvironment,
+    withholdProjectStdio:
+      "withholdProjectStdio" in session && session.withholdProjectStdio === true,
   };
 }
 
@@ -1522,6 +1544,9 @@ function acpMcpActivation(context: AcpMcpContext) {
     mcpServers: context.servers,
     acpMcpServers: context.acpServers,
     httpMcpServers: context.httpServers,
+    ...(context.withholdProjectStdio === undefined
+      ? {}
+      : { withholdProjectStdio: context.withholdProjectStdio }),
   };
 }
 
@@ -2895,6 +2920,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
       callLauncher,
       (server, command) => commands.get(server) ?? command,
       host.paths.baseDir,
+      hostEnvironment,
     );
   });
   const driver = flavor.driver;
@@ -2982,7 +3008,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           readonly baselineGeneration: string;
           readonly delta: WorkspaceEnvironmentDelta | undefined;
         };
-        const resolveWorkspaceDelta = Effect.fnUntraced(function* (cwd: string) {
+        const resolveWorkspaceDelta = Effect.fnUntraced(function* (
+          cwd: string,
+          providerRoot: string | undefined,
+        ) {
           if (
             !shouldResolveWorkspaceEnvironment ||
             input.runtimePolicy.maxRuntimeMode !== undefined ||
@@ -2995,7 +3024,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             hostPlatform === "win32",
           );
           const resolution = yield* Effect.suspend(() =>
-            workspaceEnvironment.resolve({ cwd, baselineGeneration }),
+            providerRoot !== undefined && providerRoot !== cwd
+              ? workspaceEnvironment.resolveWithVerifiedBorrow({
+                  cwd,
+                  providerRoot,
+                  baselineGeneration,
+                })
+              : workspaceEnvironment.resolve({ cwd, baselineGeneration }),
           ).pipe(
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterrupts(cause),
@@ -4056,6 +4091,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
+            withholdProjectStdio:
+              mcpContext.withholdProjectStdio === true ||
+              input.runtimePolicy.maxRuntimeMode !== undefined ||
+              input.runtimePolicy.disableNativeSubagents === true,
             ...(mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
@@ -9804,9 +9843,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             Effect.andThen(clientTerminals.checkCapacity),
                             Effect.andThen(
                               Effect.uninterruptible(
-                                resolveWorkspaceDelta(targetCwd).pipe(
-                                  Effect.map((result) => result.delta),
-                                ),
+                                resolveWorkspaceDelta(
+                                  targetCwd,
+                                  targetCwd === workspace.cwd
+                                    ? input.runtimePolicy.workspaceProviderRoot
+                                    : undefined,
+                                ).pipe(Effect.map((result) => result.delta)),
                               ),
                             ),
                           ),
@@ -10454,7 +10496,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const cwd = shouldResolveWorkspaceEnvironment
             ? yield* canonicalCwd(sessionCwd)
             : sessionCwd;
-          const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(cwd);
+          const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(
+            cwd,
+            input.runtimePolicy.workspaceProviderRoot,
+          );
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
@@ -10553,7 +10598,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const cwd = shouldResolveWorkspaceEnvironment
               ? yield* canonicalCwd(sessionCwd)
               : sessionCwd;
-            const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(cwd);
+            const { baselineGeneration, delta } = yield* resolveWorkspaceDelta(
+              cwd,
+              input.runtimePolicy.workspaceProviderRoot,
+            );
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
             const replacementRuntime = yield* flavor
               .makeRuntime(

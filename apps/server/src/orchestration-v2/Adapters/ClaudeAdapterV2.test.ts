@@ -573,7 +573,10 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
               type: "stdio",
               command: "npx",
               args: ["-y", "@supabase/mcp-server-supabase"],
-              env: [{ name: "SUPABASE_ACCESS_TOKEN", value: "token", sensitive: true }],
+              env: [
+                { name: "SUPABASE_ACCESS_TOKEN", value: "token", sensitive: true },
+                { name: "t3_acp_mcp_authorization", value: "Bearer forbidden", sensitive: true },
+              ],
             },
           },
           {
@@ -623,8 +626,8 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           env: {
             SUPABASE_ACCESS_TOKEN: "token",
             T3CODE_THREAD_ID: threadId,
-            CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "http://127.0.0.1:43123/mcp",
-            CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "Bearer create-only-token",
+            CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "",
+            CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "",
           },
         },
         gmail,
@@ -1531,7 +1534,15 @@ describe("ClaudeAdapterV2 user tools", () => {
         );
 
         assert.deepInclude(openedOptions?.mcpServers ?? {}, {
-          docs: { type: "stdio", command: "npx", args: ["docs-mcp"], env: {} },
+          docs: {
+            type: "stdio",
+            command: "npx",
+            args: ["docs-mcp"],
+            env: {
+              CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT: "",
+              CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "",
+            },
+          },
         });
         const settings = openedOptions?.settings;
         assert.deepEqual(typeof settings === "object" ? settings.skillOverrides : undefined, {

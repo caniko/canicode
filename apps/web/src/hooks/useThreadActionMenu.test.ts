@@ -38,6 +38,15 @@ function recordEffect(action: string) {
 
 vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("./useAcpNativeSessions", () => ({ readEnvironmentSupportsSessionResume: () => false }));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => false }));
+vi.mock("../state/workspaceEnvironment", () => ({
+  reloadWorkspaceEnvironment: vi.fn(),
+  useWorkspaceEnvironmentReviewPermission: () => false,
+  useWorkspaceEnvironmentStatus: () => null,
+  workspaceEnvironmentReloadPermissionAtom: () => null,
+  workspaceEnvironmentTarget: () => null,
+}));
+vi.mock("../worktreeEnvrcApproval", () => ({ openWorktreeEnvrcApproval: vi.fn() }));
 vi.mock("../components/resumeSessionDialogState", () => ({ openResumeSessionDialog: vi.fn() }));
 vi.mock("../lib/copyThreadTranscript", () => ({ copyThreadTranscript: vi.fn() }));
 vi.mock("react", () => ({
@@ -69,6 +78,7 @@ vi.mock("../state/entities", () => ({
     latestRun: state.latestRun,
   }),
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
+  useQuietThreadShell: () => null,
 }));
 vi.mock("../state/threadWorkspace", () => ({
   openThreadWorkspaceDialog: () => recordEffect("move-workspace"),

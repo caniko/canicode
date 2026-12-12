@@ -12,6 +12,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "resume-session"
   | "pin"
+  | "reload-workspace-environment"
+  | "approve-envrc"
   | "unpin"
   | "settle"
   | "unsettle"
@@ -135,6 +137,8 @@ export interface ThreadActionMenuState {
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
+  readonly canReloadWorkspaceEnvironment?: boolean;
+  readonly canApproveEnvrc?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
@@ -149,6 +153,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "find",
     "new-thread-on-branch",
     "project-settings",
+    "reload-workspace-environment",
+    "approve-envrc",
     "resume-session",
     "mark-unread",
     "share-guest",
@@ -359,6 +365,24 @@ export function buildThreadActionMenuItems(
         { id: "copy-transcript-human", label: resolve(msg("Cleaned thread (Human-friendly)")) },
       ],
     },
+    ...(state.canReloadWorkspaceEnvironment
+      ? [
+          {
+            id: "reload-workspace-environment" as const,
+            label: resolve(msg("Reload workspace environment")),
+            icon: "refresh-cw",
+          },
+        ]
+      : []),
+    ...(state.canApproveEnvrc
+      ? [
+          {
+            id: "approve-envrc" as const,
+            label: resolve(msg("Approve .envrc…")),
+            icon: "shield-check",
+          },
+        ]
+      : []),
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
     ...(state.canResumeSession
       ? [{ id: "resume-session" as const, label: resolve(msg("Resume session…")), icon: "history" }]

@@ -1,6 +1,7 @@
 import {
   applyTerminalAttachStreamEvent,
   EMPTY_TERMINAL_SESSION_STATE,
+  type KnownTerminalSession,
 } from "@t3tools/client-runtime/state/terminal";
 import {
   EnvironmentId,
@@ -10,6 +11,7 @@ import {
   type FilesystemEntryMetadata,
   type ResolvedKeybindingsConfig,
   type TerminalSummary,
+  type TerminalRestartInput,
 } from "@t3tools/contracts";
 import { Cause } from "effect";
 import { compileResolvedKeybindingsConfig, DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
@@ -20,8 +22,10 @@ import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { extractTerminalLinks } from "../terminal-links";
 import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../test/render";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
+import { selectKnownTerminalSessions } from "../state/terminalSessions";
 
 const fixture = vi.hoisted(() => ({
   statusByThreadId: new Map<string, "starting" | "running" | "exited">(),
@@ -34,8 +38,8 @@ const fixture = vi.hoisted(() => ({
   resetSessions: () => {},
   terminalMetadata: (
     _environmentId: EnvironmentId,
-  ): Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<TerminalSummary>>> =>
-    Atom.make(AsyncResult.success([])),
+  ): Atom.Writable<AsyncResult.AsyncResult<ReadonlyArray<TerminalSummary>>> =>
+    Atom.make<AsyncResult.AsyncResult<ReadonlyArray<TerminalSummary>>>(AsyncResult.success([])),
   setMetadataPid: (_thread: ScopedThreadRef, _pid: number) => {},
   setSession: (
     _thread: ScopedThreadRef,
@@ -52,6 +56,7 @@ const fixture = vi.hoisted(() => ({
   surfaceMounts: [] as HTMLElement[],
   reportedSize: null as { cols: number; rows: number } | null,
   resizeCommand: {},
+  restart: vi.fn(),
   runWrite: (): Promise<{ _tag: "Success" } | AsyncResult.Failure<void, unknown>> =>
     Promise.resolve({ _tag: "Success" }),
   runResize: (_input: unknown): Promise<AsyncResult.AsyncResult<unknown, unknown>> =>
@@ -92,7 +97,7 @@ vi.mock("~/terminal/ghostty/surface", () => ({
       }),
   },
 }));
-vi.mock("../state/terminalSessions", async () => {
+vi.mock(import("../state/terminalSessions"), async (original) => {
   const Atom = await import("effect/reactivity/Atom");
   // A strong map, not Atom.family: a family holds weakly, so a GC could hand setSession a new atom.
   const summary = (threadId: ThreadId, pid: number) => ({
@@ -168,6 +173,8 @@ vi.mock("../state/terminalSessions", async () => {
                 status: "running",
                 pid,
                 supportsConditionalWrites: fixture.supportsConditionalWrites,
+                cols: 96,
+                rows: 24,
                 history: "",
                 exitCode: null,
                 exitSignal: null,
@@ -178,10 +185,15 @@ vi.mock("../state/terminalSessions", async () => {
       }),
     });
   };
-  return {
-    attachedTerminalSessionAtom: (environmentId: EnvironmentId, terminal: { threadId: ThreadId }) =>
-      session(environmentId, terminal.threadId),
-  };
+  const actual = await original();
+  const attachedTerminalSessionAtom: typeof actual.attachedTerminalSessionAtom = (
+    environmentId,
+    terminal,
+  ) =>
+    environmentId && terminal
+      ? session(environmentId, ThreadId.make(terminal.threadId))
+      : actual.attachedTerminalSessionAtom(environmentId, terminal);
+  return { ...actual, attachedTerminalSessionAtom };
 });
 vi.mock("../state/session", () => ({
   useEnvironmentScope: () => true,
@@ -210,14 +222,24 @@ vi.mock("../state/server", async () => {
   const config = Atom.make(null);
   return { serverEnvironment: { configValueAtom: () => config } };
 });
-vi.mock("../state/terminal", () => ({
-  terminalEnvironment: {
-    write: {},
-    resize: fixture.resizeCommand,
-    metadata: ({ environmentId }: { environmentId: EnvironmentId }) =>
-      fixture.terminalMetadata(environmentId),
-  },
-}));
+vi.mock("../state/terminal", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { Effect } = await import("effect");
+  const canRestart = Atom.make(true);
+  return {
+    terminalEnvironment: {
+      write: {},
+      resize: fixture.resizeCommand,
+      restart: {
+        permissionAtom: () => canRestart,
+        run: (_registry: unknown, request: { input: TerminalRestartInput }) =>
+          Effect.sync(() => fixture.restart(request)),
+      },
+      metadata: ({ environmentId }: { environmentId: EnvironmentId }) =>
+        fixture.terminalMetadata(environmentId),
+    },
+  };
+});
 vi.mock("../state/preview", () => ({ previewEnvironment: { open: {} } }));
 vi.mock("../state/projects", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
@@ -264,6 +286,7 @@ function Drawer(props: {
   terminalIds?: string[];
   activeTerminalId?: string;
   onActiveTerminalChange?: (terminalId: string) => void;
+  knownTerminalSessions?: ReadonlyArray<KnownTerminalSession>;
 }) {
   const terminalIds = props.terminalIds ?? ["term-1"];
   const activeTerminalId = props.activeTerminalId ?? "term-1";
@@ -275,6 +298,8 @@ function Drawer(props: {
       height={240}
       terminalIds={terminalIds}
       activeTerminalId={activeTerminalId}
+      projectCwd="/repo"
+      knownTerminalSessions={props.knownTerminalSessions}
       terminalGroups={[{ id: "group-1", terminalIds }]}
       activeTerminalGroupId="group-1"
       onSplitTerminal={() => {}}
@@ -312,6 +337,7 @@ function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   fixture.surfaceMounts = [];
   fixture.reportedSize = null;
   fixture.runResize = () => Promise.resolve(AsyncResult.success(undefined));
+  fixture.restart.mockReset();
   fixture.runWrite = () => Promise.resolve({ _tag: "Success" });
   fixture.supportsConditionalWrites = true;
   fixture.metadata.clear();
@@ -336,6 +362,61 @@ it("closes an exited terminal on its own thread after navigating to one reusing 
     vi.runOnlyPendingTimers();
   });
   expect(onCloseTerminal.mock.calls).toEqual([["term-1", original]]);
+});
+
+it.each([1, 2])("restarts one stale shell in place with %i visible panes", async (paneCount) => {
+  const { original: threadRef } = setup("running");
+  fixture.setMetadataPid(threadRef, 123);
+  fixture.sessionEvent(threadRef, "snapshot");
+  const metadataAtom = fixture.terminalMetadata(threadRef.environmentId);
+  const [metadata] = AsyncResult.getOrElse(appAtomRegistry.get(metadataAtom), () => []);
+  if (!metadata) throw new Error("Missing terminal fixture");
+  const stale = {
+    ...metadata,
+    cwd: "/old-worktree",
+    worktreePath: "/old-worktree",
+    workspaceEnvironment: { status: "ready", applied: true, stale: true },
+  } satisfies TerminalSummary;
+  const sibling = { ...metadata, terminalId: "term-2", pid: 125 };
+  const summaries = paneCount === 1 ? [stale] : [stale, sibling];
+  appAtomRegistry.set(metadataAtom, AsyncResult.success(summaries));
+  const knownTerminalSessions = selectKnownTerminalSessions(
+    summaries,
+    threadRef.environmentId,
+    threadRef.threadId,
+  );
+  const onCloseTerminal = vi.fn();
+  fixture.restart.mockReturnValue({ ...stale, pid: 124, history: "" });
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Drawer
+        threadRef={threadRef}
+        knownTerminalSessions={knownTerminalSessions}
+        terminalIds={summaries.map(({ terminalId }) => terminalId)}
+        onCloseTerminal={onCloseTerminal}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await act(async () => {
+    for (const mount of fixture.pendingSurfaces.splice(0)) mount();
+  });
+  const before = [...fixture.surfaceMounts];
+  expect(before).toHaveLength(paneCount);
+  await userEvent.click(screen.getByRole("button", { name: "Restart shell" }));
+  expect(fixture.restart).toHaveBeenCalledExactlyOnceWith({
+    environmentId: threadRef.environmentId,
+    input: {
+      threadId: threadRef.threadId,
+      terminalId: "term-1",
+      expectedPid: 123,
+      cols: 96,
+      rows: 24,
+    },
+  });
+  await act(async () => fixture.sessionEvent(threadRef, "restarted", 124));
+  expect(onCloseTerminal).not.toHaveBeenCalled();
+  expect(fixture.surfaceMounts).toEqual(before);
+  expect(before.every((mount) => mount.isConnected)).toBe(true);
 });
 
 // Thread navigation defaults have no `!terminalFocus`, so they apply in a focused terminal.

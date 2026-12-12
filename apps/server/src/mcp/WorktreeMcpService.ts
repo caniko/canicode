@@ -13,6 +13,8 @@ import {
   type VcsListRefsInput,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -80,6 +82,12 @@ const make = Effect.gen(function* () {
   const taskFolders = yield* TaskFolders.TaskFolders;
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const workspaceEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkspaceEnvironment.WorkspaceEnvironmentService),
+  );
+  const hostEnvironment = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
+  const serviceScope = yield* Effect.scope;
 
   // Serialize handoffs per thread to avoid creating two worktrees and orphaning one.
   const handoffThreadsInFlight = new Set<string>();
@@ -322,6 +330,25 @@ const make = Effect.gen(function* () {
           ).pipe(asOperationFailed("Unable to create the worktree")),
         );
         const worktreePath = worktree.path;
+
+        if (workspaceEnvironment !== undefined && maxRuntimeMode === undefined) {
+          yield* workspaceEnvironment.invalidate(worktreePath).pipe(Effect.ignoreCause);
+          // Binding can interrupt the asking thread; the approved probe need not hold up the handoff.
+          yield* workspaceEnvironment
+            .resolveWithVerifiedBorrow({
+              cwd: worktreePath,
+              providerRoot: projectCwd,
+              baselineGeneration: WorkspaceEnvironment.workspaceBaselineFingerprint(
+                hostEnvironment,
+                platform === "win32",
+              ),
+            })
+            .pipe(
+              Effect.ignoreCause,
+              Effect.interruptible,
+              Effect.forkIn(serviceScope, { startImmediately: true }),
+            );
+        }
 
         const reportFailed = (logMessage: string) =>
           Effect.catchCause((cause: Cause.Cause<unknown>) => {

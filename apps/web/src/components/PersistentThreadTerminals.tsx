@@ -22,7 +22,7 @@ import {
 } from "../rightPanelStore";
 import { useProject, useQuietThreadShell } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
-import { useKnownTerminalSessions, useTerminalDrawerSessions } from "../state/terminalSessions";
+import { useTerminalDrawerSessions } from "../state/terminalSessions";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadTerminalActions } from "./terminal/useThreadTerminalActions";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
@@ -236,6 +236,8 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
           onHeightChange={setTerminalHeight}
           onAddTerminalContext={handleAddTerminalContext}
           terminalLabelsById={terminalLabelsById}
+          knownTerminalSessions={drawerTerminalSessions}
+          projectCwd={project.workspaceRoot}
           terminalLaunchLocationsById={terminalLaunchLocationsById}
         />
       </div>
@@ -287,10 +289,10 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
       ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
       : null;
   const project = useProject(projectRef);
-  const knownTerminalSessions = useKnownTerminalSessions({
-    environmentId: threadRef.environmentId,
-    threadId: threadRef.threadId,
-  });
+  const knownTerminalSessions = useTerminalDrawerSessions(
+    threadRef.environmentId,
+    threadRef.threadId,
+  )?.sessions;
   const threadWorktreePath = serverThread?.worktreePath ?? draftThread?.worktreePath ?? null;
   const activeSummary =
     knownTerminalSessions?.find((session) => session.target.terminalId === surface.activeTerminalId)
@@ -370,6 +372,8 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
       onHeightChange={() => undefined}
       onAddTerminalContext={onAddTerminalContext}
       terminalLabelsById={terminalLabelsById}
+      knownTerminalSessions={knownTerminalSessions}
+      projectCwd={project.workspaceRoot}
       terminalLaunchLocationsById={terminalLaunchLocationsById}
       keybindings={keybindings}
     />

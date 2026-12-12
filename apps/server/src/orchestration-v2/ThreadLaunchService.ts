@@ -53,6 +53,8 @@ import {
   isTemporaryWorktreeBranch,
 } from "@t3tools/shared/git";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -345,6 +347,11 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const workspaceEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkspaceEnvironment.WorkspaceEnvironmentService),
+  );
+  const hostEnvironment = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -994,6 +1001,40 @@ const make = Effect.gen(function* () {
           ),
         }));
         yield* setupTracker.stageStatus(threadId, "checkout", "done");
+      }
+
+      if (
+        workspaceEnvironment !== undefined &&
+        worktreePath !== null &&
+        worktreePath !== project.workspaceRoot &&
+        maxRuntimeMode === undefined
+      ) {
+        const cwd = worktreePath;
+        const taskFolder =
+          input.workspaceStrategy.type === "existing_worktree"
+            ? yield* taskFolders.find(cwd).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const providerRoot =
+          taskFolder?.repositories.find((repository) => repository.worktreePath === cwd)
+            ?.repositoryPath ?? project.workspaceRoot;
+        yield* (
+          createdWorktreePath === cwd ? workspaceEnvironment.invalidate(cwd) : Effect.void
+        ).pipe(
+          Effect.andThen(
+            workspaceEnvironment.resolveWithVerifiedBorrow({
+              cwd,
+              providerRoot,
+              baselineGeneration: WorkspaceEnvironment.workspaceBaselineFingerprint(
+                hostEnvironment,
+                platform === "win32",
+              ),
+            }),
+          ),
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterrupts(cause),
+            () => Effect.void,
+          ),
+        );
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.

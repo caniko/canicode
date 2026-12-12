@@ -104,4 +104,27 @@ describe("selectKnownTerminalSessions", () => {
     expect(selectKnownTerminalSessions([other], environmentA, threadA)).toEqual([]);
     expect(selectKnownTerminalSessions([other], environmentA, threadB)).toBe(beforeB);
   });
+
+  it("reports a stale shell from a metadata-only upsert, without attaching to it", () => {
+    const workspaceEnvironment = {
+      status: "ready",
+      source: "approved-local",
+      applied: true,
+      stale: false,
+    } as const;
+    const original = summary(threadA, "terminal-1", {
+      cwd: "/old-worktree",
+      worktreePath: "/old-worktree",
+      workspaceEnvironment,
+    });
+    const before = selectKnownTerminalSessions([original], environmentA, threadA);
+    const metadata = [
+      { ...original, workspaceEnvironment: { ...workspaceEnvironment, stale: true } },
+    ];
+    const after = selectKnownTerminalSessions(metadata, environmentA, threadA);
+    expect(before[0]?.state.workspaceEnvironment?.stale).toBe(false);
+    expect(after[0]?.state.workspaceEnvironment?.stale).toBe(true);
+    expect(after[0]?.state.summary?.worktreePath).toBe("/old-worktree");
+    expect(attachCalls).toEqual([]);
+  });
 });

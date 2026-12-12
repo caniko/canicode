@@ -41,6 +41,7 @@ import {
   type VcsStatusResult,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 import { isMissingExecutable } from "@t3tools/source-control-core/server/discovery";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
@@ -3021,7 +3022,10 @@ export const makeVcsDriver = Effect.gen(function* () {
 });
 
 export const make = Effect.gen(function* () {
-  const git = yield* makeGitVcsDriverCore();
+  const workspaceEnvironment = yield* Effect.serviceOption(
+    WorkspaceEnvironment.WorkspaceEnvironmentService,
+  );
+  const git = yield* makeGitVcsDriverCore(Option.getOrUndefined(workspaceEnvironment)?.invalidate);
   return GitVcsDriver.of(git);
 });
 

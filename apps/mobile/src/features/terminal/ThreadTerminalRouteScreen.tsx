@@ -9,6 +9,7 @@ import {
   EnvironmentId,
   ThreadId,
   sessionGrantsScope,
+  type TerminalWorkspaceEnvironmentState,
 } from "@t3tools/contracts";
 import { type KnownTerminalSession } from "@t3tools/client-runtime/state/terminal";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -16,7 +17,7 @@ import { AppBar } from "../../components/ui/AppBar";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useAtomMount } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, View } from "react-native";
@@ -46,6 +47,7 @@ import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { terminalEnvironment } from "../../state/terminal";
+import { useWorkspaceEnvironmentReviewAccess } from "../../state/workspace-environment";
 import { environmentSession, readEnvironmentScope } from "../../state/session";
 import { useEnvironmentQuery } from "../../state/query";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -104,6 +106,9 @@ function TerminalHeader(props: {
   readonly sessions: ReadonlyArray<TerminalMenuSession>;
   readonly status: Parameters<typeof getTerminalStatusLabel>[0];
   readonly workspaceRoot: string;
+  readonly workspaceEnvironment: TerminalWorkspaceEnvironmentState | null;
+  readonly canReviewWorkspaceEnvironment: boolean;
+  readonly onRestartShell?: (() => void) | undefined;
   readonly onBack: () => void;
   readonly onCloseTerminal: () => void;
   readonly onDecreaseFontSize: () => void;
@@ -114,6 +119,19 @@ function TerminalHeader(props: {
   const gt = useGT();
   const resolveMessage = useMessages();
   const locale = useFormattingLocale();
+  const workspace = props.workspaceEnvironment;
+  const stale = workspace?.stale === true;
+  const needsApproval =
+    props.canReviewWorkspaceEnvironment &&
+    (workspace?.status === "not-allowed" ||
+      workspace?.status === "denied" ||
+      (workspace?.status === "ready" &&
+        workspace.source === "borrowed-provider" &&
+        !workspace.applied));
+  const workspaceStatus = [
+    stale ? gt`Shell environment is stale` : null,
+    needsApproval ? gt`Review .envrc in Workspace environment` : null,
+  ].filter(Boolean);
   const fontSizeFormat = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
@@ -121,7 +139,7 @@ function TerminalHeader(props: {
   return (
     <AppBar
       title={gt({ context: "screen title" })`Terminal`}
-      subtitle={props.subtitle}
+      subtitle={workspaceStatus.length > 0 ? workspaceStatus.join(" · ") : props.subtitle}
       onBack={props.onBack}
       backInSplitView={{
         accessibilityLabel: gt`Back to chat`,
@@ -150,6 +168,16 @@ function TerminalHeader(props: {
                 icon: "terminal",
                 status: getTerminalStatusLabel(props.status, resolveMessage),
                 items: [
+                  ...(stale && props.onRestartShell
+                    ? [
+                        {
+                          id: "terminal-restart-shell",
+                          title: gt`Restart shell`,
+                          icon: "arrow.clockwise",
+                          onPress: props.onRestartShell,
+                        },
+                      ]
+                    : []),
                   {
                     id: "text-size",
                     title: gt`Text size`,
@@ -436,6 +464,13 @@ function ThreadTerminal(props: {
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
   const clearTerminal = useAtomCommand(terminalEnvironment.clear, "terminal clear");
   const closeTerminal = useAtomCommand(terminalEnvironment.close, "terminal close");
+  const restartTerminalCommand = terminalEnvironment.restart;
+  const restartTerminal = useAtomCommand(restartTerminalCommand, "terminal restart");
+  const canReviewWorkspaceEnvironment = useWorkspaceEnvironmentReviewAccess(
+    selectedThread.environmentId,
+  );
+  const restartPermission = restartTerminalCommand.permissionAtom(selectedThread.environmentId);
+  const canRestartShell = useAtomValue(restartPermission);
   const retryEnvironment = useRetryEnvironment();
   const selectedThreadDetail = useSelectedThreadProjection();
   const selectedThreadDetailWorktreePath =
@@ -492,8 +527,10 @@ function ThreadTerminal(props: {
         exitedTerminalId: terminalId,
       }),
   });
-  const [terminalSessionDriver] = useState(() =>
-    terminalEnvironment.createSession({
+  const [{ terminalSessionDriver, beginRestart, finishRestart }] = useState(() => {
+    // Keep an exit racing the restart from closing the replacement shell.
+    let restarting = false;
+    const terminalSessionDriver = terminalEnvironment.createSession({
       target: {
         environmentId: selectedThread.environmentId,
         threadId: selectedThread.id,
@@ -502,14 +539,27 @@ function ThreadTerminal(props: {
       gridSize: initialAttachGridSize,
       initialInput: pendingLaunch?.initialInput,
       canOperate: () =>
-        readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope),
+        !restarting && readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope),
       onExit: exitNavigation.exited,
       onLiveChange: (live) => {
-        if (live) exitNavigation.restarted();
+        if (live) {
+          exitNavigation.restarted();
+        }
         pasteSession.reset(live);
       },
-    }),
-  );
+    });
+    return {
+      terminalSessionDriver,
+      beginRestart() {
+        if (restarting) return false;
+        restarting = true;
+        return true;
+      },
+      finishRestart() {
+        restarting = false;
+      },
+    };
+  });
   const surfaceRef = useRef<TerminalSurfaceHandle>(null);
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [pendingModifier, setPendingModifier] = useState<PendingModifier | null>(null);
@@ -776,6 +826,36 @@ function ThreadTerminal(props: {
     });
   };
 
+  const restartSession = terminal.summary;
+  const handleRestartShell =
+    restartSession && canRestartShell
+      ? () => {
+          Dialog.confirm({
+            title: gt`Restart shell`,
+            message: gt`This stops the running process and starts a shell in the same folder.`,
+            confirmText: gt`Restart shell`,
+            destructive: true,
+            onConfirm: async () => {
+              const { environmentId, id: threadId } = selectedThread;
+              if (!appAtomRegistry.get(restartPermission) || !beginRestart()) return;
+              const result = await restartTerminal({
+                environmentId,
+                input: {
+                  threadId,
+                  terminalId,
+                  expectedPid: restartSession.pid ?? undefined,
+                  ...terminal.grid,
+                },
+              });
+              finishRestart();
+              if (result._tag !== "Success" || result.value.status === "error") {
+                Dialog.alert(gt`Could not restart the shell.`);
+              }
+            },
+          });
+        }
+      : undefined;
+
   const handleOpenNewTerminal = () => {
     if (!readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)) {
       return;
@@ -904,6 +984,9 @@ function ThreadTerminal(props: {
           hasRunningSubprocess: terminal.hasRunningSubprocess,
         }}
         workspaceRoot={selectedThreadProject.workspaceRoot}
+        workspaceEnvironment={terminal.workspaceEnvironment}
+        canReviewWorkspaceEnvironment={canReviewWorkspaceEnvironment}
+        onRestartShell={handleRestartShell}
         onBack={handleBack}
         onCloseTerminal={handleCloseTerminal}
         onDecreaseFontSize={handleDecreaseFontSize}

@@ -4,11 +4,8 @@ import {
   findHomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { ProjectId } from "@t3tools/contracts";
-import {
-  runAtomCommand,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import type { ProjectId, WorkspaceEnvironmentSnapshot } from "@t3tools/contracts";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   buildThreadWorkspaceMoveCatalog,
@@ -36,6 +33,12 @@ import {
   environmentThreadShells,
   projectAtomOrNone,
 } from "../../state/threads.ts";
+import {
+  useWorkspaceEnvironmentReview,
+  useWorkspaceEnvironmentReviewAccess,
+  type WorkspaceEnvironmentState,
+  type WorkspaceEnvironmentTarget,
+} from "../../state/workspace-environment.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -44,12 +47,13 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { dismissKeyboard, impactHaptic } from "../../ui/uikit.ts";
+import { alert, dismissKeyboard, impactHaptic } from "../../ui/uikit.ts";
 import { requestRevealHomeThread, saveHomeListFilters } from "../home/home-list-filters.ts";
 import {
   failedThreadWorkspaceMoves,
   type MissingWorkspaceState,
   useCanMoveThreadWorkspace,
+  useThreadWorkspaceEnvironment,
 } from "./useThreadWorkspace.ts";
 
 export function MissingWorkspaceCard(props: {
@@ -112,6 +116,234 @@ export function MissingWorkspaceCard(props: {
         compact
         onPress={workspace.check}
       />
+    </View>
+  );
+}
+
+function useWorkspaceStatusLabel(snapshot: WorkspaceEnvironmentSnapshot | undefined) {
+  const m = useMessages();
+  switch (snapshot?.status) {
+    case "ready":
+      return snapshot.source === "borrowed-provider"
+        ? m(msg("Using the primary checkout's environment"))
+        : m(msg("Workspace environment approved"));
+    case "not-allowed":
+      return m(msg(".envrc needs approval"));
+    case "denied":
+      return m(msg(".envrc was denied"));
+    case "error":
+      return m(msg("Workspace environment failed"));
+    default:
+      return null;
+  }
+}
+
+export function WorkspaceEnvironmentCard({
+  thread,
+  workspace,
+  inline = false,
+}: {
+  readonly thread: EnvironmentThreadShell;
+  readonly workspace: WorkspaceEnvironmentState;
+  readonly inline?: boolean;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const status = useWorkspaceStatusLabel(workspace.snapshot);
+  const reload = workspace.reload;
+  if (!status && !reload && !workspace.loading && !workspace.failed) return null;
+  return (
+    <View
+      layout={workspace.blocked ? { gap: 8, padding: 12, borderWidth: 1 } : { gap: 8 }}
+      style={
+        workspace.blocked
+          ? {
+              background: theme.warningBackground,
+              borderColor: theme.warningBorder,
+              cornerRadius: 16,
+            }
+          : {}
+      }
+    >
+      {status ? (
+        <Text
+          fontSize={14}
+          fontWeight="semibold"
+          color={workspace.blocked ? theme.warningForeground : theme.foreground}
+        >
+          {status}
+        </Text>
+      ) : null}
+      {!inline && workspace.failed ? (
+        <Text color={theme.foreground}>{m(msg("Could not read the workspace environment."))}</Text>
+      ) : null}
+      {workspace.canReview ? (
+        <Button
+          label={m(msg("Review & approve .envrc"))}
+          disabled={workspace.loading}
+          onPress={() =>
+            navigation.push("ThreadWorkspace", {
+              environmentId: thread.environmentId,
+              threadId: thread.id,
+              mode: "review-environment",
+            })
+          }
+        />
+      ) : null}
+      {reload ? (
+        <Button
+          label={
+            inline
+              ? m(msg({ context: "verb, refresh workspace environment" })`Reload`)
+              : m(msg("Reload workspace environment"))
+          }
+          disabled={workspace.loading}
+          tone="text"
+          compact
+          onPress={async () => {
+            const result = await reload();
+            if (result === false)
+              alert(
+                m(msg("Could not reload the workspace environment.")),
+                m(msg("Check the connection and try again.")),
+              );
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function WorkspaceEnvironmentReviewBody({
+  target,
+  onClose,
+}: {
+  readonly target: WorkspaceEnvironmentTarget;
+  readonly onClose: () => void;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { snapshot, review, error, approving, approved, confirm } =
+    useWorkspaceEnvironmentReview(target);
+  const status = useWorkspaceStatusLabel(snapshot);
+  return (
+    <>
+      <Text font={mesloRegular} fontSize={12} color={theme.foreground} numberOfLines={0}>
+        {snapshot?.canonicalCwd ?? target.input.cwd}
+      </Text>
+      {status ? (
+        <Text
+          color={snapshot?.status === "denied" ? theme.warningForeground : theme.foreground}
+          numberOfLines={0}
+        >
+          {status}
+        </Text>
+      ) : null}
+      {error !== null ? (
+        <Text color={theme.danger} numberOfLines={0}>
+          {errorDisplayMessage(error, m) ?? m(msg("Could not load the .envrc review."))}
+        </Text>
+      ) : approved ? null : review ? (
+        <>
+          <Text font={mesloRegular} fontSize={12} color={theme.foreground} numberOfLines={0}>
+            {review.rcPath}
+          </Text>
+          <Text fontSize={12} color={theme.secondary}>
+            {m(msg("Reviewed revision"))}
+          </Text>
+          <Text font={mesloRegular} fontSize={12} color={theme.foreground} numberOfLines={0}>
+            {review.rcRevision}
+          </Text>
+          <Text color={theme.foreground} numberOfLines={0}>
+            {m(msg("Approving allows direnv to run this file as shell code."))}
+          </Text>
+          <Text fontWeight="semibold" color={theme.foreground}>
+            {m(msg("Redacted .envrc preview"))}
+          </Text>
+          <View
+            layout={{ padding: 12 }}
+            style={{ background: theme.subtleStrong, cornerRadius: 12 }}
+          >
+            <Text font={mesloRegular} fontSize={12} color={theme.foreground} numberOfLines={0}>
+              {review.rcPreview}
+            </Text>
+          </View>
+          {review.truncated ? (
+            <Text color={theme.warningForeground} numberOfLines={0}>
+              {m(msg("The preview is incomplete. Approval is unavailable."))}
+            </Text>
+          ) : null}
+        </>
+      ) : (
+        <Text color={theme.foreground}>
+          {snapshot ? m(msg("No .envrc review available.")) : m(msg("Reading .envrc…"))}
+        </Text>
+      )}
+      {confirm ? (
+        <Button
+          label={m(msg("Approve .envrc"))}
+          tone="primary"
+          disabled={approving}
+          onPress={confirm}
+        />
+      ) : null}
+      <Button
+        label={approved ? m(msg("Done")) : m(msg("Cancel"))}
+        tone="text"
+        disabled={approving}
+        onPress={onClose}
+      />
+    </>
+  );
+}
+
+function WorkspaceEnvironmentSheet({
+  environmentId,
+  threadId,
+  mode,
+}: DetailRoutes["ThreadWorkspace"]) {
+  const m = useMessages();
+  const theme = useTheme();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const thread = useAtomValue(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
+  const workspace = useThreadWorkspaceEnvironment(thread);
+  const canReview = useWorkspaceEnvironmentReviewAccess(environmentId);
+  const reviewMode = mode === "review-environment";
+  const target = workspace.target;
+  return (
+    <View layout={{ flex: 1 }} style={{ background: theme.sheet }}>
+      <NavigationBar
+        title={{
+          text: reviewMode ? m(msg("Review & approve .envrc")) : m(msg("Workspace environment")),
+        }}
+      />
+      <ScrollPage
+        gap={12}
+        paddingTop={16}
+        paddingHorizontal={20}
+        paddingBottom={24}
+        background={theme.sheet}
+      >
+        {reviewMode ? (
+          target && canReview ? (
+            <WorkspaceEnvironmentReviewBody
+              key={JSON.stringify(target.input)}
+              target={target}
+              onClose={() => navigation.goBack()}
+            />
+          ) : (
+            <Text color={theme.foreground}>{m(msg("No .envrc review available."))}</Text>
+          )
+        ) : thread && target ? (
+          <>
+            <Text font={mesloRegular} fontSize={12} color={theme.foreground} numberOfLines={0}>
+              {target.input.cwd}
+            </Text>
+            <WorkspaceEnvironmentCard thread={thread} workspace={workspace} />
+          </>
+        ) : null}
+      </ScrollPage>
     </View>
   );
 }
@@ -193,13 +425,27 @@ function WorkspaceEmptyState(props: { readonly title: string; readonly detail: s
 }
 
 export function ThreadWorkspaceSheet() {
+  const params = useRoute().params as DetailRoutes["ThreadWorkspace"];
+  const { mode } = params;
+  return mode === "environment" || mode === "review-environment" ? (
+    <WorkspaceEnvironmentSheet {...params} />
+  ) : (
+    <ThreadWorkspaceMoveSheet {...params} mode={mode} />
+  );
+}
+
+function ThreadWorkspaceMoveSheet({
+  environmentId,
+  threadId,
+  mode,
+}: Omit<DetailRoutes["ThreadWorkspace"], "mode"> & {
+  readonly mode: "project" | "scratch";
+}) {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const split = useOptionalSplitView();
   const focused = useIsFocused();
-  const params = useRoute().params as DetailRoutes["ThreadWorkspace"];
-  const { environmentId, threadId, mode } = params;
   const thread = useAtomValue(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
   const current = useAtomValue(projectAtomOrNone(environmentId, thread?.projectId));
   const allProjects = useAtomValue(environmentProjects.projectsAtom);

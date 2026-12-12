@@ -39,6 +39,8 @@ import {
   type ReviewDiffFileStat,
   type ReviewDiffPreviewSource,
   trimAsciiWhitespace,
+  type VcsCreateWorktreeInput,
+  type VcsRemoveWorktreeInput,
   type VcsRef,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
@@ -1119,7 +1121,12 @@ const windowsLongPathConfigEnv = (
 ): NodeJS.ProcessEnv =>
   platform === "win32" ? gitConfigEnv(env, "core.longpaths", "true", platform) : {};
 
-export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {
+export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* (
+  invalidateWorkspaceEnvironment?: (
+    cwd: string,
+    options?: { readonly canonicalCwd?: string },
+  ) => Effect.Effect<void>,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -7459,9 +7466,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
-  const createWorktree: GitVcsDriver.GitVcsDriver["Service"]["createWorktree"] = Effect.fn(
-    "createWorktree",
-  )(function* (input, options) {
+  const createWorktree = Effect.fn("createWorktree")(function* (
+    input: VcsCreateWorktreeInput,
+    options: GitVcsDriver.CreateWorktreeOptions | undefined,
+    onDestination: (cwd: string) => void,
+  ) {
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.refName);
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.newRefName);
     // Git reports the prefix from its physical cwd, so aliases and 8.3 names need no comparison.
@@ -7647,6 +7656,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // Set inside the claim's uninterruptible region: a pending cancel still surfaces as it ends.
     let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
+    onDestination(worktreePath);
     yield* (
       fastCheckout
         ? checkoutCache
@@ -8248,13 +8258,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return empty && (yield* removeEmptyDirectory(target));
   });
 
-  const removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = Effect.fn(
-    "removeWorktree",
-  )(function* (input) {
-    // Git also matches a worktree by its short name, which can name a different
-    // folder than this path. Resolving it once keeps Git, the folder deletion
-    // in removeLinkedWorktree, and the leftover cleanup below on one directory.
-    const target = path.resolve(input.cwd, input.path);
+  const removeWorktreeAt = Effect.fn("removeWorktree")(function* (
+    input: VcsRemoveWorktreeInput,
+    target: string,
+  ) {
     yield* FiberMap.remove(indexRefreshes, target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
@@ -8315,6 +8322,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       stderrLength: result.stderr.length,
     });
   });
+
+  const removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = Effect.fnUntraced(
+    function* (input) {
+      // Capture the physical path while it still exists; aliases do not identify a removed checkout.
+      const target = path.resolve(input.cwd, input.path);
+      if (invalidateWorkspaceEnvironment === undefined)
+        return yield* removeWorktreeAt(input, target);
+      const canonical = yield* fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+      return yield* removeWorktreeAt(input, target).pipe(
+        Effect.ensuring(invalidateWorkspaceEnvironment(input.path, { canonicalCwd: canonical })),
+      );
+    },
+  );
 
   const pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"] = Effect.fn(
     "pruneWorktrees",
@@ -8552,6 +8572,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
       return { refName };
     },
+    (effect, input) =>
+      effect.pipe(Effect.ensuring(invalidateWorkspaceEnvironment?.(input.cwd) ?? Effect.void)),
   );
 
   const createRef: GitVcsDriver.GitVcsDriver["Service"]["createRef"] = Effect.fn("createRef")(
@@ -8754,7 +8776,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
     }),
     pullCurrentBranch: Effect.fnUntraced(function* (cwd) {
-      return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd));
+      return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd)).pipe(
+        Effect.ensuring(invalidateWorkspaceEnvironment?.(cwd) ?? Effect.void),
+      );
     }),
     readRangeContext,
     getReviewBranchCommits,
@@ -8765,7 +8789,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     resolveBranchName,
     listRefs,
     createWorktree: Effect.fnUntraced(function* (input, options) {
-      return yield* createWorktree(input, options).pipe(
+      let destination: string | undefined;
+      return yield* createWorktree(input, options, (cwd) => {
+        destination = cwd;
+      }).pipe(
+        Effect.ensuring(
+          Effect.suspend(() =>
+            destination === undefined
+              ? Effect.void
+              : (invalidateWorkspaceEnvironment?.(destination) ?? Effect.void),
+          ),
+        ),
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd)),
       );
     }),
@@ -8777,7 +8811,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     fetchRefCommit,
     resolveCommit,
     refreshCheckedOutBranch: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, refreshCheckedOutBranch(input));
+      return yield* withListRefsInvalidation(input.cwd, refreshCheckedOutBranch(input)).pipe(
+        Effect.ensuring(invalidateWorkspaceEnvironment?.(input.cwd) ?? Effect.void),
+      );
     }),
     ensureRemote: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, ensureRemote(input));

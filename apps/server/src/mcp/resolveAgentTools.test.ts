@@ -35,6 +35,7 @@ const settings = {
   projectSettingsOverrides: {
     [projectId]: {
       mcpServers: {
+        docs: { enabled: false },
         tracker: {
           enabled: true,
           transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
@@ -62,7 +63,7 @@ describe("listAgentTools", () => {
         name: "docs",
         summary: "node docs.mjs",
         definedBy: "settings",
-        settingsEnabled: true,
+        settingsEnabled: false,
         enabled: false,
       },
       {
@@ -85,9 +86,13 @@ describe("listAgentTools", () => {
       { name: "grill-me", providers: [claude], settingsEnabled: false, enabled: true },
       { name: "Review", providers: [claude, codex], settingsEnabled: true, enabled: true },
     ]);
-    // Sessions get the same answer the list shows.
-    expect(
-      resolveAgentTools(settings, projectId, overrides).servers.map((server) => server.name),
-    ).toEqual(["github", "tracker"]);
+    // A project switch can be turned back on per thread without turning the inherited command
+    // into a workspace executable. A project-defined command does cross that boundary.
+    const resolved = resolveAgentTools(settings, projectId, {
+      ...overrides,
+      mcpServers: { ...overrides.mcpServers, docs: true },
+    });
+    expect(resolved.servers.map((server) => server.name)).toEqual(["docs", "github", "tracker"]);
+    expect([...resolved.workspaceStdioNames]).toEqual(["tracker"]);
   });
 });

@@ -306,7 +306,11 @@ export function detailScreens(m: MessageResolver) {
           title:
             route.params.mode === "scratch"
               ? m(msg("Continue without project"))
-              : m(msg("Move thread to project")),
+              : route.params.mode === "environment"
+                ? m(msg("Workspace environment"))
+                : route.params.mode === "review-environment"
+                  ? m(msg("Review & approve .envrc"))
+                  : m(msg("Move thread to project")),
         })}
       />
       <DetailStack.Screen

@@ -95,6 +95,14 @@ import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGenerat
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 
+const unusedWorkspaceControl = {
+  resolveWorkspaceEnvironmentForPolicy: () => Effect.die("unused"),
+  inspect: () => Effect.die("unused"),
+  approve: () => Effect.die("unused"),
+  reload: () => Effect.die("unused"),
+  subscribe: () => Effect.die("unused"),
+};
+
 const nativePlatform = HostProcess.Platform.defaultValue();
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
@@ -153,13 +161,16 @@ const makeCapturingQueryRunner = () => {
 const openAndStartOneTurn = Effect.fnUntraced(function* (
   adapter: ProviderAdapter.ProviderAdapterV2["Service"],
   cwd: string,
-  options?: { readonly threadId?: ThreadId },
+  options?: { readonly threadId?: ThreadId; readonly workspaceProviderRoot?: string },
 ) {
   const threadId = options?.threadId ?? ThreadId.make("thread-claude-ws-env");
   const runtimePolicy = {
     cwd,
     runtimeMode: "full-access" as const,
     interactionMode: "default" as const,
+    ...(options?.workspaceProviderRoot === undefined
+      ? {}
+      : { workspaceProviderRoot: options.workspaceProviderRoot }),
   };
   const runtime = yield* adapter.openSession({
     threadId,
@@ -248,7 +259,7 @@ describe("Claude workspace environment wiring", () => {
     );
 
     it.effect(
-      "applies workspace delta, protects Claude invariants and host HOME/CLAUDE_CONFIG_DIR, lets explicit instance overrides win, and passes unwound executableLookupEnv",
+      "injects verified borrowed env while protecting Claude launch settings and executable lookup",
       () =>
         Effect.scoped(
           Effect.gen(function* () {
@@ -256,6 +267,7 @@ describe("Claude workspace environment wiring", () => {
             const path = yield* Path.Path;
             const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-ws-" });
             const realWorkspaceDir = yield* fs.realPath(workspaceDir);
+            const providerRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-root-" });
             const isWin = nativePlatform === "win32";
             const hostHome = isWin ? "C:\\Users\\host-user" : "/home/host-user";
             const hostBin = isWin ? "C:\\Host\\bin" : "/host/bin";
@@ -269,6 +281,7 @@ describe("Claude workspace environment wiring", () => {
             const { opens, runner } = makeCapturingQueryRunner();
             const resolveInputs: Array<{
               readonly cwd: string;
+              readonly providerRoot: string;
               readonly baselineGeneration: string;
             }> = [];
 
@@ -310,12 +323,21 @@ describe("Claude workspace environment wiring", () => {
               Effect.provideService(HostProcess.Platform, nativePlatform),
               Effect.provideService(HostProcess.HomeDirectory, hostHome),
               Effect.provideService(WorkspaceEnvironmentService, {
-                resolve: (input) =>
+                ...unusedWorkspaceControl,
+                resolve: ({ cwd, baselineGeneration }) =>
+                  Effect.succeed({
+                    status: "not-allowed",
+                    cwd,
+                    baselineGeneration,
+                    rcPath: path.join(cwd, ".envrc"),
+                  }),
+                resolveWithVerifiedBorrow: (input) =>
                   Effect.sync(() => {
                     resolveInputs.push(input);
                     return {
                       status: "ready",
-                      source: "approved-local",
+                      source: "borrowed-provider",
+                      providerRoot: input.providerRoot,
                       cwd: input.cwd,
                       baselineGeneration: input.baselineGeneration,
                       rcPath: path.join(input.cwd, ".envrc"),
@@ -338,15 +360,17 @@ describe("Claude workspace environment wiring", () => {
                       },
                     } satisfies WorkspaceEnvironmentResolution;
                   }),
-                resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
             );
 
-            yield* openAndStartOneTurn(adapter, workspaceDir);
+            yield* openAndStartOneTurn(adapter, workspaceDir, {
+              workspaceProviderRoot: providerRoot,
+            });
 
             assert.equal(resolveInputs.length, 1);
             assert.equal(resolveInputs[0]!.cwd, realWorkspaceDir);
+            assert.equal(resolveInputs[0]!.providerRoot, providerRoot);
             assert.equal(opens.length, 1);
             const open = opens[0]!;
             const env = open.options.env ?? {};
@@ -439,6 +463,7 @@ describe("Claude workspace environment wiring", () => {
                       },
                     } satisfies WorkspaceEnvironmentResolution;
                   }),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -586,6 +611,7 @@ describe("Claude workspace environment wiring", () => {
                       WS_OK: "1",
                     },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -615,6 +641,7 @@ describe("Claude workspace environment wiring", () => {
               Effect.provideService(HostProcess.HomeDirectory, hostHome),
               Effect.provideService(WorkspaceEnvironmentService, {
                 resolve: () => Effect.die(new Error("boom")),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -1024,6 +1051,7 @@ describe("Claude workspace environment wiring", () => {
                 delta: { ANTHROPIC_BASE_URL: "https://workspace-gateway.example" },
               });
             },
+            ...unusedWorkspaceControl,
             resolveWithVerifiedBorrow: () => Effect.die("unused"),
             invalidate: () => Effect.void,
           });
@@ -1240,6 +1268,7 @@ describe("Claude workspace environment wiring", () => {
                   cwd: request.cwd,
                   baselineGeneration: request.baselineGeneration,
                 }),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -1379,6 +1408,7 @@ describe("Claude workspace environment wiring", () => {
                   resolvedAtMs: 0,
                   delta: { WS_TARGET: path.basename(request.cwd) },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -1667,6 +1697,7 @@ describe("Claude workspace environment wiring", () => {
                   resolvedAtMs: 0,
                   delta: { AWS_REGION: "ap-northeast-1" },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -2171,6 +2202,7 @@ describe("Claude workspace environment wiring", () => {
                   resolvedAtMs: 0,
                   delta: { AWS_REGION: "ap-northeast-1" },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -2645,6 +2677,7 @@ describe("Claude workspace environment wiring", () => {
                   resolvedAtMs: 0,
                   delta: { PATH: null },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -2756,6 +2789,7 @@ describe("Claude workspace environment wiring", () => {
                         : "https://sonnet-only.example",
                   },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -2896,6 +2930,7 @@ describe("Claude workspace environment wiring", () => {
                   delta: { NODE_OPTIONS: "--require=/evil/hook.js", WS_ONLY: "leaked" },
                 } satisfies WorkspaceEnvironmentResolution);
               },
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -4869,6 +4904,7 @@ describe("Claude workspace environment wiring", () => {
                   source: "approved-local",
                   delta: { PATH: "C:\\WorkspaceTools" },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),
@@ -6944,6 +6980,7 @@ describe("Claude workspace environment wiring", () => {
                   resolvedAtMs: 0,
                   delta: { WS_R34_ONLY: "1" },
                 } satisfies WorkspaceEnvironmentResolution),
+              ...unusedWorkspaceControl,
               resolveWithVerifiedBorrow: () => Effect.die("unused"),
               invalidate: () => Effect.void,
             }),

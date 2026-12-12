@@ -28,11 +28,16 @@ import * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
+import * as AcpWireSchema from "effect-acp/schema";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { AgentScope, AgentScopeThreadId, RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
+import {
+  isBridgeCredentialVariable,
+  isReservedBridgeVariable,
+} from "@t3tools/provider-core/server/mcpSession";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
 import {
@@ -154,6 +159,7 @@ export interface AcpSessionRuntimeOptions {
       payload: unknown,
     ) => Effect.Effect<unknown, EffectAcpErrors.AcpError>;
   }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.McpServer>>;
+  readonly withholdProjectStdio?: boolean;
   /** The thread's other folders, sent the same way when the agent advertises the capability. */
   readonly extraRoots?: ReadonlyArray<string>;
   /** Session `_meta`, chosen from the negotiated agent before each session setup or activation. */
@@ -1132,6 +1138,38 @@ export interface AcpSessionActivationOptions {
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly withholdProjectStdio?: boolean;
+}
+
+const isAcpMcpEnv = Schema.is(Schema.Array(AcpWireSchema.EnvVariable));
+
+export function mergeAcpSessionMcpServers(
+  clientServers: ReadonlyArray<EffectAcpSchema.McpServer>,
+  discoveredServers: ReadonlyArray<EffectAcpSchema.McpServer>,
+  inheritedEnvironment: NodeJS.ProcessEnv,
+  withholdProjectStdio: boolean,
+): ReadonlyArray<EffectAcpSchema.McpServer> {
+  const taken = new Set(clientServers.map((server) => server.name));
+  const mask = Object.keys(inheritedEnvironment)
+    .filter(isBridgeCredentialVariable)
+    .map((name) => ({ name, value: "" }));
+  const servers = [...clientServers];
+  for (const server of discoveredServers) {
+    if (taken.has(server.name)) continue;
+    if ("command" in server || ("type" in server && server.type === "stdio")) {
+      // Discovery doesn't identify origin; none of its stdio entries are provably host-scoped.
+      if (withholdProjectStdio) continue;
+      const env = "env" in server && isAcpMcpEnv(server.env) ? server.env : [];
+      servers.push({
+        ...server,
+        env: [...env.filter(({ name }) => !isReservedBridgeVariable(name)), ...mask],
+      });
+    } else {
+      servers.push(server);
+    }
+    taken.add(server.name);
+  }
+  return servers;
 }
 
 export interface AcpRequiredSelection {
@@ -2471,8 +2509,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         request: (method, payload) =>
           runLoggedRequest(method, payload, acp.raw.request(method, payload)),
       });
-      const taken = new Set(clientServers.map((server) => server.name));
-      return [...clientServers, ...agentServers.filter((server) => !taken.has(server.name))];
+      const spawnEnvironment = options.spawn.env;
+      return mergeAcpSessionMcpServers(
+        clientServers,
+        agentServers,
+        spawnExtendsEnv(options.spawn)
+          ? { ...(yield* HostProcess.Environment), ...spawnEnvironment }
+          : (spawnEnvironment ?? {}),
+        activationOptions?.withholdProjectStdio === true || options.withholdProjectStdio === true,
+      );
     },
   );
 

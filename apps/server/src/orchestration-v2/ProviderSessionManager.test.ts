@@ -58,6 +58,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import {
+  WorkspaceEnvironmentService,
+  type WorkspaceEnvironmentChangeEvent,
+  type WorkspaceEnvironmentResolution,
+} from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import { layerInProcessMcpServer, layerOperatorRequestToolkit } from "../mcp/McpHttpServer.ts";
@@ -543,6 +548,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly interruptTurn?: Effect.Effect<void>;
+    readonly mcpApps?: ProviderAdapter.ProviderAdapterV2McpApps;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -632,6 +638,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           instanceId: ProviderInstanceId.make("codex"),
           driver: CODEX_DRIVER,
           providerSessionId: input.providerSessionId,
+          ...(options.mcpApps === undefined ? {} : { mcpApps: options.mcpApps }),
           ...(options.normalizeThreadLoadModelSelection === undefined
             ? {}
             : { normalizeThreadLoadModelSelection: options.normalizeThreadLoadModelSelection }),
@@ -757,6 +764,7 @@ function layerTest(input: {
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly interruptTurn?: Effect.Effect<void>;
+  readonly mcpApps?: ProviderAdapter.ProviderAdapterV2McpApps;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -773,6 +781,7 @@ function layerTest(input: {
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+  readonly workspaceEnvironmentLayer?: Layer.Layer<WorkspaceEnvironmentService>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -821,6 +830,7 @@ function layerTest(input: {
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
+      ...(input.mcpApps === undefined ? {} : { mcpApps: input.mcpApps }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
       ...(input.archive === undefined ? {} : { archive: input.archive }),
@@ -902,6 +912,9 @@ function layerTest(input: {
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          ...(input.workspaceEnvironmentLayer === undefined
+            ? []
+            : [input.workspaceEnvironmentLayer]),
           ...(input.memoryAvailableKb === undefined
             ? []
             : [
@@ -2770,13 +2783,45 @@ it.effect(
               env: [{ name: "TOKEN", value: "${env:TRACKER_TOKEN}", sensitive: false }],
             },
           },
+          "bridge-reference": {
+            enabled: true,
+            transport: {
+              type: "stdio",
+              command: "example",
+              args: ["${T3_ACP_MCP_AUTHORIZATION:-unavailable}"],
+              env: [
+                {
+                  name: "FOO",
+                  value: "${env:CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION}",
+                  sensitive: false,
+                },
+              ],
+            },
+          },
+          "bridge-default": {
+            enabled: true,
+            transport: {
+              type: "stdio",
+              command: "example",
+              args: ["${T3_ACP_MCP_AUTHORIZATION:-unavailable}"],
+              env: [],
+            },
+          },
         },
       }).pipe(
-        Effect.provideService(HostProcess.Environment, { LINEAR_TOKEN: "lin-123" }),
+        Effect.provideService(HostProcess.Environment, {
+          LINEAR_TOKEN: "lin-123",
+          T3_ACP_MCP_AUTHORIZATION: "ambient",
+          CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION: "ambient",
+        }),
         // No login shell to read on Windows, so only the environment counts.
         Effect.provideService(HostProcess.Platform, "win32"),
       );
       assert.deepEqual(captured?.tools?.servers, [
+        {
+          name: "bridge-default",
+          transport: { type: "stdio", command: "example", args: ["unavailable"], env: [] },
+        },
         {
           name: "linear",
           transport: {
@@ -2787,6 +2832,278 @@ it.effect(
         },
       ]);
     }),
+);
+
+it.effect("replaces superseded workspace MCP processes without interrupting an active turn", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const closed = yield* Queue.unbounded<string>();
+    const armed = yield* Ref.make(false);
+    const paused = yield* Deferred.make<void>();
+    const mcpConfigs = yield* Ref.make<
+      ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+    >([]);
+    const projectId = ProjectId.make("workspace-mcp-project");
+    const threadId = ThreadId.make("workspace-mcp-thread");
+    const otherThreadId = ThreadId.make("workspace-mcp-other-thread");
+    let probes = 0;
+    let appCalls = 0;
+    let status: WorkspaceEnvironmentResolution["status"] = "ready";
+    let generation = "generation-1";
+    let listener: ((event: WorkspaceEnvironmentChangeEvent) => void) | undefined;
+    const workspaceEnvironmentLayer = Layer.mock(WorkspaceEnvironmentService)({
+      subscribe: (next) =>
+        Effect.sync(() => {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        }),
+      resolveWorkspaceEnvironmentForPolicy: ({ cwd, providerRoot, baselineGeneration }) =>
+        Effect.sync((): WorkspaceEnvironmentResolution => {
+          assert.equal(providerRoot, "/project-root");
+          const location = { cwd, baselineGeneration };
+          if (++probes === 1) {
+            listener?.({ kind: "invalidated", cwd, canonicalCwd: cwd });
+            return { ...location, status: "denied", rcPath: `${cwd}/.envrc` };
+          }
+          if (status === "absent") return { ...location, status };
+          const rc = { ...location, rcPath: `${cwd}/.envrc` };
+          if (status === "not-allowed" || status === "denied") return { ...rc, status };
+          return {
+            ...rc,
+            status: "ready",
+            source: "borrowed-provider",
+            generation,
+            resolvedAtMs: 0,
+            delta: { WORKSPACE_VAR: "workspace", REMOVE_ME: null, T3_ACP_MCP_TOKEN: "private" },
+          };
+        }),
+      invalidate: (cwd) =>
+        Effect.sync(() => {
+          listener?.({ kind: "invalidated", cwd, canonicalCwd: cwd });
+        }),
+    });
+    const stdio = {
+      type: "stdio",
+      command: "example-mcp",
+      args: ["${env:WORKSPACE_VAR}", "${EMPTY:-default}"],
+      env: [{ name: "TOKEN", value: "${WORKSPACE_VAR}", sensitive: false }],
+    } as const;
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const workspace = yield* WorkspaceEnvironmentService;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now, projectId }),
+          yield* makeThreadCreatedEvent({ idAllocator, threadId: otherThreadId, now, projectId }),
+        ],
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const policy = { ...runtimePolicy, workspaceProviderRoot: "/project-root" };
+      const opening = manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy: policy,
+      });
+      const runtime = yield* opening;
+      assert.equal(probes, 2);
+      const first = (yield* Ref.get(mcpConfigs))[0]?.tools;
+      assert.deepEqual(
+        first?.servers.map((server) => server.name),
+        ["global", "project", "remote"],
+      );
+      assert.deepInclude(first?.servers[0]?.transport, { args: ["host", "default"] });
+      assert.deepInclude(first?.servers[2]?.transport, { url: "https://example.com/host" });
+      const project = first?.servers[1]?.transport;
+      if (project?.type !== "stdio") return yield* Effect.die("Missing workspace MCP server");
+      assert.deepEqual(project.args, ["workspace", "default"]);
+      const env = Object.fromEntries(project.env.map(({ name, value }) => [name, value]));
+      assert.deepEqual(env, { WORKSPACE_VAR: "workspace", TOKEN: "workspace" });
+      assert.notInclude(first!.fingerprint, "private");
+
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+      const turn = {
+        appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+        threadId,
+        runId,
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+        rootNodeId: idAllocator.derive.rootNode({ runId }),
+        providerThread,
+        message: {
+          createdBy: "user",
+          creationSource: "server",
+          messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+          text: "Check workspace tools.",
+          attachments: [],
+        },
+        modelSelection,
+        runtimePolicy: policy,
+      } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
+      yield* runtime.startTurn(turn);
+      const appInput = { providerThread, server: "project", tool: "read", arguments: {} };
+      yield* runtime.mcpApps!.callTool(appInput);
+      generation = "generation-2";
+      yield* workspace.invalidate(policy.cwd);
+      assert.equal((yield* Ref.get(state)).closeCount, 0);
+      const busyRuntime = Option.getOrThrow(yield* manager.get(providerSessionId));
+      assert.isTrue(Option.isNone(yield* manager.get(providerSessionId, { forMcpApp: true })));
+      const deniedAppCall = yield* Effect.flip(busyRuntime.mcpApps!.callTool(appInput));
+      assert.equal(deniedAppCall._tag, "ProviderAdapterSessionStoppedError");
+      assert.equal(appCalls, 1);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(opening)));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(runtime.startTurn(turn))));
+      yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+        type: "turn.terminal",
+        driver: CODEX_DRIVER,
+        providerThreadId: providerThread.id,
+        providerTurnId: idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "workspace-mcp-turn",
+        }),
+        runOrdinal: 1,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      assert.equal(yield* Queue.take(closed), "close");
+      assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+      yield* opening;
+      const reopened = (yield* Ref.get(mcpConfigs)).at(-1)?.tools;
+      assert.deepEqual(reopened?.servers, first?.servers);
+      assert.notEqual(reopened?.fingerprint, first?.fingerprint);
+
+      for (const next of ["not-allowed", "denied", "absent"] as const) {
+        status = next;
+        yield* workspace.invalidate(policy.cwd);
+        assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+        assert.equal(yield* Queue.take(closed), "close");
+        yield* opening;
+        const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;
+        assert.deepEqual(
+          servers?.map((server) => server.name),
+          next === "absent" ? ["global", "project", "remote"] : ["global", "remote"],
+        );
+        if (next === "absent") {
+          assert.deepInclude(servers?.[1]?.transport, { args: ["host", "default"] });
+        }
+      }
+
+      const otherCwd = `${policy.cwd}/..`;
+      const openOther = manager.open({
+        threadId: otherThreadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy: { ...policy, cwd: otherCwd },
+      });
+      yield* Ref.set(armed, true);
+      const attaching = yield* openOther.pipe(Effect.forkChild);
+      yield* Deferred.await(paused);
+      yield* Fiber.interrupt(attaching);
+      yield* workspace.invalidate(otherCwd);
+      assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+
+      yield* workspace.invalidate(policy.cwd);
+      assert.equal(yield* Queue.take(closed), "close");
+      for (const restriction of [
+        { maxRuntimeMode: "approval-required" },
+        { disableNativeSubagents: true },
+      ] as const) {
+        const before = probes;
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: { ...policy, ...restriction },
+        });
+        const config = (yield* Ref.get(mcpConfigs)).at(-1);
+        assert.deepEqual(
+          config?.tools?.servers.map((server) => server.name),
+          ["global", "remote"],
+        );
+        assert.equal(probes, before);
+        yield* manager.close(providerSessionId);
+        assert.equal(yield* Queue.take(closed), "close");
+      }
+
+      yield* opening;
+      yield* manager.detach({ providerSessionId, threadId });
+      yield* workspace.invalidate(policy.cwd);
+      assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerTest({
+            state,
+            unloads: closed,
+            mcpConfigs,
+            workspaceEnvironmentLayer,
+            pauseAttachWrite: { armed, paused },
+            mcpApps: {
+              listTools: () => Effect.succeed([]),
+              callTool: () =>
+                Effect.sync(() => {
+                  appCalls++;
+                  return { content: [] };
+                }),
+              readResource: () => Effect.succeed({ contents: [] }),
+            },
+            serverSettingsLayer: ServerSettings.layerTest({
+              mcpServers: { global: { enabled: true, transport: stdio } },
+              projectSettingsOverrides: {
+                [projectId]: {
+                  mcpServers: {
+                    global: { enabled: true },
+                    project: {
+                      enabled: true,
+                      transport: {
+                        ...stdio,
+                        env: [
+                          ...stdio.env,
+                          { name: "T3_ACP_MCP_TOKEN", value: "private", sensitive: true },
+                          {
+                            name: McpProviderSession.OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
+                            value: "private",
+                            sensitive: true,
+                          },
+                        ],
+                      },
+                    },
+                    remote: {
+                      enabled: true,
+                      transport: {
+                        type: "http",
+                        url: "https://example.com/${WORKSPACE_VAR}",
+                        headers: [],
+                      },
+                    },
+                  },
+                },
+              },
+            }),
+          }),
+          workspaceEnvironmentLayer,
+        ),
+      ),
+      Effect.provideService(HostProcess.Environment, {
+        WORKSPACE_VAR: "host",
+        REMOVE_ME: "host",
+        T3_ACP_MCP_TOKEN: "private",
+        [McpProviderSession.OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV]: "private",
+      }),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>

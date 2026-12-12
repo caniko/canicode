@@ -74,6 +74,7 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  workspaceProviderRoot: Schema.optional(Schema.String),
   disableNativeSubagents: Schema.optional(Schema.Boolean),
   requireExactModelSelection: Schema.optional(Schema.Boolean),
 });

@@ -5,9 +5,13 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
-  OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV,
-  OPERATOR_REQUEST_CREATE_ENDPOINT_ENV,
-} from "./mcpSession.ts";
+  WorkspaceEnvironmentApprovalError,
+  WorkspaceEnvironmentReviewError,
+  isWorkspaceEnvironmentApprovalError,
+  type WorkspaceEnvironmentReview,
+  type WorkspaceEnvironmentSnapshot,
+} from "@t3tools/contracts";
+import { isReservedBridgeVariable } from "./mcpSession.ts";
 import * as NodeZlib from "node:zlib";
 import * as NodePerfHooks from "node:perf_hooks";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
@@ -91,18 +95,6 @@ export function redactWorkspaceEnvironmentDiagnostic(resolution: WorkspaceEnviro
   return location;
 }
 
-function isBridgeVariable(name: string) {
-  const key = name.toUpperCase();
-  return (
-    key.startsWith("T3_ACP_MCP_") ||
-    key === "T3CODE_THREAD_ID" ||
-    key === "CANICODE_HOME" ||
-    key === OPERATOR_REQUEST_CREATE_ENDPOINT_ENV ||
-    key === OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV ||
-    key === "T3_ANTIGRAVITY_TRUSTED_POOL_PROXY_URL"
-  );
-}
-
 function isShellControl(name: string) {
   const key = name.toUpperCase();
   return key.startsWith("DIRENV_") || key === "BASH_ENV" || key === "ENV";
@@ -112,7 +104,7 @@ function isBaselineControl(name: string) {
   const key = name.toUpperCase();
   return (
     isShellControl(key) ||
-    isBridgeVariable(key) ||
+    isReservedBridgeVariable(key) ||
     key === "IN_NIX_SHELL" ||
     key === "NIX_DIRENV_DID_FALLBACK" ||
     key === "PROJECT_DEV_SHELL_ACTIVE"
@@ -449,7 +441,7 @@ export function composeWorkspaceConsumerEnv(
   const { host: env } = unwindDirenvBaseline(input.baseEnv, windows, true);
   for (const name of Object.keys(env)) if (name.toUpperCase() === "DIRENV_CONFIG") delete env[name];
   // Borrowing and consumers do not inherit direnv's load bookkeeping or shell startup hooks.
-  const skip = (name: string) => isShellControl(name) || isBridgeVariable(name);
+  const skip = (name: string) => isShellControl(name) || isReservedBridgeVariable(name);
   switch (input.kind) {
     case "provider":
       applyLayer(env, input.delta, windows, skip);
@@ -500,6 +492,38 @@ export interface WorkspaceEnvironmentBorrowRequest extends WorkspaceEnvironmentR
   readonly rootVars?: readonly string[];
 }
 
+export interface WorkspaceEnvironmentPolicyRequest extends WorkspaceEnvironmentRequest {
+  readonly providerRoot?: string | undefined;
+  readonly extraEnvInputs?: readonly string[];
+  readonly rootVars?: readonly string[];
+}
+
+export interface WorkspaceEnvironmentInspectRequest extends WorkspaceEnvironmentPolicyRequest {
+  readonly includeReview?: boolean;
+}
+
+export interface WorkspaceEnvironmentApproveRequest extends WorkspaceEnvironmentPolicyRequest {
+  readonly expectedRcPath: string;
+  readonly expectedRcRevision: string;
+}
+
+export type WorkspaceEnvironmentInspection = WorkspaceEnvironmentSnapshot;
+
+export interface WorkspaceEnvironmentChangeEvent {
+  readonly canonicalCwd: string;
+  readonly cwd: string;
+  readonly kind: "invalidated" | "resolved" | "approved";
+  readonly status?: WorkspaceEnvironmentResolution["status"];
+  readonly source?: "approved-local" | "borrowed-provider";
+  readonly generation?: string;
+}
+
+type WorkspaceEnvironmentListener = (event: WorkspaceEnvironmentChangeEvent) => void;
+
+interface InvalidationOptions {
+  readonly canonicalCwd?: string;
+}
+
 export interface WorkspaceEnvironmentResolver {
   readonly resolve: (
     request: WorkspaceEnvironmentRequest,
@@ -507,13 +531,30 @@ export interface WorkspaceEnvironmentResolver {
   readonly resolveWithVerifiedBorrow: (
     request: WorkspaceEnvironmentBorrowRequest,
   ) => Promise<WorkspaceEnvironmentResolution>;
-  readonly invalidate: (cwd: string) => Promise<void>;
+  readonly resolveWorkspaceEnvironmentForPolicy: (
+    request: WorkspaceEnvironmentPolicyRequest,
+  ) => Promise<WorkspaceEnvironmentResolution>;
+  readonly inspect: (
+    request: WorkspaceEnvironmentInspectRequest,
+  ) => Promise<WorkspaceEnvironmentInspection>;
+  readonly approve: (
+    request: WorkspaceEnvironmentApproveRequest,
+  ) => Promise<WorkspaceEnvironmentInspection>;
+  readonly reload: (
+    request: WorkspaceEnvironmentPolicyRequest,
+  ) => Promise<WorkspaceEnvironmentInspection>;
+  readonly subscribe: (listener: WorkspaceEnvironmentListener) => () => void;
+  readonly invalidate: (cwd: string, options?: InvalidationOptions) => Promise<void>;
 }
 
 export interface WorkspaceEnvironmentResolverOptions {
   readonly hostEnvironment?: Readonly<NodeJS.ProcessEnv>;
   readonly runDirenv?: (
-    args: readonly ["status", "--json"] | readonly ["export", "json"],
+    args:
+      | readonly ["status", "--json"]
+      | readonly ["export", "json"]
+      | readonly ["allow", string]
+      | readonly ["deny", string],
     options: { readonly cwd: string; readonly env: Readonly<NodeJS.ProcessEnv> },
   ) => Promise<string>;
   readonly promotionActive?: (cwd: string) => Promise<boolean>;
@@ -525,6 +566,96 @@ const DIRENV_EXPORT_TIMEOUT_MS = 120_000;
 const DIRENV_SIGKILL_GRACE_MS = 1_000;
 const conventionalInputs = [".envrc", "flake.nix", "flake.lock"];
 const maxCacheEntries = 128;
+
+export function buildHookFreeBorrowedShellCommand(shell: string, args: readonly string[]) {
+  const name = (shell.split(/[/\\]/).at(-1) ?? shell).toLowerCase().replace(/\.exe$/, "");
+  const bash = name === "bash";
+  const zsh = name === "zsh";
+  const fish = name === "fish";
+  const nu = name === "nu" || name === "nushell";
+  const powershell = name === "pwsh" || name === "powershell";
+  const posix = bash || zsh || ["sh", "dash", "ash", "ksh"].includes(name);
+  const unsupported = { args, hookFree: false, envUnsets: [] };
+  if (!posix && !fish && !nu && !powershell) return unsupported;
+  // Zsh reads its system zshenv even with RCS disabled; user startup files are suppressed.
+  const launch = bash
+    ? ["--noprofile", "--norc"]
+    : zsh
+      ? ["--no-rcs", "--no-globalrcs"]
+      : fish
+        ? ["--no-config"]
+        : nu
+          ? ["--no-config-file"]
+          : powershell
+            ? ["-NoProfile"]
+            : [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    const flag = powershell ? arg.toLowerCase() : arg;
+    if (flag === "-l" || flag === (powershell ? "-login" : "--login")) continue;
+    const option = flag.split("=", 1)[0];
+    if (
+      (bash && (option === "--rcfile" || option === "--init-file")) ||
+      (nu && (option === "--config" || option === "--env-config" || option === "--config-home"))
+    ) {
+      if (flag === option) {
+        if (i + 1 === args.length) return unsupported;
+        i++;
+      }
+      continue;
+    }
+    if (posix && /^-[lisc]+$/.test(flag)) {
+      launch.push(flag.replaceAll("l", ""));
+      if (flag.includes("c")) {
+        launch.push(...args.slice(i + 1));
+        break;
+      }
+      continue;
+    }
+    if (flag === "--" || !flag.startsWith("-")) {
+      if (flag.startsWith("+")) return unsupported;
+      launch.push(...args.slice(i));
+      break;
+    }
+    if (zsh && flag === "-o" && args[i + 1] === "nopromptsp") {
+      launch.push(arg, "nopromptsp");
+      i++;
+      continue;
+    }
+    if (nu && ["-c", "--commands", "-e", "--execute"].includes(flag)) {
+      const command = args[++i];
+      if (command === undefined) return unsupported;
+      launch.push(arg, command);
+      continue;
+    }
+    if (
+      (fish && (flag === "-c" || flag === "--command")) ||
+      (powershell && ["-c", "-command", "-file", "-encodedcommand"].includes(flag))
+    ) {
+      launch.push(...args.slice(i));
+      break;
+    }
+    if (
+      !(
+        (bash && ["--noprofile", "--norc"].includes(flag)) ||
+        (zsh && ["-f", "-d", "--no-rcs", "--no-globalrcs"].includes(flag)) ||
+        (fish && ["-i", "--interactive", "-N", "--no-config"].includes(flag)) ||
+        (nu && ["-i", "--interactive", "-n", "--no-config-file", "--stdin"].includes(flag)) ||
+        (powershell && ["-nologo", "-noexit", "-noninteractive", "-noprofile"].includes(flag))
+      )
+    )
+      return unsupported;
+    launch.push(arg);
+  }
+  const envUnsets = bash
+    ? ["BASH_ENV", "ENV", "PROMPT_COMMAND"]
+    : zsh
+      ? ["ZDOTDIR", "ENV"]
+      : posix
+        ? ["ENV", "BASH_ENV"]
+        : [];
+  return { args: launch, hookFree: true, envUnsets };
+}
 
 /**
  * Spawns `direnv` in its own POSIX process group (when non-Windows) and escalates `SIGTERM` to
@@ -702,19 +833,32 @@ async function direnvReceiptRoots(
   return [...new Set([...raw, ...canonical.filter((dir): dir is string => Boolean(dir))])];
 }
 
-async function linksToWorktree(dotGit: string, gitDir: string) {
-  if (!(await NodeFSP.lstat(dotGit)).isFile()) return false;
-  const [pointer, backlink] = await Promise.all([
-    NodeFSP.readFile(dotGit, "utf8"),
-    NodeFSP.readFile(NodePath.join(gitDir, "gitdir"), "utf8"),
-  ]);
-  return (
-    pointer.startsWith("gitdir: ") &&
-    (await NodeFSP.realpath(
-      NodePath.resolve(NodePath.dirname(dotGit), pointer.slice(8).replace(/\r?\n$/, "")),
-    )) === gitDir &&
-    (await NodeFSP.realpath(NodePath.resolve(gitDir, backlink.replace(/\r?\n$/, "")))) === dotGit
+async function checkoutGitDirectory(dotGit: string, allowDirectory: boolean) {
+  const entry = await NodeFSP.lstat(dotGit);
+  if (allowDirectory && entry.isDirectory()) return NodeFSP.realpath(dotGit);
+  if (!entry.isFile()) return undefined;
+  const pointer = await NodeFSP.readFile(dotGit, "utf8");
+  if (!pointer.startsWith("gitdir: ")) return undefined;
+  return NodeFSP.realpath(
+    NodePath.resolve(NodePath.dirname(dotGit), pointer.slice(8).replace(/\r?\n$/, "")),
   );
+}
+
+async function registeredCheckout(cwd: string, commonDir: string, allowMain: boolean) {
+  const dotGit = NodePath.join(cwd, ".git");
+  const adminDir = await checkoutGitDirectory(dotGit, allowMain);
+  if (adminDir === undefined) return false;
+  if (allowMain && adminDir === commonDir) return true;
+  if (NodePath.dirname(adminDir) !== NodePath.join(commonDir, "worktrees")) return false;
+  const resolvePointer = async (name: string) => {
+    const pointer = await NodeFSP.readFile(NodePath.join(adminDir, name), "utf8");
+    return NodeFSP.realpath(NodePath.resolve(adminDir, pointer.replace(/\r?\n$/, "")));
+  };
+  const [backlink, common] = await Promise.all([
+    resolvePointer("gitdir"),
+    resolvePointer("commondir"),
+  ]);
+  return backlink === dotGit && common === commonDir;
 }
 
 async function resolveHostCommandExecutable(
@@ -961,8 +1105,22 @@ interface Slot {
   sourceSignature?: string;
   watches: readonly string[];
   ready: Ready | undefined;
+  providerRoot?: string;
+  borrowed?: BorrowedMetadata;
   flight: Promise<WorkspaceEnvironmentResolution> | undefined;
 }
+
+interface BorrowedMetadata {
+  readonly key: string;
+  readonly providerRoot: string;
+  readonly generation: string;
+  readonly resolvedAtMs: number;
+}
+
+type InspectionResolution =
+  | Unready
+  | (Omit<Ready, "delta" | "generation" | "resolvedAtMs"> &
+      Partial<Pick<Ready, "generation" | "resolvedAtMs">>);
 
 const FS_OP_TIMEOUT_MS = 5_000;
 
@@ -986,6 +1144,87 @@ function withFsTimeout<T>(promise: Promise<T>, timeoutMs: number = FS_OP_TIMEOUT
       },
     );
   });
+}
+
+const reviewByteLimit = 8_192;
+const reviewLineLimit = 200;
+
+interface RcPreview {
+  readonly lines: readonly string[];
+  readonly truncated: boolean;
+}
+
+async function readRc(rcPath: string, includePreview: boolean) {
+  const file = await NodeFSP.open(
+    rcPath,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
+  );
+  try {
+    const before = await file.stat({ bigint: true });
+    if (!before.isFile()) throw new WorkspaceEnvironmentReviewError();
+    const hash = NodeCrypto.createHash("sha256");
+    const preview = includePreview ? Buffer.allocUnsafe(reviewByteLimit) : undefined;
+    let length = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (;;) {
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+      if (preview && length < preview.length) length += buffer.copy(preview, length, 0, bytesRead);
+    }
+    const after = await NodeFSP.lstat(rcPath, { bigint: true });
+    if (
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.size !== after.size ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs
+    )
+      throw new WorkspaceEnvironmentReviewError();
+    const bytesTruncated = includePreview && before.size > BigInt(length);
+    const text = preview
+      ? new TextDecoder().decode(preview.subarray(0, length), { stream: bytesTruncated })
+      : "";
+    const lines = text.split("\n");
+    const truncated = bytesTruncated || lines.length > reviewLineLimit;
+    if (lines.length > reviewLineLimit) lines.length = reviewLineLimit;
+    return { rcRevision: hash.digest("hex"), lines, truncated };
+  } finally {
+    await file.close();
+  }
+}
+
+function redactReviewLine(line: string) {
+  // Shell source may contain credentials anywhere, including comments and command arguments.
+  const text = line.trim();
+  return /^(?:strict_env|use flake|use nix)?$/.test(text) ? text : "[redacted]";
+}
+
+function reviewDiff(local: RcPreview, provider: RcPreview) {
+  let start = 0;
+  let localEnd = local.lines.length;
+  let providerEnd = provider.lines.length;
+  while (start < localEnd && start < providerEnd && local.lines[start] === provider.lines[start])
+    start++;
+  if (!local.truncated && !provider.truncated) {
+    while (
+      start < localEnd &&
+      start < providerEnd &&
+      local.lines[localEnd - 1] === provider.lines[providerEnd - 1]
+    ) {
+      localEnd--;
+      providerEnd--;
+    }
+  }
+  const diff = [
+    `@@ -${start + 1},${providerEnd - start} +${start + 1},${localEnd - start} @@`,
+    ...provider.lines.slice(start, providerEnd).map((line) => `-${redactReviewLine(line)}`),
+    ...local.lines.slice(start, localEnd).map((line) => `+${redactReviewLine(line)}`),
+  ];
+  return {
+    diffPreview: diff.slice(0, reviewLineLimit).join("\n"),
+    diffTruncated: local.truncated || provider.truncated || diff.length > reviewLineLimit,
+  };
 }
 
 export function makeWorkspaceEnvironmentResolver(
@@ -1012,6 +1251,22 @@ export function makeWorkspaceEnvironmentResolver(
   const boundedCheckPromotion = (dir: string, env: NodeJS.ProcessEnv) =>
     withFsTimeout(checkPromotion(dir, env));
   const slots = new Map<string, { readonly cwd: string; readonly slot: Slot }>();
+  const listeners = new Set<WorkspaceEnvironmentListener>();
+  const observed = new Map<string, WorkspaceEnvironmentChangeEvent>();
+  const borrowers = new Map<string, { readonly cwd: string; readonly providerRoot: string }>();
+  const emit = (event: WorkspaceEnvironmentChangeEvent) => {
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener(event);
+      } catch {
+        // A subscriber cannot veto a resolution or invalidation.
+      }
+    }
+  };
+  const canonicalize = async (target: string) =>
+    canonicalWindowsCachePath(
+      preserveWindowsVerbatimNamespace(target, await boundedRealPath(target)),
+    );
 
   const baseline = () => {
     return unwindDirenvBaseline(
@@ -1033,9 +1288,7 @@ export function makeWorkspaceEnvironmentResolver(
     // Collapse redundant `\\?\` / `\\.\` prefixes on ordinary Windows paths so alternating alias
     // spellings share one identical probe cwd, slot key, watch signature, and invalidation identity,
     // while keeping verbatim-required paths (trailing dot/space, DOS devices, >= MAX_PATH) intact.
-    const cwd = canonicalWindowsCachePath(
-      preserveWindowsVerbatimNamespace(request.cwd, await boundedRealPath(request.cwd)),
-    );
+    const cwd = await canonicalize(request.cwd);
     return {
       cwd,
       baselineGeneration,
@@ -1138,6 +1391,7 @@ export function makeWorkspaceEnvironmentResolver(
         if (inputs === undefined || observation.status !== "approved") delete slot.sourceSignature;
         else slot.sourceSignature = inputs;
         slot.ready = undefined;
+        delete slot.borrowed;
         slot.flight = undefined;
       }
       return observation;
@@ -1235,7 +1489,7 @@ export function makeWorkspaceEnvironmentResolver(
       const delta = Object.freeze(
         Object.fromEntries(
           Object.entries({ ...ctx.unwind, ...ctx.selection, ...payload }).filter(
-            ([name]) => !isShellControl(name) && !isBridgeVariable(name),
+            ([name]) => !isShellControl(name) && !isReservedBridgeVariable(name),
           ),
         ) as WorkspaceEnvironmentDelta,
       );
@@ -1284,222 +1538,560 @@ export function makeWorkspaceEnvironmentResolver(
     return result;
   };
 
-  return {
-    async resolve(request) {
-      try {
-        const ctx = await context(request);
-        return await resolveLocal(ctx, slotFor(ctx));
-      } catch {
-        return failure(request, "probe");
-      }
-    },
-    async resolveWithVerifiedBorrow(request) {
-      try {
-        const ctx = await context(request);
-        const slot = slotFor(ctx);
-        const local = await resolveLocal(ctx, slot);
-        if (local.status !== "not-allowed") return local;
-        const epoch = slot.epoch;
-        const provider = await context({ ...request, cwd: request.providerRoot }, ctx);
-        const fail = (reason: "borrow" | "changed" | "paths" = "borrow") =>
-          failure(ctx, reason, local.rcPath);
-        if (provider.cwd === ctx.cwd || local.rcPath !== NodePath.join(ctx.cwd, ".envrc"))
-          return fail();
-        const dotGit = NodePath.join(ctx.cwd, ".git");
-        const [providerGit, worktreeCommon, providerCommon, worktreeGit] = await Promise.all([
-          NodeFSP.lstat(NodePath.join(provider.cwd, ".git")),
-          gitDirectory(ctx.cwd, ctx.host, true),
-          gitDirectory(provider.cwd, ctx.host, true),
-          gitDirectory(ctx.cwd, ctx.host),
-        ]);
-        if (
-          !(providerGit.isFile() || providerGit.isDirectory()) ||
-          worktreeCommon !== providerCommon ||
-          worktreeGit === worktreeCommon ||
-          !(await linksToWorktree(dotGit, worktreeGit))
-        )
-          return fail();
-        const inputs = [
-          ...new Set([...conventionalInputs, ...(request.extraEnvInputs ?? [])]),
-        ].sort();
-        const before = await matchingInputs(provider.cwd, ctx.cwd, inputs);
-        if (!before) return fail();
-        const providerSlot = slotFor(provider);
-        const source = await resolveLocal(provider, providerSlot);
-        if (source.status !== "ready" || source.rcPath !== NodePath.join(provider.cwd, ".envrc"))
-          return fail();
+  const resolveLocalRequest = async (request: WorkspaceEnvironmentRequest) => {
+    let location: WorkspaceLocation = request;
+    try {
+      const ctx = await context(request);
+      location = ctx;
+      return await resolveLocal(ctx, slotFor(ctx));
+    } catch {
+      return failure(
+        location === request ? { ...request, cwd: await canonicalLocation(request.cwd) } : location,
+        "probe",
+      );
+    }
+  };
 
-        const watchedInputs = providerSlot.watches
-          .filter(
-            (path) =>
-              path !== provider.cwd &&
-              inside(provider.cwd, path) &&
-              !isGeneratedDirenvPath(provider.cwd, path) &&
-              !inside(NodePath.join(provider.cwd, ".git"), path),
-          )
-          .map((path) => NodePath.relative(provider.cwd, path))
-          .filter((input) => !inputs.includes(input))
-          .sort();
-        const watchedBefore =
+  const prepareBorrow = async (
+    ctx: ProbeContext,
+    provider: ProbeContext,
+    local: Extract<Unready, { status: "not-allowed" }>,
+    extraEnvInputs: readonly string[] | undefined,
+  ) => {
+    if (provider.cwd === ctx.cwd || local.rcPath !== NodePath.join(ctx.cwd, ".envrc")) return;
+    const [worktreeCommon, providerCommon] = await Promise.all([
+      gitDirectory(ctx.cwd, ctx.host, true),
+      gitDirectory(provider.cwd, ctx.host, true),
+    ]);
+    if (worktreeCommon !== providerCommon) return;
+    const verifyRegistration = async () => {
+      const [worktree, providerRoot] = await Promise.all([
+        registeredCheckout(ctx.cwd, worktreeCommon, false),
+        registeredCheckout(provider.cwd, worktreeCommon, true),
+      ]);
+      return worktree && providerRoot;
+    };
+    if (!(await verifyRegistration())) return;
+    const inputs = [...new Set([...conventionalInputs, ...(extraEnvInputs ?? [])])].sort();
+    return { inputs, verifyRegistration };
+  };
+
+  const borrowWatches = (provider: string, watches: readonly string[], inputs: readonly string[]) =>
+    watches
+      .filter(
+        (path) =>
+          path !== provider &&
+          inside(provider, path) &&
+          !isGeneratedDirenvPath(provider, path) &&
+          !inside(NodePath.join(provider, ".git"), path),
+      )
+      .map((path) => NodePath.relative(provider, path))
+      .filter((input) => !inputs.includes(input))
+      .sort();
+
+  const borrowKey = (
+    provider: ProbeContext,
+    source: Ready,
+    inputs: string,
+    watched: string | undefined,
+    rootVars: ReadonlySet<string>,
+  ) => JSON.stringify([provider.key, source.generation, inputs, watched, [...rootVars].sort()]);
+
+  const resolveBorrowRequest = async (request: WorkspaceEnvironmentBorrowRequest) => {
+    let location: WorkspaceLocation = request;
+    try {
+      const ctx = await context(request);
+      location = ctx;
+      const slot = slotFor(ctx);
+      const local = await resolveLocal(ctx, slot);
+      if (local.status !== "not-allowed") return local;
+      const epoch = slot.epoch;
+      const provider = await context({ ...request, cwd: request.providerRoot }, ctx);
+      const fail = (reason: "borrow" | "changed" | "paths" = "borrow") =>
+        failure(ctx, reason, local.rcPath);
+      if (!current(ctx, slot, epoch)) return fail("changed");
+      slot.providerRoot = provider.cwd;
+      const candidate = await prepareBorrow(ctx, provider, local, request.extraEnvInputs);
+      if (!candidate) return fail();
+      const { inputs, verifyRegistration } = candidate;
+      const before = await matchingInputs(provider.cwd, ctx.cwd, inputs);
+      if (!before) return fail();
+      if (!current(ctx, slot, epoch)) return fail("changed");
+      const providerSlot = slotFor(provider);
+      const source = await resolveLocal(provider, providerSlot);
+      if (source.status !== "ready" || source.rcPath !== NodePath.join(provider.cwd, ".envrc"))
+        return fail();
+
+      const watchedInputs = borrowWatches(provider.cwd, providerSlot.watches, inputs);
+      const watchedBefore =
+        watchedInputs.length === 0
+          ? undefined
+          : await matchingInputs(provider.cwd, ctx.cwd, watchedInputs, true);
+      if (watchedInputs.length > 0 && !watchedBefore) return fail();
+      const rootVars = new Set(request.rootVars);
+      const windows = HostProcess.Platform.defaultValue() === "win32";
+      const isBorrowedBlockedKey = (name: string) =>
+        isShellControl(name) ||
+        isReservedBridgeVariable(name) ||
+        /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(name) ||
+        name === "CANIX_NIX_EVAL_LOCK_HELD";
+      const delta: Record<string, string | null> = Object.create(null);
+      for (const [name, value] of Object.entries(source.delta)) {
+        if (isBorrowedBlockedKey(name)) continue;
+        delta[name] = value;
+      }
+      const effective: NodeJS.ProcessEnv = { ...provider.host };
+      applyLayer(effective, source.delta, windows);
+      for (const [name, value] of Object.entries(effective)) {
+        if (isBorrowedBlockedKey(name)) continue;
+        if (
+          typeof value === "string" &&
+          /^(?:[A-Z_][A-Z0-9_]*_ROOT|NH_FLAKE)$/.test(name) &&
+          NodePath.isAbsolute(value) &&
+          inside(provider.cwd, value)
+        ) {
+          if (!rootVars.has(name)) return fail();
+          delta[name] = NodePath.join(ctx.cwd, NodePath.relative(provider.cwd, value));
+        }
+      }
+      for (const blocked of [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "CANIX_NIX_EVAL_LOCK_HELD",
+      ]) {
+        delta[blocked] = null;
+      }
+      delta.NONINTERACTIVE = "1";
+      if (effective.PWD === provider.cwd || delta.PWD === provider.cwd) delta.PWD = ctx.cwd;
+      const postEffective: NodeJS.ProcessEnv = { ...provider.host };
+      applyLayer(postEffective, delta, windows);
+      const helper = NodePath.join(provider.cwd, ".direnv", "bin");
+      const canonicalHelper = await optional(NodeFSP.realpath(helper));
+      for (const [name, value] of Object.entries(postEffective)) {
+        const key = windows ? name.toUpperCase() : name;
+        if (
+          typeof value !== "string" ||
+          !["PATH", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"].includes(key)
+        )
+          continue;
+        const entries = value.split(NodePath.delimiter);
+        const kept: string[] = [];
+        let changed = false;
+        for (const entry of entries) {
+          if (entry.length > 0 || key === "PATH" || key === "PYTHONPATH") {
+            const raw =
+              entry.length === 0
+                ? ctx.cwd
+                : NodePath.isAbsolute(entry)
+                  ? entry
+                  : `${ctx.cwd}${NodePath.sep}${entry}`;
+            const normalized = NodePath.isAbsolute(entry)
+              ? NodePath.resolve(entry)
+              : NodePath.resolve(ctx.cwd, entry);
+            const canonical = await canonicalizePath(raw);
+            if (canonical === undefined) return fail("paths");
+            if (key === "PATH" && (normalized === helper || canonical === canonicalHelper)) {
+              changed = true;
+              continue;
+            }
+            if (inside(provider.cwd, normalized) || inside(provider.cwd, canonical))
+              return fail("paths");
+            if (entry.length === 0 || !NodePath.isAbsolute(entry)) {
+              kept.push(canonical);
+              changed = true;
+              continue;
+            }
+          }
+          kept.push(entry);
+        }
+        if (changed || kept.length !== entries.length)
+          delta[name] = kept.length ? kept.join(NodePath.delimiter) : null;
+      }
+      await refresh(provider, providerSlot);
+      const latestLocal = await refresh(ctx, slot);
+      if (
+        latestLocal.status === "denied" ||
+        latestLocal.status === "error" ||
+        latestLocal.status === "absent"
+      )
+        return latestLocal;
+      if (latestLocal.status !== "not-allowed" || latestLocal.rcPath !== local.rcPath)
+        return fail("changed");
+      const [providerFiles, destinationInputs, destinationWatches, linkedWorktree] =
+        await Promise.all([
+          snapshot(providerSlot.watches),
+          matchingInputs(provider.cwd, ctx.cwd, inputs),
           watchedInputs.length === 0
             ? undefined
-            : await matchingInputs(provider.cwd, ctx.cwd, watchedInputs, true);
-        if (watchedInputs.length > 0 && !watchedBefore) return fail();
-        const rootVars = new Set(request.rootVars);
-        const windows = HostProcess.Platform.defaultValue() === "win32";
-        const isBorrowedBlockedKey = (name: string) =>
-          isShellControl(name) ||
-          isBridgeVariable(name) ||
-          /^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(name) ||
-          name === "CANIX_NIX_EVAL_LOCK_HELD";
-        const delta: Record<string, string | null> = Object.create(null);
-        for (const [name, value] of Object.entries(source.delta)) {
-          if (isBorrowedBlockedKey(name)) continue;
-          delta[name] = value;
-        }
-        const effective: NodeJS.ProcessEnv = { ...provider.host };
-        applyLayer(effective, source.delta, windows);
-        for (const [name, value] of Object.entries(effective)) {
-          if (isBorrowedBlockedKey(name)) continue;
-          if (
-            typeof value === "string" &&
-            /^(?:[A-Z_][A-Z0-9_]*_ROOT|NH_FLAKE)$/.test(name) &&
-            NodePath.isAbsolute(value) &&
-            inside(provider.cwd, value)
-          ) {
-            if (!rootVars.has(name)) return fail();
-            delta[name] = NodePath.join(ctx.cwd, NodePath.relative(provider.cwd, value));
-          }
-        }
-        for (const blocked of [
-          "GIT_DIR",
-          "GIT_WORK_TREE",
-          "GIT_INDEX_FILE",
-          "CANIX_NIX_EVAL_LOCK_HELD",
-        ]) {
-          delta[blocked] = null;
-        }
-        delta.NONINTERACTIVE = "1";
-        if (effective.PWD === provider.cwd || delta.PWD === provider.cwd) delta.PWD = ctx.cwd;
-        const postEffective: NodeJS.ProcessEnv = { ...provider.host };
-        applyLayer(postEffective, delta, windows);
-        const helper = NodePath.join(provider.cwd, ".direnv", "bin");
-        const canonicalHelper = await optional(NodeFSP.realpath(helper));
-        for (const [name, value] of Object.entries(postEffective)) {
-          const key = windows ? name.toUpperCase() : name;
-          if (
-            typeof value !== "string" ||
-            !["PATH", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"].includes(key)
-          )
-            continue;
-          const entries = value.split(NodePath.delimiter);
-          const kept: string[] = [];
-          let changed = false;
-          for (const entry of entries) {
-            if (entry.length > 0 || key === "PATH" || key === "PYTHONPATH") {
-              const raw =
-                entry.length === 0
-                  ? ctx.cwd
-                  : NodePath.isAbsolute(entry)
-                    ? entry
-                    : `${ctx.cwd}${NodePath.sep}${entry}`;
-              const normalized = NodePath.isAbsolute(entry)
-                ? NodePath.resolve(entry)
-                : NodePath.resolve(ctx.cwd, entry);
-              const canonical = await canonicalizePath(raw);
-              if (canonical === undefined) return fail("paths");
-              if (key === "PATH" && (normalized === helper || canonical === canonicalHelper)) {
-                changed = true;
-                continue;
-              }
-              if (inside(provider.cwd, normalized) || inside(provider.cwd, canonical))
-                return fail("paths");
-              if (entry.length === 0 || !NodePath.isAbsolute(entry)) {
-                kept.push(canonical);
-                changed = true;
-                continue;
-              }
-            }
-            kept.push(entry);
-          }
-          if (changed || kept.length !== entries.length)
-            delta[name] = kept.length ? kept.join(NodePath.delimiter) : null;
-        }
-        await refresh(provider, providerSlot);
-        const latestLocal = await refresh(ctx, slot);
-        if (
-          latestLocal.status === "denied" ||
-          latestLocal.status === "error" ||
-          latestLocal.status === "absent"
+            : matchingInputs(provider.cwd, ctx.cwd, watchedInputs, true),
+          verifyRegistration(),
+        ]);
+      if (
+        !linkedWorktree ||
+        destinationInputs !== before ||
+        destinationWatches !== watchedBefore ||
+        !current(ctx, slot, epoch) ||
+        slots.get(provider.key)?.slot !== providerSlot ||
+        providerSlot.ready !== source ||
+        signature(providerFiles) !== providerSlot.signature
+      )
+        return fail("changed");
+      const key = borrowKey(provider, source, before, watchedBefore, rootVars);
+      const generation = NodeCrypto.createHash("sha256")
+        .update(
+          JSON.stringify([
+            slot.id,
+            epoch,
+            key,
+            Object.entries(delta).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          ]),
         )
-          return latestLocal;
-        if (latestLocal.status !== "not-allowed" || latestLocal.rcPath !== local.rcPath)
-          return fail("changed");
-        const [providerFiles, destinationInputs, destinationWatches, linkedWorktree] =
-          await Promise.all([
-            snapshot(providerSlot.watches),
-            matchingInputs(provider.cwd, ctx.cwd, inputs),
-            watchedInputs.length === 0
-              ? undefined
-              : matchingInputs(provider.cwd, ctx.cwd, watchedInputs, true),
-            linksToWorktree(dotGit, worktreeGit),
-          ]);
-        if (
-          !linkedWorktree ||
-          destinationInputs !== before ||
-          destinationWatches !== watchedBefore ||
-          !current(ctx, slot, epoch) ||
-          slots.get(provider.key)?.slot !== providerSlot ||
-          providerSlot.ready !== source ||
-          signature(providerFiles) !== providerSlot.signature
-        )
-          return fail("changed");
-        const generation = NodeCrypto.createHash("sha256")
-          .update(
-            JSON.stringify([
-              slot.id,
-              epoch,
-              source.generation,
-              before,
-              watchedBefore,
-              [...rootVars].sort(),
-              Object.entries(delta).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-            ]),
-          )
-          .digest("hex");
-        return Object.freeze({
-          status: "ready",
-          source: "borrowed-provider",
-          cwd: ctx.cwd,
-          rcPath: local.rcPath,
-          providerRoot: provider.cwd,
-          generation,
-          baselineGeneration: ctx.baselineGeneration,
-          delta: Object.freeze(delta),
-          resolvedAtMs: source.resolvedAtMs,
-        });
-      } catch {
-        return failure(request, "borrow");
-      }
-    },
-    async invalidate(cwd) {
-      const clear = (canonical: string) => {
-        for (const [key, entry] of slots) if (entry.cwd === canonical) slots.delete(key);
+        .digest("hex");
+      borrowers.set(ctx.cwd, { cwd: request.cwd, providerRoot: provider.cwd });
+      slot.borrowed = {
+        key,
+        providerRoot: provider.cwd,
+        generation,
+        resolvedAtMs: source.resolvedAtMs,
       };
-      const rawCanonical = await optional(boundedRealPath(cwd));
-      const canonical =
-        rawCanonical === undefined
-          ? undefined
-          : canonicalWindowsCachePath(preserveWindowsVerbatimNamespace(cwd, rawCanonical));
-      if (canonical !== undefined) {
-        clear(canonical);
-      } else {
-        const fallback =
-          cwd.startsWith("\\\\?\\") || cwd.startsWith("\\\\.\\")
-            ? cwd
-            : preserveWindowsVerbatimNamespace(cwd, NodePath.resolve(cwd));
-        clear(canonicalWindowsCachePath(fallback));
+      return Object.freeze({
+        status: "ready",
+        source: "borrowed-provider",
+        cwd: ctx.cwd,
+        rcPath: local.rcPath,
+        providerRoot: provider.cwd,
+        generation,
+        baselineGeneration: ctx.baselineGeneration,
+        delta: Object.freeze(delta),
+        resolvedAtMs: source.resolvedAtMs,
+      });
+    } catch {
+      return failure(
+        location === request ? { ...request, cwd: await canonicalLocation(request.cwd) } : location,
+        "borrow",
+      );
+    }
+  };
+
+  const publishResolution = async (
+    request: WorkspaceEnvironmentRequest,
+    pending: Promise<WorkspaceEnvironmentResolution>,
+  ) => {
+    const resolution = await pending;
+    const canonicalCwd = resolution.cwd;
+    const source = resolution.status === "ready" ? resolution.source : undefined;
+    const generation = resolution.status === "ready" ? resolution.generation : undefined;
+    const previous = observed.get(canonicalCwd);
+    if (
+      previous?.status === resolution.status &&
+      previous.source === source &&
+      previous.generation === generation
+    )
+      return resolution;
+    const event = Object.freeze({
+      canonicalCwd,
+      cwd: request.cwd,
+      kind: "resolved" as const,
+      status: resolution.status,
+      ...(source === undefined ? {} : { source }),
+      ...(generation === undefined ? {} : { generation }),
+    });
+    observed.delete(canonicalCwd);
+    observed.set(canonicalCwd, event);
+    if (observed.size > maxCacheEntries) {
+      const oldest = observed.keys().next();
+      if (!oldest.done) observed.delete(oldest.value);
+    }
+    emit(event);
+    return resolution;
+  };
+
+  const canonicalLocation = async (path: string) => {
+    try {
+      return await canonicalize(path);
+    } catch {
+      return canonicalWindowsCachePath(
+        path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\") ? path : NodePath.resolve(path),
+      );
+    }
+  };
+  const invalidateTargets = (targets: ReadonlyMap<string, string>) => {
+    const affected = new Map(targets);
+    const matches = (path: string) => {
+      for (const target of targets.keys()) if (inside(target, path)) return true;
+      return false;
+    };
+    const add = (canonicalCwd: string, cwd: string) => {
+      if (!affected.has(canonicalCwd)) affected.set(canonicalCwd, cwd);
+    };
+    for (const [canonicalCwd, event] of observed) {
+      if (matches(canonicalCwd)) add(canonicalCwd, event.cwd);
+    }
+    for (const [canonicalCwd, borrower] of borrowers) {
+      if (matches(canonicalCwd)) {
+        add(canonicalCwd, borrower.cwd);
+        borrowers.delete(canonicalCwd);
+      } else if (matches(borrower.providerRoot)) {
+        add(canonicalCwd, borrower.cwd);
       }
+    }
+    for (const { cwd, slot } of slots.values()) {
+      if (
+        (slot.providerRoot !== undefined && matches(slot.providerRoot)) ||
+        (slot.borrowed !== undefined && matches(slot.borrowed.providerRoot))
+      )
+        add(cwd, cwd);
+    }
+    for (const [key, entry] of slots) {
+      if (matches(entry.cwd) || affected.has(entry.cwd)) {
+        add(entry.cwd, entry.cwd);
+        slots.delete(key);
+      }
+    }
+    for (const canonicalCwd of affected.keys()) observed.delete(canonicalCwd);
+    for (const [canonicalCwd, cwd] of affected)
+      emit(Object.freeze({ canonicalCwd, cwd, kind: "invalidated" }));
+  };
+
+  const invalidate = async (cwd: string, options?: InvalidationOptions) => {
+    const canonicalCwd = options?.canonicalCwd ?? (await canonicalLocation(cwd));
+    invalidateTargets(new Map([[canonicalCwd, cwd]]));
+  };
+
+  const resolve = (request: WorkspaceEnvironmentRequest) =>
+    publishResolution(request, resolveLocalRequest(request));
+  const resolveWithVerifiedBorrow = (request: WorkspaceEnvironmentBorrowRequest) =>
+    publishResolution(request, resolveBorrowRequest(request));
+  const resolveWorkspaceEnvironmentForPolicy = async (
+    request: WorkspaceEnvironmentPolicyRequest,
+  ) => {
+    const { providerRoot, ...local } = request;
+    if (providerRoot !== undefined && providerRoot !== request.cwd) {
+      const [provider, target] = await Promise.all([
+        canonicalLocation(providerRoot),
+        canonicalLocation(request.cwd),
+      ]);
+      if (provider !== target) return resolveWithVerifiedBorrow({ ...local, providerRoot });
+    }
+    return resolve(local);
+  };
+
+  const review = async (
+    path: string,
+    providerRoot?: string,
+  ): Promise<WorkspaceEnvironmentReview> => {
+    try {
+      const rcPath = await canonicalize(path);
+      const local = await withFsTimeout(readRc(rcPath, true));
+      const summary = {
+        rcPath,
+        rcRevision: local.rcRevision,
+        rcPreview: local.lines.map(redactReviewLine).join("\n"),
+        truncated: local.truncated,
+      };
+      if (providerRoot === undefined) return summary;
+      const providerRcPath = await optional(canonicalize(NodePath.join(providerRoot, ".envrc")));
+      if (providerRcPath === undefined || providerRcPath === rcPath) return summary;
+      const provider = await withFsTimeout(readRc(providerRcPath, true));
+      const matchesProvider = local.rcRevision === provider.rcRevision;
+      return {
+        ...summary,
+        providerRcPath,
+        matchesProvider,
+        ...(matchesProvider ? {} : reviewDiff(local, provider)),
+      };
+    } catch {
+      throw new WorkspaceEnvironmentReviewError();
+    }
+  };
+
+  const statusOnly = async (ctx: ProbeContext, slot: Slot | undefined) =>
+    slot === undefined ? observe(ctx, []) : refresh(ctx, slot);
+
+  const passiveResolution = async (
+    request: WorkspaceEnvironmentInspectRequest,
+  ): Promise<InspectionResolution> => {
+    let ctx: ProbeContext;
+    try {
+      ctx = await context(request);
+    } catch {
+      return failure({ ...request, cwd: await canonicalLocation(request.cwd) }, "probe");
+    }
+    const slot = slots.get(ctx.key)?.slot;
+    const local = await statusOnly(ctx, slot);
+    if (local.status === "approved") {
+      return slot?.signature === local.signature && slot.ready
+        ? slot.ready
+        : {
+            status: "ready",
+            source: "approved-local",
+            cwd: ctx.cwd,
+            rcPath: local.rcPath,
+            baselineGeneration: ctx.baselineGeneration,
+          };
+    }
+    if (local.status !== "not-allowed" || request.providerRoot === undefined) return local;
+    try {
+      const provider = await context({ ...request, cwd: request.providerRoot }, ctx);
+      const candidate = await prepareBorrow(ctx, provider, local, request.extraEnvInputs);
+      if (!candidate) return local;
+      const providerSlot = slots.get(provider.key)?.slot;
+      const source = await statusOnly(provider, providerSlot);
+      if (source.status !== "approved" || source.rcPath !== NodePath.join(provider.cwd, ".envrc"))
+        return local;
+      const { inputs, verifyRegistration } = candidate;
+      const before = await matchingInputs(provider.cwd, ctx.cwd, inputs);
+      if (!before) return local;
+      const watchedInputs = borrowWatches(provider.cwd, providerSlot?.watches ?? [], inputs);
+      const watched = watchedInputs.length
+        ? await matchingInputs(provider.cwd, ctx.cwd, watchedInputs, true)
+        : undefined;
+      if (watchedInputs.length && watched === undefined) return local;
+      if (!(await verifyRegistration())) return local;
+      borrowers.set(ctx.cwd, { cwd: request.cwd, providerRoot: provider.cwd });
+      const ready = providerSlot?.signature === source.signature ? providerSlot.ready : undefined;
+      const cached = slot?.borrowed;
+      const cacheIsFresh =
+        ready &&
+        cached &&
+        slots.get(ctx.key)?.slot === slot &&
+        slots.get(provider.key)?.slot === providerSlot &&
+        cached.key === borrowKey(provider, ready, before, watched, new Set(request.rootVars));
+      return {
+        status: "ready",
+        source: "borrowed-provider",
+        cwd: ctx.cwd,
+        rcPath: local.rcPath,
+        baselineGeneration: ctx.baselineGeneration,
+        providerRoot: provider.cwd,
+        ...(cacheIsFresh
+          ? { generation: cached.generation, resolvedAtMs: cached.resolvedAtMs }
+          : {}),
+      };
+    } catch {
+      return local;
+    }
+  };
+
+  const inspectionOf = async (
+    request: WorkspaceEnvironmentInspectRequest,
+    resolution: InspectionResolution,
+  ): Promise<WorkspaceEnvironmentInspection> => {
+    const ready = resolution.status === "ready" ? resolution : undefined;
+    const reason = resolution.status === "error" ? resolution.reason : undefined;
+    const providerRoot = ready?.providerRoot ?? request.providerRoot;
+    const rcPath = "rcPath" in resolution ? resolution.rcPath : undefined;
+    return {
+      ...(reason === undefined ? {} : { reason }),
+      status: resolution.status,
+      cwd: request.cwd,
+      canonicalCwd: resolution.cwd,
+      ...(rcPath === undefined ? {} : { rcPath }),
+      ...(providerRoot === undefined ? {} : { providerRoot }),
+      ...(ready === undefined ? {} : { source: ready.source }),
+      ...(ready?.generation === undefined ? {} : { generation: ready.generation }),
+      ...(ready?.resolvedAtMs === undefined ? {} : { resolvedAtMs: ready.resolvedAtMs }),
+      canApprove:
+        rcPath !== undefined &&
+        (resolution.status === "not-allowed" ||
+          resolution.status === "denied" ||
+          ready?.source === "borrowed-provider"),
+      ...(request.includeReview && rcPath !== undefined
+        ? { review: await review(rcPath, providerRoot) }
+        : {}),
+    };
+  };
+
+  const inspect = async (request: WorkspaceEnvironmentInspectRequest) =>
+    inspectionOf(request, await passiveResolution(request));
+
+  const resolveInspection = async (request: WorkspaceEnvironmentPolicyRequest) =>
+    inspectionOf(
+      { ...request, includeReview: false },
+      await resolveWorkspaceEnvironmentForPolicy(request),
+    );
+
+  const approve = async (request: WorkspaceEnvironmentApproveRequest) => {
+    const changed = () => new WorkspaceEnvironmentApprovalError({ reason: "changed" });
+    const verify = async (target: string) => {
+      const rcPath = request.expectedRcPath;
+      if (
+        NodePath.basename(rcPath) !== ".envrc" ||
+        !(await withFsTimeout(NodeFSP.lstat(target))).isFile() ||
+        (await canonicalize(target)) !== rcPath ||
+        (await withFsTimeout(readRc(rcPath, false))).rcRevision !== request.expectedRcRevision ||
+        (await canonicalize(target)) !== rcPath
+      )
+        throw changed();
+    };
+    let ctx: ProbeContext;
+    const rcPath = request.expectedRcPath;
+    let target: string;
+    try {
+      ctx = await context(request);
+      const observation = await observe(ctx, []);
+      if (observation.status === "error" || observation.status === "absent") throw changed();
+      target = observation.rcPath;
+      await verify(target);
+    } catch {
+      throw changed();
+    }
+    try {
+      await direnv(["allow", rcPath], { cwd: ctx.cwd, env: ctx.env });
+    } catch {
+      throw new WorkspaceEnvironmentApprovalError({ reason: "allow-failed" });
+    }
+    try {
+      await verify(target);
+    } catch {
+      try {
+        await direnv(["deny", rcPath], { cwd: ctx.cwd, env: ctx.env });
+      } catch {
+        // A failed rollback must not preserve the cached environment or report approval.
+      }
+      await invalidate(request.cwd, { canonicalCwd: ctx.cwd });
+      throw changed();
+    }
+    await invalidate(request.cwd, { canonicalCwd: ctx.cwd });
+    const inspection = await resolveInspection(request);
+    const { canonicalCwd, cwd, status, source, generation } = inspection;
+    emit(
+      Object.freeze({
+        canonicalCwd,
+        cwd,
+        kind: "approved",
+        status,
+        ...(source === undefined ? {} : { source }),
+        ...(generation === undefined ? {} : { generation }),
+      }),
+    );
+    return inspection;
+  };
+
+  return {
+    resolve,
+    resolveWithVerifiedBorrow,
+    resolveWorkspaceEnvironmentForPolicy,
+    inspect,
+    approve,
+    async reload(request) {
+      const { cwd, providerRoot } = request;
+      const target = await canonicalLocation(cwd);
+      const targets = new Map([[target, cwd]]);
+      if (providerRoot !== undefined && providerRoot !== cwd) {
+        const provider = await canonicalLocation(providerRoot);
+        if (provider !== target) targets.set(provider, providerRoot);
+      }
+      invalidateTargets(targets);
+      return resolveInspection(request);
+    },
+    invalidate,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
@@ -1513,7 +2105,20 @@ export class WorkspaceEnvironmentService extends Context.Service<
     readonly resolveWithVerifiedBorrow: (
       request: WorkspaceEnvironmentBorrowRequest,
     ) => Effect.Effect<WorkspaceEnvironmentResolution>;
-    readonly invalidate: (cwd: string) => Effect.Effect<void>;
+    readonly invalidate: (cwd: string, options?: InvalidationOptions) => Effect.Effect<void>;
+    readonly resolveWorkspaceEnvironmentForPolicy: (
+      request: WorkspaceEnvironmentPolicyRequest,
+    ) => Effect.Effect<WorkspaceEnvironmentResolution>;
+    readonly inspect: (
+      request: WorkspaceEnvironmentInspectRequest,
+    ) => Effect.Effect<WorkspaceEnvironmentInspection, WorkspaceEnvironmentReviewError>;
+    readonly approve: (
+      request: WorkspaceEnvironmentApproveRequest,
+    ) => Effect.Effect<WorkspaceEnvironmentInspection, WorkspaceEnvironmentApprovalError>;
+    readonly reload: (
+      request: WorkspaceEnvironmentPolicyRequest,
+    ) => Effect.Effect<WorkspaceEnvironmentInspection>;
+    readonly subscribe: (listener: WorkspaceEnvironmentListener) => Effect.Effect<() => void>;
   }
 >()("@t3tools/provider-core/server/workspaceEnvironment/WorkspaceEnvironmentService") {}
 
@@ -1526,7 +2131,36 @@ export const layerWorkspaceEnvironment = (options?: WorkspaceEnvironmentResolver
         resolve: (request) => Effect.promise(() => resolver.resolve(request)),
         resolveWithVerifiedBorrow: (request) =>
           Effect.promise(() => resolver.resolveWithVerifiedBorrow(request)),
-        invalidate: (cwd) => Effect.promise(() => resolver.invalidate(cwd)),
+        resolveWorkspaceEnvironmentForPolicy: Effect.fn("WorkspaceEnvironment.resolveForPolicy")(
+          (request: WorkspaceEnvironmentPolicyRequest) =>
+            Effect.promise(() => resolver.resolveWorkspaceEnvironmentForPolicy(request)),
+        ),
+        inspect: Effect.fn("WorkspaceEnvironment.inspect")(
+          (request: WorkspaceEnvironmentInspectRequest) =>
+            Effect.tryPromise({
+              try: () => resolver.inspect(request),
+              catch: () => new WorkspaceEnvironmentReviewError(),
+            }),
+        ),
+        approve: Effect.fn("WorkspaceEnvironment.approve")(
+          (request: WorkspaceEnvironmentApproveRequest) =>
+            Effect.tryPromise({
+              try: () => resolver.approve(request),
+              catch: (error) =>
+                isWorkspaceEnvironmentApprovalError(error)
+                  ? error
+                  : new WorkspaceEnvironmentApprovalError({ reason: "allow-failed" }),
+            }),
+        ),
+        reload: Effect.fn("WorkspaceEnvironment.reload")(
+          (request: WorkspaceEnvironmentPolicyRequest) =>
+            Effect.promise(() => resolver.reload(request)),
+        ),
+        subscribe: (listener) => Effect.sync(() => resolver.subscribe(listener)),
+        invalidate: Effect.fn("WorkspaceEnvironment.invalidate")(
+          (cwd: string, options?: InvalidationOptions) =>
+            Effect.promise(() => resolver.invalidate(cwd, options)),
+        ),
       };
     }),
   );

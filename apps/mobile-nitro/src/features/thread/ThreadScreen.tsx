@@ -124,8 +124,12 @@ import {
   useThreadHostPressureNote,
 } from "./ThreadHostPressureIcon.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
-import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
-import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
+import { MissingWorkspaceCard, WorkspaceEnvironmentCard } from "./ThreadWorkspaceSheet.tsx";
+import {
+  useCanMoveThreadWorkspace,
+  useMissingWorkspace,
+  useThreadWorkspaceEnvironment,
+} from "./useThreadWorkspace.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {
   LoadEarlier,
@@ -341,6 +345,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       void stopThread(threadRef, runControls.interruptibleRunId);
   };
   const missingWorkspace = useMissingWorkspace(shell);
+  const workspaceEnvironment = useThreadWorkspaceEnvironment(shell);
+  const workspaceEnvironmentNotice =
+    shell && workspaceEnvironment.blocked && !missingWorkspace ? (
+      <WorkspaceEnvironmentCard thread={shell} workspace={workspaceEnvironment} inline />
+    ) : null;
   const resume = async () => {
     if (missingWorkspace !== null) return;
     await resumeThreadRun(
@@ -554,6 +563,17 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             title: m(msg("Share with guest")),
             icon: "person.badge.plus",
             onPress: () => navigation.push("ThreadGuestShare", threadRef),
+          },
+        ]
+      : []),
+    ...(workspaceEnvironment.target && (workspaceEnvironment.canRead || workspaceEnvironment.reload)
+      ? [
+          {
+            id: "thread-workspace-environment",
+            title: m(msg("Workspace environment")),
+            icon: "terminal",
+            onPress: () =>
+              navigation.push("ThreadWorkspace", { ...threadRef, mode: "environment" }),
           },
         ]
       : []),
@@ -1328,6 +1348,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 gap: 6,
               }}
             >
+              {workspaceEnvironmentNotice}
               <ThreadHandoffCard thread={shell} />
               <ChildThreadApprovals threadRef={threadRef} />
               <ProviderSubagentBar
@@ -1369,6 +1390,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 gap: 6,
               }}
             >
+              {workspaceEnvironmentNotice}
               <ThreadHandoffCard thread={shell} />
               {transcriptCopyButton}
             </View>
@@ -1388,6 +1410,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   {shell && missingWorkspace ? (
                     <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
                   ) : null}
+                  {workspaceEnvironmentNotice}
                   {shell ? <ThreadHandoffCard thread={shell} /> : null}
                   {shell ? (
                     <UsageLimitRecoveryCard

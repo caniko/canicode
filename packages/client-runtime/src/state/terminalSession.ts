@@ -4,6 +4,7 @@ import type {
   TerminalMetadataStreamEvent,
   TerminalSessionSnapshot,
   TerminalSummary,
+  TerminalWorkspaceEnvironmentState,
   ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_MAX_TERMINAL_BUFFER_BYTES } from "@t3tools/contracts";
@@ -40,6 +41,7 @@ export interface TerminalSessionState {
   /** Null when the server predates shared terminal geometry. */
   readonly grid: TerminalGrid | null;
   readonly status: TerminalSessionSnapshot["status"] | "closed";
+  readonly workspaceEnvironment: TerminalWorkspaceEnvironmentState | null;
   readonly error: string | null;
   readonly hasRunningSubprocess: boolean;
   readonly updatedAt: string | null;
@@ -53,6 +55,7 @@ export interface TerminalBufferState {
   readonly output: TerminalOutputState;
   readonly grid: TerminalGrid | null;
   readonly status: TerminalSessionSnapshot["status"] | "closed";
+  readonly workspaceEnvironment: TerminalWorkspaceEnvironmentState | null;
   readonly error: string | null;
   readonly updatedAt: string | null;
   readonly version: number;
@@ -84,6 +87,7 @@ export const EMPTY_TERMINAL_BUFFER_STATE = Object.freeze<TerminalBufferState>({
   output: EMPTY_TERMINAL_OUTPUT_STATE,
   grid: null,
   status: "closed",
+  workspaceEnvironment: null,
   error: null,
   updatedAt: null,
   version: 0,
@@ -97,6 +101,7 @@ export const EMPTY_TERMINAL_SESSION_STATE = Object.freeze<TerminalSessionState>(
   output: EMPTY_TERMINAL_OUTPUT_STATE,
   grid: null,
   status: "closed",
+  workspaceEnvironment: null,
   error: null,
   hasRunningSubprocess: false,
   updatedAt: null,
@@ -128,6 +133,7 @@ function terminalBufferStateFromSnapshot(
     output: resetOutput(current.output, snapshot, maxBufferBytes),
     grid: nextGrid(current.grid, snapshot),
     status: snapshot.status,
+    workspaceEnvironment: snapshot.workspaceEnvironment ?? null,
     error: snapshot.error ?? null,
     updatedAt: snapshot.updatedAt,
     version: current.version + 1,
@@ -155,6 +161,26 @@ export function combineTerminalSessionState(
   summary: TerminalSummary | null,
   buffer: TerminalBufferState,
 ): TerminalSessionState {
+  const summaryUpdatedAt = summary?.updatedAt ?? null;
+  const updatedAt = latestTimestamp(summaryUpdatedAt, buffer.updatedAt);
+  const summaryEnvironment = summary?.workspaceEnvironment ?? null;
+  const sameLaunch =
+    summary !== null &&
+    ((summary.pid !== null && summary.pid === buffer.pid) ||
+      (buffer.lifecycleVersion === 0 &&
+        ((summary.pid === null &&
+          summary.status === "starting" &&
+          Date.parse(summary.updatedAt) <= Date.parse(buffer.updatedAt ?? "")) ||
+          (buffer.pid === null &&
+            buffer.status === "starting" &&
+            Date.parse(buffer.updatedAt ?? "") <= Date.parse(summary.updatedAt)))));
+  // Metadata can change without advancing the terminal timestamp or emitting output.
+  const summaryFirst =
+    buffer.version === 0 ||
+    (updatedAt === summaryUpdatedAt && (sameLaunch || summaryUpdatedAt !== buffer.updatedAt));
+  const workspaceEnvironment = summaryFirst
+    ? (summaryEnvironment ?? (sameLaunch ? buffer.workspaceEnvironment : null))
+    : (buffer.workspaceEnvironment ?? (sameLaunch ? summaryEnvironment : null));
   return {
     summary,
     pid: buffer.pid,
@@ -162,9 +188,10 @@ export function combineTerminalSessionState(
     output: buffer.output,
     grid: buffer.grid,
     status: buffer.version > 0 ? buffer.status : (summary?.status ?? buffer.status),
+    workspaceEnvironment,
     error: buffer.error,
     hasRunningSubprocess: summary?.hasRunningSubprocess ?? false,
-    updatedAt: latestTimestamp(summary?.updatedAt ?? null, buffer.updatedAt),
+    updatedAt,
     version: buffer.version,
     lifecycleVersion: buffer.lifecycleVersion,
   };

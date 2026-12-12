@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
@@ -30,7 +31,7 @@ import { titleRegenerationToast } from "../components/threadTitleRegenerationToa
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { copyThreadTranscript } from "../lib/copyThreadTranscript";
-import { m } from "../i18n/messages";
+import { m, type MessageResolver } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { isThreadEligibleForWorkspaceMove } from "@t3tools/client-runtime/thread-workspace-move";
@@ -44,6 +45,7 @@ import {
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useProjects,
+  useQuietThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
@@ -61,6 +63,14 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+import {
+  reloadWorkspaceEnvironment,
+  useWorkspaceEnvironmentReviewPermission,
+  useWorkspaceEnvironmentStatus,
+  workspaceEnvironmentReloadPermissionAtom,
+  workspaceEnvironmentTarget,
+} from "../state/workspaceEnvironment";
+import { openWorktreeEnvrcApproval } from "../worktreeEnvrcApproval";
 
 function failureToast(title: string, error: unknown) {
   toastManager.add(
@@ -81,6 +91,21 @@ export function useThreadActionMenu(input: {
   readonly canShareWithGuest: boolean;
 }) {
   const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
+  const shell = useQuietThreadShell(threadRef);
+  const workspaceTarget =
+    threadRef && shell
+      ? workspaceEnvironmentTarget(
+          threadRef.environmentId,
+          shell.worktreePath,
+          projectCwd,
+          threadRef.threadId,
+        )
+      : null;
+  const workspaceSnapshot = useWorkspaceEnvironmentStatus(workspaceTarget)?.snapshot;
+  const canReviewEnvrc = useWorkspaceEnvironmentReviewPermission(workspaceTarget);
+  const canReloadWorkspaceEnvironment = useAtomValue(
+    workspaceEnvironmentReloadPermissionAtom(workspaceTarget),
+  );
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -124,9 +149,8 @@ export function useThreadActionMenu(input: {
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
     onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error),
   });
-
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
-  const readMenu = () => {
+  const readMenu = (resolve: MessageResolver = m) => {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
@@ -141,32 +165,37 @@ export function useThreadActionMenu(input: {
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
-    const items = buildThreadActionMenuItems({
-      canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
-      canTriage: threadTriagePermitted(threadRef.environmentId),
-      canFind: onFind !== undefined,
-      canRename: onStartRename !== undefined,
-      branch: thread.branch ?? null,
-      projectFilter: null,
-      isPinned: thread.pinnedAt != null,
-      isSettled: supports.settlement && thread.settledOverride === "settled",
-      autoSettleEnabled: thread.autoSettleDisabledAt == null,
-      isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
-      canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
-      isRegeneratingTitle,
-      isRunning: !threadRuntimeCanArchive(thread.runtime),
-      hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
-      supports,
-      snoozePresets,
-      canShareWithGuest,
-      canMoveWorkspace:
-        isThreadEligibleForWorkspaceMove(thread) &&
-        readCanMoveThreadWorkspace(threadRef.environmentId),
-      canContinueElsewhere:
-        threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
-      canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-      canResumeSession: readEnvironmentSupportsSessionResume(threadRef.environmentId),
-    });
+    const items = buildThreadActionMenuItems(
+      {
+        canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+        canTriage: threadTriagePermitted(threadRef.environmentId),
+        canFind: onFind !== undefined,
+        canRename: onStartRename !== undefined,
+        branch: thread.branch ?? null,
+        projectFilter: null,
+        isPinned: thread.pinnedAt != null,
+        isSettled: supports.settlement && thread.settledOverride === "settled",
+        autoSettleEnabled: thread.autoSettleDisabledAt == null,
+        isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
+        canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
+        isRegeneratingTitle,
+        isRunning: !threadRuntimeCanArchive(thread.runtime),
+        hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
+        supports,
+        snoozePresets,
+        canShareWithGuest,
+        canMoveWorkspace:
+          isThreadEligibleForWorkspaceMove(thread) &&
+          readCanMoveThreadWorkspace(threadRef.environmentId),
+        canContinueElsewhere:
+          threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+        canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        canResumeSession: readEnvironmentSupportsSessionResume(threadRef.environmentId),
+        canReloadWorkspaceEnvironment: workspaceTarget !== null && canReloadWorkspaceEnvironment,
+        canApproveEnvrc: canReviewEnvrc && workspaceSnapshot?.canApprove === true,
+      },
+      resolve,
+    );
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
       if (!api) return;
@@ -209,6 +238,12 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "reload-workspace-environment":
+          if (workspaceTarget) await reloadWorkspaceEnvironment(workspaceTarget);
+          return;
+        case "approve-envrc":
+          if (workspaceTarget) await openWorktreeEnvrcApproval(workspaceTarget);
+          return;
         case "find":
           onFind?.(threadRef);
           return;

@@ -73,6 +73,12 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
+import {
+  useLoadWorkspaceEnvironmentStatus,
+  useWorkspaceEnvironmentStatus,
+  workspaceEnvironmentTarget,
+} from "../state/workspaceEnvironment";
+import { workspaceEnvironmentNeedsAttention } from "./chat/WorkspaceEnvironmentStatus";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
@@ -2063,8 +2069,22 @@ export default function ChatView(props: ChatViewProps) {
   )
     ? activeProviderStatus
     : null;
-  const hasTimelineTopBanner = Boolean(timelineThreadError) || visibleProviderStatus !== null;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
+  const activeWorkspaceEnvironment =
+    activeThread && isServerThread
+      ? workspaceEnvironmentTarget(
+          activeThread.environmentId,
+          activeThread.worktreePath,
+          activeProjectCwd,
+          activeThread.id,
+        )
+      : null;
+  useLoadWorkspaceEnvironmentStatus(activeWorkspaceEnvironment);
+  const workspaceEnvironmentStatus = useWorkspaceEnvironmentStatus(activeWorkspaceEnvironment);
+  const hasTimelineTopBanner =
+    Boolean(timelineThreadError) ||
+    visibleProviderStatus !== null ||
+    workspaceEnvironmentNeedsAttention(workspaceEnvironmentStatus?.snapshot);
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
   const activeWorkspaceRoot = activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
   const activeTerminalLaunchContext =
@@ -3922,6 +3942,7 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
               activeProject={activeProject ?? null}
+              workspaceEnvironment={activeWorkspaceEnvironment}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
@@ -3957,6 +3978,7 @@ export default function ChatView(props: ChatViewProps) {
             <ThreadFind onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
+              workspaceEnvironment={activeWorkspaceEnvironment}
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}
               providerStatusDismissalKey={providerStatusDismissalKey}

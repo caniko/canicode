@@ -70,6 +70,7 @@ import { AuthorizedMessageThread } from "./PaperclipDispatchPolicy.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -158,6 +159,7 @@ interface HarnessOptions<E = never> {
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   /** Defaults to a project that tracks no repository, so worktrees are single checkouts. */
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
+  readonly workspaceEnvironment?: Layer.Layer<WorkspaceEnvironment.WorkspaceEnvironmentService>;
   readonly createWorktree?: GitWorkflow.GitWorkflowService["Service"]["createWorktree"];
   readonly fetchWorktreeBaseCommit?: GitWorkflow.GitWorkflowService["Service"]["fetchWorktreeBaseCommit"];
   readonly remoteExists?: GitWorkflow.GitWorkflowService["Service"]["remoteExists"];
@@ -322,6 +324,7 @@ function makeHarness<E = never>(options: HarnessOptions<E> = {}) {
             }),
       ),
     ),
+    Layer.provide(options.workspaceEnvironment ?? Layer.empty),
   );
   const layerProjectedProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
     get: (requestedProjectId) =>
@@ -1709,7 +1712,20 @@ it.effect.each([
     expected: "task-branch",
   },
 ] as const)("a launch in $name that names no branch records branch $expected", (testCase) => {
+  const invalidate = vi.fn(() => Effect.void);
+  const resolveWithVerifiedBorrow = vi.fn<
+    WorkspaceEnvironment.WorkspaceEnvironmentService["Service"]["resolveWithVerifiedBorrow"]
+  >(({ cwd, baselineGeneration }) => Effect.succeed({ cwd, baselineGeneration, status: "absent" }));
   const harness = makeHarness({
+    taskFolders: Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
+    workspaceEnvironment: Layer.effect(
+      WorkspaceEnvironment.WorkspaceEnvironmentService,
+      Effect.map(WorkspaceEnvironment.WorkspaceEnvironmentService, (resolver) => ({
+        ...resolver,
+        invalidate,
+        resolveWithVerifiedBorrow,
+      })),
+    ).pipe(Layer.provide(WorkspaceEnvironment.layerWorkspaceEnvironment())),
     git: {
       currentBranch: (cwd) =>
         testCase.expected === null
@@ -1737,6 +1753,8 @@ it.effect.each([
     const projection = yield* preparationSettled(launched.threadId);
     assert.equal(projection.runs[0]?.status, "starting");
     assert.equal(projection.thread.branch, testCase.expected);
+    assert.equal(resolveWithVerifiedBorrow.mock.calls[0]?.[0].cwd, testCase.workspace.worktreePath);
+    assert.equal(invalidate.mock.calls.length, 0);
   }).pipe(Effect.provide(harness.layer));
 });
 

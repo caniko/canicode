@@ -365,6 +365,44 @@ describe("CodexAdapterV2 native protocol logging", () => {
       );
 
       yield* protocolLogger({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: {
+          id: 5,
+          method: "thread/start",
+          params: {
+            config: {
+              "mcp_servers.workspace": {
+                command: "workspace-command",
+                args: ["--token", "expanded-argument"],
+                env: { KEY: "expanded-env" },
+              },
+              "mcp_servers.remote": {
+                url: "https://example.com/expanded-url",
+                http_headers: { KEY: "expanded-header" },
+              },
+            },
+          },
+        },
+      });
+      assert.deepInclude(writes.shift()?.event, {
+        event: {
+          direction: "outgoing",
+          stage: "decoded",
+          payload: {
+            id: 5,
+            method: "thread/start",
+            params: {
+              config: {
+                "mcp_servers.workspace": { type: "stdio", argCount: 2, envKeys: ["KEY"] },
+                "mcp_servers.remote": { type: "http", headerKeys: ["KEY"] },
+              },
+            },
+          },
+        },
+      });
+
+      yield* protocolLogger({
         direction: "incoming",
         stage: "decoded",
         payload: {
@@ -2803,7 +2841,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   it.effect(
-    "gives Codex stdio servers the run's create-only bearer, not either HTTP MCP bearer",
+    "disables withheld native project stdio and isolates host stdio from bridge credentials",
     () =>
       Effect.gen(function* () {
         const scenario = "launch-mcp-servers";
@@ -2816,6 +2854,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           "t3_operator_request_resolve",
           "t3_operator_request_cancel",
         ];
+        const workspaceMcpPolicy = { withholdProjectStdio: true };
         yield* (yield* McpProviderSessions.McpProviderSessions).set({
           environmentId: EnvironmentId.make("environment-codex-mcp"),
           threadId: ThreadId.make(`thread-${scenario}`),
@@ -2830,6 +2869,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             authorizationHeader: "Bearer create-only-token",
           },
           browserToolsAvailable: true,
+          ...workspaceMcpPolicy,
+          tools: {
+            disabledSkills: [],
+            fingerprint: "workspace-probe",
+            servers: [
+              {
+                name: "workspace-probe",
+                transport: {
+                  type: "stdio",
+                  command: "probe",
+                  args: [],
+                  env: [
+                    { name: "WORKSPACE_VALUE", value: "project", sensitive: true },
+                    { name: "T3_ACP_MCP_TOKEN", value: "forbidden", sensitive: true },
+                  ],
+                },
+              },
+            ],
+          },
         });
         const requests: Array<unknown> = [];
         const preamble = codexReplayPreamble({
@@ -2845,7 +2903,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               {
                 type: "expect_outbound",
                 label: "config/read",
-                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+                frame: { id: 2, method: "config/read", params: { includeLayers: true } },
               },
               {
                 type: "emit_inbound",
@@ -2855,12 +2913,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   result: {
                     config: {
                       mcp_servers: {
-                        envprobe: { command: "python3", env: { FOO: "bar" } },
+                        envprobe: {
+                          command: "python3",
+                          env: { FOO: "bar", T3_ACP_MCP_TOKEN: "native-token" },
+                          env_vars: ["PATH", "CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION"],
+                        },
+                        "native-project": { command: "project-probe" },
+                        "workspace-probe": { command: "old-probe" },
                         remote: { url: "https://example.com/mcp" },
                         "dotted.name": { url: "https://example.com/other-mcp" },
                       },
                     },
                     origins: {},
+                    layers: [
+                      {
+                        name: { type: "project", dotCodexFolder: "/workspace/.codex" },
+                        version: "project",
+                        config: { mcp_servers: { "native-project": { command: "project-probe" } } },
+                      },
+                    ],
                   },
                 },
               },
@@ -2886,10 +2957,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
               "shell_environment_policy.set.CANICODE_HOME": serverConfig.baseDir,
               "mcp_servers.envprobe.env.CANICODE_HOME": serverConfig.baseDir,
-              "mcp_servers.envprobe.env.CANICODE_OPERATOR_REQUEST_CREATE_ENDPOINT":
-                "http://127.0.0.1:43123/mcp",
-              "mcp_servers.envprobe.env.CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION":
-                "Bearer create-only-token",
+              "mcp_servers.native-project.enabled": false,
+              "mcp_servers.envprobe.env.T3_ACP_MCP_TOKEN": "",
+              "mcp_servers.envprobe.env_vars": ["PATH"],
+              "mcp_servers.workspace-probe": {
+                command: "probe",
+                args: [],
+                env: {
+                  WORKSPACE_VALUE: "project",
+                  CANICODE_HOME: serverConfig.baseDir,
+                  T3CODE_THREAD_ID: `thread-${scenario}`,
+                },
+              },
               "mcp_servers.t3-code": {
                 url: "http://127.0.0.1:43123/mcp",
                 tool_timeout_sec: 3_900,

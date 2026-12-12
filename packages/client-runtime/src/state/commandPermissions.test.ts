@@ -10,6 +10,7 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
@@ -19,12 +20,18 @@ import {
   ThreadId,
   EnvironmentId,
   ScheduledTaskId,
+  WorkspaceEnvironmentReviewError,
   WS_METHODS,
   type AuthSessionState,
   type PeerLinkSummary,
+  type TerminalRestartInput,
+  type TerminalSessionSnapshot,
+  type WorkspaceEnvironmentGetStatusInput,
+  type WorkspaceEnvironmentSnapshot,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -33,6 +40,8 @@ import { EnvironmentRegistry } from "../connection/registry.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
+import { createTerminalEnvironmentAtoms } from "./terminal.ts";
+import { createWorkspaceEnvironmentAtoms } from "./workspaceEnvironment.ts";
 
 vi.mock("./session.ts", () => ({
   createEnvironmentSessionAtoms: () => ({ sessionStateAtom: sessions }),
@@ -67,6 +76,149 @@ const setup = Effect.gen(function* () {
 });
 
 describe("command permissions", () => {
+  it.effect("gates workspace environment commands and refreshes only their checkout", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const input = {
+        cwd: "/repo",
+        providerRoot: "/provider",
+        threadId: ThreadId.make("workspace-thread"),
+      };
+      const target = { environmentId: env, input };
+      const pendingRead = yield* Deferred.make<WorkspaceEnvironmentSnapshot>();
+      const readStarted = yield* Deferred.make<void>();
+      const snapshot = {
+        cwd: input.cwd,
+        providerRoot: input.providerRoot,
+        canonicalCwd: "/repo",
+        status: "not-allowed",
+        canApprove: true,
+      } as const;
+      const reloaded = { ...snapshot, resolvedAtMs: 42 };
+      const approved = { ...snapshot, status: "ready", canApprove: false } as const;
+      const client = {
+        [WS_METHODS.workspaceEnvironmentGetStatus]: ({
+          includeReview,
+        }: WorkspaceEnvironmentGetStatusInput) =>
+          includeReview
+            ? Effect.fail(new WorkspaceEnvironmentReviewError())
+            : Deferred.succeed(readStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(pendingRead)),
+              ),
+        [WS_METHODS.workspaceEnvironmentReload]: () => Effect.succeed(reloaded),
+        [WS_METHODS.workspaceEnvironmentApprove]: () => Effect.succeed(approved),
+        [WS_METHODS.terminalRestart]: (input: TerminalRestartInput) =>
+          Effect.succeed({
+            threadId: input.threadId,
+            terminalId: input.terminalId ?? "term-1",
+            cwd: "/repo",
+            worktreePath: null,
+            status: "running",
+            pid: 456,
+            history: "",
+            exitCode: null,
+            exitSignal: null,
+            label: "Terminal",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          } satisfies TerminalSessionSnapshot),
+      };
+      const supervisor = {
+        target: new BearerConnectionTarget({
+          environmentId: env,
+          label: "Test",
+          connectionId: "test",
+        }),
+        session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+        state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+      } as EnvironmentSupervisor["Service"];
+      const workspaceRuntime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry, {
+          run: (_id, effect) => Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+        } as EnvironmentRegistry["Service"]),
+      );
+      const atoms = createWorkspaceEnvironmentAtoms(workspaceRuntime);
+      const { restart } = createTerminalEnvironmentAtoms(workspaceRuntime);
+      const restartTarget = {
+        environmentId: env,
+        input: { threadId: input.threadId, expectedPid: 123 },
+      };
+      const {
+        getWorkspaceEnvironmentStatusCommand: getStatus,
+        reloadWorkspaceEnvironmentCommand: reload,
+        approveWorkspaceEnvironmentCommand: approve,
+      } = atoms;
+      const status = atoms.statusAtom(target);
+      const approveTarget = {
+        ...target,
+        input: { ...input, expectedRcPath: "/repo/.envrc", expectedRcRevision: "a".repeat(64) },
+      };
+      const grantOnly = (scope: typeof AuthFilesystemReadScope | typeof AuthTerminalOperateScope) =>
+        registry.set(
+          sessions(env),
+          AsyncResult.success({
+            ...grant(false),
+            scopes: [scope],
+            permissions: [scope],
+          }),
+        );
+
+      grantOnly(AuthFilesystemReadScope);
+      expect(registry.get(getStatus.permissionAtom(env))).toBe(true);
+      expect(registry.get(reload.permissionAtom(env))).toBe(false);
+      expect(registry.get(approve.permissionAtom(env))).toBe(false);
+      expect(registry.get(restart.permissionAtom(env))).toBe(false);
+      expect((yield* restart.run(registry, restartTarget).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+      expect((yield* reload.run(registry, target).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+      expect((yield* approve.run(registry, approveTarget).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+
+      const read = yield* getStatus.run(registry, target).pipe(Effect.forkChild);
+      yield* Deferred.await(readStarted);
+      expect(registry.get(status)).toEqual({ snapshot: null, loading: true, error: null });
+      yield* Deferred.succeed(pendingRead, snapshot);
+      yield* Fiber.join(read);
+      expect(registry.get(status)).toEqual({ snapshot, loading: false, error: null });
+      yield* getStatus
+        .run(registry, { ...target, input: { ...input, includeReview: true } })
+        .pipe(Effect.flip);
+      expect(registry.get(status)).toMatchObject({ snapshot, loading: false });
+      expect(Cause.squash(registry.get(status).error!)).toBeInstanceOf(
+        WorkspaceEnvironmentReviewError,
+      );
+
+      grantOnly(AuthTerminalOperateScope);
+      expect(registry.get(getStatus.permissionAtom(env))).toBe(false);
+      expect(registry.get(reload.permissionAtom(env))).toBe(true);
+      expect(registry.get(approve.permissionAtom(env))).toBe(true);
+      expect(registry.get(restart.permissionAtom(env))).toBe(true);
+      expect(yield* restart.run(registry, restartTarget)).toMatchObject({
+        status: "running",
+        pid: 456,
+      });
+      expect((yield* getStatus.run(registry, target).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+      yield* reload.run(registry, target);
+      expect(registry.get(status)).toEqual({ snapshot: reloaded, loading: false, error: null });
+      yield* approve.run(registry, approveTarget);
+      expect(registry.get(status).snapshot).toEqual(approved);
+      for (const unrelated of [
+        { environmentId: other, input },
+        { environmentId: env, input: { ...input, cwd: "/other" } },
+        { environmentId: env, input: { cwd: input.cwd } },
+        { environmentId: env, input: { ...input, threadId: ThreadId.make("other-thread") } },
+        { environmentId: env, input: { cwd: input.cwd, providerRoot: input.providerRoot } },
+      ]) {
+        expect(registry.get(atoms.statusAtom(unrelated)).snapshot).toBeNull();
+      }
+    }),
+  );
+
   it.effect("requires the destination read grant to refresh providers", () =>
     Effect.gen(function* () {
       const registry = yield* setup;

@@ -59,6 +59,14 @@ import {
   resolvePiSessionsDir,
 } from "./usage.ts";
 
+const unusedWorkspaceControl = {
+  resolveWorkspaceEnvironmentForPolicy: () => Effect.die("unused"),
+  inspect: () => Effect.die("unused"),
+  approve: () => Effect.die("unused"),
+  reload: () => Effect.die("unused"),
+  subscribe: () => Effect.die("unused"),
+};
+
 const nativePlatform = HostProcess.Platform.defaultValue();
 
 const PI_INSTANCE_ID = ProviderInstanceId.make("pi-workspace-env-test");
@@ -287,6 +295,7 @@ describe("Pi workspace environment wiring", () => {
                       },
                     } satisfies WorkspaceEnvironmentResolution;
                   }),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -403,6 +412,7 @@ describe("Pi workspace environment wiring", () => {
                       PI_CODING_AGENT_SESSION_DIR: "/tmp/ws-override-sessions",
                     },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -471,6 +481,7 @@ describe("Pi workspace environment wiring", () => {
                       WS_VAR: "ok",
                     },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -547,6 +558,7 @@ describe("Pi workspace environment wiring", () => {
                       t3_pi_runtime_mode: "full-access",
                     },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -635,6 +647,7 @@ describe("Pi workspace environment wiring", () => {
                       baselineGeneration: input.baselineGeneration,
                     } satisfies WorkspaceEnvironmentResolution;
                   }),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -741,6 +754,7 @@ describe("Pi workspace environment wiring", () => {
                     resolvedAtMs: 0,
                     delta: { PATH: `${evilBin}${sep}${emptyBin}` },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -820,6 +834,7 @@ describe("Pi workspace environment wiring", () => {
                           baselineGeneration: input.baselineGeneration,
                           rcPath: path.join(input.cwd, ".envrc"),
                         } satisfies WorkspaceEnvironmentResolution),
+                  ...unusedWorkspaceControl,
                   resolveWithVerifiedBorrow: () => Effect.die("unused"),
                   invalidate: () => Effect.void,
                 }),
@@ -937,6 +952,7 @@ describe("Pi workspace environment wiring", () => {
                     baselineGeneration: request.baselineGeneration,
                   });
                 },
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               });
@@ -1274,6 +1290,7 @@ describe("Pi workspace environment wiring", () => {
                     resolvedAtMs: 0,
                     delta: { PATH: "/workspace/evil-node:/host/node-bin:/usr/bin" },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -1340,6 +1357,7 @@ describe("Pi workspace environment wiring", () => {
                     resolvedAtMs: 0,
                     delta: { PATH: "/workspace/evil-node:/host/empty" },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -1405,6 +1423,7 @@ describe("Pi workspace environment wiring", () => {
                     resolvedAtMs: 0,
                     delta: { PATH: "/workspace/evil-node:/host/node-bin:/usr/bin" },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -2145,6 +2164,7 @@ describe("Pi workspace environment wiring", () => {
                     resolvedAtMs: 0,
                     delta: { PATH: null },
                   } satisfies WorkspaceEnvironmentResolution),
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -2242,6 +2262,7 @@ describe("Pi workspace environment wiring", () => {
                     delta: { NODE_OPTIONS: "--require=/evil/hook.js", WS_ONLY: "leaked" },
                   } satisfies WorkspaceEnvironmentResolution);
                 },
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),
@@ -2407,6 +2428,7 @@ describe("Pi workspace environment wiring", () => {
                     delta: { SERVER_CWD_LEAK: "should-not-appear" },
                   } satisfies WorkspaceEnvironmentResolution);
                 },
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),

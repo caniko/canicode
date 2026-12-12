@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
+import {
+  WorkspaceEnvironmentSource,
+  WorkspaceEnvironmentStatusKind,
+} from "./workspaceEnvironment.ts";
 
 export const DEFAULT_TERMINAL_ID = "term-1";
 export const DEFAULT_MAX_TERMINAL_BUFFER_BYTES = 512 * 1024;
@@ -255,6 +259,15 @@ export const TerminalOpenInput = Schema.Struct({
 });
 export type TerminalOpenInput = typeof TerminalOpenInput.Type;
 
+export const TerminalRestartInput = Schema.Struct({
+  threadId: ThreadId,
+  terminalId: Schema.optional(TerminalIdSchema),
+  expectedPid: Schema.optional(Schema.Int),
+  cols: Schema.optional(TerminalColsSchema),
+  rows: Schema.optional(TerminalRowsSchema),
+});
+export type TerminalRestartInput = typeof TerminalRestartInput.Type;
+
 export const TerminalObserveInput = Schema.Struct({
   ...TerminalSessionInput.fields,
   // The viewer can skip a discarded prefix using the snapshot's parser state.
@@ -344,12 +357,24 @@ export type TerminalCloseInput = typeof TerminalCloseInput.Type;
 export const TerminalSessionStatus = Schema.Literals(["starting", "running", "exited", "error"]);
 export type TerminalSessionStatus = typeof TerminalSessionStatus.Type;
 
+export const TerminalWorkspaceEnvironmentState = Schema.Struct({
+  status: WorkspaceEnvironmentStatusKind,
+  source: Schema.optional(WorkspaceEnvironmentSource),
+  applied: Schema.Boolean,
+  hookFreeBorrowed: Schema.optional(Schema.Boolean),
+  appliedGeneration: Schema.optional(Schema.String),
+  currentGeneration: Schema.optional(Schema.String),
+  stale: Schema.Boolean,
+});
+export type TerminalWorkspaceEnvironmentState = typeof TerminalWorkspaceEnvironmentState.Type;
+
 export const TerminalSessionSnapshot = Schema.Struct({
   threadId: Schema.String.check(Schema.isNonEmpty()),
   terminalId: Schema.String.check(Schema.isNonEmpty()),
   cwd: Schema.String.check(Schema.isNonEmpty()),
   worktreePath: Schema.NullOr(TrimmedNonEmptyStringSchema),
   status: TerminalSessionStatus,
+  workspaceEnvironment: Schema.optional(TerminalWorkspaceEnvironmentState),
   pid: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   supportsConditionalWrites: Schema.optional(Schema.Boolean),
   history: Schema.String,
@@ -376,6 +401,7 @@ export const TerminalSummary = Schema.Struct({
   cwd: Schema.String.check(Schema.isNonEmpty()),
   worktreePath: Schema.NullOr(TrimmedNonEmptyStringSchema),
   status: TerminalSessionStatus,
+  workspaceEnvironment: Schema.optional(TerminalWorkspaceEnvironmentState),
   pid: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   exitCode: Schema.NullOr(Schema.Int),
   exitSignal: Schema.NullOr(Schema.Int),

@@ -404,6 +404,56 @@ afterAll(() => {
   if (repoTemplate) NodeFS.rmSync(repoTemplate, { recursive: true, force: true });
 });
 
+it.effect(
+  "invalidates workspace environments after failed checkout mutations but not ref reads",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const cwd = path.join(root, "repo");
+      const worktreePath = path.join(root, "worktree");
+      yield* initRepoWithCommit(cwd);
+      const invalidated: Array<{ cwd: string; canonicalCwd?: string }> = [];
+      const driver = yield* makeGitVcsDriverCore((checkout, options) =>
+        Effect.sync(() => {
+          invalidated.push({ cwd: checkout, ...options });
+        }),
+      );
+      yield* driver.listRefs({ cwd });
+      yield* driver.createRef({ cwd, refName: "local-only", switchRef: false });
+      assert.deepStrictEqual(invalidated, []);
+
+      yield* driver.switchRef({ cwd, refName: "missing-branch" }).pipe(Effect.flip);
+      yield* driver.pullCurrentBranch(cwd).pipe(Effect.flip);
+      yield* driver.createRef({ cwd, refName: "next", switchRef: true });
+      yield* driver.createWorktree({ cwd, path: worktreePath, refName: "local-only" });
+      yield* driver
+        .createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: "next",
+          newRefName: "local-only",
+        })
+        .pipe(Effect.flip);
+      assert.deepStrictEqual(invalidated, [{ cwd }, { cwd }, { cwd }, { cwd: worktreePath }]);
+      yield* fs.writeFileString(path.join(worktreePath, "untracked"), "keep me");
+      const relativeWorktree = path.relative(cwd, worktreePath);
+      yield* driver.removeWorktree({ cwd, path: relativeWorktree }).pipe(Effect.flip);
+      assert.isTrue(yield* fs.exists(worktreePath));
+      yield* driver.removeWorktree({ cwd, path: relativeWorktree, force: true });
+      assert.isFalse(yield* fs.exists(worktreePath));
+      assert.deepStrictEqual(invalidated, [
+        { cwd },
+        { cwd },
+        { cwd },
+        { cwd: worktreePath },
+        { cwd: relativeWorktree, canonicalCwd: worktreePath },
+        { cwd: relativeWorktree, canonicalCwd: worktreePath },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["root", "nested", "worktree"] as const)(
   "skips clean filters while the %s index is locked and resumes after unlock",
   (location) =>

@@ -533,13 +533,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       Effect.timeoutOption("5 seconds"),
       Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : undefined)),
     );
-  const resolveWorkspaceDelta = Effect.fnUntraced(function* (resolvedCwd: string | undefined) {
+  const resolveWorkspaceDelta = Effect.fnUntraced(function* (
+    resolvedCwd: string | undefined,
+    providerRoot: string | undefined,
+  ) {
     if (workspaceEnvironment === undefined || resolvedCwd === undefined) {
       return {} as WorkspaceEnvironmentDelta;
     }
     const baselineGeneration = workspaceBaselineFingerprint(liveHostEnvironment, isWindows);
     const resolution = yield* Effect.suspend(() =>
-      workspaceEnvironment.resolve({ cwd: resolvedCwd, baselineGeneration }),
+      providerRoot !== undefined && providerRoot !== resolvedCwd
+        ? workspaceEnvironment.resolveWithVerifiedBorrow({
+            cwd: resolvedCwd,
+            providerRoot,
+            baselineGeneration,
+          })
+        : workspaceEnvironment.resolve({ cwd: resolvedCwd, baselineGeneration }),
     ).pipe(
       Effect.timeoutOption("160 seconds"),
       Effect.map((maybe): WorkspaceEnvironmentResolution =>
@@ -744,7 +753,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   const workspaceDelta =
                     input.runtimePolicy.maxRuntimeMode !== undefined
                       ? ({} as WorkspaceEnvironmentDelta)
-                      : yield* resolveWorkspaceDelta(physicalCwd);
+                      : yield* resolveWorkspaceDelta(
+                          physicalCwd,
+                          input.runtimePolicy.workspaceProviderRoot,
+                        );
                   return yield* prepareConnectionLaunch(sessionPath, physicalCwd, workspaceDelta);
                 });
           const { lookupEnv, effectiveSpawnCwd, scopedLaunch, childSpawnEnv } = prepared;
@@ -3779,7 +3791,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const preResolvedWorkspaceDelta =
           input.runtimePolicy.maxRuntimeMode !== undefined
             ? ({} as WorkspaceEnvironmentDelta)
-            : yield* resolveWorkspaceDelta(nextPhysicalCwd);
+            : yield* resolveWorkspaceDelta(
+                nextPhysicalCwd,
+                input.runtimePolicy.workspaceProviderRoot,
+              );
         const prePreparedLaunch = yield* prepareConnectionLaunch(
           undefined,
           nextPhysicalCwd,

@@ -24,16 +24,24 @@ export function resolveAgentTools(
   settings: ServerSettings,
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
-): McpProviderSessionTools {
-  const effective = applyThreadToolOverrides(
-    resolveProjectSettings(settings, projectId).settings,
-    threadOverrides,
-  );
+): McpProviderSessionTools & { readonly workspaceStdioNames: ReadonlySet<string> } {
+  const project = resolveProjectSettings(settings, projectId);
+  const effective = applyThreadToolOverrides(project.settings, threadOverrides);
+  const workspaceStdioNames = new Set<string>();
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
+    .map(([name, server]) => {
+      if (
+        server.transport.type === "stdio" &&
+        Object.hasOwn(project.overrides.mcpServers ?? {}, name) &&
+        project.overrides.mcpServers?.[name]?.transport !== undefined
+      ) {
+        workspaceStdioNames.add(name);
+      }
+      return { name, transport: server.transport };
+    })
     .toSorted((left, right) => left.name.localeCompare(right.name));
-  return agentTools(servers, effective.disabledSkills);
+  return { ...agentTools(servers, effective.disabledSkills), workspaceStdioNames };
 }
 
 export function agentTools(

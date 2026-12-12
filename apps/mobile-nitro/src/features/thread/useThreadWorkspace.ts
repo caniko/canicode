@@ -9,6 +9,7 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { projectAtomOrNone } from "../../state/threads.ts";
+import { useWorkspaceEnvironment } from "../../state/workspace-environment.ts";
 
 export const failedThreadWorkspaceMoves = new Map<
   string,
@@ -29,6 +30,20 @@ export function useCanMoveThreadWorkspace(environmentId: EnvironmentId | null): 
     (config) => config?.environment.capabilities.threadWorkspaceMoves === true,
   );
   return permitted && environmentId !== null && capable;
+}
+
+export function useThreadWorkspaceEnvironment(thread: EnvironmentThreadShell | null | undefined) {
+  const project = useAtomValue(
+    thread ? projectAtomOrNone(thread.environmentId, thread.projectId) : NO_PROJECT,
+  );
+  const projectCwd = project?.workspaceRoot;
+  const worktreePath = thread?.worktreePath;
+  return useWorkspaceEnvironment(
+    thread?.environmentId ?? null,
+    worktreePath ?? projectCwd,
+    worktreePath && projectCwd && worktreePath !== projectCwd ? projectCwd : undefined,
+    thread?.id,
+  );
 }
 
 export interface MissingWorkspaceState {

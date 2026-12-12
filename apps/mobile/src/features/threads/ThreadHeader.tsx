@@ -40,6 +40,7 @@ export function ThreadHeader(props: {
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
   readonly onMoveWorkspace?: (() => void) | undefined;
+  readonly onWorkspaceEnvironment?: (() => void) | undefined;
   readonly moveWorkspaceDisabled?: boolean;
   readonly transcriptThreadRef?: ScopedThreadRef | null;
   readonly transcriptWorkspaceRoot?: string | null;
@@ -124,6 +125,14 @@ export function ThreadHeader(props: {
       icon: "folder",
       disabled: props.moveWorkspaceDisabled === true,
       onPress: props.onMoveWorkspace,
+    });
+  }
+  if (!props.draft && props.onWorkspaceEnvironment) {
+    threadActions.push({
+      id: "workspace-environment",
+      title: gt`Workspace environment`,
+      icon: "terminal",
+      onPress: props.onWorkspaceEnvironment,
     });
   }
   if (threadActions.length > 0) {

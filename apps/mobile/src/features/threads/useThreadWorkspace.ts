@@ -9,6 +9,7 @@ import { filesystemEnvironment } from "../../state/filesystem";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { environmentServerConfigsAtom } from "../../state/server";
+import { useWorkspaceEnvironment } from "../../state/workspace-environment";
 
 export const failedThreadWorkspaceMoves = new Map<
   string,
@@ -25,6 +26,20 @@ export function useCanMoveThreadWorkspace(environmentId: EnvironmentId | null) {
       permitted &&
       environmentId !== null &&
       configs.get(environmentId)?.environment.capabilities.threadWorkspaceMoves === true,
+  );
+}
+
+export function useThreadWorkspaceEnvironment(thread: EnvironmentThreadShell | null | undefined) {
+  const project = useProject(
+    thread ? scopeProjectRef(thread.environmentId, thread.projectId) : null,
+  );
+  const projectCwd = project?.workspaceRoot;
+  const worktreePath = thread?.worktreePath;
+  return useWorkspaceEnvironment(
+    thread?.environmentId ?? null,
+    worktreePath ?? projectCwd,
+    worktreePath && projectCwd && worktreePath !== projectCwd ? projectCwd : undefined,
+    thread?.id,
   );
 }
 

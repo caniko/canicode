@@ -12,6 +12,8 @@ import {
   ProviderStatusBanner,
 } from "./ProviderStatusBanner";
 import { dismissThreadErrorBannerForSession, ThreadErrorBanner } from "./ThreadErrorBanner";
+import { WorkspaceEnvironmentBanner } from "./WorkspaceEnvironmentStatus";
+import type { WorkspaceEnvironmentTarget } from "../../state/workspaceEnvironment";
 
 /**
  * The banners pinned above the timeline. The dismiss handlers are built here from plain
@@ -19,6 +21,7 @@ import { dismissThreadErrorBannerForSession, ThreadErrorBanner } from "./ThreadE
  */
 export function ChatBannerLane(props: {
   environmentId: EnvironmentId;
+  workspaceEnvironment: WorkspaceEnvironmentTarget | null;
   providerStatus: ServerProvider | null;
   providerStatusDismissalKey: string | null;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
@@ -46,6 +49,7 @@ export function ChatBannerLane(props: {
   const [signInInstanceId, setSignInInstanceId] = useState<ProviderInstanceId | null>(null);
   return (
     <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
+      <WorkspaceEnvironmentBanner target={props.workspaceEnvironment} />
       <ProviderStatusBanner
         environmentId={props.environmentId}
         status={providerStatus}

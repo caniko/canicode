@@ -49,18 +49,24 @@ const makeHarness = Effect.fn(function* (options: {
   readonly opening?: Deferred.Deferred<void>;
   readonly previousSession?: TerminalSessionSnapshot;
   readonly shell?: string | null;
+  readonly workspaceEnvironmentSource?: "approved-local" | "borrowed-provider";
   readonly trigger?: "setup" | "settle";
 }) {
   const listeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
   const opens: TerminalOpenInput[] = [];
+  const launchOptions: Array<Parameters<TerminalManager.TerminalManager["Service"]["open"]>[1]> =
+    [];
   const closed: Array<string | undefined> = [];
   const openedSessions: TerminalSessionSnapshot[] = [];
   let session = options.previousSession;
   const writes = yield* Queue.unbounded<string>();
   const outputLines = yield* Queue.unbounded<string>();
   const terminals = Layer.mock(TerminalManager.TerminalManager)({
-    open: (input) =>
-      Effect.sync(() => opens.push(input)).pipe(
+    open: (input, launch) =>
+      Effect.sync(() => {
+        opens.push(input);
+        launchOptions.push(launch);
+      }).pipe(
         Effect.andThen(
           options.opening
             ? Deferred.succeed(options.opening, undefined).pipe(Effect.andThen(Effect.never))
@@ -68,6 +74,20 @@ const makeHarness = Effect.fn(function* (options: {
         ),
         Effect.map(() => {
           session ??= openSnapshot(options.history ?? "");
+          if (options.workspaceEnvironmentSource !== undefined) {
+            session = {
+              ...session,
+              workspaceEnvironment: {
+                status: "ready",
+                source: options.workspaceEnvironmentSource,
+                applied: true,
+                ...(options.workspaceEnvironmentSource === "borrowed-provider"
+                  ? { hookFreeBorrowed: true }
+                  : {}),
+                stale: false,
+              },
+            };
+          }
           openedSessions.push(session);
           return session;
         }),
@@ -139,7 +159,17 @@ const makeHarness = Effect.fn(function* (options: {
   });
   const emit = (terminalEvent: TerminalEvent) =>
     Effect.forEach([...listeners], (listener) => listener(terminalEvent), { discard: true });
-  return { start, listeners, writes, outputLines, emit, openedSessions, opens, closed };
+  return {
+    start,
+    listeners,
+    writes,
+    outputLines,
+    emit,
+    openedSessions,
+    opens,
+    closed,
+    launchOptions,
+  };
 });
 
 const setup = Effect.fn(function* (
@@ -149,6 +179,7 @@ const setup = Effect.fn(function* (
     readonly history?: string;
     readonly previousSession?: TerminalSessionSnapshot;
     readonly shell?: string | null;
+    readonly workspaceEnvironmentSource?: "approved-local" | "borrowed-provider";
     readonly trigger?: "setup" | "settle";
   } = {},
 ) {
@@ -169,6 +200,38 @@ describe("ProjectSetupScriptRunner", () => {
       expect(submitted).toContain("$global:LASTEXITCODE");
       expect(submitted).not.toContain("\x1b[200~");
     }),
+  );
+
+  it.effect.each([
+    { trigger: "setup", workspaceEnvironmentSource: "borrowed-provider" },
+    { trigger: "settle", workspaceEnvironmentSource: "approved-local" },
+  ] as const)(
+    "keeps the nested Nushell hook-free for $trigger scripts with a $workspaceEnvironmentSource environment",
+    ({ trigger, workspaceEnvironmentSource }) =>
+      Effect.gen(function* () {
+        const { result, writes, emit, launchOptions } = yield* setup({
+          trigger,
+          shell: "/bin/nu",
+          workspaceEnvironmentSource,
+        });
+        if (result.status !== "started") return yield* Effect.die("script did not start");
+        yield* emit({
+          ...event,
+          terminalId: result.terminalId,
+          type: "output",
+          data: "\x1b[?2004h",
+        });
+        const submitted = yield* Queue.take(writes);
+        expect(launchOptions).toEqual([
+          {
+            closeOnInterrupt: true,
+            workspaceProviderRoot: "/repo",
+            hookFreeBorrowed: true,
+          },
+        ]);
+        expect(submitted).toContain("^$nu.current-exe --no-config-file --commands");
+        expect(submitted).not.toContain("--login");
+      }),
   );
 
   it.effect("replaces a surviving setup shell and types only once the line editor starts", () =>
@@ -305,7 +368,7 @@ const runObservedSetup = Effect.fnUntraced(function* (command: string) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const handle = yield* spawner.spawn(
       ChildProcess.make(
-        "/bin/bash",
+        "bash",
         ["--noprofile", "--norc", "-c", shellInput.replaceAll("\r", "\n")],
         {
           cwd,

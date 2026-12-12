@@ -219,8 +219,10 @@ import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as ProviderOrchestrationAdapterInfrastructure from "./provider/ProviderOrchestrationAdapterInfrastructure.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
@@ -256,6 +258,7 @@ import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/Atta
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
+import * as WorkspaceEnvironmentControlService from "./workspace/WorkspaceEnvironmentControlService.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
@@ -1829,6 +1832,8 @@ export const layerWsRpc = (
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+      const workspaceEnvironment =
+        yield* WorkspaceEnvironmentControlService.WorkspaceEnvironmentControlService;
       const taskFolders = yield* TaskFolders.TaskFolders;
       const layoutCommandApprovalWrites =
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
@@ -4268,6 +4273,9 @@ export const layerWsRpc = (
                 }),
             ),
           ),
+        [WS_METHODS.workspaceEnvironmentGetStatus]: workspaceEnvironment.getStatus,
+        [WS_METHODS.workspaceEnvironmentReload]: workspaceEnvironment.reload,
+        [WS_METHODS.workspaceEnvironmentApprove]: workspaceEnvironment.approve,
         [WS_METHODS.workspaceListFolders]: (input) => workspaceFolders.list(input),
         [WS_METHODS.workspaceScanFolders]: (input) => workspaceFolders.scan(input),
         [WS_METHODS.workspaceTaskFolder]: (input) =>
@@ -4529,6 +4537,7 @@ export const layerWsRpc = (
                 .pipe(Effect.provideService(TerminalManager.TerminalCwdRecovery, launch.recover)),
             ),
           ),
+        [WS_METHODS.terminalRestart]: terminalManager.restart,
         [WS_METHODS.terminalAttach]: (input, metadata) =>
           Stream.unwrap(
             prepareTerminalLaunch(input).pipe(
@@ -4912,6 +4921,12 @@ export const layerWsRpc = (
         yield* OtherWsRpcGroup.toHandlers(otherHandlers),
       );
     }),
+  ).pipe(
+    Layer.provide(
+      WorkspaceEnvironmentControlService.layer.pipe(
+        Layer.provide(ProviderOrchestrationAdapterInfrastructure.layerWorkspaceEnvironment),
+      ),
+    ),
   );
 
 // Default socket-level Defect frames end every pending client request.
@@ -4937,6 +4952,7 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const operatorRequests = yield* OperatorRequests.OperatorRequests;
+    const workspaceEnvironment = yield* WorkspaceEnvironment.WorkspaceEnvironmentService;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -5017,7 +5033,15 @@ export const layer = Layer.unwrap(
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
-              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(SqlClient.SqlClient, sql),
+                  Layer.succeed(
+                    WorkspaceEnvironment.WorkspaceEnvironmentService,
+                    workspaceEnvironment,
+                  ),
+                ),
+              ),
               // Installs outlive the connection that started them and lock across clients.
               Layer.provide(
                 Layer.succeed(
@@ -5101,4 +5125,7 @@ export const layer = Layer.unwrap(
       ),
     );
   }),
-).pipe(Layer.provide(NpmRelease.layer));
+).pipe(
+  Layer.provide(NpmRelease.layer),
+  Layer.provide(ProviderOrchestrationAdapterInfrastructure.layerWorkspaceEnvironment),
+);

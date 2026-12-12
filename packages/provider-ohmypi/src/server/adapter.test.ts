@@ -32,12 +32,13 @@ import { T3_OMP_STOP_DIR_ENV } from "./stopExtension.ts";
 const decodeSettings = Schema.decodeEffect(OhMyPiSettings);
 
 it.live.each(["linux", "win32"] as const)(
-  "applies workspace env before private overlays on %s",
+  "applies verified borrowed env before private overlays on %s",
   (platform) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const providerRoot = yield* fs.makeTempDirectoryScoped();
       const agent = yield* path.fromFileUrl(
         new URL("../../../../apps/server/scripts/acp-mock-agent.ts", import.meta.url),
       );
@@ -89,12 +90,13 @@ it.live.each(["linux", "win32"] as const)(
           },
         }),
         Layer.mock(WorkspaceEnvironmentService)({
-          resolve: ({ cwd, baselineGeneration }) =>
+          resolveWithVerifiedBorrow: ({ cwd, baselineGeneration, providerRoot }) =>
             Effect.succeed({
               cwd,
               baselineGeneration,
               status: "ready",
-              source: "approved-local",
+              source: "borrowed-provider",
+              providerRoot,
               generation: "workspace",
               rcPath: path.join(cwd, ".envrc"),
               resolvedAtMs: 0,
@@ -146,6 +148,7 @@ it.live.each(["linux", "win32"] as const)(
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd,
+          workspaceProviderRoot: providerRoot,
         }),
       });
       const child = commands.find(

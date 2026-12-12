@@ -31,6 +31,7 @@ import {
 } from "./session";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 
 const EMPTY_KNOWN_TERMINAL_SESSIONS = Object.freeze<ReadonlyArray<KnownTerminalSession>>([]);
 
@@ -209,6 +210,35 @@ const decodeKnownSessionsKey = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Tuple([EnvironmentId, Schema.NullOr(ThreadId)])),
 );
 
+const restartingTerminalSessionsFamily = Atom.family((_key: string) =>
+  Atom.make(EMPTY_KNOWN_TERMINAL_SESSIONS),
+);
+
+export function restartingTerminalSessionsAtom(environmentId: EnvironmentId, threadId: ThreadId) {
+  return restartingTerminalSessionsFamily(JSON.stringify([environmentId, threadId]));
+}
+
+export function retainRestartingTerminalSessions(
+  sessions: ReadonlyArray<KnownTerminalSession>,
+  restarting: ReadonlyArray<KnownTerminalSession>,
+) {
+  if (restarting.length === 0) return sessions;
+  const missing = restarting.filter(
+    (previous) =>
+      !sessions.some((session) => session.target.terminalId === previous.target.terminalId),
+  );
+  return missing.length === 0 ? sessions : [...sessions, ...missing];
+}
+
+export function terminalShellIsRestarting(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  terminalId: string,
+) {
+  return appAtomRegistry
+    .get(restartingTerminalSessionsAtom(environmentId, threadId))
+    .some((session) => session.target.terminalId === terminalId);
+}
 // Derived per thread, so a terminal update elsewhere in the environment notifies no one here.
 const knownTerminalSessionsFamily = Atom.family((key: string) => {
   const [environmentId, threadId] = Option.getOrThrow(decodeKnownSessionsKey(key));
@@ -252,8 +282,15 @@ const terminalDrawerSessionsFamily = Atom.family((key: string) => {
     const metadata = get(terminalEnvironment.metadataFeed({ environmentId, input: null }));
     if (!AsyncResult.isSuccess(metadata)) return null;
     const { terminals, snapshotId } = metadata.value;
+    const sessions = selectKnownTerminalSessions(terminals, environmentId, threadId);
     return {
-      sessions: selectKnownTerminalSessions(terminals, environmentId, threadId),
+      sessions:
+        threadId === null
+          ? sessions
+          : retainRestartingTerminalSessions(
+              sessions,
+              get(restartingTerminalSessionsAtom(environmentId, threadId)),
+            ),
       snapshotId,
     };
   }).pipe(

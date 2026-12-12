@@ -241,6 +241,7 @@ function wrapCommandForCompletion(
   command: string,
   shell: CompletionShell,
   sentinel: string,
+  workspaceEnvironmentApplied: boolean,
 ): string {
   const body = command.replace(/\r?\n/g, "\r");
   switch (shell) {
@@ -253,10 +254,11 @@ function wrapCommandForCompletion(
         char === '"' || char === "\\" ? `\\${char}` : `\\u{${char.charCodeAt(0).toString(16)}}`,
       );
       // Nu resolves imports before running cd; source a file rooted in the worktree.
+      const startup = workspaceEnvironmentApplied ? "--no-config-file" : "--login";
       return [
         "$env.LAST_EXIT_CODE = 0",
         "let __t3f = try { mktemp --tmpdir-path $env.T3CODE_WORKTREE_PATH --suffix .nu .t3-setup-XXXXXXXX } catch {|e| print -e $e.msg; null }",
-        `if $__t3f == null { $env.LAST_EXIT_CODE = 1 } else { try { [$"rm --permanent ($__t3f | to nuon)" "${escaped}"] | str join (char newline) | save --force --raw $__t3f; ^$nu.current-exe --login --commands $"cd $env.T3CODE_WORKTREE_PATH; source ($__t3f | to nuon)" } catch {|e| if $e != null and $e.exit_code? == null { print -e $e.msg }; if $env.LAST_EXIT_CODE == 0 { $env.LAST_EXIT_CODE = 1 } } }`,
+        `if $__t3f == null { $env.LAST_EXIT_CODE = 1 } else { try { [$"rm --permanent ($__t3f | to nuon)" "${escaped}"] | str join (char newline) | save --force --raw $__t3f; ^$nu.current-exe ${startup} --commands $"cd $env.T3CODE_WORKTREE_PATH; source ($__t3f | to nuon)" } catch {|e| if $e != null and $e.exit_code? == null { print -e $e.msg }; if $env.LAST_EXIT_CODE == 0 { $env.LAST_EXIT_CODE = 1 } } }`,
         "let __t3c = $env.LAST_EXIT_CODE",
         "try { if $__t3f != null and ($__t3f | path exists) { rm --permanent $__t3f } } catch {|e| print -e $e.msg }",
         `print $"\\n${sentinel}($__t3c)"`,
@@ -586,13 +588,22 @@ export const make = Effect.gen(function* () {
             worktreePath: input.worktreePath,
             env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0" },
           },
-          { closeOnInterrupt: true },
+          {
+            closeOnInterrupt: true,
+            hookFreeBorrowed: true,
+            workspaceProviderRoot:
+              project.workspaceRoot === cwd ? undefined : project.workspaceRoot,
+          },
         )
         .pipe(
           Effect.flatMap((snapshot) =>
             terminalManager.getShell({ threadId: input.threadId, terminalId }).pipe(
               Effect.catchTags({ TerminalNotRunningError: () => Effect.succeed(null) }),
-              Effect.map((shell) => ({ shell, pid: snapshot.pid })),
+              Effect.map((shell) => ({
+                shell,
+                pid: snapshot.pid,
+                workspaceEnvironmentApplied: snapshot.workspaceEnvironment?.applied === true,
+              })),
             ),
           ),
           Effect.mapError(
@@ -620,6 +631,7 @@ export const make = Effect.gen(function* () {
           script.command,
           completionShell,
           completionSentinel(completionToken),
+          opened.workspaceEnvironmentApplied,
         );
       }
       echoedWrapperLines.push(...commandLine.split("\r").filter((line) => line.length > 0));

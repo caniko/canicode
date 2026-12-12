@@ -21,6 +21,21 @@ export const OPERATOR_REQUEST_CREATE_ENDPOINT_ENV = "CANICODE_OPERATOR_REQUEST_C
 export const OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV =
   "CANICODE_OPERATOR_REQUEST_CREATE_AUTHORIZATION";
 
+export function isBridgeCredentialVariable(name: string) {
+  const key = name.toUpperCase();
+  return (
+    key.startsWith("T3_ACP_MCP_") ||
+    key === OPERATOR_REQUEST_CREATE_ENDPOINT_ENV ||
+    key === OPERATOR_REQUEST_CREATE_AUTHORIZATION_ENV ||
+    key === "T3_ANTIGRAVITY_TRUSTED_POOL_PROXY_URL"
+  );
+}
+
+export function isReservedBridgeVariable(name: string) {
+  const key = name.toUpperCase();
+  return key === "T3CODE_THREAD_ID" || key === "CANICODE_HOME" || isBridgeCredentialVariable(key);
+}
+
 export interface OperatorRequestCreateBridge {
   readonly runId: RunId;
   readonly endpoint: string;

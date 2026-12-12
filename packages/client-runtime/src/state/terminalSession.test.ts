@@ -122,7 +122,7 @@ describe("terminal session reducers", () => {
     },
   );
 
-  it("prefers live attach status over stale metadata after the attach stream starts", () => {
+  it("reconciles workspace metadata independently of live terminal status", () => {
     const summary = applyTerminalMetadataStreamEvent([], {
       type: "snapshot",
       terminals: [
@@ -141,7 +141,55 @@ describe("terminal session reducers", () => {
         },
       ],
     })[0]!;
-    const attached = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
+    const workspaceEnvironment = { status: "ready", applied: true, stale: false } as const;
+    const snapshot = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, workspaceEnvironment },
+    });
+    expect(combineTerminalSessionState(summary, snapshot).workspaceEnvironment).toEqual(
+      workspaceEnvironment,
+    );
+    const staleEnvironment = { ...workspaceEnvironment, stale: true };
+    expect(
+      combineTerminalSessionState({ ...summary, workspaceEnvironment: staleEnvironment }, snapshot)
+        .workspaceEnvironment,
+    ).toEqual(staleEnvironment);
+    const restarted = applyTerminalAttachStreamEvent(snapshot, {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, workspaceEnvironment, updatedAt: "2026-04-02T00:00:00.000Z" },
+    });
+    expect(
+      combineTerminalSessionState({ ...summary, workspaceEnvironment: staleEnvironment }, restarted)
+        .workspaceEnvironment,
+    ).toEqual(workspaceEnvironment);
+
+    const restartedWithoutMetadata = applyTerminalAttachStreamEvent(snapshot, {
+      type: "restarted",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      snapshot: { ...BASE_SNAPSHOT, pid: 456, updatedAt: "2026-04-02T00:00:00.000Z" },
+    });
+    expect(
+      combineTerminalSessionState(
+        { ...summary, workspaceEnvironment: staleEnvironment },
+        restartedWithoutMetadata,
+      ).workspaceEnvironment,
+    ).toBeNull();
+    expect(
+      combineTerminalSessionState(
+        { ...summary, pid: 456, updatedAt: "2026-04-02T00:00:00.000Z" },
+        snapshot,
+      ).workspaceEnvironment,
+    ).toBeNull();
+    const starting = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, status: "starting", pid: null, workspaceEnvironment },
+    });
+    expect(
+      combineTerminalSessionState({ ...summary, updatedAt: "2026-04-02T00:00:00.000Z" }, starting)
+        .workspaceEnvironment,
+    ).toEqual(workspaceEnvironment);
+    const attached = applyTerminalAttachStreamEvent(snapshot, {
       type: "error",
       threadId: TARGET.threadId,
       terminalId: TARGET.terminalId,
@@ -151,7 +199,8 @@ describe("terminal session reducers", () => {
     expect(combineTerminalSessionState(summary, attached)).toMatchObject({
       status: "error",
       error: "Terminal disconnected.",
-      version: 1,
+      version: 2,
+      workspaceEnvironment,
     });
   });
 

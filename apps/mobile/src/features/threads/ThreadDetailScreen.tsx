@@ -19,8 +19,8 @@ import {
   useEnvironmentServerConfig,
   useThreadReportedModelSelection,
 } from "../../state/entities";
-import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
-import type { useMissingWorkspace } from "./useThreadWorkspace";
+import { MissingWorkspaceCard, WorkspaceEnvironmentCard } from "./ThreadWorkspaceSheet";
+import { useThreadWorkspaceEnvironment, type useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
@@ -452,6 +452,14 @@ function ThreadDetailBody(
 ) {
   const gt = useGT();
   const messages = useMessages();
+  const workspaceEnvironment = useThreadWorkspaceEnvironment(props.selectedThread);
+  const workspaceEnvironmentFooter = workspaceEnvironment.blocked ? (
+    <WorkspaceEnvironmentCard
+      thread={props.selectedThread}
+      workspace={workspaceEnvironment}
+      inline
+    />
+  ) : null;
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const deviceType = useDeviceType();
   const workspace = useWorkspaceTabs();
@@ -1604,7 +1612,9 @@ function ThreadDetailBody(
                           thread={props.selectedThread}
                           workspace={props.missingWorkspace}
                         />
-                      ) : null
+                      ) : (
+                        workspaceEnvironmentFooter
+                      )
                     }
                     worktreeSetup={props.worktreeSetup}
                     preparingWorktree={

@@ -12,6 +12,7 @@ import {
 import {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
   readTerminalOutputUpdate,
+  type KnownTerminalSession,
   type TerminalOutputCursor,
   type TerminalOutputUpdate,
   type TerminalSessionState,
@@ -23,6 +24,7 @@ import {
   SquareSplitVertical,
   TerminalSquare,
   Trash2,
+  TriangleAlertIcon,
 } from "lucide-react";
 import {
   AuthPreviewOperateScope,
@@ -87,7 +89,7 @@ import { useClientSettings } from "../hooks/useSettings";
 import { getFileMetadataQueryAtom } from "../hooks/useFileMetadata";
 import { FileMetadataThreadContext } from "../hooks/FileMetadataThreadProvider";
 import { useLocalStorage } from "../hooks/useLocalStorage";
-import { attachedTerminalSessionAtom } from "../state/terminalSessions";
+import { attachedTerminalSessionAtom, terminalShellIsRestarting } from "../state/terminalSessions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { previewEnvironment } from "../state/preview";
@@ -97,6 +99,7 @@ import { useEnvironmentScope } from "../state/session";
 import { openTerminalLinkInPreview } from "./preview/openTerminalLinkInPreview";
 import { useOpenInSystemBrowser } from "../browser/useOpenInSystemBrowser";
 import { terminalInputWriter } from "./terminal/terminalInputWriter";
+import { TerminalWorkspaceEnvironmentNotice } from "./terminal/TerminalWorkspaceEnvironmentNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { preventTerminalCloseShortcut } from "../lib/terminalCloseShortcut";
 import { observeResize } from "../lib/observeResize";
@@ -509,8 +512,31 @@ interface TerminalViewportProps {
 
 interface TerminalLaunchLocation {
   readonly cwd: string;
-  readonly worktreePath?: string | null;
-  readonly runtimeEnv?: Record<string, string>;
+  readonly worktreePath?: string | null | undefined;
+  readonly runtimeEnv?: Record<string, string> | undefined;
+}
+
+function viewportSessionAtom(
+  environmentId: ScopedThreadRef["environmentId"],
+  threadId: ThreadId,
+  terminalId: string,
+  {
+    cwd,
+    worktreePath,
+    runtimeEnv,
+    providerInstanceId,
+  }: TerminalLaunchLocation & {
+    providerInstanceId?: ProviderInstanceId | undefined;
+  },
+) {
+  return attachedTerminalSessionAtom(environmentId, {
+    threadId,
+    terminalId,
+    cwd,
+    ...(worktreePath !== undefined ? { worktreePath } : {}),
+    ...(runtimeEnv ? { env: runtimeEnv } : {}),
+    ...(providerInstanceId ? { providerInstanceId } : {}),
+  });
 }
 
 export function TerminalViewport(props: TerminalViewportProps) {
@@ -649,13 +675,11 @@ function TerminalSessionViewport({
   );
   const terminalFontRef = useRef({ family: terminalFontFamily, size: terminalFontSize });
   // Keyed by the launch (see TerminalViewport), so the atom is fixed for this surface.
-  const terminalSessionAtom = attachedTerminalSessionAtom(environmentId, {
-    threadId,
-    terminalId,
+  const terminalSessionAtom = viewportSessionAtom(environmentId, threadId, terminalId, {
     cwd,
-    ...(worktreePath !== undefined ? { worktreePath } : {}),
-    ...(runtimeEnv ? { env: runtimeEnv } : {}),
-    ...(providerInstanceId ? { providerInstanceId } : {}),
+    worktreePath,
+    runtimeEnv,
+    providerInstanceId,
   });
   // Attaching starts with the viewport, while the WASM surface is still loading;
   // the surface reads the session itself, so output chunks never re-render here.
@@ -699,9 +723,14 @@ function TerminalSessionViewport({
           status === "closed" ? m(msg("Terminal closed")) : m(msg("Process exited")),
         );
         window.setTimeout(() => {
-          if (hasHandledExitRef.current) {
-            handleSessionExited();
-          }
+          if (
+            !hasHandledExitRef.current ||
+            terminalShellIsRestarting(environmentId, threadId, terminalId)
+          )
+            return;
+          const current = readTerminalSession();
+          if (current.summary?.status === "running" && current.summary.pid !== current.pid) return;
+          handleSessionExited();
         }, 0);
       }
       if (version > 0) synchronizedStatusRef.current = status;
@@ -1343,6 +1372,8 @@ interface ThreadTerminalDrawerProps {
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
   keybindings: ResolvedKeybindingsConfig;
   terminalLabelsById?: ReadonlyMap<string, string>;
+  knownTerminalSessions?: ReadonlyArray<KnownTerminalSession> | undefined;
+  projectCwd?: string | undefined;
   terminalLaunchLocationsById?: ReadonlyMap<string, TerminalLaunchLocation>;
 }
 
@@ -1482,6 +1513,7 @@ function TerminalSidebarGroup({
   showHeader,
   terminalLabelById,
   closeShortcutLabel,
+  sessionsById,
   canOperateTerminal,
   onActiveTerminalChange,
   onCloseTerminal,
@@ -1491,6 +1523,7 @@ function TerminalSidebarGroup({
   showHeader: boolean;
   terminalLabelById: ReadonlyMap<string, string>;
   closeShortcutLabel: string | undefined;
+  sessionsById: ReadonlyMap<string, KnownTerminalSession>;
   canOperateTerminal: boolean;
   onActiveTerminalChange: (terminalId: string) => void;
   onCloseTerminal: (terminalId: string) => void;
@@ -1569,6 +1602,13 @@ function TerminalSidebarGroup({
                 onClick={() => onActiveTerminalChange(terminalId)}
               >
                 <span className="truncate">{terminalLabel}</span>
+                {sessionsById.get(terminalId)?.state.workspaceEnvironment?.stale && (
+                  <TriangleAlertIcon
+                    className="size-3 shrink-0 text-warning"
+                    role="img"
+                    aria-label={gt`Outdated workspace environment`}
+                  />
+                )}
               </button>
             </div>
           );
@@ -1605,6 +1645,8 @@ export default function ThreadTerminalDrawer({
   onAddTerminalContext,
   keybindings,
   terminalLabelsById,
+  knownTerminalSessions,
+  projectCwd,
   terminalLaunchLocationsById,
 }: ThreadTerminalDrawerProps) {
   const gt = useGT();
@@ -1751,6 +1793,14 @@ export default function ThreadTerminalDrawer({
   const visibleTerminalIds =
     resolvedTerminalGroups[resolvedActiveGroupIndex]?.terminalIds ??
     (normalizedTerminalIds.length > 0 ? [resolvedActiveTerminalId] : []);
+  const sessionsById = new Map(
+    knownTerminalSessions?.map((session) => [session.target.terminalId, session]),
+  );
+  const activeSession = sessionsById.get(
+    visibleTerminalIds.includes(resolvedActiveTerminalId)
+      ? resolvedActiveTerminalId
+      : (visibleTerminalIds[0] ?? ""),
+  );
   const splitDirection =
     resolvedTerminalGroups[resolvedActiveGroupIndex]?.splitDirection ?? "horizontal";
   const hasTerminalSidebar = normalizedTerminalIds.length > 1;
@@ -1949,58 +1999,77 @@ export default function ThreadTerminalDrawer({
       style={isPanel ? undefined : { height: `var(${DRAG_HEIGHT_PROPERTY}, ${drawerHeight}px)` }}
     >
       {resizeHandle}
-
-      {!hasTerminalSidebar && (
-        <div className="pointer-events-none absolute right-2 top-2 z-20">
-          <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className={`p-1 text-foreground/90 transition-colors ${
-                hasReachedSplitLimit
-                  ? "cursor-not-allowed opacity-64 hover:bg-transparent"
-                  : "hover:bg-accent"
-              }`}
-              onClick={onSplitTerminalAction}
-              label={splitTerminalActionLabel}
-            >
-              <SquareSplitHorizontal className="size-3.25" />
-            </TerminalActionButton>
-            <div className="h-4 w-px bg-border/80" />
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className={`p-1 text-foreground/90 transition-colors ${
-                hasReachedSplitLimit
-                  ? "cursor-not-allowed opacity-64 hover:bg-transparent"
-                  : "hover:bg-accent"
-              }`}
-              onClick={onSplitTerminalVerticalAction}
-              label={splitTerminalVerticalActionLabel}
-            >
-              <SquareSplitVertical className="size-3.25" />
-            </TerminalActionButton>
-            <div className="h-4 w-px bg-border/80" />
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className="p-1 text-foreground/90 transition-colors hover:bg-accent"
-              onClick={onNewTerminalAction}
-              label={newTerminalActionLabel}
-            >
-              <Plus className="size-3.25" />
-            </TerminalActionButton>
-            <div className="h-4 w-px bg-border/80" />
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className="p-1 text-foreground/90 transition-colors hover:bg-accent"
-              onClick={() => confirmCloseTerminal(resolvedActiveTerminalId)}
-              label={closeTerminalActionLabel}
-            >
-              <Trash2 className="size-3.25" />
-            </TerminalActionButton>
-          </div>
-        </div>
+      {visible && activeSession && projectCwd && (
+        <TerminalWorkspaceEnvironmentNotice
+          key={activeSession.target.terminalId}
+          threadRef={threadRef}
+          session={activeSession}
+          projectCwd={projectCwd}
+          terminalLabel={terminalLabelById.get(activeSession.target.terminalId) ?? gt`Terminal`}
+          canOperateTerminal={canOperateTerminal}
+          readGrid={() =>
+            appAtomRegistry.get(
+              viewportSessionAtom(
+                threadRef.environmentId,
+                threadId,
+                activeSession.target.terminalId,
+                resolveTerminalLaunchLocation(activeSession.target.terminalId),
+              ),
+            ).grid
+          }
+        />
       )}
+      <div className="relative min-h-0 w-full flex-1">
+        {!hasTerminalSidebar && (
+          <div className="pointer-events-none absolute right-2 top-2 z-20">
+            <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
+              <TerminalActionButton
+                disabled={!canOperateTerminal}
+                className={`p-1 text-foreground/90 transition-colors ${
+                  hasReachedSplitLimit
+                    ? "cursor-not-allowed opacity-64 hover:bg-transparent"
+                    : "hover:bg-accent"
+                }`}
+                onClick={onSplitTerminalAction}
+                label={splitTerminalActionLabel}
+              >
+                <SquareSplitHorizontal className="size-3.25" />
+              </TerminalActionButton>
+              <div className="h-4 w-px bg-border/80" />
+              <TerminalActionButton
+                disabled={!canOperateTerminal}
+                className={`p-1 text-foreground/90 transition-colors ${
+                  hasReachedSplitLimit
+                    ? "cursor-not-allowed opacity-64 hover:bg-transparent"
+                    : "hover:bg-accent"
+                }`}
+                onClick={onSplitTerminalVerticalAction}
+                label={splitTerminalVerticalActionLabel}
+              >
+                <SquareSplitVertical className="size-3.25" />
+              </TerminalActionButton>
+              <div className="h-4 w-px bg-border/80" />
+              <TerminalActionButton
+                disabled={!canOperateTerminal}
+                className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+                onClick={onNewTerminalAction}
+                label={newTerminalActionLabel}
+              >
+                <Plus className="size-3.25" />
+              </TerminalActionButton>
+              <div className="h-4 w-px bg-border/80" />
+              <TerminalActionButton
+                disabled={!canOperateTerminal}
+                className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+                onClick={() => confirmCloseTerminal(resolvedActiveTerminalId)}
+                label={closeTerminalActionLabel}
+              >
+                <Trash2 className="size-3.25" />
+              </TerminalActionButton>
+            </div>
+          </div>
+        )}
 
-      <div className="min-h-0 w-full flex-1">
         <div
           className={cn(
             "flex h-full min-h-0 bg-(--terminal-background)",
@@ -2081,6 +2150,7 @@ export default function ThreadTerminalDrawer({
                     activeTerminalId={resolvedActiveTerminalId}
                     showHeader={showGroupHeaders}
                     terminalLabelById={terminalLabelById}
+                    sessionsById={sessionsById}
                     closeShortcutLabel={closeShortcutLabel}
                     canOperateTerminal={canOperateTerminal}
                     onActiveTerminalChange={onActiveTerminalChange}

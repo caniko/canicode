@@ -21,6 +21,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
+import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -483,6 +484,15 @@ const layerPlatformServices = DocumentText.layer.pipe(
 );
 
 const layerPersistence = Layer.empty.pipe(Layer.provideMerge(SqlitePersistence.layerConfig));
+
+// Provide below every runtime and route so their optional resolver lookups share this cache.
+const layerSharedWorkspaceEnvironment = Layer.unwrap(
+  HostProcess.Environment.pipe(
+    Effect.map((hostEnvironment) =>
+      WorkspaceEnvironment.layerWorkspaceEnvironment({ hostEnvironment }),
+    ),
+  ),
+);
 
 const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
 
@@ -1608,6 +1618,7 @@ const layerMakeServer = (edgeFailed: Deferred.Deferred<never, CanicodeEdgeSuperv
         Layer.provide(layerApplicationObservability),
         Layer.provideMerge(FetchHttpClient.layer),
         Layer.provide(VcsProcess.layer),
+        Layer.provide(layerSharedWorkspaceEnvironment),
         Layer.provideMerge(AgentScopeLive.layer),
         Layer.provideMerge(layerPlatformServices),
         Layer.provideMerge(FeatureFlags.layer),

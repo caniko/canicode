@@ -163,6 +163,14 @@ import {
   FilesystemBrowseError,
 } from "./filesystem.ts";
 import {
+  WorkspaceEnvironmentApprovalError,
+  WorkspaceEnvironmentApproveInput,
+  WorkspaceEnvironmentGetStatusInput,
+  WorkspaceEnvironmentReloadInput,
+  WorkspaceEnvironmentReviewError,
+  WorkspaceEnvironmentSnapshot,
+} from "./workspaceEnvironment.ts";
+import {
   WorkspaceFoldersError,
   TaskFolder,
   TaskFolderError,
@@ -401,6 +409,7 @@ import {
   TerminalMetadataStreamEvent,
   TerminalOpenInput,
   TerminalResizeInput,
+  TerminalRestartInput,
   TerminalSessionSnapshot,
   TerminalWriteInput,
 } from "./terminal.ts";
@@ -599,6 +608,9 @@ export const WS_METHODS = {
   workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
+  workspaceEnvironmentGetStatus: "workspaceEnvironment.getStatus",
+  workspaceEnvironmentReload: "workspaceEnvironment.reload",
+  workspaceEnvironmentApprove: "workspaceEnvironment.approve",
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
@@ -654,6 +666,7 @@ export const WS_METHODS = {
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
   terminalOpen: "terminal.open",
+  terminalRestart: "terminal.restart",
   terminalAttach: "terminal.attach",
   terminalObserve: "terminal.observe",
   terminalWrite: "terminal.write",
@@ -2126,6 +2139,24 @@ const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   error: Schema.Union([FilesystemBrowseError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkspaceEnvironmentGetStatusRpc = Rpc.make(WS_METHODS.workspaceEnvironmentGetStatus, {
+  payload: WorkspaceEnvironmentGetStatusInput,
+  success: WorkspaceEnvironmentSnapshot,
+  error: Schema.Union([WorkspaceEnvironmentReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkspaceEnvironmentReloadRpc = Rpc.make(WS_METHODS.workspaceEnvironmentReload, {
+  payload: WorkspaceEnvironmentReloadInput,
+  success: WorkspaceEnvironmentSnapshot,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsWorkspaceEnvironmentApproveRpc = Rpc.make(WS_METHODS.workspaceEnvironmentApprove, {
+  payload: WorkspaceEnvironmentApproveInput,
+  success: WorkspaceEnvironmentSnapshot,
+  error: Schema.Union([WorkspaceEnvironmentApprovalError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkspaceListFoldersRpc = Rpc.make(WS_METHODS.workspaceListFolders, {
   payload: WorkspaceListFoldersInput,
   success: WorkspaceListFoldersResult,
@@ -2398,6 +2429,12 @@ const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileCont
 
 const WsTerminalOpenRpc = Rpc.make(WS_METHODS.terminalOpen, {
   payload: TerminalOpenInput,
+  success: TerminalSessionSnapshot,
+  error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
+});
+
+const WsTerminalRestartRpc = Rpc.make(WS_METHODS.terminalRestart, {
+  payload: TerminalRestartInput,
   success: TerminalSessionSnapshot,
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
@@ -3201,6 +3238,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceAddTaskFolderRepositoryRpc,
   WsWorkspaceLayoutCommandsRpc,
   WsWorkspaceApproveLayoutCommandsRpc,
+  WsWorkspaceEnvironmentGetStatusRpc,
+  WsWorkspaceEnvironmentReloadRpc,
+  WsWorkspaceEnvironmentApproveRpc,
   WsFilesystemGetMetadataRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
@@ -3240,6 +3280,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsReviewGetDiffPreviewRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,
+  WsTerminalRestartRpc,
   WsTerminalAttachRpc,
   WsTerminalObserveRpc,
   WsTerminalWriteRpc,

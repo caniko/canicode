@@ -1,4 +1,5 @@
 import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
+import { useMessages } from "gt-react";
 import {
   ArchiveIcon,
   CircleCheckIcon,
@@ -16,6 +17,7 @@ import {
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
+  ShieldCheckIcon,
   TimerIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -45,6 +47,7 @@ const ICONS: Record<string, LucideIcon> = {
   pin: PinIcon,
   "pin-off": PinOffIcon,
   "refresh-cw": RefreshCwIcon,
+  "shield-check": ShieldCheckIcon,
   timer: TimerIcon,
   trash: Trash2Icon,
 };
@@ -71,7 +74,8 @@ export function useCommandPaletteThreadActions(input: {
   readonly projectCwd: string | null;
 }): Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> {
   const { readMenu } = useThreadActionMenu({ ...input, canShareWithGuest: false });
-  const menu = readMenu();
+  const messages = useMessages();
+  const menu = readMenu(messages);
   if (!menu) return [];
 
   const toPaletteItem = (

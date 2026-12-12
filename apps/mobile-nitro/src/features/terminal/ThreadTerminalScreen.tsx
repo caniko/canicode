@@ -249,6 +249,9 @@ function ThreadTerminal(props: {
   const terminalTheme = getMobileTerminalTheme(activeThemeId, appearance);
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const isEnvironmentReady = presentation?.connection.phase === "connected";
+  const restartTerminalCommand = terminalEnvironment.restart;
+  const restartPermission = restartTerminalCommand.permissionAtom(environmentId);
+  const canRestartShell = useAtomValue(restartPermission);
   const environmentLabel = presentation?.entry.target.label ?? m(msg("Environment"));
   const { project, threadShellWorktreePath, threadDetailWorktreePath } = useTerminalThread({
     environmentId,
@@ -288,19 +291,35 @@ function ThreadTerminal(props: {
     onSwitchTerminal: props.inspector?.onSelectTerminalId,
     onClose: props.inspector?.onClose,
   });
-  const [terminalSessionDriver] = useState(() =>
-    terminalEnvironment.createSession({
+  const [{ terminalSessionDriver, beginRestart, finishRestart }] = useState(() => {
+    // Keep an exit racing the restart from closing the replacement shell.
+    let restarting = false;
+    const terminalSessionDriver = terminalEnvironment.createSession({
       target: { environmentId, threadId, terminalId },
       gridSize: initialAttachGridSize,
       initialInput: pendingLaunch?.initialInput,
-      canOperate: () => readEnvironmentScope(environmentId, AuthTerminalOperateScope),
+      canOperate: () =>
+        !restarting && readEnvironmentScope(environmentId, AuthTerminalOperateScope),
       onExit: exitNavigation.exited,
       onLiveChange: (live) => {
-        if (live) exitNavigation.restarted();
+        if (live) {
+          exitNavigation.restarted();
+        }
         pasteSession.reset(live);
       },
-    }),
-  );
+    });
+    return {
+      terminalSessionDriver,
+      beginRestart() {
+        if (restarting) return false;
+        restarting = true;
+        return true;
+      },
+      finishRestart() {
+        restarting = false;
+      },
+    };
+  });
   const launchLocation = useInitialTerminalLaunchLocation({
     targetKey: terminalKey,
     pendingLaunch,
@@ -516,6 +535,39 @@ function ThreadTerminal(props: {
     else alert(m(msg("Couldn't close terminal")), m(msg("Check the connection and try again.")));
   };
 
+  const restartSession = terminal.summary;
+  const stale = terminal.workspaceEnvironment?.stale === true;
+  const restartShell =
+    restartSession && canRestartShell
+      ? async () => {
+          const confirmed = await confirm({
+            title: m(msg("Restart shell")),
+            message: m(
+              msg("This stops the running process and starts a shell in the same folder."),
+            ),
+            confirmText: m(msg("Restart shell")),
+            destructive: true,
+          });
+          if (!confirmed || !appAtomRegistry.get(restartPermission) || !beginRestart()) return;
+          const result = await runAtomCommand(appAtomRegistry, restartTerminalCommand, {
+            environmentId,
+            input: {
+              threadId,
+              terminalId,
+              expectedPid: restartSession.pid ?? undefined,
+              ...terminal.grid,
+            },
+          });
+          finishRestart();
+          if (result._tag !== "Success" || result.value.status === "error") {
+            alert(
+              m(msg("Could not restart the shell.")),
+              m(msg("Check the connection and try again.")),
+            );
+          }
+        }
+      : null;
+
   const setFontSize = (direction: -1 | 1) =>
     void savePreferences({
       terminalFontSize: normalizeTerminalFontSize(fontSize + direction * TERMINAL_FONT_SIZE_STEP),
@@ -561,6 +613,16 @@ function ThreadTerminal(props: {
 
   const menuItems: ReadonlyArray<MenuItem> = isEnvironmentReady
     ? [
+        ...(stale && restartShell
+          ? [
+              {
+                id: "terminal-restart-shell",
+                title: m(msg("Restart shell")),
+                icon: "arrow.clockwise",
+                onPress: restartShell,
+              },
+            ]
+          : []),
         ...(showsSurface
           ? [
               {
@@ -762,12 +824,14 @@ function ThreadTerminal(props: {
       <NavigationBar
         title={{
           text: m(msg({ context: "screen title" })`Terminal`),
-          subtitle: isEnvironmentReady
-            ? `${getTerminalStatusLabel(
-                { status: terminal.status, hasRunningSubprocess: terminal.hasRunningSubprocess },
-                m,
-              )} · ${project?.title ?? terminalLabel}`
-            : (project?.title ?? ""),
+          subtitle: stale
+            ? m(msg("Shell environment is stale"))
+            : isEnvironmentReady
+              ? `${getTerminalStatusLabel(
+                  { status: terminal.status, hasRunningSubprocess: terminal.hasRunningSubprocess },
+                  m,
+                )} · ${project?.title ?? terminalLabel}`
+              : (project?.title ?? ""),
         }}
         {...((showsSurface && canOperate) || props.inspector !== undefined
           ? {

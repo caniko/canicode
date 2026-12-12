@@ -128,6 +128,42 @@ export const layerEnforcingCeiling: Layer.Layer<
   }),
 );
 
+export const makeThreadWorkspaceResolver = Effect.gen(function* () {
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+  return Effect.fn("RuntimePolicyV2.resolveThreadWorkspace")(function* (
+    thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath" | "paperclipPolicy">,
+  ) {
+    if (thread.paperclipPolicy !== undefined) {
+      return {
+        cwd: thread.paperclipPolicy.workspaceRoot,
+        providerRoot: undefined,
+        workspace: undefined,
+      };
+    }
+    const project = yield* projects.get(thread.projectId);
+    const projectRoot = Option.getOrUndefined(project)?.workspaceRoot;
+    const cwd = thread.worktreePath ?? projectRoot;
+    if (cwd === undefined) return undefined;
+
+    // The turn can still run in its own cwd if tracked folders are unavailable.
+    const workspace = yield* workspaceFolders
+      .forThread(thread)
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not resolve the thread's tracked folders.", cause).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      );
+    const providerRoot =
+      thread.worktreePath === null || cwd === projectRoot
+        ? undefined
+        : (workspace?.folders.find((folder) => folder.path === cwd)?.repositoryPath ?? projectRoot);
+    return { cwd, providerRoot: providerRoot === cwd ? undefined : providerRoot, workspace };
+  });
+});
+
 export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   never,
@@ -138,8 +174,7 @@ export const layerFromProjectStore: Layer.Layer<
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
-    const projects = yield* ProjectStore.ProjectStoreV2;
-    const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+    const resolveThreadWorkspace = yield* makeThreadWorkspaceResolver;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
@@ -152,62 +187,40 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const paperclip = input.thread.paperclipPolicy;
-        if (paperclip !== undefined) {
-          return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-            runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
-            interactionMode: input.thread.interactionMode,
-            cwd: paperclip.workspaceRoot,
-            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-            disableNativeSubagents: true,
-            requireExactModelSelection: true,
-            workspace: { folders: [], extraRoots: [] },
+        const target = yield* resolveThreadWorkspace(input.thread).pipe(
+          Effect.mapError(
+            (cause) =>
+              new RuntimePolicyResolveError({
+                projectId: input.thread.projectId,
+                providerInstanceId: input.modelSelection.instanceId,
+                cause,
+              }),
+          ),
+        );
+        if (target === undefined) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: "Project not found.",
           });
         }
-        const cwd =
-          input.thread.worktreePath ??
-          (yield* projects.get(input.thread.projectId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    new RuntimePolicyResolveError({
-                      projectId: input.thread.projectId,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      cause: "Project not found.",
-                    }),
-                  ),
-                onSome: (project) => Effect.succeed(project.workspaceRoot),
-              }),
-            ),
-          ));
-        // The turn can still run in its own cwd, as a single-folder thread does.
-        const workspace = yield* workspaceFolders
-          .forThread({
-            projectId: input.thread.projectId,
-            worktreePath: input.thread.worktreePath,
-          })
-          .pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Could not resolve the thread's tracked folders.", cause).pipe(
-                Effect.as(undefined),
-              ),
-            ),
-          );
+        const { cwd, providerRoot, workspace } = target;
+        const paperclip = input.thread.paperclipPolicy !== undefined;
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
+          ...(providerRoot === undefined ? {} : { workspaceProviderRoot: providerRoot }),
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(paperclip
+            ? {
+                disableNativeSubagents: true,
+                requireExactModelSelection: true,
+                workspace: { folders: [], extraRoots: [] },
+              }
+            : workspace === undefined || workspace.folders.length === 0
+              ? {}
+              : { workspace }),
         });
       }),
     });
