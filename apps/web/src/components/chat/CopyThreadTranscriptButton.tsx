@@ -1,11 +1,11 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadTranscriptCopyFormat } from "@t3tools/client-runtime/state/thread-transcript";
-import type { EnvironmentId, OrchestrationV2ThreadTranscript, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { BotIcon, CheckIcon, CopyIcon, FileTextIcon, Loader2Icon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { copyThreadTranscript, fetchThreadTranscript } from "../../lib/copyThreadTranscript";
+import { copyThreadTranscript } from "../../lib/copyThreadTranscript";
 import { Button } from "../ui/button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -34,10 +34,6 @@ function ThreadTranscriptMenu({
 }: CopyThreadTranscriptButtonProps) {
   const gt = useGT();
   const [status, setStatus] = useState<"idle" | "copying" | "copied">("idle");
-  const prefetch = useRef<{
-    readonly pending: Promise<OrchestrationV2ThreadTranscript>;
-    transcript?: OrchestrationV2ThreadTranscript;
-  } | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expire the copy confirmation and cancel its timer on unmount.
   useEffect(() => {
@@ -46,30 +42,13 @@ function ThreadTranscriptMenu({
     return () => window.clearTimeout(timer);
   }, [status]);
 
-  function onOpenChange(open: boolean) {
-    if (!open) return;
-    const request: NonNullable<typeof prefetch.current> = {
-      pending: fetchThreadTranscript(environmentId, threadId),
-    };
-    prefetch.current = request;
-    void request.pending.then(
-      (transcript) => {
-        request.transcript = transcript;
-      },
-      () => undefined,
-    );
-  }
-
   async function copy(format: ThreadTranscriptCopyFormat) {
-    const request = prefetch.current;
-    prefetch.current = null;
     setStatus("copying");
     const copied = await copyThreadTranscript({
       environmentId,
       threadId,
       workspaceRoot,
       format,
-      prefetched: request?.transcript ?? request?.pending,
     });
     setStatus(copied ? "copied" : "idle");
   }
@@ -78,12 +57,7 @@ function ThreadTranscriptMenu({
   const accessibleLabel = status === "copied" ? gt`Copied` : fullLabel;
   const Icon = status === "copied" ? CheckIcon : status === "copying" ? Loader2Icon : CopyIcon;
   return (
-    <Menu
-      onOpenChange={onOpenChange}
-      onOpenChangeComplete={(open) => {
-        if (!open) prefetch.current = null;
-      }}
-    >
+    <Menu>
       <SharedTooltipTrigger
         render={
           <MenuTrigger

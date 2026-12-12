@@ -1,11 +1,7 @@
 import {
   classifyThreadTranscriptCopyError,
   createThreadTranscriptCopy,
-  formatCleanedThreadTranscript,
-  type FormatCleanedThreadTranscriptOptions,
-  type FormattedThreadTranscript,
 } from "@t3tools/client-runtime/state/thread-transcript";
-import type { EnvironmentId, OrchestrationV2ThreadTranscript, ThreadId } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -14,24 +10,16 @@ import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { orchestrationEnvironment } from "../state/orchestration";
 
-const { fetchThreadTranscript, fetchCleanedThreadTranscript } = createThreadTranscriptCopy(
+const { fetchCleanedThreadTranscript } = createThreadTranscriptCopy(
   appAtomRegistry,
   orchestrationEnvironment,
 );
 
-export { fetchThreadTranscript };
-
-const emptyTranscript = Symbol("empty transcript");
-
-function transcriptText({ text, includedItemCount }: FormattedThreadTranscript): string {
-  if (includedItemCount === 0) throw emptyTranscript;
-  return text;
-}
-
-async function writePendingText(text: Promise<string>): Promise<boolean> {
+async function writePendingText(text: Promise<string>): Promise<void> {
   const clipboard = navigator.clipboard;
   if (typeof ClipboardItem === "undefined" || typeof clipboard?.write !== "function") {
-    return text.then((value) => writeTextToClipboard(value));
+    await writeTextToClipboard(await text);
+    return;
   }
 
   // Start the write inside the click, before the transcript arrives, for Safari's activation check.
@@ -40,33 +28,15 @@ async function writePendingText(text: Promise<string>): Promise<boolean> {
   const [prepared, written] = await Promise.allSettled([blob, write()]);
   if (prepared.status === "rejected") throw prepared.reason;
   if (written.status === "rejected") throw written.reason;
-  return true;
 }
 
 export async function copyThreadTranscript(
-  input: FormatCleanedThreadTranscriptOptions & {
-    readonly environmentId: EnvironmentId;
-    readonly threadId: ThreadId;
-    readonly prefetched?:
-      | OrchestrationV2ThreadTranscript
-      | Promise<OrchestrationV2ThreadTranscript>
-      | undefined;
-  },
+  input: Parameters<typeof fetchCleanedThreadTranscript>[0],
 ): Promise<boolean> {
-  const { prefetched, ...options } = input;
   try {
-    const copied = await (prefetched === undefined
-      ? writePendingText(fetchCleanedThreadTranscript(options).then(transcriptText))
-      : prefetched instanceof Promise
-        ? writePendingText(
-            prefetched.then((transcript) =>
-              transcriptText(formatCleanedThreadTranscript(transcript, options)),
-            ),
-          )
-        : writeTextToClipboard(transcriptText(formatCleanedThreadTranscript(prefetched, options))));
-    if (!copied) throw emptyTranscript;
+    await writePendingText(fetchCleanedThreadTranscript(input).then(({ text }) => text));
   } catch (error) {
-    const kind = error === emptyTranscript ? "empty" : classifyThreadTranscriptCopyError(error);
+    const kind = classifyThreadTranscriptCopyError(error);
     toastManager.add(
       stackedThreadToast(
         kind === "empty"

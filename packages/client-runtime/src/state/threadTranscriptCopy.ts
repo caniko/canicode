@@ -8,12 +8,7 @@ import type { AtomRegistry } from "effect/reactivity";
 
 import { runAtomCommand, squashAtomCommandFailure, type AtomCommand } from "./runtime.ts";
 
-export {
-  formatCleanedThreadTranscript,
-  type FormatCleanedThreadTranscriptOptions,
-  type FormattedThreadTranscript,
-  type ThreadTranscriptCopyFormat,
-} from "@t3tools/shared/threadTranscript";
+export type { ThreadTranscriptCopyFormat } from "@t3tools/shared/threadTranscript";
 
 export type ThreadTranscriptCopyErrorKind = "too_large" | "not_found" | "empty" | "unknown";
 
@@ -43,17 +38,6 @@ export function createThreadTranscriptCopy(
     >;
   },
 ) {
-  async function fetchThreadTranscript(environmentId: EnvironmentId, threadId: ThreadId) {
-    const result = await runAtomCommand(
-      registry,
-      orchestrationEnvironment.threadTranscript,
-      { environmentId, input: { threadId } },
-      { reportFailure: false },
-    );
-    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-    return result.value;
-  }
-
   async function fetchCleanedThreadTranscript({
     environmentId,
     threadId,
@@ -62,13 +46,19 @@ export function createThreadTranscriptCopy(
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
   }) {
-    const transcript = await fetchThreadTranscript(environmentId, threadId);
-    const formatted = formatCleanedThreadTranscript(transcript, options);
+    const result = await runAtomCommand(
+      registry,
+      orchestrationEnvironment.threadTranscript,
+      { environmentId, input: { threadId } },
+      { reportFailure: false },
+    );
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    const formatted = formatCleanedThreadTranscript(result.value, options);
     if (formatted.includedItemCount === 0) {
       throw new EmptyThreadTranscriptError({ message: "The cleaned thread transcript is empty." });
     }
     return formatted;
   }
 
-  return { fetchThreadTranscript, fetchCleanedThreadTranscript };
+  return { fetchCleanedThreadTranscript };
 }
