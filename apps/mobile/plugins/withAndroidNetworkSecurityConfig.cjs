@@ -23,7 +23,7 @@ function networkSecurityConfig(cleartextIps) {
       );
     }
   }
-  const exactHosts = new Set(["127.0.0.1", "10.0.2.2", ...addresses]);
+  const exactHosts = new Set(["localhost", "127.0.0.1", "10.0.2.2", ...addresses]);
   // Android matches host text, not IP ranges or DNS answers. Other numeric addresses need TLS
   // unless this build lists them explicitly; suffixes are local DNS conventions, not IP checks.
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -35,12 +35,11 @@ function networkSecurityConfig(cleartextIps) {
     </trust-anchors>
   </base-config>
   <domain-config cleartextTrafficPermitted="true">
-    <domain>localhost</domain>
     <domain includeSubdomains="true">local</domain>
     <domain includeSubdomains="true">internal</domain>
     <domain includeSubdomains="true">lan</domain>
     <domain includeSubdomains="true">wg</domain>
-${Array.from(exactHosts, (host) => `    <domain>${host}</domain>`).join("\n")}
+${Array.from(exactHosts, (host) => `    <domain includeSubdomains="false">${host}</domain>`).join("\n")}
   </domain-config>
 </network-security-config>
 `;

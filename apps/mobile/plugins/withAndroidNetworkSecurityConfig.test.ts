@@ -39,15 +39,14 @@ describe("Android network security", () => {
       expect(policy).toContain('<certificates src="system" />');
       expect(policy).toContain('<certificates src="user" />');
       expect(policy).toContain('<domain-config cleartextTrafficPermitted="true">');
-      const hosts = [
-        ...policy.matchAll(/<domain(?: includeSubdomains="true")?>([^<]+)<\/domain>/g),
+      const domains = [
+        ...policy.matchAll(/<domain includeSubdomains="(true|false)">([^<]+)<\/domain>/g),
       ];
-      expect(hosts.map((match) => match[1])).toEqual([
+      const hosts = (subdomains: string) =>
+        domains.filter((match) => match[1] === subdomains).map((match) => match[2]);
+      expect(hosts("true")).toEqual(["local", "internal", "lan", "wg"]);
+      expect(hosts("false")).toEqual([
         "localhost",
-        "local",
-        "internal",
-        "lan",
-        "wg",
         "127.0.0.1",
         "10.0.2.2",
         "10.20.30.40",
