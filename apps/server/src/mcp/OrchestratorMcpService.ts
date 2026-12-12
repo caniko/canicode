@@ -202,6 +202,7 @@ function promptTitle(prompt: string): string {
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
+  readonly driver: ProviderDriverKind;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
 }
 
@@ -2109,7 +2110,7 @@ const make = Effect.gen(function* () {
   const assertTargetEnabledForProject = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread">,
     commandId: CommandId,
-    target: ResolvedTarget,
+    target: Pick<ResolvedTarget, "modelSelection">,
   ) =>
     threadManagement
       .assertProviderInstanceEnabled({
@@ -2636,6 +2637,7 @@ const make = Effect.gen(function* () {
     }
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+      driver: provider.driver,
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
   });
@@ -3954,6 +3956,7 @@ const make = Effect.gen(function* () {
           const target = isRetryOfAcceptedDelegation
             ? {
                 modelSelection: parent.thread.modelSelection,
+                driver: undefined,
                 supportedRuntimeModes: undefined,
               }
             : yield* resolveChild();
@@ -4054,7 +4057,7 @@ const make = Effect.gen(function* () {
           );
           if (efforts && efforts.length > 1)
             return yield* failure("capability_denied", "AMBIGUOUS_EFFORT");
-          const effort = efforts?.[0]?.value ?? "medium";
+          const effort = ProviderRegistry.delegationEffort(target.driver, efforts?.[0]);
           if (
             typeof effort !== "string" ||
             (!isRetryOfAcceptedDelegation &&
@@ -4110,8 +4113,9 @@ const make = Effect.gen(function* () {
               if (core && !isRetryOfAcceptedDelegation) {
                 const live = yield* resolveChild();
                 if (
+                  live.driver !== target.driver ||
                   digest({ selection: live.modelSelection, modes: live.supportedRuntimeModes }) !==
-                  child.capability
+                    child.capability
                 )
                   return yield* failure(
                     "capability_denied",

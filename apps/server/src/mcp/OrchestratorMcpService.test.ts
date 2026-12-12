@@ -34,6 +34,7 @@ import {
   type ServerProvider,
   TurnItemId,
 } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -48,12 +49,15 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -1330,9 +1334,6 @@ describe("OrchestratorMcpService provider resolution", () => {
     "Paperclip delegation validates Sol/Astra and only acknowledges terminal blocking replays",
     () =>
       Effect.gen(function* () {
-        const { derive } = yield* Effect.promise(
-          () => import("@t3tools/provider-core/server/IdAllocator"),
-        );
         const ompInstanceId = ProviderInstanceId.make("ohmypi");
         const neon = {
           instanceId: antigravityInstanceId,
@@ -4004,8 +4005,11 @@ describe("OrchestratorMcpService provider resolution", () => {
     "inherits delegated options, merges overrides, and resets on explicit clearing or a new target",
     () =>
       Effect.gen(function* () {
+        const { core } = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
         const peerId = ProviderInstanceId.make("codex-subscription-2");
         const antigravityId = ProviderInstanceId.make("antigravity");
+        const claudeId = ProviderInstanceId.make("claude-test");
         const driver = ProviderDriverKind.make("codex");
         const inherited = {
           instanceId: codexInstanceId,
@@ -4080,6 +4084,16 @@ describe("OrchestratorMcpService provider resolution", () => {
             target: { providerInstanceId: antigravityId, model: "gemini-4-neon-high", options: {} },
             expected: { instanceId: antigravityId, model: "gemini-4-neon", options: [] },
           },
+          ...(["ultracode", "ultrathink"] as const).map((value) => ({
+            name: `Claude ${value}`,
+            target: { providerInstanceId: claudeId, model: "custom", options: { effort: value } },
+            expected: {
+              instanceId: claudeId,
+              model: "custom",
+              options: [{ id: "effort", value }],
+            },
+            ledgerEffort: value === "ultracode" ? "xhigh" : "medium",
+          })),
           {
             name: "old Ultracode effort level",
             target: { model: "ultracode-model", options: { effort: "ultracode" } },
@@ -4108,6 +4122,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           const dependencies = Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({ core }),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               hasReceipt: () => Effect.succeed(false),
               assertProviderInstanceEnabled: () => Effect.void,
@@ -4169,6 +4185,33 @@ describe("OrchestratorMcpService provider resolution", () => {
               providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
               {
                 ...providerSnapshot({
+                  instanceId: claudeId,
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                }),
+                models: [
+                  {
+                    slug: "custom",
+                    name: "Custom",
+                    isCustom: true,
+                    capabilities: {
+                      optionDescriptors: [
+                        {
+                          id: "effort",
+                          label: "Reasoning",
+                          type: "select",
+                          options: [
+                            { id: "ultracode", label: "Ultracode" },
+                            { id: "ultrathink", label: "Ultrathink" },
+                          ],
+                          promptInjectedValues: ["ultrathink"],
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              {
+                ...providerSnapshot({
                   instanceId: antigravityId,
                   driver: ProviderDriverKind.make("antigravity"),
                 }),
@@ -4195,7 +4238,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ],
               },
             ]),
-            adapterRegistryLayer([codexInstanceId, peerId, antigravityId]),
+            adapterRegistryLayer([codexInstanceId, peerId, antigravityId, claudeId]),
             Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(SecretRequests.SecretRequests)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -4221,14 +4264,25 @@ describe("OrchestratorMcpService provider resolution", () => {
               mode: "async",
               clientRequestId: testCase.name,
             });
-            assert.deepEqual(
-              (commands[0] as { modelSelection: unknown }).modelSelection,
-              testCase.expected,
-              testCase.name,
-            );
-          }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+            const launched = commands[0] as { modelSelection: unknown; commandId: CommandId };
+            assert.deepEqual(launched.modelSelection, testCase.expected, testCase.name);
+            if ("ledgerEffort" in testCase) {
+              const id = derive.delegatedTaskThread({ commandId: launched.commandId });
+              assert.deepEqual(yield* sql`SELECT effort_level FROM core_task WHERE task_id=${id}`, [
+                { effort_level: testCase.ledgerEffort },
+              ]);
+            }
+          }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
         }
-      }),
+      }).pipe(
+        Effect.provide(
+          EventSink.layer.pipe(
+            Layer.provide(EventStore.layer),
+            Layer.provide(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
+            Layer.provideMerge(SqlitePersistence.layerMemory),
+          ),
+        ),
+      ),
   );
 
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>
