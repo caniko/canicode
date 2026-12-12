@@ -1515,6 +1515,13 @@ describe("OrchestratorMcpService provider resolution", () => {
             })
             .pipe(Effect.flip);
           assert.equal(rejectedWorktree.code, "capability_denied");
+          const rejectedProject = yield* service
+            .delegateTask(paperclipScope, {
+              ...args,
+              target: { ...sol, projectId: ProjectId.make("sibling") },
+            })
+            .pipe(Effect.flip);
+          assert.equal(rejectedProject.code, "capability_denied");
           const accepted = yield* service.delegateTask(paperclipScope, {
             ...args,
             target: sol,
@@ -2469,13 +2476,14 @@ describe("OrchestratorMcpService provider resolution", () => {
   );
 
   // docs/user/multi-repo-projects.md: each repository branches from the thread's base branch.
-  it.effect(
-    "starts a worktree child of a multi-repository project from the parent task folder's branch",
-    () =>
+  it.effect.each([false, true])(
+    "starts an isolated worktree child (different local project: %s)",
+    (crossProject) =>
       Effect.gen(function* () {
         // The parent works in its task folder on its own branch; the project folder is not a repository.
         const workspaceRoot = "/work/several-repos";
-        const commands: Array<unknown> = [];
+        const siblingId = ProjectId.make("sibling-project");
+        const commands: Array<OrchestrationV2ServerCommand> = [];
         const task = {
           id: taskId,
           threadId: parentThreadId,
@@ -2526,8 +2534,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           ]),
           adapterRegistryLayer([codexInstanceId]),
           Layer.mock(ProjectService.ProjectService)({
-            getById: () =>
-              Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+            getById: (id) =>
+              Effect.succeedSome({
+                id,
+                title: id === siblingId ? "sibling" : "parent",
+                workspaceRoot: id === siblingId ? "/work/sibling" : workspaceRoot,
+              } as never),
             workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -2562,6 +2574,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               task: "Add a line to a/README.md.",
               isolation: "worktree",
               mode: "async",
+              ...(crossProject ? { target: { projectId: siblingId } } : {}),
               clientRequestId: "worktree-several-repos-parent-branch",
             })
             .pipe(Effect.result);
@@ -2569,10 +2582,19 @@ describe("OrchestratorMcpService provider resolution", () => {
             Result.isSuccess(result),
             `worktree isolation was refused: ${Result.isFailure(result) ? result.failure.message : ""}`,
           );
-          assert.deepInclude((commands[0] as { workspaceStrategy?: object }).workspaceStrategy, {
-            baseRef: "feature/parent",
-            repositories: [{ path: `${workspaceRoot}/a` }],
-          });
+          const command = commands[0];
+          assert(command?.type === "delegated_task.request");
+          if (crossProject) {
+            assert.deepInclude(command, {
+              projectId: siblingId,
+              workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+            });
+          } else {
+            assert.deepInclude(command.workspaceStrategy, {
+              baseRef: "feature/parent",
+              repositories: [{ path: `${workspaceRoot}/a` }],
+            });
+          }
         }).pipe(Effect.provide(layerService));
       }),
   );

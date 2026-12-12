@@ -10687,7 +10687,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               command.modelSelection.instanceId,
             ),
           }) ||
-          command.workspaceStrategy !== undefined
+          command.workspaceStrategy !== undefined ||
+          (command.projectId !== undefined &&
+            command.projectId !== parentProjection.thread.projectId)
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -10697,6 +10699,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
       }
+
+      const crossProject =
+        command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId;
 
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
@@ -10743,7 +10748,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        projectId: command.projectId ?? parentProjection.thread.projectId,
+        ...(crossProject || command.workspaceStrategy !== undefined
+          ? { branch: null, worktreePath: null }
+          : {}),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,

@@ -1096,6 +1096,78 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("opens and lists a sibling project's PR without using the caller's worktree", () =>
+    Effect.gen(function* () {
+      const sibling = {
+        ...makeProject(),
+        id: ProjectId.make("sibling"),
+        workspaceRoot: "/workspace/sibling",
+      };
+      const url = "https://github.com/acme/sibling/pull/42";
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), worktreePath: "/workspace/caller-worktree" },
+        pullRequests: {
+          addressedProject: (id) => Effect.succeed(id === sibling.id ? sibling : undefined),
+          list: ({ projectId }) => {
+            expect(projectId).toBe(sibling.id);
+            return Effect.succeed({ entries: [], errors: [], nextCursors: {}, truncated: false });
+          },
+        },
+        git: {
+          createPullRequest: ({ cwd, projectId, headBranch }) => {
+            expect(cwd).toBe("/workspace/sibling");
+            expect(projectId).toBe(sibling.id);
+            expect(headBranch).toBe("fix");
+            return Effect.succeed({
+              status: "created",
+              url,
+              number: 42,
+              baseBranch: "main",
+              headBranch: "fix",
+              title: "Fix",
+            });
+          },
+        },
+      });
+      yield* harness.call("pull_request_list", { projectId: sibling.id });
+      const missingHead = yield* harness
+        .call("pull_request_create", { projectId: sibling.id, title: "Fix", body: "" })
+        .pipe(Effect.flip);
+      expect(missingHead).toMatchObject({
+        detail: "Pass head when opening a PR from a different project's checkout.",
+      });
+      const created = yield* harness.call("pull_request_create", {
+        projectId: sibling.id,
+        title: "Fix",
+        body: "Fixes the dependency.",
+        head: "fix",
+      });
+      expect(created.url).toBe(url);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", threadId: THREAD_ID, url, source: "manual" },
+      ]);
+    }),
+  );
+
+  it.effect("refuses a cross-project push below full access before resolving its checkout", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), runtimeMode: "approval-required" },
+        pullRequests: { addressedProject: () => Effect.die("must not resolve checkout") },
+      });
+      const error = yield* harness
+        .call("pull_request_create", {
+          projectId: ProjectId.make("sibling"),
+          title: "Fix",
+          body: "",
+        })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({
+        detail: "Opening a PR from a different project's checkout requires Full access.",
+      });
+    }),
+  );
+
   it.effect("opens a PR from the one repository inside a project folder that is not one", () =>
     Effect.gen(function* () {
       const opened: Array<string> = [];

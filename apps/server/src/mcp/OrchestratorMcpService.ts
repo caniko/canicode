@@ -3796,19 +3796,12 @@ const make = Effect.gen(function* () {
           "Paperclip delegates require an explicit allowed Oh My Pi Sol or Astra tuple.",
         );
       }
-      if (scoped && input.isolation === "worktree") {
+      const projectId = input.target?.projectId ?? parent.thread.projectId;
+      const crossProject = projectId !== parent.thread.projectId;
+      if (scoped && (input.isolation === "worktree" || crossProject)) {
         return yield* failure(
           "capability_denied",
           "Paperclip tasks must stay in the admitted checkout.",
-        );
-      }
-      if (
-        input.target?.projectId !== undefined &&
-        input.target.projectId !== parent.thread.projectId
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
         );
       }
       const parentRun =
@@ -3826,6 +3819,8 @@ const make = Effect.gen(function* () {
       }
       const isRetryOfAcceptedDelegation =
         !scoped && (yield* threadManagement.hasReceipt(commandId));
+      const project =
+        crossProject && !isRetryOfAcceptedDelegation ? yield* requireProject(projectId) : undefined;
       const providers = yield* loadProviders;
       const target = isRetryOfAcceptedDelegation
         ? {
@@ -3836,7 +3831,7 @@ const make = Effect.gen(function* () {
             parent,
             target: input.target,
             providers,
-            cwd: yield* parentWorkspaceCwd(parent),
+            cwd: project?.workspaceRoot ?? (yield* parentWorkspaceCwd(parent)),
             // The new worktree will not inherit the parent's untracked .envrc.
             preserveMachineModels: !scoped && input.isolation === "worktree",
           });
@@ -3861,7 +3856,9 @@ const make = Effect.gen(function* () {
         ? parent.thread.interactionMode
         : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (
+      if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && crossProject) {
+        workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
+      } else if (
         input.isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
@@ -3947,6 +3944,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
+              ...(crossProject ? { projectId } : {}),
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,

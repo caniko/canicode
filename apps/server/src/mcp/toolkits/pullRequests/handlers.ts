@@ -1,6 +1,7 @@
 import {
   CommandId,
   NonNegativeInt,
+  type ProjectId,
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
   PullRequestListCursors,
@@ -429,13 +430,30 @@ const make = Effect.gen(function* () {
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
+  const pullRequestProjectId = Effect.fnUntraced(function* (
+    thread: OrchestrationV2ThreadShell,
+    projectId: ProjectId | undefined,
+  ) {
+    if (
+      thread.paperclipPolicy !== undefined &&
+      projectId !== undefined &&
+      projectId !== thread.projectId
+    ) {
+      return yield* new PullRequestForgeError({
+        detail: "Paperclip tasks must stay in the admitted project.",
+      });
+    }
+    return projectId ?? thread.projectId;
+  });
+
   // A multi-repository project's folder is usually not a repository itself, so the PR opens from
   // the one repository the thread works in there.
   const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell,
   ) {
-    const own = thread.worktreePath ?? project.workspaceRoot;
+    const worktreePath = project.id === thread.projectId ? thread.worktreePath : null;
+    const own = worktreePath ?? project.workspaceRoot;
     if (project.repositoryIdentity != null) return own;
     // A repository with no remote also has no identity; its PR must not go to a nested one.
     const ownIsRepository = yield* fileSystem
@@ -443,7 +461,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => false));
     if (ownIsRepository) return own;
     const { folders } = yield* workspaceFolders
-      .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+      .forThread({ projectId: project.id, worktreePath })
       .pipe(Effect.mapError(forgeFailure));
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
@@ -853,6 +871,7 @@ const make = Effect.gen(function* () {
   const linkToThread = Effect.fn("PullRequestsToolkit.linkToThread")(function* (
     thread: OrchestrationV2ThreadShell,
     target: ResolvedTarget,
+    source: "created" | "manual",
   ) {
     if (
       threadPullRequestsOf(thread).some(
@@ -870,7 +889,7 @@ const make = Effect.gen(function* () {
         repository: target.repository,
         number: target.number,
         url: target.url,
-        source: "created",
+        source,
       })
       .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
   });
@@ -1168,9 +1187,10 @@ const make = Effect.gen(function* () {
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined);
+        const projectId = yield* pullRequestProjectId(thread, input.projectId);
         const listed = yield* pullRequests
           .list({
-            projectId: thread.projectId,
+            projectId,
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,
@@ -1212,9 +1232,27 @@ const make = Effect.gen(function* () {
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined);
-        const project = yield* projectOf(thread, PullRequestForgeError);
+        const projectId = yield* pullRequestProjectId(thread, input.projectId);
+        const crossProject = projectId !== thread.projectId;
+        // Full access is required before running another project's push hooks.
+        const fullAccess =
+          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+          "permitted";
+        if (crossProject && !fullAccess) {
+          return yield* new PullRequestForgeError({
+            detail: "Opening a PR from a different project's checkout requires Full access.",
+          });
+        }
+        if (crossProject && input.head === undefined) {
+          return yield* new PullRequestForgeError({
+            detail: "Pass head when opening a PR from a different project's checkout.",
+          });
+        }
+        const project = yield* pullRequests
+          .addressedProject(projectId)
+          .pipe(Effect.mapError(forgeFailure));
         if (project === undefined) {
-          return yield* new PullRequestProjectNotFoundError({ repository: "" });
+          return yield* new PullRequestProjectNotFoundError({ repository: projectId });
         }
         const cwd = yield* pullRequestCwd(thread, project);
         const create = (
@@ -1248,11 +1286,6 @@ const make = Effect.gen(function* () {
                     : forgeFailure(error),
               ),
             );
-        // The repository's push hooks are its owner's code. Below Full access the agent's own
-        // commands wait for a person, so these do too: by the rule a worktree's commands follow.
-        const fullAccess =
-          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
-          "permitted";
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
           // A client asked by the last call's answer is back with the reply. It is read before
@@ -1312,11 +1345,11 @@ const make = Effect.gen(function* () {
           : createOnceApproved;
         if (created.url === undefined) {
           return yield* new PullRequestForgeError({
-            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
+            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list for project ${project.id}.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
           });
         }
         const target = yield* resolveTarget({ url: created.url }, project);
-        yield* linkToThread(thread, target);
+        yield* linkToThread(thread, target, crossProject ? "manual" : "created");
         const notes = [
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
