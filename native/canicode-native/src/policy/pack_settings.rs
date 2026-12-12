@@ -70,6 +70,32 @@ pub struct PhaseLimits {
     pub hard_active_seconds: u64,
     pub exclude_queue_and_approval_wait: bool,
 }
+
+impl PhaseLimits {
+    pub(super) fn valid(&self) -> bool {
+        use crate::provider::acp::{MAX_PHASE_ACTIVE_SECONDS, MAX_PHASE_TURNS};
+        self.exclude_queue_and_approval_wait
+            && 0 < self.soft_turns
+            && self.soft_turns < self.hard_turns
+            && self.hard_turns <= MAX_PHASE_TURNS
+            && 0 < self.soft_active_seconds
+            && self.soft_active_seconds < self.hard_active_seconds
+            && self.hard_active_seconds <= MAX_PHASE_ACTIVE_SECONDS
+    }
+
+    #[cfg(feature = "wire-guard")]
+    pub(super) fn budget(&self) -> Option<crate::provider::acp::PhaseBudget> {
+        self.valid().then(|| {
+            crate::provider::acp::PhaseBudget::from_seconds(
+                self.soft_turns,
+                self.hard_turns,
+                self.soft_active_seconds,
+                self.hard_active_seconds,
+            )
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct DelegationLimits {

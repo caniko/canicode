@@ -7,7 +7,7 @@ pub use transport::terminal;
 
 use crate::contracts::canicode_policy::{EffortLevel, Role, authorize_effort};
 use crate::provider::acp::recovery::Authority;
-use crate::provider::acp::{OmpAcpSupport, Phase};
+use crate::provider::acp::{OmpAcpSupport, Phase, PhaseBudget};
 use crate::provider::acp::output::{Hints, VisualPreferences, Worker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +39,8 @@ pub struct Profile {
     visual_preferences: Option<VisualPreferences>,
     #[serde(skip)]
     role: Option<Role>,
+    #[serde(skip)]
+    phase_budget: PhaseBudget,
 }
 
 impl Profile {
@@ -93,7 +95,7 @@ impl Profile {
     }
 
     pub fn admit_count(&self, phase: Phase, tokens: u64) -> Check<()> {
-        phase.admit(tokens, self.route_max_input, self.context_window, self.reserved_output)
+        self.phase_budget.admit(phase, tokens, self.route_max_input, self.context_window, self.reserved_output)
     }
 
     pub fn inspect_output(&self, hints: &mut Hints, response: &Value) -> Check<Option<&'static str>> {

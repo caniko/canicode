@@ -38,8 +38,8 @@ fn wire_only_binds_selected_effort_without_policy_fields() {
 }
 
 #[cfg(feature="policy-openai")]
-#[test]
-fn commissioned_wire_binds_root_effort_without_overriding_delegated_admission() {
+#[tokio::test]
+async fn commissioned_wire_binds_phase_limits_and_preserves_delegated_effort() {
     use crate::policy::{openai::{Pack, RouteRequest}, pack_settings::ObservationStatus};
     let mut pack = Pack::load(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"), "/../../config/canicode/policy-packs/openai-astra-sol"
@@ -55,6 +55,11 @@ fn commissioned_wire_binds_root_effort_without_overriding_delegated_admission() 
         route.account_available = ObservationStatus::Supported;
         route.exact_input_count = ObservationStatus::Supported;
     }
+    let phase = &mut pack.document.settings.phase;
+    phase.soft_turns = 5;
+    phase.hard_turns = 10;
+    phase.soft_active_seconds = 60;
+    phase.hard_active_seconds = 120;
     pack.validate().unwrap();
     let model = pack.binding("primary").unwrap().display_model_id.as_str();
     assert_effort(&bind(&pack, profile(), model, Some("high"), None).unwrap(), "high");
@@ -78,6 +83,63 @@ fn commissioned_wire_binds_root_effort_without_overriding_delegated_admission() 
     assert!(bind(&pack, profile(), model, Some("medium"), Some(&receipt.to_string())).is_err());
     receipt["snapshot"] = json!("stale");
     assert!(bind(&pack, profile(), model, None, Some(&receipt.to_string())).is_err());
+
+    let governed = bind(&pack, profile(), model, None, None).unwrap();
+    for (turns, active_ms, expected) in [
+        (4, 59_999, Ok(())),
+        (5, 0, Err("CHECKPOINT_REQUIRED")),
+        (0, 60_000, Err("CHECKPOINT_REQUIRED")),
+        (10, 0, Err("HARD_CHECKPOINT_REQUIRED")),
+        (0, 120_000, Err("HARD_CHECKPOINT_REQUIRED")),
+    ] {
+        assert_eq!(governed.admit_count(Phase { turns, active_ms }, 100), expected);
+    }
+    let mut phase = Phase { turns: 1, active_ms: 1000 };
+    let mut job = Job::new(Mode::Background2h, "job", None).unwrap()
+        .with_phase_budget(governed.phase_budget, 1000);
+    job.observe(&mut phase, "job", "queued", 201_000).unwrap();
+    job.observe(&mut phase, "job", "in_progress", 319_999).unwrap();
+    assert_eq!(job.observe(&mut phase, "job", "in_progress", 320_000), Err("HARD_CHECKPOINT_REQUIRED"));
+
+    struct SuccessiveResponses(std::sync::atomic::AtomicU32);
+    impl Upstream for SuccessiveResponses {
+        async fn request(&self, path: &str, _: Option<&Value>) -> Check<Bytes> {
+            match path {
+                "/v1/responses/input_tokens" => Ok(Bytes::from_static(br#"{"input_tokens":100}"#)),
+                "/v1/responses" => {
+                    let id = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(Bytes::from(json!({
+                        "id": format!("resp_{id}"), "status": "completed", "usage": {"input_tokens": 100},
+                        "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                    }).to_string()))
+                }
+                _ => panic!("unexpected upstream {path}"),
+            }
+        }
+    }
+
+    let mut body = standard();
+    body["model"] = json!(governed.model);
+    body["input"][0]["content"] = json!(governed.developer);
+    body["store"] = json!(true);
+    let mut sessions = Sessions::default();
+    let endpoint = sessions.listen(governed, SuccessiveResponses(Default::default())).await.unwrap();
+    let token = endpoint["token"].as_str().unwrap();
+    for index in 0..=5 {
+        transition(&mut sessions, &endpoint, "begin");
+        let response = send(&endpoint, token, body.clone()).await;
+        let receipt = transition(&mut sessions, &endpoint, "finish");
+        if index == 5 {
+            assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+            assert_eq!(receipt["failure"], "CHECKPOINT_REQUIRED");
+            assert_eq!(receipt["requests"], json!([]));
+        } else {
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            assert!(receipt["failure"].is_null());
+            body["previous_response_id"] = receipt["requests"][0]["requestId"].clone();
+            body["input"] = json!([{"role": "user", "content": "continue"}]);
+        }
+    }
 }
 
 #[derive(Clone)]

@@ -1467,6 +1467,8 @@ policyTest(
       assert.equal((yield* Effect.flip(settle("stale"))).message, "PENDING_GATE");
       yield* submit("fix", [contract, defect], "other");
       assert.equal((yield* Effect.flip(settle("wrong-reviewer"))).message, "MISSING_REVIEW");
+      yield* submit("fix", [contract], "reviewer", []);
+      assert.equal((yield* Effect.flip(settle("no-defects"))).message, "MISSING_REVIEW");
       yield* submit("fix", [contract, defect], "reviewer", ["defect", "extra"]);
       assert.equal((yield* Effect.flip(settle("wrong-count"))).message, "MISSING_REVIEW");
       assert.deepStrictEqual(yield* sql`SELECT * FROM core_check_result`, []);
@@ -1539,6 +1541,9 @@ for (const [name, report] of [
   ["wrong cycle", { ...cleanReport, cycle: "review:other" }],
   ["wrong revision", { ...cleanReport, revision: "old" }],
   ["incomplete", { ...cleanReport, complete: false }],
+  ["expired completion", cleanReport],
+  ["expired stop", cleanReport],
+  ["changed during review", cleanReport],
   ["self-attested checks", { ...cleanReport, verification: [{ check: "contract", exitCode: 0 }] }],
   ["already verified", cleanReport],
   ["failed check", cleanReport],
@@ -1588,14 +1593,72 @@ for (const [name, report] of [
           name === "failed check" ? 1 : 0,
           "contract",
         );
-      yield* finish("reviewer", "completed", JSON.stringify(report));
+      const expired = name === "expired completion" || name === "expired stop";
+      if (expired) yield* core.expire("2099-01-01T00:00:00.000Z");
+      if (name === "changed during review") yield* capture(false);
       const settle = (id: string) =>
         core
           .prepareSettlement(id, "parent")
           .pipe(Effect.provideService(HostProcess.Environment, host));
+      const reconcile = (reviewer: string, completed: typeof cleanReport) => {
+        const reconciliation = {
+          reviewer,
+          issuer: "operator",
+          evidence: "manual:1",
+          report: completed,
+        };
+        return fs.writeFileString(path, JSON.stringify([{ ...entry, reconciliation }]));
+      };
+      if (expired) {
+        yield* reconcile("reviewer", cleanReport);
+        assert.equal((yield* Effect.flip(settle("still-running"))).message, "PENDING_GATE");
+        assert.deepStrictEqual(yield* sql`SELECT state FROM core_review_cycle`, [
+          { state: "reserved" },
+        ]);
+        yield* fs.writeFileString(path, JSON.stringify([entry]));
+      }
+      yield* finish(
+        "reviewer",
+        name === "expired stop" ? "cancelled" : "completed",
+        JSON.stringify(report),
+      );
+      const submitTransition = (revision: string, exitCode: number, includeBaseline = false) =>
+        fs.writeFileString(
+          path,
+          JSON.stringify([
+            {
+              ...entry,
+              verification: includeBaseline
+                ? [{ check: "contract", exitCode: 0, evidence: "ci:baseline" }]
+                : [],
+              postFix: {
+                reviewer: "reviewer",
+                revision,
+                defects: [],
+                verification: [{ check: "contract", exitCode, evidence: `ci:${revision}` }],
+              },
+            },
+          ]),
+        );
       if (name === "already verified") {
         assert.deepStrictEqual((yield* db.blockers("parent")).gates, []);
         yield* settle("verified");
+        yield* capture(false);
+        assert.equal((yield* Effect.flip(settle("changed"))).message, "PENDING_GATE");
+        yield* submitTransition("revision", 1);
+        assert.equal((yield* Effect.flip(settle("regression"))).message, "PENDING_GATE");
+        yield* submitTransition("revision", 0);
+        assert.equal((yield* Effect.flip(settle("conflict"))).message, "PENDING_GATE");
+        yield* db.advance("parent", "fixed");
+        yield* submitTransition("fixed", 0);
+        yield* settle("verified-transition");
+        assert.deepStrictEqual(yield* sql`SELECT revision_id,status FROM core_gate`, [
+          { revision_id: "fixed", status: "satisfied" },
+        ]);
+        assert.deepStrictEqual(
+          yield* sql`SELECT automatic_passes_consumed FROM core_review_cycle`,
+          [{ automatic_passes_consumed: 1 }],
+        );
         return;
       }
       assert.equal((yield* Effect.flip(settle("no-check"))).message, "PENDING_GATE");
@@ -1615,18 +1678,9 @@ for (const [name, report] of [
       if (name !== "clean") {
         assert.equal((yield* Effect.flip(settle("not-clean"))).message, "PENDING_GATE");
         assert.deepStrictEqual(yield* sql`SELECT state FROM core_review_cycle`, [
-          { state: "inconclusive" },
+          { state: expired ? "reserved" : "inconclusive" },
         ]);
-        if (name !== "incomplete") return;
-        const reconcile = (reviewer: string, completed: typeof cleanReport) => {
-          const reconciliation = {
-            reviewer,
-            issuer: "operator",
-            evidence: "manual:1",
-            report: completed,
-          };
-          return fs.writeFileString(path, JSON.stringify([{ ...entry, reconciliation }]));
-        };
+        if (name !== "incomplete" && !expired && name !== "changed during review") return;
         for (const [task, candidate] of [
           ["other", cleanReport],
           ["reviewer", { ...cleanReport, revision: "other" }],
@@ -1650,11 +1704,21 @@ for (const [name, report] of [
             {
               state: "completed",
               automatic_passes_consumed: 1,
-              original: "finish:reviewer",
+              original: expired ? "deadline-disposition:reviewer" : "finish:reviewer",
               completion: "manual:1",
             },
           ],
         );
+        if (name === "changed during review") {
+          yield* submitTransition("revision", 0);
+          assert.equal(
+            (yield* Effect.flip(settle("no-baseline"))).message,
+            "TARGETED_CHECK_REQUIRED",
+          );
+          yield* submitTransition("revision", 0, true);
+          yield* settle("verified-transition");
+          return;
+        }
         yield* fs.writeFileString(path, verified);
       }
       yield* db.addGate({

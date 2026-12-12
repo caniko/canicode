@@ -36,6 +36,7 @@ import {
 } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -53,6 +54,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -1269,7 +1271,10 @@ describe("OrchestratorMcpService provider resolution", () => {
       refreshWorkspaceSnapshot: () => Effect.succeed(providers),
     });
 
-  const adapterRegistryLayer = (instanceIds: ReadonlyArray<ProviderInstanceId>) =>
+  const adapterRegistryLayer = (
+    instanceIds: ReadonlyArray<ProviderInstanceId>,
+    drivers?: ReadonlyMap<ProviderInstanceId, ProviderDriverKind>,
+  ) =>
     Layer.succeed(
       ProviderAdapterRegistry.ProviderAdapterRegistryV2,
       ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
@@ -1278,6 +1283,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           instanceIds.includes(instanceId)
             ? Effect.succeed({
                 instanceId,
+                driver: drivers?.get(instanceId),
               } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
@@ -4001,9 +4007,11 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
-  it.effect(
-    "inherits delegated options, merges overrides, and resets on explicit clearing or a new target",
-    () =>
+  function delegatedOptions(pack?: string) {
+    const native = pack
+      ? CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false })
+      : Layer.empty;
+    return () =>
       Effect.gen(function* () {
         const { core } = yield* EventSink.EventSinkV2;
         const sql = yield* SqlClient.SqlClient;
@@ -4011,6 +4019,13 @@ describe("OrchestratorMcpService provider resolution", () => {
         const antigravityId = ProviderInstanceId.make("antigravity");
         const claudeId = ProviderInstanceId.make("claude-test");
         const driver = ProviderDriverKind.make("codex");
+        const ompId = ProviderInstanceId.make("ohmypi");
+        const ompDriver = ProviderDriverKind.make("ohmypi");
+        const primary = {
+          instanceId: ompId,
+          model: "openai/gpt-6.3-astra",
+          options: [{ id: "thinking", value: "high" }],
+        } as const;
         const inherited = {
           instanceId: codexInstanceId,
           model: "gpt-5.4",
@@ -4106,8 +4121,33 @@ describe("OrchestratorMcpService provider resolution", () => {
               ],
             },
           },
+          {
+            name: "commissioned explicit primary inherits effort",
+            parent: primary,
+            target: { model: primary.model },
+            expected: primary,
+            ledgerEffort: "high",
+            commissioned: true,
+          },
+          {
+            name: "commissioned explicit clear does not inherit effort",
+            parent: primary,
+            target: { model: primary.model, options: {} },
+            expected: { ...primary, options: [] },
+            ledgerEffort: "medium",
+            commissioned: true,
+          },
+          {
+            name: "commissioned automatic route uses default effort",
+            parent: primary,
+            target: {},
+            expected: { ...primary, options: [] },
+            ledgerEffort: "medium",
+            commissioned: true,
+          },
         ] as const;
         for (const testCase of cases) {
+          if ("commissioned" in testCase !== !!pack) continue;
           const commands: Array<unknown> = [];
           let disabledAtDispatch = false;
           const task = {
@@ -4192,6 +4232,29 @@ describe("OrchestratorMcpService provider resolution", () => {
               },
               providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
               {
+                ...providerSnapshot({ instanceId: ompId, driver: ompDriver }),
+                models: [
+                  {
+                    slug: primary.model,
+                    name: primary.model,
+                    isCustom: false,
+                    capabilities: {
+                      optionDescriptors: [
+                        {
+                          id: "thinking",
+                          label: "Thinking",
+                          type: "select",
+                          options: [
+                            { id: "medium", label: "Medium" },
+                            { id: "high", label: "High" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              {
                 ...providerSnapshot({
                   instanceId: claudeId,
                   driver: ProviderDriverKind.make("claudeAgent"),
@@ -4246,7 +4309,10 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ],
               },
             ]),
-            adapterRegistryLayer([codexInstanceId, peerId, antigravityId, claudeId]),
+            adapterRegistryLayer(
+              [codexInstanceId, peerId, antigravityId, claudeId, ompId],
+              new Map([[ompId, ompDriver]]),
+            ),
             Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(SecretRequests.SecretRequests)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -4255,7 +4321,10 @@ describe("OrchestratorMcpService provider resolution", () => {
           yield* Effect.gen(function* () {
             const service = yield* OrchestratorMcpService.OrchestratorMcpService;
             const capabilities = yield* service.capabilities(scope);
-            assert.deepEqual(capabilities.inheritedOptions, inherited.options);
+            assert.deepEqual(
+              capabilities.inheritedOptions,
+              "commissioned" in testCase ? primary.options : inherited.options,
+            );
             if (testCase.name === "partial override") {
               const denied = yield* Effect.flip(
                 service.delegateTask(scope, {
@@ -4290,6 +4359,13 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.deepEqual(yield* sql`SELECT effort_level FROM core_task WHERE task_id=${id}`, [
                 { effort_level: testCase.ledgerEffort },
               ]);
+              if ("commissioned" in testCase) {
+                assert.deepEqual(
+                  yield* sql`SELECT json_extract(payload_json, '$.input.effort') AS effort
+                    FROM core_event WHERE event_id=${`prediction:${id}`}`,
+                  [{ effort: testCase.ledgerEffort }],
+                );
+              }
             }
           }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
         }
@@ -4299,9 +4375,24 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.provide(EventStore.layer),
             Layer.provide(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
             Layer.provideMerge(SqlitePersistence.layerMemory),
+            Layer.provide(native),
           ),
         ),
-      ),
+        Effect.provideService(HostProcess.Environment, {
+          ...HostProcess.Environment.defaultValue(),
+          CANICODE_POLICY_PACK: pack,
+        }),
+      );
+  }
+
+  it.effect(
+    "inherits delegated options, merges overrides, and resets on explicit clearing or a new target",
+    delegatedOptions(),
+  );
+  const deployment = HostProcess.Environment.defaultValue().CANICODE_TEST_POLICY;
+  it.live.skipIf(!deployment)(
+    "P1-03 policy admission matches inherited, cleared and automatically routed effort",
+    delegatedOptions(deployment),
   );
 
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>

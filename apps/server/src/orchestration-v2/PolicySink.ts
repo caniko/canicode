@@ -57,7 +57,7 @@ const hostAssessment = Schema.Struct({
     Schema.Struct({
       reviewer: TrimmedNonEmptyString,
       revision: TrimmedNonEmptyString,
-      defects: Schema.NonEmptyArray(TrimmedNonEmptyString),
+      defects: Schema.Array(TrimmedNonEmptyString),
       verification: Schema.Array(verification),
     }),
   ),
@@ -516,19 +516,23 @@ export function policySink(
     const [cycle] = yield* sql<{
       objective_id: string;
       reviewed_revision_id: string;
+      current_revision_id: string;
       review_cycle_id: string;
     }>`
-      SELECT c.objective_id,c.reviewed_revision_id,c.review_cycle_id FROM core_review_cycle c
+      SELECT c.objective_id,c.reviewed_revision_id,c.review_cycle_id,o.current_revision_id FROM core_review_cycle c
       JOIN core_task t ON t.task_id=c.reviewer_task_id
       JOIN core_work_item w ON w.active_task_id=t.task_id AND w.lease_epoch=t.lease_epoch
-      JOIN core_objective o ON o.objective_id=w.objective_id AND o.current_revision_id=c.reviewed_revision_id
+      JOIN core_objective o ON o.objective_id=w.objective_id
       WHERE c.reviewer_task_id=${task} AND c.objective_id=w.objective_id AND t.role='reviewer'
       AND t.state IN ('launching','running','checkpointed')
       AND w.state IN ('running','reserved') AND c.state IN ('running','reserved') AND c.automatic_passes_consumed=1`;
     if (!cycle) return;
     const owner = cycle.objective_id;
     const revision = cycle.reviewed_revision_id;
-    const report = Option.getOrUndefined(decodeReport(output));
+    const report =
+      cycle.current_revision_id === revision
+        ? Option.getOrUndefined(decodeReport(output))
+        : undefined;
     if (!report || !matchesReview(report, cycle.review_cycle_id, revision)) {
       yield* sql`UPDATE core_review_cycle SET state='inconclusive',finding_report_ref=${evidence}
         WHERE reviewer_task_id=${task}`;
@@ -580,10 +584,16 @@ export function policySink(
     if (status === "verified") return;
     const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
     const baseline = scope.revision;
+    // Expiration fences the lease before terminal output arrives. Only a retired slot
+    // has a disposition receipt; the deadline alone cannot authorize reconciliation.
     const [inconclusive] = yield* sql<{ reviewer_task_id: string; finding_report_ref: string }>`
-      SELECT reviewer_task_id,finding_report_ref FROM core_review_cycle
-      WHERE review_cycle_id=${`review:${owner}`} AND objective_id=${owner}
-        AND reviewed_revision_id=${baseline} AND state='inconclusive' AND automatic_passes_consumed=1`;
+      SELECT c.reviewer_task_id,COALESCE(c.finding_report_ref,e.event_id) AS finding_report_ref
+      FROM core_review_cycle c LEFT JOIN core_event e
+        ON e.event_id='deadline-disposition:' || c.reviewer_task_id AND e.objective_id=c.objective_id
+        AND e.event_type='task.expired' AND json_extract(e.payload_json,'$.task')=c.reviewer_task_id
+      WHERE c.review_cycle_id=${`review:${owner}`} AND c.objective_id=${owner}
+        AND c.reviewed_revision_id=${baseline} AND c.automatic_passes_consumed=1
+        AND (c.state='inconclusive' OR (c.state IN ('reserved','running') AND e.event_id IS NOT NULL))`;
     if (baseline === revision && status !== "needs_checks" && !inconclusive) return;
     const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
     const entry = yield* readAssessment(owner, baseline, Option.getOrUndefined(fs));

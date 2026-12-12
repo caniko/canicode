@@ -59,12 +59,68 @@ pub struct Phase {
     pub active_ms: u64,
 }
 
-impl Phase {
-    pub fn admit(&self, tokens: u64, route_limit: u64, context: u64, reserve: u64) -> Result<(), &'static str> {
+#[cfg(any(feature = "wire-guard", feature = "policy-openai"))]
+pub(crate) const MAX_PHASE_TURNS: u32 = 35;
+#[cfg(any(feature = "wire-guard", feature = "policy-openai"))]
+pub(crate) const MAX_PHASE_ACTIVE_SECONDS: u64 = 3600;
+
+#[cfg(feature = "wire-guard")]
+#[derive(Clone, Copy)]
+pub(crate) struct PhaseBudget {
+    soft_turns: u32,
+    hard_turns: u32,
+    soft_active_ms: u64,
+    hard_active_ms: u64,
+}
+
+#[cfg(feature = "wire-guard")]
+impl Default for PhaseBudget {
+    fn default() -> Self {
+        Self {
+            soft_turns: 25,
+            hard_turns: MAX_PHASE_TURNS,
+            soft_active_ms: 2_700_000,
+            hard_active_ms: MAX_PHASE_ACTIVE_SECONDS * 1000,
+        }
+    }
+}
+
+#[cfg(feature = "wire-guard")]
+impl PhaseBudget {
+    #[cfg(feature = "policy-openai")]
+    pub(crate) fn from_seconds(
+        soft_turns: u32,
+        hard_turns: u32,
+        soft_active_seconds: u64,
+        hard_active_seconds: u64,
+    ) -> Self {
+        Self {
+            soft_turns,
+            hard_turns,
+            soft_active_ms: soft_active_seconds * 1000,
+            hard_active_ms: hard_active_seconds * 1000,
+        }
+    }
+
+    pub(crate) fn remaining_active_ms(self, phase: Phase) -> u64 {
+        self.hard_active_ms.saturating_sub(phase.active_ms)
+    }
+
+    pub(crate) fn admit(
+        self,
+        phase: Phase,
+        tokens: u64,
+        route_limit: u64,
+        context: u64,
+        reserve: u64,
+    ) -> Result<(), &'static str> {
         let cap = 272_000.min(route_limit).min(context.saturating_sub(reserve));
-        if tokens > cap || self.turns >= 35 || self.active_ms >= 3_600_000 {
+        if tokens > cap || phase.turns >= self.hard_turns || self.remaining_active_ms(phase) == 0 {
             Err("HARD_CHECKPOINT_REQUIRED")
-        } else if tokens >= 210_000.min(cap.saturating_sub(8192)) || self.turns >= 25 || self.active_ms >= 2_700_000 {
+        } else if tokens >= 210_000.min(cap.saturating_sub(8192))
+            || phase.turns >= self.soft_turns
+            || phase.active_ms >= self.soft_active_ms
+        {
             Err("CHECKPOINT_REQUIRED")
         } else {
             Ok(())

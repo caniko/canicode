@@ -302,15 +302,20 @@ impl<U: Upstream> Guard<U> {
         let request = history.compile(&self.profile, body, None)?;
         let body = &request.body;
         self.profile.admit_count(*phase, 0)?;
+        let remaining = Duration::from_millis(self.profile.phase_budget.remaining_active_ms(*phase));
+        let count_limit = Duration::from_secs(30);
+        let count_timeout = if remaining <= count_limit { "HARD_CHECKPOINT_REQUIRED" } else { "COUNT_UNAVAILABLE" };
         let start = Instant::now();
-        let counted = timeout(Duration::from_secs(30), self.upstream.request("/v1/responses/input_tokens", Some(&request.count_input()))).await.map_err(|_| "COUNT_UNAVAILABLE")??;
+        let counted = timeout(remaining.min(count_limit), self.upstream.request("/v1/responses/input_tokens", Some(&request.count_input()))).await.map_err(|_| count_timeout)??;
         let tokens = serde_json::from_slice::<Value>(&counted).ok().and_then(|v| v["input_tokens"].as_u64()).filter(|n| *n > 0).ok_or("COUNT_UNAVAILABLE")?;
         phase.active_ms += start.elapsed().as_millis() as u64;
         self.profile.admit_count(*phase, tokens)?;
         let start = Instant::now();
         phase.turns += 1;
-        let mut bytes = timeout(Duration::from_millis(3_600_000 - phase.active_ms), self.upstream.request("/v1/responses", Some(body))).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??;
-        phase.active_ms += start.elapsed().as_millis() as u64;
+        let remaining = Duration::from_millis(self.profile.phase_budget.remaining_active_ms(*phase));
+        let mut bytes = timeout(remaining, self.upstream.request("/v1/responses", Some(body))).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??;
+        let submission_ms = start.elapsed().as_millis() as u64;
+        phase.active_ms += submission_ms;
         let stream = body["stream"] == true;
         let mut response: Value = if stream {
             match terminal(&bytes) {
@@ -329,13 +334,23 @@ impl<U: Upstream> Guard<U> {
         };
         if matches!(request.mode, Mode::Background2h | Mode::Background8h) {
             let id = response["id"].as_str().ok_or("INVALID_PROVIDER_ID")?.to_owned();
-            let mut job = Job::new(request.mode, &id, None)?;
+            let mut job = Job::new(request.mode, &id, None)?
+                .with_phase_budget(self.profile.phase_budget, submission_ms);
             let path = format!("/v1/responses/{id}");
             while let Some(status @ ("queued" | "in_progress")) = response["status"].as_str() {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
-                bytes = timeout(Duration::from_secs(30), self.upstream.request(&path, None)).await.map_err(|_| "JOB_RECONCILIATION_REQUIRED")??;
-                job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
+                let remaining = self.profile.phase_budget.remaining_active_ms(*phase);
+                let poll = async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
+                    let bytes = timeout(Duration::from_secs(30), self.upstream.request(&path, None)).await.map_err(|_| "JOB_RECONCILIATION_REQUIRED")??;
+                    job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
+                    Ok::<_, &'static str>(bytes)
+                };
+                bytes = if status == "in_progress" {
+                    timeout(Duration::from_millis(remaining), poll).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??
+                } else {
+                    poll.await?
+                };
                 response = serde_json::from_slice(&bytes).map_err(|_| "TRUNCATED_TRANSPORT")?;
                 if response["id"] != id { return Err("UNVERIFIED_JOB"); }
             }
@@ -495,6 +510,7 @@ fn bind(
     profile.configuration_update &= matches!(binding.configuration_update, ObservationStatus::Supported);
     profile.batch &= binding.batch_verified;
     profile.windows.retain(|w| binding.discounted_background_windows.iter().any(|v| json!(v) == *w));
+    profile.phase_budget = pack.document.settings.phase.budget().context("unsafe phase")?;
     profile.developer.clone_from(pack.prompts.get(&prompt_role).context("unbound prompt")?);
     profile.cache_key.push_str(&format!(":{}:{prompt_role}", pack.snapshot));
     Ok(profile)

@@ -2434,11 +2434,15 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const isDelegationEffort = (option: ProviderOptionSelection) =>
+    /(?:effort|thought_level|thinking)$/i.test(option.id);
+
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly requireUnambiguousModel?: boolean;
+    readonly skipInheritedEffort?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -2620,6 +2624,9 @@ const make = Effect.gen(function* () {
           inheritanceDescriptors,
         )
       : undefined;
+    if (input.skipInheritedEffort && options?.some(isDelegationEffort)) {
+      options = options.filter((option) => !isDelegationEffort(option));
+    }
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
         (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
@@ -3919,40 +3926,43 @@ const make = Effect.gen(function* () {
               : input.role === "review" || input.role === "reviewer"
                 ? "reviewer"
                 : "leaf";
-          const requestedEffort =
-            input.target?.options?.find((o) => /(?:effort|thought_level|thinking)$/i.test(o.id))
-              ?.value ?? "medium";
-          const policy =
-            core && !isRetryOfAcceptedDelegation && typeof requestedEffort === "string"
-              ? yield* core.policy
-                  .plan(
-                    derive.delegatedTaskThread({ commandId }),
-                    input.target?.model,
-                    role,
-                    requestedEffort,
-                    !!input.grantRef,
-                    input.writeScope?.isolation === "read_only" &&
-                      input.runtimeMode === "approval-required" &&
-                      input.interactionMode === "plan",
-                    parent.thread.id,
-                    Option.getOrUndefined(fileSystemOption),
-                  )
-                  .pipe(Effect.mapError(refusal))
+          const planChild = (sink: NonNullable<typeof core>, effort: string) =>
+            sink.policy
+              .plan(
+                derive.delegatedTaskThread({ commandId }),
+                input.target?.model,
+                role,
+                effort,
+                !!input.grantRef,
+                input.writeScope?.isolation === "read_only" &&
+                  input.runtimeMode === "approval-required" &&
+                  input.interactionMode === "plan",
+                parent.thread.id,
+                Option.getOrUndefined(fileSystemOption),
+              )
+              .pipe(Effect.mapError(refusal));
+          // Automatic routing needs an effort before it can pick a model. An
+          // explicit model instead uses the effort of the resolved selection.
+          const requestedEffort = input.target?.options?.find(isDelegationEffort)?.value;
+          const routingEffort = requestedEffort ?? "medium";
+          const routeFirst = input.target?.model === undefined && typeof routingEffort === "string";
+          const autoPolicy =
+            core && !isRetryOfAcceptedDelegation && routeFirst
+              ? yield* planChild(core, routingEffort)
               : undefined;
-          const plannedTarget =
-            policy && input.target?.model === undefined
-              ? { ...input.target, model: policy.admission.plan.model }
-              : input.target;
+          const plannedTarget = autoPolicy
+            ? { ...input.target, model: autoPolicy.admission.plan.model }
+            : input.target;
           const resolveChild = Effect.fn("OrchestratorMcpService.resolveChild")(function* () {
-            const fresh = yield* resolveTargetRechecking({
+            return yield* resolveTargetRechecking({
               parent,
               target: plannedTarget,
               requireUnambiguousModel: true,
+              skipInheritedEffort: autoPolicy !== undefined && requestedEffort === undefined,
               providers: yield* loadProviders,
               cwd: yield* parentWorkspaceCwd(parent),
               preserveMachineModels: !scoped && input.isolation === "worktree",
             });
-            return fresh;
           });
           const target = isRetryOfAcceptedDelegation
             ? {
@@ -4053,9 +4063,7 @@ const make = Effect.gen(function* () {
           }
           const parentNodeId = parentRun.rootNodeId;
           const selection = target.modelSelection;
-          const efforts = selection.options?.filter((o) =>
-            /(?:effort|thought_level|thinking)$/i.test(o.id),
-          );
+          const efforts = selection.options?.filter(isDelegationEffort);
           if (efforts && efforts.length > 1)
             return yield* failure("capability_denied", "AMBIGUOUS_EFFORT");
           const effort = ProviderRegistry.delegationEffort(target.driver, efforts?.[0]);
@@ -4074,7 +4082,14 @@ const make = Effect.gen(function* () {
               "invalid_request",
               "Write scope and checkout isolation disagree.",
             );
-          if (policy && (requestedEffort !== effort || selection.model !== plannedTarget?.model))
+          const policy =
+            core && !isRetryOfAcceptedDelegation && !routeFirst
+              ? yield* planChild(core, effort)
+              : autoPolicy;
+          if (
+            policy &&
+            (policy.admission.input.effort !== effort || selection.model !== plannedTarget?.model)
+          )
             return yield* failure("capability_denied", "STALE_CAPABILITY");
           if (
             policy &&

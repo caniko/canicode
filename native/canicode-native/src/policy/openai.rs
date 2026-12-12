@@ -66,8 +66,7 @@ impl Pack {
         ensure!(s.commissioning_required && s.default_route=="primary" && s.default_effort==EffortLevel::Medium && !s.allowed_tier_classes.contains(&TierClass::Accelerated) && s.delegation.max_coordinator_layers<=1 && (1..=4).contains(&s.delegation.max_active_leaves) && !s.delegation.unregistered_spawns_allowed && s.recovery.max_transient_retries_per_operation<=1 && !s.recovery.model_idempotency_boolean_authorizes,"unsafe policy");
         let limits=&s.context;
         ensure!(limits.input_hard_tokens<=272000 && limits.input_soft_tokens>0 && limits.output_reserve_tokens>0 && limits.checkpoint_reserve_tokens>0 && limits.input_soft_tokens.saturating_add(limits.output_reserve_tokens).saturating_add(limits.checkpoint_reserve_tokens)<=limits.input_hard_tokens,"unsafe headroom");
-        let phase=&s.phase;
-        ensure!(phase.soft_turns>0 && phase.soft_turns<phase.hard_turns && phase.hard_turns<=35 && phase.soft_active_seconds>0 && phase.soft_active_seconds<phase.hard_active_seconds && phase.hard_active_seconds<=3600 && phase.exclude_queue_and_approval_wait,"unsafe phase");
+        ensure!(s.phase.valid(),"unsafe phase");
         ensure!(s.review.route=="primary" && s.review.effort==EffortLevel::High && s.review.same_model_second_pass && !s.review.external_gate_substitutable && s.review.max_review_passes==1 && s.routing.budget_repair_passes==0 && s.routing.unknown_economics_route=="primary" && s.routing.explicit_ineligible_action=="deny" && s.routing.capability_failure_action=="replace_with_primary" && (0.0..=1.0).contains(&s.routing.minimum_savings_fraction),"unsafe routing");
         ensure!(c.routes.len()==2 && self.binding("primary")?.provider_model_id!=self.binding("budget")?.provider_model_id,"ambiguous routes");
         for b in &c.routes {
