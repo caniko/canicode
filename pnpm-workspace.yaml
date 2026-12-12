@@ -109,6 +109,7 @@ overrides:
   alchemy: "catalog:"
   expo-audio: 58.0.12
   expo-network: 58.0.5
+  expo-quick-actions: 6.0.2
   "@clerk/expo-native-components": 1.0.0
   "@cursor/sdk": 1.5.5
   expo-sharing: 58.0.23
@@ -231,6 +232,8 @@ patchedDependencies:
   expo-audio@58.0.12: patches/expo-audio@58.0.12.patch
   expo-video@58.0.14: patches/expo-video@58.0.14.patch
   expo-network@58.0.5: patches/expo-network@58.0.5.patch
+  # Kotlin 2.3 cannot reify setIcon's inferred String/Boolean/null intersection.
+  expo-quick-actions@6.0.2: patches/expo-quick-actions@6.0.2.patch
   "@clerk/expo-native-components@1.0.0": patches/@clerk__expo-native-components@1.0.0.patch
   "@alchemy.run/test@2.0.0-beta.85": patches/@alchemy.run__test@2.0.0-beta.85.patch
   "@effect/vitest@4.2.0": patches/@effect__vitest@4.2.0.patch

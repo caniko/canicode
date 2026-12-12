@@ -359,7 +359,9 @@ const config: ExpoConfig = {
       {
         android: {
           minSdkVersion: 24,
-          // SDK 58 lacks Kotlin 2.3's runtime-inert annotation. R8 needs explicit InputMerger constructors for widgets.
+          // ML Kit speech recognition ships Kotlin 2.4 metadata, unreadable by Expo's 2.2 compiler.
+          kotlinVersion: "2.3.21",
+          // R8 needs explicit InputMerger constructors for widgets.
           extraProguardRules: [
             "-dontwarn kotlin.MustUseReturnValues",
             "-keep class * extends androidx.work.InputMerger { <init>(); }",
