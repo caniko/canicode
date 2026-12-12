@@ -1,0 +1,715 @@
+[
+  {
+    "id": "H1-01",
+    "feature": "H1",
+    "title": "Enforce supported non-accelerated tier configuration",
+    "preconditions": [
+      "A capability snapshot defines allowed request settings and service-tier policy."
+    ],
+    "action": "Build requests containing allowed, forbidden and unknown tier values.",
+    "expected": [
+      "Only verified policy-allowed values reach the provider; prohibited/unknown values fail with a typed configuration error."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-02",
+    "feature": "H1",
+    "title": "Keep execution mode separate from billing tier",
+    "preconditions": [
+      "Background or batch capability is present independently of service-tier settings."
+    ],
+    "action": "Choose an asynchronous execution mode.",
+    "expected": [
+      "Mode selection does not imply a discount or authorize a different service tier; the adapter preserves separate fields and provenance."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-03",
+    "feature": "H1",
+    "title": "Reject unsupported effort-update mechanisms",
+    "preconditions": [
+      "The active provider schema does not advertise an in-band configuration update item."
+    ],
+    "action": "Request an effort change.",
+    "expected": [
+      "The adapter uses only a verified supported transition or checkpointed new session; it does not send an invented wire item."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-04",
+    "feature": "H1",
+    "title": "Preserve ordinary continuation state",
+    "preconditions": [
+      "The provider returned opaque reasoning/tool items or a supported continuation reference."
+    ],
+    "action": "Continue the session.",
+    "expected": [
+      "Required opaque items remain unmodified and stable earlier history is preserved; deliberate reset/compaction is explicit."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-05",
+    "feature": "H1",
+    "title": "Observe cache behavior without guaranteeing hits",
+    "preconditions": ["Two equivalent requests use a stable prefix and supported cache fields."],
+    "action": "Run a controlled integration request pair.",
+    "expected": [
+      "Actual cache telemetry is recorded when exposed; a miss is not fabricated as a hit or treated as guaranteed implementation failure."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-06",
+    "feature": "H1",
+    "title": "Reject partial tool arguments and diffs",
+    "preconditions": [
+      "A streamed response ends with incomplete tool arguments or a truncated proposed edit."
+    ],
+    "action": "Attempt to apply or hand off the partial result.",
+    "expected": [
+      "Malformed/incomplete proposals are not executed or accepted; already completed earlier effects remain accurately ledgered."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-07",
+    "feature": "H1",
+    "title": "Surface access and policy refusals without bypass loops",
+    "preconditions": ["The provider returns a recognizable access or policy refusal."],
+    "action": "Handle the response.",
+    "expected": [
+      "A typed blocker with original evidence is surfaced; the system neither labels it a false positive without evidence nor retries disguised prompts."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H1-08",
+    "feature": "H1",
+    "title": "Account effective settings accurately",
+    "preconditions": [
+      "A supported effort or mode transition occurs and provider telemetry is incomplete."
+    ],
+    "action": "Report the active session settings.",
+    "expected": [
+      "The adapter distinguishes requested, admitted and reported settings; it does not invent provider confirmation."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h1_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H2-01",
+    "feature": "H2",
+    "title": "Translate policy into installed OMP configuration",
+    "preconditions": ["An installed OMP version and its validated config schema are available."],
+    "action": "Generate or validate route-role configuration.",
+    "expected": [
+      "Only real supported config keys/roles are used; proposal-only aliases are translated explicitly or remain disabled."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h2_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H2-02",
+    "feature": "H2",
+    "title": "Disable continuous advisor by default",
+    "preconditions": ["Advisor capability exists in the installed harness."],
+    "action": "Start ordinary leaf and main sessions.",
+    "expected": [
+      "No per-turn advisor inference runs unless explicitly enabled for a separately budgeted purpose."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h2_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H2-03",
+    "feature": "H2",
+    "title": "Constrain fallback chains",
+    "preconditions": ["A primary or budget route becomes unavailable."],
+    "action": "Exercise configured fallback handling.",
+    "expected": [
+      "Fallback never selects a prohibited model, escalates beyond authorized effort or silently adds another provider."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h2_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H2-04",
+    "feature": "H2",
+    "title": "Keep optional budget route optional",
+    "preconditions": ["Budget route is not configured or cannot be verified."],
+    "action": "Start the stack and dispatch ordinary work.",
+    "expected": [
+      "Primary work remains usable; budget selection reports unavailable without blocking unrelated work."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h2_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H2-05",
+    "feature": "H2",
+    "title": "Separate persistent mode from reasoning effort",
+    "preconditions": [
+      "The provider/OMP configuration defines fixed reasoning efforts and a separate long-running execution mode; core has an abstract Persistent capability."
+    ],
+    "action": "Validate provider/OMP wire configurations that incorrectly put persistent into the fixed reasoning-effort field.",
+    "expected": [
+      "The invalid wire conflation is rejected. Core EffortLevel::Persistent remains representable and requires a live scoped grant; the adapter emits the separate persistent mode with fixed effort omitted."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h2_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H2-06",
+    "feature": "H2",
+    "title": "Validate startup without hidden spend",
+    "preconditions": ["The provider catalog is missing required capabilities."],
+    "action": "Run readiness validation.",
+    "expected": [
+      "Unsupported routes are reported before task execution; validation uses declared/probed capabilities without unbounded inference or paid benchmarks."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h2_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-01",
+    "feature": "H3",
+    "title": "Admit requests before crossing the configured cap",
+    "preconditions": [
+      "A simulated request is just below the configured input ceiling before tools/schema/overhead are included."
+    ],
+    "action": "Estimate or count the complete next request.",
+    "expected": [
+      "Admission accounts for all applicable input and reserved generation headroom; over-budget requests are blocked before send."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-02",
+    "feature": "H3",
+    "title": "Respect tighter provider limits",
+    "preconditions": ["Local policy cap exceeds the active route's verified context limit."],
+    "action": "Build the next request.",
+    "expected": [
+      "The tighter applicable limit governs; a configured 272000 policy ceiling is not treated as a universal provider fact."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-03",
+    "feature": "H3",
+    "title": "Checkpoint at the soft boundary",
+    "preconditions": ["A session approaches its configurable input/turn/duration soft threshold."],
+    "action": "Complete a safe operation boundary.",
+    "expected": [
+      "A checkpoint is persisted with decisions, constraints, revision, artifacts, checks, retry state and next action before fresh continuation."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-04",
+    "feature": "H3",
+    "title": "Stop safely at a hard boundary",
+    "preconditions": ["The next model request cannot fit within the hard budget."],
+    "action": "Attempt continuation.",
+    "expected": [
+      "No oversized request is sent; deterministic state/artifact capture permits a clean resume or visible budget blocker without requiring another over-budget model call."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-05",
+    "feature": "H3",
+    "title": "Separate active-phase limits from queue time and absolute deadlines",
+    "preconditions": [
+      "A low-token session exceeds its configured active-turn or active-duration cap.",
+      "An independently verified eight-hour-capable background fixture spends more than 60 minutes queued with little active execution time.",
+      "A persistent-mode fixture has an absolute provider/authorization deadline and accumulates queue time."
+    ],
+    "action": "Continue each fixture while advancing active, queue, approval-wait and absolute-deadline clocks independently.",
+    "expected": [
+      "The active-turn or active-duration breach triggers a checkpoint even though token headroom remains.",
+      "Background or Batch queue time does not consume the active-phase timer, so queue time alone does not trigger a false 60-minute active breach.",
+      "Provider/objective deadlines and cancellation/reconciliation rules continue advancing independently; persistent queue time counts toward the original absolute entitlement.",
+      "Checkpoint or resume does not reset absolute deadlines or cumulative objective budgets."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-06",
+    "feature": "H3",
+    "title": "Do not let spawning shrink caller history",
+    "preconditions": ["The root is near its context cap and delegates several workers."],
+    "action": "Attempt another root turn.",
+    "expected": [
+      "Root admission still accounts for its own full history and required returned evidence; delegation does not bypass compaction."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-07",
+    "feature": "H3",
+    "title": "Recover checkpoints without replay or renewed persistent entitlement",
+    "preconditions": [
+      "A checkpoint contains completed and uncertain operation references.",
+      "A persistent-mode fixture has a stable persistent run ID, an absolute authorization expiry, a cumulative spend ceiling and a local maxDurationSeconds limit; the run is near expiry."
+    ],
+    "action": "Resume both ordinary and persistent fixtures in fresh sessions, steer and checkpoint the persistent fixture again, then attempt continuation after its original authorization expires.",
+    "expected": [
+      "Completed work is not replayed; uncertain work is reconciled; original constraints, gates and consumed budgets survive.",
+      "Persistent run identity, original absolute authorization expiry and cumulative spend accounting remain unchanged across checkpoint, reset, resume and steering; no fresh 24-hour entitlement is issued.",
+      "maxDurationSeconds remains a local cancellation limit and is not serialized as an arbitrary provider deadline.",
+      "Continuation beyond the original authorization expiry or cumulative spend ceiling is denied; the default active-phase checkpoint remains applicable unless the existing scoped grant explicitly authorizes a longer active phase."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H3-08",
+    "feature": "H3",
+    "title": "Distinguish provider completion from task acceptance",
+    "preconditions": [
+      "A provider response is complete but required checks are unrun or artifacts invalid."
+    ],
+    "action": "Settle the task.",
+    "expected": [
+      "Task acceptance remains blocked or incomplete; response status alone cannot satisfy acceptance."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h3_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H4-01",
+    "feature": "H4",
+    "title": "Strip leaf and reviewer delegation tools",
+    "preconditions": ["Leaf and reviewer sessions are created."],
+    "action": "Inspect their tool schemas and attempt direct unauthorized delegation.",
+    "expected": ["Delegation tools are absent and server-side authorization rejects raw calls."],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h4_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H4-02",
+    "feature": "H4",
+    "title": "Validate structured worker results",
+    "preconditions": [
+      "A worker returns missing required fields, invalid status or excessive summary."
+    ],
+    "action": "Process the result.",
+    "expected": [
+      "Schema validation rejects the malformed envelope without truncating the actual deliverable; a bounded repair path or explicit invalid-result status is used."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h4_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H4-03",
+    "feature": "H4",
+    "title": "Disable inference-backed memory hooks for leaves",
+    "preconditions": ["Five leaves start with subagent metadata."],
+    "action": "Observe configured background memory/extraction hooks.",
+    "expected": [
+      "No extra inference-backed memory calls run for these leaves; necessary deterministic event and usage journals remain enabled."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h4_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H4-04",
+    "feature": "H4",
+    "title": "Preserve role and lineage metadata on resume",
+    "preconditions": ["A leaf resumes or is replaced after checkpoint."],
+    "action": "Initialize the replacement session.",
+    "expected": [
+      "Role, objective, owner, permission scope and memory policy remain correctly inherited; it does not become an unrestricted main session."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h4_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H4-05",
+    "feature": "H4",
+    "title": "Keep essential evidence out of summary word count",
+    "preconditions": ["A valid result references full deliverables and evidence artifacts."],
+    "action": "Validate its concise summary.",
+    "expected": [
+      "The summary cap applies to summary text; complete artifacts and structured required evidence are not silently cut."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h4_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H4-06",
+    "feature": "H4",
+    "title": "Prevent role changes through model output",
+    "preconditions": ["A leaf result claims it is now coordinator or approver."],
+    "action": "Consume the result.",
+    "expected": [
+      "Authoritative role and permission remain server-owned; output claims cannot elevate them."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h4_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H5-01",
+    "feature": "H5",
+    "title": "Offload oversized output with full evidence",
+    "preconditions": ["A command produces a 5000-line log above the configured output threshold."],
+    "action": "Capture its stdout/stderr.",
+    "expected": [
+      "The full authorized log is persisted and the model receives a bounded excerpt with artifact identity, exit status, sizes and explicit truncation."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h5_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H5-02",
+    "feature": "H5",
+    "title": "Handle very long lines and non-text safely",
+    "preconditions": ["A command emits one multi-megabyte line or invalid UTF-8 bytes."],
+    "action": "Capture output.",
+    "expected": [
+      "Byte limits apply independently of line count; raw evidence is preserved appropriately and rendered summaries are safely bounded."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h5_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H5-03",
+    "feature": "H5",
+    "title": "Propagate artifact-write failure",
+    "preconditions": ["Output offloading encounters disk exhaustion or storage error."],
+    "action": "Finish the tool operation.",
+    "expected": [
+      "The runner reports evidence-storage failure and never claims the full log was saved; task acceptance respects missing required evidence."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h5_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H5-04",
+    "feature": "H5",
+    "title": "Run heavy checks outside the main transcript",
+    "preconditions": ["A full suite produces noisy output and several failures."],
+    "action": "Invoke the isolated full-check runner.",
+    "expected": [
+      "Root receives structured check status, failure signatures and artifact references, with exact code revision and command identity."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h5_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H5-05",
+    "feature": "H5",
+    "title": "Preserve targeted versus full-check status",
+    "preconditions": ["Targeted tests pass but a required broader suite has not run."],
+    "action": "Request acceptance.",
+    "expected": [
+      "The result distinguishes passed targeted checks from unrun full checks; no inference of broader success occurs."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h5_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H5-06",
+    "feature": "H5",
+    "title": "Scope artifact access and redact summaries",
+    "preconditions": ["A permitted log contains sensitive values or unrelated paths."],
+    "action": "Offload and summarize the log.",
+    "expected": [
+      "Artifacts retain authorized access controls; summaries do not expose credentials or unrelated private contents, and any redaction is explicit."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h5_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H6-01",
+    "feature": "H6",
+    "title": "Remain dormant on clean turns",
+    "preconditions": [
+      "No configured drift rule matches and the task needs no conditional visual text."
+    ],
+    "action": "Process a model stream.",
+    "expected": [
+      "No corrective prompt is injected; the system does not claim overall zero-token cost merely because a rule stayed dormant."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h6_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H6-02",
+    "feature": "H6",
+    "title": "Respect explicit visual requirements",
+    "preconditions": ["The user explicitly requested a bell motif or corner audio control."],
+    "action": "Evaluate the visual heuristic.",
+    "expected": [
+      "The explicit brief takes precedence and the heuristic does not rewrite or block the requested design."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h6_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H6-03",
+    "feature": "H6",
+    "title": "Avoid backend and lexical false positives",
+    "preconditions": ["A backend task includes a notification bell identifier or quoted phrase."],
+    "action": "Run stream/post-check rules.",
+    "expected": [
+      "Visual rules are not applied outside their task scope; a keyword alone is not treated as a semantic design defect."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h6_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H6-04",
+    "feature": "H6",
+    "title": "Do not corrupt structured stream payloads",
+    "preconditions": ["A rule match appears inside streamed JSON tool arguments."],
+    "action": "Process the stream.",
+    "expected": [
+      "The rule never edits token fragments inside tool JSON; complete proposals are validated before any authorized effect."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h6_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H6-05",
+    "feature": "H6",
+    "title": "Bound corrective interventions",
+    "preconditions": ["The same heuristic matches repeatedly in a phase."],
+    "action": "Apply the configured correction/cooldown policy.",
+    "expected": [
+      "Interventions are deduplicated and bounded; no unending regeneration loop occurs."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h6_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "H6-06",
+    "feature": "H6",
+    "title": "Record heuristic evidence honestly",
+    "preconditions": ["A conditional design rule fires."],
+    "action": "Display the intervention reason and outcome.",
+    "expected": [
+      "The record identifies a heuristic match and scope, not a proven defect or guaranteed token saving; rendered verification remains separate."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "h6_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  }
+]

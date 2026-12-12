@@ -39,6 +39,17 @@ struct Envelope {
 #[derive(Deserialize)]
 #[serde(tag = "op", content = "params")]
 enum Request {
+    #[serde(rename = "core.invoke")]
+    Core(Box<crate::orchestration::Invocation>),
+    #[cfg(feature = "policy-openai")]
+    #[serde(rename = "policy.evaluate")]
+    Policy(Value),
+    #[cfg(feature = "wire-guard")]
+    #[serde(rename = "acp.openWire")]
+    OpenWire(crate::policy::wire_guard::Open),
+    #[cfg(feature = "wire-guard")]
+    #[serde(rename = "acp.wireTurn")]
+    WireTurn(crate::policy::wire_guard::Turn),
     #[serde(rename = "health")]
     Health(Empty),
     #[serde(rename = "wg.verifyPeerUrl")]
@@ -217,6 +228,8 @@ impl Drop for PtyConnection {
 }
 
 struct Connection {
+    #[cfg(feature = "wire-guard")]
+    wires: crate::policy::wire_guard::Sessions,
     root: ActorRef<RootSupervisor>,
     ptys: HashMap<String, PtyConnection>,
     watches: HashMap<String, OwnedTask>,
@@ -253,6 +266,13 @@ impl Connection {
     async fn dispatch(&mut self, req: Request) -> Result<Value> {
         let actors = self.root.ask(GetActors).await.map_err(actor_error)?;
         Ok(match req {
+            Request::Core(input) => crate::orchestration::invoke(*input).await?,
+            #[cfg(feature = "policy-openai")]
+            Request::Policy(input) => tokio::task::spawn_blocking(move || crate::policy::openai::evaluate(input)).await??,
+            #[cfg(feature = "wire-guard")]
+            Request::OpenWire(input) => self.wires.open(input).await?,
+            #[cfg(feature = "wire-guard")]
+            Request::WireTurn(input) => self.wires.turn(input)?,
             Request::Health(_) => {
                 let names = actors.names();
                 let status = actors
@@ -488,6 +508,8 @@ async fn serve(
 ) -> Result<()> {
     let (events, mut pending) = mpsc::channel(128);
     let mut conn = Connection {
+        #[cfg(feature = "wire-guard")]
+        wires: Default::default(),
         root: root.clone(),
         mesh,
         ptys: HashMap::new(),
@@ -805,6 +827,8 @@ mod tests {
         let mesh = MeshIpc { status, client: None };
         let (events, _) = mpsc::channel(1);
         let mut connection = Connection {
+            #[cfg(feature = "wire-guard")]
+            wires: Default::default(),
             root: root.clone(),
             ptys: HashMap::new(),
             watches: HashMap::new(),

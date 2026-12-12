@@ -1,0 +1,122 @@
+//! Pure admission over host snapshots. The server EventSink owns reservations and SQL.
+use crate::{contracts::canicode_policy::*, policy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+pub fn validate_batch<'a>(caller: &Role, depth: u32, children: impl IntoIterator<Item = (&'a str, &'a Role, &'a WriteScope)>) -> Result<(), &'static str> {
+    if !matches!((caller, depth), (Role::Main, 0) | (Role::Coordinator, 1)) { return Err("DELEGATION_DENIED"); }
+    let mut keys = HashSet::new();
+    let mut paths: Vec<(String, &str)> = vec![];
+    let mut coordinator = false;
+    for (key, role, scope) in children {
+        if key.trim().is_empty() || !keys.insert(key) || keys.len() > 32 { return Err("INVALID_CHILD"); }
+        if matches!(role, Role::Main) || (depth == 1 && *role != Role::Leaf)
+            || (*role == Role::Coordinator && (depth != 0 || std::mem::replace(&mut coordinator, true))) {
+            return Err("DELEGATION_DENIED");
+        }
+        if scope.paths.len() > 128 || (scope.isolation == Isolation::ReadOnly && !scope.paths.is_empty()) ||
+            (scope.isolation == Isolation::SharedWorkspace && scope.paths.is_empty()) { return Err("INVALID_WRITE_SCOPE"); }
+        for path in &scope.paths {
+            let path = path.trim_end_matches('/');
+            if path != "." && (path.len() > 4096 || path.contains(['\\', ':', '\0', '*', '?', '[']) || path.split('/').any(|p| matches!(p, "" | "." | "..") || p.trim() != p)) {
+                return Err("INVALID_WRITE_SCOPE");
+            }
+            let canonical = if path == "." { String::new() } else { format!("{}/", path.to_lowercase()) };
+            if paths.iter().any(|(other, owner)| *owner != key && (canonical.starts_with(other) || other.starts_with(&canonical))) {
+                return Err("WRITE_SCOPE_CONFLICT");
+            }
+            paths.push((canonical, key));
+        }
+    }
+    if keys.is_empty() { return Err("INVALID_CHILD"); }
+    Ok(())
+}
+
+pub fn validate_rewrite(original: &DelegateRequest, proposal: &DelegateRequest) -> Result<(), &'static str> {
+    let mut permitted = original.clone();
+    for (child, replacement) in permitted.children.iter_mut().zip(&proposal.children) {
+        if matches!(child.target, TargetRequest::Auto) && matches!(replacement.target, TargetRequest::Explicit { grant_ref: None, .. }) {
+            child.target = replacement.target.clone();
+        }
+    }
+    if json!(permitted) != json!(proposal) { return Err("UNAUTHORIZED_REWRITE"); }
+    Ok(())
+}
+
+pub fn review(caller: Role, current: &str, requested: &str, consumed: u32, limit: u32) -> Result<(), &'static str> {
+    if caller != Role::Main || current != requested || consumed >= limit.min(1) { return Err("REVIEW_LIMIT_REACHED"); }
+    Ok(())
+}
+
+pub fn settle(revision: &str, current: &str, passed: bool, gates: impl Iterator<Item = (GateStatus, String)>) -> Result<(), &'static str> {
+    if !passed || current != revision || !gates.into_iter().all(|(s, r)| s == GateStatus::Satisfied && r == current) { return Err("PENDING_GATE"); }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invocation {
+    pub call: HookRpcRequest,
+    pub snapshots: BTreeMap<String, Value>,
+}
+
+fn check_batch(ctx: &HookContext, req: &DelegateRequest, snapshots: &BTreeMap<String, Value>) -> Result<(), &'static str> {
+    let state = snapshots.get(&ctx.state_snapshot_ref).ok_or("STALE_SNAPSHOT")?;
+    let depth = serde_json::from_value(state["depth"].clone()).map_err(|_| "INVALID_DEPTH")?;
+    validate_batch(&ctx.caller_role, depth, req.children.iter().map(|c| (c.child_key.as_str(), &c.role, &c.write_scope)))?;
+    if req.brief.permission_profile_ref != ctx.permission_snapshot_ref { return Err("SCOPE_MISMATCH"); }
+    let profiles = snapshots.get(&ctx.capability_snapshot_ref).ok_or("STALE_SNAPSHOT")?;
+    for child in &req.children {
+        let TargetRequest::Explicit { route_id, effort, grant_ref } = &child.target else { return Err("TARGET_REQUIRED"); };
+        let profile: CapabilityProfile = serde_json::from_value(profiles[&child.child_key].clone()).map_err(|_| "CAPABILITY_UNSUPPORTED")?;
+        if !profile.available || profile.route_id != *route_id || !profile.allowed_efforts.contains(effort) { return Err("CAPABILITY_UNSUPPORTED"); }
+        if !profile.allowed_roles.contains(&child.role) { return Err("ROLE_DENIED"); }
+        if (profile.requires_grant || matches!(effort, EffortLevel::Max | EffortLevel::Persistent)) && grant_ref.as_ref().is_none_or(|id| id.trim().is_empty()) {
+            return Err("AUTHORIZATION_REQUIRED");
+        }
+    }
+    Ok(())
+}
+
+pub async fn invoke(input: Invocation) -> anyhow::Result<Value> {
+    let Invocation { call, snapshots } = input;
+    let plugin = std::env::var_os("CANICODE_CORE_PLUGIN");
+    let configured = std::env::var_os("CANICODE_POLICY_PACK").is_some();
+    let implementation = if configured { "builtin" } else if plugin.is_some() { "stdio_rpc" } else { "declarative" };
+    let denied = |code: &str| json!({"decision":"deny","code":code,"implementation":implementation,"result":null});
+    let hook: Box<dyn PolicyHook> = if configured {
+        if plugin.is_some() || std::env::var_os("CANICODE_CORE_RULES").is_some() {
+            return Ok(denied("POLICY_CONFLICT"));
+        }
+        policy::configured(&call, &snapshots)?
+    } else if let Some(config) = plugin {
+        Box::new(policy::Stdio { approved: serde_json::from_slice(&std::fs::read(config)?)?, snapshots: snapshots.clone() })
+    } else {
+        let rules = match std::env::var_os("CANICODE_CORE_RULES") {
+            Some(path) => serde_json::from_slice::<RuleSet>(&std::fs::read(path)?)?.rules,
+            None => Vec::new(),
+        };
+        Box::new(policy::Declarative { rules, facts: json!(snapshots) })
+    };
+    let result = match policy::dispatch(hook.as_ref(), &call).await {
+        Ok(result) => result,
+        Err(e) => return Ok(denied(&e.code)),
+    };
+    let decision = match &call {
+        HookRpcRequest::BeforeDelegateTask { params, .. } => {
+            let requested: HookDecision<DelegateRequest> = serde_json::from_value(result.clone())?;
+            let (req, decision) = match &requested {
+                HookDecision::Deny { code, .. } => return Ok(denied(code)),
+                HookDecision::Rewrite { request, .. } => (request, "rewrite"),
+                HookDecision::Allow { .. } => (&params.req, "allow"),
+            };
+            if let Err(code) = check_batch(&params.ctx, req, &snapshots) { return Ok(denied(code)); }
+            decision
+        }
+        HookRpcRequest::BeforeThreadSettle { .. } => if result["decision"] == "allow" { "allow" } else { "block" },
+        HookRpcRequest::OnTurnCompleted { .. } => "ack",
+        HookRpcRequest::OnVerificationResult { .. } => "follow_up",
+    };
+    Ok(json!({"decision":decision,"code":result["code"].as_str().unwrap_or(decision),"result":result,"implementation":implementation}))
+}

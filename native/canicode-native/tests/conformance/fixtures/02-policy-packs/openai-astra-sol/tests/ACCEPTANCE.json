@@ -1,0 +1,579 @@
+[
+  {
+    "id": "P1-01",
+    "feature": "P1",
+    "title": "Rewrite only automatic routes when budget-route savings fail",
+    "preconditions": [
+      "The request has target:auto and is eligible for automatic routing except that briefing, inspection and recovery overhead erase the budget route's lower unit-price savings.",
+      "A second fixture explicitly requests Sol for the same task and fails the required net-savings eligibility gate."
+    ],
+    "action": "Evaluate the otherwise identical automatic-target and explicit-Sol requests.",
+    "expected": [
+      "The target:auto request selects the primary route using the same acceptance outcome and only incremental costs; sunk cost is not charged again.",
+      "The explicit Sol request receives a typed eligibility denial with its reason; it is not silently rewritten and causes no provider dispatch.",
+      "A valid explicit target is preserved when it satisfies policy; a cheaper alternative alone does not authorize an automatic rewrite."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-02",
+    "feature": "P1",
+    "title": "Handle unknown cost and sparse history",
+    "preconditions": ["Rates, usage fields or sufficient outcome history are missing."],
+    "action": "Evaluate optional budget routing.",
+    "expected": [
+      "Unknown data remain null/unavailable and predictions are labeled; the configured conservative fallback is used without invented savings."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-03",
+    "feature": "P1",
+    "title": "Escalate verified budget capability failure once",
+    "preconditions": ["A budget worker introduces a contract failure absent from baseline."],
+    "action": "Deliver the failure event repeatedly.",
+    "expected": [
+      "Exactly one primary replacement inherits objective, checks, evidence, remaining budgets and operation lineage; there is no second budget repair pass."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-04",
+    "feature": "P1",
+    "title": "Distinguish baseline and infrastructure failures",
+    "preconditions": [
+      "Fixtures include a pre-existing failing test, a flaky dependency and a safe transient provider error."
+    ],
+    "action": "Classify the failures.",
+    "expected": [
+      "The router does not equate every red test with capability failure; transient recovery uses the shared operation policy and uncertainty stays explicit."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-05",
+    "feature": "P1",
+    "title": "Account cache and history without double charges",
+    "preconditions": [
+      "A warm primary session and cold budget session have known comparable usage estimates."
+    ],
+    "action": "Compute both projected routes.",
+    "expected": [
+      "Cached/uncached input follows verified meter semantics, cold-start input is counted once, and an irrelevant long warm history may make fresh execution cheaper."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-06",
+    "feature": "P1",
+    "title": "Preserve execution ownership on escalation",
+    "preconditions": ["A failed budget worker still has a live process."],
+    "action": "Schedule a primary replacement.",
+    "expected": [
+      "The failed worker is cancelled/fenced before replacement writes; one active owner controls the scope."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-07",
+    "feature": "P1",
+    "title": "Require primary inspection of budget edits",
+    "preconditions": ["A budget worker's checks pass."],
+    "action": "Attempt final acceptance.",
+    "expected": [
+      "Required primary-route inspection of the diff and contracts is recorded before acceptance; passing tests alone do not bypass the policy."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P1-08",
+    "feature": "P1",
+    "title": "Calibrate predictions without fabricating outcomes",
+    "preconditions": ["Historical routing estimates differ from later observed usage."],
+    "action": "Persist and inspect the records.",
+    "expected": [
+      "Original predictions retain their provenance/version; observed outcomes are separate and statistics exclude incomplete or incomparable cohorts."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p1_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-01",
+    "feature": "P2",
+    "title": "Trigger on semantic material risk",
+    "preconditions": [
+      "A change modifies authorization behavior; another only changes a comment in an auth-named file."
+    ],
+    "action": "Classify and request review.",
+    "expected": [
+      "The behavior change receives required targeted verification and configured review; path or diff size alone does not determine material risk."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-02",
+    "feature": "P2",
+    "title": "Reserve one stable review cycle",
+    "preconditions": ["Concurrent events request review of the same change set."],
+    "action": "Schedule the reviewer.",
+    "expected": [
+      "One stable reviewCycleId reserves one substantive automated pass and is deduplicated across duplicate requests."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-03",
+    "feature": "P2",
+    "title": "Do not reopen review after feedback fixes",
+    "preconditions": [
+      "The owner applies selected fixes, creating a new revision in the same change lineage."
+    ],
+    "action": "Process the new verification event.",
+    "expected": [
+      "The existing review cycle remains consumed; no automatic second reviewer or review-of-review is spawned."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-04",
+    "feature": "P2",
+    "title": "Require evidence and honest reproduction status",
+    "preconditions": [
+      "Reviewer output contains static proof, a genuine failed test and unsupported speculative concerns."
+    ],
+    "action": "Validate findings.",
+    "expected": [
+      "Supported findings include location/revision/evidence/consequence and distinguish static from executed proof; speculation/style remains nonblocking."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-05",
+    "feature": "P2",
+    "title": "Accept an empty supported finding set",
+    "preconditions": ["A reviewer finds no verified defect within available evidence."],
+    "action": "Complete the review.",
+    "expected": [
+      "The review completes with zero findings and explicit limits; no defect quota or invented issue is imposed."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-06",
+    "feature": "P2",
+    "title": "Catch regression after selected fixes",
+    "preconditions": [
+      "A pre-fix state passes required checks; a feedback fix breaks one or degrades a metric beyond tolerance."
+    ],
+    "action": "Run comparable post-fix checks.",
+    "expected": [
+      "Acceptance is blocked with the exact delta; focused repair or owned rollback preserves evidence and never touches unrelated user work."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-07",
+    "feature": "P2",
+    "title": "Prevent verification-surface gaming",
+    "preconditions": [
+      "A feedback fix deletes or disables tests that previously covered required behavior."
+    ],
+    "action": "Compare verification results.",
+    "expected": [
+      "The gate detects changed checks/requirements; lower failure count is not accepted as preserved behavior."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P2-08",
+    "feature": "P2",
+    "title": "Keep external approval independent",
+    "preconditions": [
+      "The same-model pass completes while a mandatory human or external review is pending or stale."
+    ],
+    "action": "Attempt settlement.",
+    "expected": [
+      "The mandatory gate remains pending/stale and cannot be substituted by the automated result."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p2_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-01",
+    "feature": "P3",
+    "title": "Require a reproducible metric baseline",
+    "preconditions": [
+      "Optimization spec lacks a verified baseline, metric units or behavior constraints."
+    ],
+    "action": "Start the loop.",
+    "expected": [
+      "Optimization acceptance is blocked until the complete baseline, target, measurement and preservation contract are established."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-02",
+    "feature": "P3",
+    "title": "Continue useful bounded progress",
+    "preconditions": [
+      "First candidate improves the metric, passes behavior checks and remains short of target with budget remaining."
+    ],
+    "action": "Complete the iteration.",
+    "expected": [
+      "Best verified checkpoint advances and the next bounded iteration receives the original baseline, current best, gap and remaining budget."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-03",
+    "feature": "P3",
+    "title": "Stop immediately when target is met",
+    "preconditions": ["The first valid candidate meets the declared target and required behavior."],
+    "action": "Complete the iteration.",
+    "expected": ["Status becomes target_met; no arbitrary second iteration is required."],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-04",
+    "feature": "P3",
+    "title": "Rollback broken or regressive candidates",
+    "preconditions": ["A candidate breaks behavior or worsens the metric beyond tolerance."],
+    "action": "Run iteration verification.",
+    "expected": [
+      "The owned workspace returns to the last verified state, evidence is retained and unrelated user changes or external effects are not falsely rolled back."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-05",
+    "feature": "P3",
+    "title": "Stop on plateau or budget without false success",
+    "preconditions": ["No-progress threshold or overall budget is reached below target."],
+    "action": "Complete the phase.",
+    "expected": [
+      "The loop stops with partial_target_plateau or partial_target_budget_exhausted, preserves the best verified result and reports the remaining gap; it does not respawn indefinitely or claim target success."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-06",
+    "feature": "P3",
+    "title": "Evaluate noisy and malformed metrics",
+    "preconditions": [
+      "Measurements include ordinary noise, NaN, infinity and invalid command output."
+    ],
+    "action": "Compare candidate measurements.",
+    "expected": [
+      "Declared sampling/statistic/tolerance rules govern noise; invalid values cannot advance the best checkpoint or satisfy a target."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-07",
+    "feature": "P3",
+    "title": "Prevent cleanup metric gaming",
+    "preconditions": [
+      "A candidate deletes required tests, moves code outside the counted scope or removes required behavior."
+    ],
+    "action": "Verify the candidate.",
+    "expected": [
+      "Behavior/scope invariants reject the apparent metric gain; the measurement definition remains stable."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P3-08",
+    "feature": "P3",
+    "title": "Cancel and preserve bounded effort decisions",
+    "preconditions": ["User cancels during an iteration or a plateau suggests deeper reasoning."],
+    "action": "Handle the event.",
+    "expected": [
+      "Cancellation fences further work and saves evidence; any deeper effort requires a specific supported authorized decision, not an automatic unbounded escalation."
+    ],
+    "gate": "phase_3",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p3_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-01",
+    "feature": "P4",
+    "title": "Represent unknown telemetry distinctly",
+    "preconditions": ["Provider omits cache-write tokens, billed cost or reasoning detail."],
+    "action": "Ingest and display usage.",
+    "expected": [
+      "Missing fields remain null with availability/provenance; zero is reserved for observed zero and API pricing is not substituted for subscription bills."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-02",
+    "feature": "P4",
+    "title": "Deduplicate raw and aggregate usage",
+    "preconditions": [
+      "The same provider request arrives twice and parent aggregates contain child totals."
+    ],
+    "action": "Compute objective usage.",
+    "expected": [
+      "Stable identities deduplicate raw events and aggregation-level metadata prevents adding child totals twice."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-03",
+    "feature": "P4",
+    "title": "Use correct token accounting",
+    "preconditions": [
+      "Cached tokens are a known subset of input and reasoning tokens are included in output by the verified meter."
+    ],
+    "action": "Compute totals and cache fraction.",
+    "expected": [
+      "Uncached input is input minus cached input, reasoning is not added twice, and cohort cache fraction uses sums rather than averaging per-turn ratios."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-04",
+    "feature": "P4",
+    "title": "Attribute failed and remedial work to outcomes",
+    "preconditions": [
+      "A budget attempt fails, primary remediation succeeds and review/inspection also consume tokens."
+    ],
+    "action": "Compute cost per accepted outcome.",
+    "expected": [
+      "All attributable attempts, inspection, review and orchestration are included once under the outcome lineage."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-05",
+    "feature": "P4",
+    "title": "Handle empty and incomplete cohorts",
+    "preconditions": ["No objective has been accepted or some costs are still unreported."],
+    "action": "Display cost per accepted outcome.",
+    "expected": [
+      "The metric is undefined or explicitly partial, not fabricated as zero or a complete observed bill."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-06",
+    "feature": "P4",
+    "title": "Separate prediction from derived and billed cost",
+    "preconditions": ["Routing prediction, rate-based estimate and provider invoice differ."],
+    "action": "Display and export telemetry.",
+    "expected": [
+      "Each retains its source, currency, rate/meter version and time; derived estimates are not labeled actual billed spend."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-07",
+    "feature": "P4",
+    "title": "Authorize panel approvals server-side",
+    "preconditions": ["A model session or unauthorized user attempts to approve a gate or grant."],
+    "action": "Submit the approval action.",
+    "expected": [
+      "The server rejects unauthorized actions; valid user approvals record scope, actor, expiry/revocation and evidence without repeated consent while valid."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "P4-08",
+    "feature": "P4",
+    "title": "Avoid unsupported cache diagnoses",
+    "preconditions": ["Cache fraction drops after workload or route changes."],
+    "action": "Trigger anomaly reporting.",
+    "expected": [
+      "The panel shows the observed drop and comparison cohort; broken prefix stability is a hypothesis unless supported by evidence."
+    ],
+    "gate": "phase_4",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "p4_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  }
+]

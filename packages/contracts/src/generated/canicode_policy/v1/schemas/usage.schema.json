@@ -1,0 +1,225 @@
+{
+  "$defs": {
+    "CostEstimate": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "amount_usd_micros": {
+              "$ref": "#/$defs/UsdMicros"
+            },
+            "kind": {
+              "const": "billed_actual",
+              "type": "string"
+            },
+            "receipt_ref": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "amount_usd_micros",
+            "receipt_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "amount_usd_micros": {
+              "$ref": "#/$defs/UsdMicros"
+            },
+            "kind": {
+              "const": "computed_from_usage",
+              "type": "string"
+            },
+            "rate_card_ref": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "amount_usd_micros",
+            "rate_card_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "amount_usd_micros": {
+              "$ref": "#/$defs/UsdMicros"
+            },
+            "basis_ref": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "estimated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "amount_usd_micros",
+            "basis_ref"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "CostEstimate"
+    },
+    "UsageRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "cost": {
+          "$ref": "#/$defs/CostEstimate"
+        },
+        "effort": {
+          "$ref": "common.schema.json#/$defs/EffortLevel"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "provider_request_id": {
+          "type": "string"
+        },
+        "route_id": {
+          "type": "string"
+        },
+        "route_instance_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "telemetry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageTelemetry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tier_class": {
+          "$ref": "common.schema.json#/$defs/TierClass"
+        }
+      },
+      "required": [
+        "schema_version",
+        "provider_request_id",
+        "route_instance_id",
+        "task_id",
+        "objective_id",
+        "route_id",
+        "effort",
+        "tier_class",
+        "cost"
+      ],
+      "title": "UsageRecord",
+      "type": "object"
+    },
+    "UsageTelemetry": {
+      "additionalProperties": false,
+      "properties": {
+        "active_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cache_write_input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cached_input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "missing_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queue_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasoning_output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "missing_reasons"
+      ],
+      "title": "UsageTelemetry",
+      "type": "object"
+    },
+    "UsdMicros": {
+      "description": "Exact decimal integer string, interpreted in micro-USD by the money adapter.",
+      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$(?![\\s\\S])",
+      "title": "UsdMicros",
+      "type": "string"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/usage.schema.json",
+  "$ref": "#/$defs/UsageRecord",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

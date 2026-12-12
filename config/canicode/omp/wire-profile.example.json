@@ -1,0 +1,18 @@
+{
+  "binary": "/run/current-system/sw/bin/omp",
+  "version": "19.4.0",
+  "runtimeMode": "approval-required",
+  "approvals": { "read": "ask", "task": "deny" },
+  "tools": ["read"],
+  "model": "gpt-6.3-astra",
+  "effort": "medium",
+  "allowedEfforts": ["medium", "high"],
+  "configurationUpdate": false,
+  "windows": [],
+  "batch": false,
+  "developer": "Stable execution policy from the governed pack/prompt manifest.",
+  "cacheKey": "example-objective-001:prompt-v1.1:main",
+  "routeMaxInput": 272000,
+  "contextWindow": 288384,
+  "reservedOutput": 16384
+}

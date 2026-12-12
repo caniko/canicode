@@ -1,0 +1,208 @@
+{
+  "$defs": {
+    "DelegateRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "brief": {
+          "$ref": "#/$defs/TaskBrief"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/DelegationChild"
+          },
+          "type": "array"
+        },
+        "dispatch_key": {
+          "type": "string"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "parent_task_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "wake_policy": {
+          "$ref": "#/$defs/WakePolicy"
+        }
+      },
+      "required": [
+        "schema_version",
+        "dispatch_key",
+        "objective_id",
+        "parent_task_id",
+        "brief",
+        "children",
+        "wake_policy"
+      ],
+      "title": "DelegateRequest",
+      "type": "object"
+    },
+    "DelegationChild": {
+      "additionalProperties": false,
+      "properties": {
+        "child_key": {
+          "type": "string"
+        },
+        "extra": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "common.schema.json#/$defs/Role"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetRequest"
+        },
+        "title": {
+          "type": "string"
+        },
+        "write_scope": {
+          "$ref": "#/$defs/WriteScope"
+        }
+      },
+      "required": [
+        "child_key",
+        "title",
+        "role",
+        "target",
+        "extra",
+        "write_scope"
+      ],
+      "title": "DelegationChild",
+      "type": "object"
+    },
+    "Isolation": {
+      "enum": [
+        "read_only",
+        "worktree",
+        "shared_workspace"
+      ],
+      "title": "Isolation",
+      "type": "string"
+    },
+    "TargetRequest": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "auto",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effort": {
+              "$ref": "common.schema.json#/$defs/EffortLevel"
+            },
+            "grant_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "explicit",
+              "type": "string"
+            },
+            "route_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "route_id",
+            "effort"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "TargetRequest"
+    },
+    "TaskBrief": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance_checks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "baseline_revision_id": {
+          "type": "string"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deliverable": {
+          "type": "string"
+        },
+        "input_artifact_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objective": {
+          "type": "string"
+        },
+        "permission_profile_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "objective",
+        "constraints",
+        "input_artifact_refs",
+        "acceptance_checks",
+        "deliverable",
+        "baseline_revision_id",
+        "permission_profile_ref"
+      ],
+      "title": "TaskBrief",
+      "type": "object"
+    },
+    "WakePolicy": {
+      "enum": [
+        "group_all",
+        "per_child"
+      ],
+      "title": "WakePolicy",
+      "type": "string"
+    },
+    "WriteScope": {
+      "additionalProperties": false,
+      "properties": {
+        "isolation": {
+          "$ref": "#/$defs/Isolation"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "isolation",
+        "paths"
+      ],
+      "title": "WriteScope",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/delegation.schema.json",
+  "$ref": "#/$defs/DelegateRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

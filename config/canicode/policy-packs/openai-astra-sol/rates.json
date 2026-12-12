@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.1",
+  "rate_card_id": "uncommissioned-template",
+  "currency": "USD",
+  "unit": "USD per 1000000 tokens",
+  "effective_from": null,
+  "billing_route": "unknown",
+  "verified": false,
+  "source_urls": [
+    "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+    "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+  ],
+  "entries": [
+    {
+      "route_id": "primary",
+      "context_bracket": "at_or_below_272000_input",
+      "execution_mode": "standard",
+      "uncached_input": null,
+      "cached_input": null,
+      "cache_write_30m": null,
+      "cache_write_12h": null,
+      "output": null
+    },
+    {
+      "route_id": "budget",
+      "context_bracket": "at_or_below_272000_input",
+      "execution_mode": "standard",
+      "uncached_input": null,
+      "cached_input": null,
+      "cache_write_30m": null,
+      "cache_write_12h": null,
+      "output": null
+    }
+  ],
+  "notes": [
+    "Unverified rates stay null; all costs need provenance.",
+    "Partition cache writes/reads and uncached input using the tested provider schema.",
+    "Reasoning output is not added twice; API list prices are not actual subscription charges."
+  ]
+}

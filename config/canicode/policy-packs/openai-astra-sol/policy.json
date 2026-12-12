@@ -1,0 +1,345 @@
+{
+  "schema_version": "1.1",
+  "rules": [
+    {
+      "id": "deny-accelerated",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "eq",
+        "path": "/context/resolved_tier_class",
+        "value": "accelerated"
+      },
+      "effect": {
+        "action": "deny",
+        "code": "TIER_DENIED",
+        "reason": "This policy permits only Standard and Deferred processing."
+      }
+    },
+    {
+      "id": "deny-budget-nonleaf",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/input/target/route_id",
+            "value": "budget"
+          },
+          {
+            "op": "not",
+            "condition": {
+              "op": "eq",
+              "path": "/input/role",
+              "value": "leaf"
+            }
+          }
+        ]
+      },
+      "effect": {
+        "action": "deny",
+        "code": "POLICY_ROLE_DENIED",
+        "reason": "The budget route is leaf-only."
+      }
+    },
+    {
+      "id": "deny-budget-effort",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/input/target/route_id",
+            "value": "budget"
+          },
+          {
+            "op": "not",
+            "condition": {
+              "op": "in",
+              "path": "/input/target/effort",
+              "values": ["low", "medium"]
+            }
+          }
+        ]
+      },
+      "effect": {
+        "action": "deny",
+        "code": "EFFORT_DENIED",
+        "reason": "The budget route permits low and medium only."
+      }
+    },
+    {
+      "id": "deny-budget-authority",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/input/target/route_id",
+            "value": "budget"
+          },
+          {
+            "op": "in",
+            "path": "/context/authority_class",
+            "values": ["architecture_approval", "pr_review", "merge", "root_acceptance"]
+          }
+        ]
+      },
+      "effect": {
+        "action": "deny",
+        "code": "POLICY_AUTHORITY_DENIED",
+        "reason": "Budget work cannot exercise architecture, review, merge or root acceptance authority."
+      }
+    },
+    {
+      "id": "reviewer-requires-primary-high",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/input/role",
+            "value": "reviewer"
+          },
+          {
+            "op": "not",
+            "condition": {
+              "op": "all",
+              "conditions": [
+                {
+                  "op": "eq",
+                  "path": "/input/target/route_id",
+                  "value": "primary"
+                },
+                {
+                  "op": "eq",
+                  "path": "/input/target/effort",
+                  "value": "high"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "effect": {
+        "action": "deny",
+        "code": "REVIEW_ROUTE_DENIED",
+        "reason": "This policy uses one isolated primary-route high-effort second pass."
+      }
+    },
+    {
+      "id": "deny-ineligible-explicit-budget",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/input/target/kind",
+            "value": "explicit"
+          },
+          {
+            "op": "eq",
+            "path": "/input/target/route_id",
+            "value": "budget"
+          },
+          {
+            "op": "eq",
+            "path": "/context/budget_route_eligible",
+            "value": false
+          }
+        ]
+      },
+      "effect": {
+        "action": "deny",
+        "code": "ROUTE_INELIGIBLE",
+        "reason": "An explicit ineligible route is denied rather than silently rewritten."
+      }
+    },
+    {
+      "id": "route-auto-bounded_extraction",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/context/automatic_routing_enabled",
+            "value": true
+          },
+          {
+            "op": "eq",
+            "path": "/input/target/kind",
+            "value": "auto"
+          },
+          {
+            "op": "eq",
+            "path": "/input/role",
+            "value": "leaf"
+          },
+          {
+            "op": "eq",
+            "path": "/context/budget_route_eligible",
+            "value": true
+          },
+          {
+            "op": "eq",
+            "path": "/context/work_kind",
+            "value": "bounded_extraction"
+          }
+        ]
+      },
+      "effect": {
+        "action": "rewrite",
+        "patch": [
+          {
+            "op": "replace",
+            "path": "/target",
+            "value": {
+              "kind": "explicit",
+              "route_id": "budget",
+              "effort": "low",
+              "grant_ref": null
+            }
+          }
+        ],
+        "reason": "Validated complete-outcome savings and bounded scope justify the budget route."
+      }
+    },
+    {
+      "id": "route-auto-mechanical_edit",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/context/automatic_routing_enabled",
+            "value": true
+          },
+          {
+            "op": "eq",
+            "path": "/input/target/kind",
+            "value": "auto"
+          },
+          {
+            "op": "eq",
+            "path": "/input/role",
+            "value": "leaf"
+          },
+          {
+            "op": "eq",
+            "path": "/context/budget_route_eligible",
+            "value": true
+          },
+          {
+            "op": "eq",
+            "path": "/context/work_kind",
+            "value": "mechanical_edit"
+          }
+        ]
+      },
+      "effect": {
+        "action": "rewrite",
+        "patch": [
+          {
+            "op": "replace",
+            "path": "/target",
+            "value": {
+              "kind": "explicit",
+              "route_id": "budget",
+              "effort": "medium",
+              "grant_ref": null
+            }
+          }
+        ],
+        "reason": "Validated complete-outcome savings and bounded scope justify the budget route."
+      }
+    },
+    {
+      "id": "record-same-model-review",
+      "hook": "on_verification_result",
+      "when": {
+        "op": "eq",
+        "path": "/context/review_requested",
+        "value": true
+      },
+      "effect": {
+        "action": "record",
+        "code": "SAME_MODEL_SECOND_PASS",
+        "reason": "An automated review cannot satisfy a required external or human gate."
+      }
+    }
+  ],
+  "settings": {
+    "enabled": false,
+    "commissioning_required": true,
+    "default_route": "primary",
+    "default_effort": "medium",
+    "allowed_tier_classes": ["standard", "deferred"],
+    "allowed_execution_modes": ["standard", "background_2h", "background_8h", "batch"],
+    "premium_efforts_requiring_grant": ["max", "persistent"],
+    "context": {
+      "input_soft_tokens": 210000,
+      "input_hard_tokens": 272000,
+      "output_reserve_tokens": 16384,
+      "checkpoint_reserve_tokens": 8192,
+      "counting_mode": "exact_or_block"
+    },
+    "phase": {
+      "soft_turns": 25,
+      "hard_turns": 35,
+      "soft_active_seconds": 2700,
+      "hard_active_seconds": 3600,
+      "exclude_queue_and_approval_wait": true
+    },
+    "delegation": {
+      "max_coordinator_layers": 1,
+      "max_active_leaves": 4,
+      "scheduler_owner": "canicode",
+      "unregistered_spawns_allowed": false
+    },
+    "recovery": {
+      "max_transient_retries_per_operation": 1,
+      "authority": "canonical_ledger",
+      "model_idempotency_boolean_authorizes": false
+    },
+    "routing": {
+      "mode": "observation_only",
+      "minimum_savings_fraction": 0.2,
+      "unknown_economics_route": "primary",
+      "explicit_ineligible_action": "deny",
+      "capability_failure_action": "replace_with_primary",
+      "budget_repair_passes": 0
+    },
+    "review": {
+      "route": "primary",
+      "effort": "high",
+      "max_review_passes": 1,
+      "same_model_second_pass": true,
+      "external_gate_substitutable": false
+    },
+    "optimization": {
+      "max_iterations": 6,
+      "plateau_patience": 2,
+      "default_effort": "high",
+      "plateau_effort": "xhigh"
+    },
+    "output": {
+      "spill_bytes": 8192,
+      "spill_lines": 120,
+      "summary_bytes": 1024,
+      "raw_artifact_max_bytes": 67108864,
+      "result_summary_max_words": 300
+    },
+    "visual_hints": {
+      "enabled_by_default": false,
+      "max_interventions_per_phase": 1
+    },
+    "auxiliary_inference": "disabled_unless_registered",
+    "objective_budget_usd_micros": null
+  }
+}

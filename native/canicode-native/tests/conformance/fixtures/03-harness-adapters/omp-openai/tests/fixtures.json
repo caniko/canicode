@@ -1,0 +1,32 @@
+[
+  {
+    "id": "legacy-persistent-effort.invalid",
+    "file": "legacy/v1.0/persistent-effort.invalid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/ReasoningPolicy.schema.json",
+    "rust_type": "LegacyV10::ReasoningPolicy",
+    "expected_valid": false,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "truncated-output.invalid",
+    "file": "truncated-output.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "admit_response"
+  },
+  {
+    "id": "complete-output.valid",
+    "file": "complete-output.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "admit_response"
+  }
+]

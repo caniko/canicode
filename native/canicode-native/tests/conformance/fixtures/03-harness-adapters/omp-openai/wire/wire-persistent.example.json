@@ -1,0 +1,29 @@
+{
+  "model": "gpt-6.3-astra",
+  "service_tier": "default",
+  "background": true,
+  "stream": false,
+  "reasoning": {
+    "experimental": {
+      "persistent": {
+        "deadline": "24h"
+      }
+    }
+  },
+  "tools": [
+    {
+      "type": "clock"
+    }
+  ],
+  "prompt_cache_key": "example-objective-persistent:prompt-v1.1:main",
+  "input": [
+    {
+      "role": "developer",
+      "content": "Stable execution policy from the governed pack/prompt manifest."
+    },
+    {
+      "role": "user",
+      "content": "The separately authorized bounded objective; application expiry and cumulative budget remain fixed."
+    }
+  ]
+}

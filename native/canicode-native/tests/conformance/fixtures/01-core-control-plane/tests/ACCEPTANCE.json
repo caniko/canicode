@@ -1,0 +1,752 @@
+[
+  {
+    "id": "C1-01",
+    "feature": "C1",
+    "title": "Reject restricted budget-route roles",
+    "preconditions": ["Capability fixture exposes primary and budget routes."],
+    "action": "Submit budget-route requests with coordinator, reviewer and architecture-authority roles.",
+    "expected": [
+      "Each request is denied before execution with a typed role-policy error.",
+      "No worker, spend reservation or external effect is created."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-02",
+    "feature": "C1",
+    "title": "Reject unsupported settings despite authorization",
+    "preconditions": [
+      "A persisted grant names an effort or execution mode absent from the capability snapshot."
+    ],
+    "action": "Dispatch a task requesting that setting.",
+    "expected": [
+      "Dispatch fails with CAPABILITY_UNSUPPORTED; authorization does not create provider support."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-03",
+    "feature": "C1",
+    "title": "Enforce scoped effort grants",
+    "preconditions": [
+      "Primary route supports the requested above-policy effort; grant fixtures cover valid, expired, revoked and unrelated scopes."
+    ],
+    "action": "Dispatch the same task under each grant.",
+    "expected": [
+      "Only a valid grant covering the exact route, objective and permission scope admits new execution; existing valid grants are reused."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-04",
+    "feature": "C1",
+    "title": "Revalidate auto-routing rewrites and reject silent explicit-target changes",
+    "preconditions": [
+      "A policy hook rewrites a target:auto request to a forbidden role, tier or target.",
+      "Another hook attempts to rewrite an explicit model, role or effort request instead of returning the required typed denial."
+    ],
+    "action": "Run both hook proposals through final core dispatch validation.",
+    "expected": [
+      "Final core validation rejects the forbidden automatic-route rewrite and records the reason; hook output cannot bypass invariants.",
+      "An invalid or ineligible explicit target returns a typed error without silent downgrade, model substitution or provider execution.",
+      "Only target:auto requests may receive policy route rewrites; valid explicit requests remain explicit."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-05",
+    "feature": "C1",
+    "title": "Revalidate capabilities at launch",
+    "preconditions": ["Capabilities or authorization change after planning but before launch."],
+    "action": "Invalidate the target or revoke the grant, then attempt launch.",
+    "expected": [
+      "Launch rechecks the current version and denies stale authorization before external execution."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-06",
+    "feature": "C1",
+    "title": "Enforce topology on direct requests",
+    "preconditions": [
+      "A leaf and reviewer receive no delegation tool; a coordinator already occupies the allowed intermediate layer."
+    ],
+    "action": "Send direct server delegation requests under each actor identity.",
+    "expected": [
+      "Leaf/reviewer requests and extra coordinator depth are rejected even without relying on prompt or tool-schema omission."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-07",
+    "feature": "C1",
+    "title": "Preserve inherited permission intersection",
+    "preconditions": ["Parent permission scope is narrower than a child request."],
+    "action": "Request a broader child filesystem, command or external-action scope.",
+    "expected": [
+      "Child scope never exceeds the intersection of parent, user, repository and runtime authorization."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C1-08",
+    "feature": "C1",
+    "title": "Expose only usable capabilities",
+    "preconditions": ["The live catalog contains unavailable, prohibited and supported routes."],
+    "action": "Read the orchestration capability tool.",
+    "expected": [
+      "Only currently authorized usable capabilities are advertised; missing primary routes yield an explicit blocker without silent model substitution."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c1_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-01",
+    "feature": "C2",
+    "title": "Consolidate independent fan-out",
+    "preconditions": ["Four independent child scopes and one shared task brief are valid."],
+    "action": "Submit one batched delegation and complete children in varying order.",
+    "expected": [
+      "One batch call creates four children.",
+      "One consolidated completion wake is scheduled for group_all only after every effective work-item slot, including its current replacement and verification chain, is terminal; an individual failed attempt is not necessarily a terminal slot."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-02",
+    "feature": "C2",
+    "title": "Reject overlapping writes before launch",
+    "preconditions": [
+      "Two children request overlapping writable paths without isolation or serialization."
+    ],
+    "action": "Validate the batch.",
+    "expected": [
+      "Entire preflight fails before any child executes; no partial untracked launch occurs."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-03",
+    "feature": "C2",
+    "title": "Validate every child atomically",
+    "preconditions": ["One child has invalid permissions or unavailable required route."],
+    "action": "Submit a batch containing valid and invalid children.",
+    "expected": [
+      "No child starts until the defined atomic preflight/reservation succeeds; rejection reports the failing child."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-04",
+    "feature": "C2",
+    "title": "Recover from partial dispatch",
+    "preconditions": [
+      "All children passed preflight; process crashes after some launch intents were sent."
+    ],
+    "action": "Restart the dispatcher and replay its durable outbox.",
+    "expected": [
+      "Already launched children are reconciled, missing children are launched once, and no duplicate execution is created."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-05",
+    "feature": "C2",
+    "title": "Deduplicate group wake",
+    "preconditions": [
+      "Duplicate terminal events and concurrent schedulers observe the final child."
+    ],
+    "action": "Process all events and restart the scheduler.",
+    "expected": [
+      "A stable group wake identity produces one scheduled synthesis opportunity; duplicate deliveries do not create duplicate synthesis work."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-06",
+    "feature": "C2",
+    "title": "Wait for replacement chains before consolidating terminal group outcomes",
+    "preconditions": [
+      "Some children succeed, one blocks and one is cancelled.",
+      "Another work-item slot contains a terminal failed previous worker task whose replacement worker replacement or required verification chain is still active."
+    ],
+    "action": "Process the previous worker failure and other terminal attempts, then complete the active replacement worker replacement and its required verification before finalizing the group.",
+    "expected": [
+      "The terminal failed previous worker attempt does not close its effective work-item slot or trigger the final group wake while the replacement or verification chain remains active.",
+      "After every effective slot reaches a terminal state, one consolidated result preserves replacement lineage, each final status and evidence.",
+      "Cancellation or blockers are not reported as success, and late/duplicate attempt events do not create an additional final wake."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-07",
+    "feature": "C2",
+    "title": "Handle a stalled child without endless waiting",
+    "preconditions": ["One worker stops heartbeating while siblings have completed."],
+    "action": "Expire the configured lease or group deadline.",
+    "expected": [
+      "The child enters a defined blocked/failed state after reconciliation; the group can surface its consolidated status without an indefinite wait."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C2-08",
+    "feature": "C2",
+    "title": "Fence stale scope owners",
+    "preconditions": ["A child loses its lease and a replacement acquires the same write scope."],
+    "action": "Attempt a write using the stale fencing token.",
+    "expected": ["The stale write is rejected; only the current owner can mutate the scope."],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c2_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C3-01",
+    "feature": "C3",
+    "title": "Negotiate installed ACP capabilities",
+    "preconditions": [
+      "A mocked registered ACP harness ACP endpoint exposes a versioned capability handshake."
+    ],
+    "action": "Select the native registered ACP harness provider and initialize a session.",
+    "expected": [
+      "The driver records the installed version and supported operations; unsupported features are explicit instead of assumed."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c3_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C3-02",
+    "feature": "C3",
+    "title": "Map permission modes without widening",
+    "preconditions": ["Runtime permissions are narrower than the provider's default mode."],
+    "action": "Start an registered ACP harness session through the driver.",
+    "expected": [
+      "The verified permission mapping preserves the narrower scope; unsupported mappings fail closed without invented CLI flags."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c3_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C3-03",
+    "feature": "C3",
+    "title": "Reuse provider credentials safely",
+    "preconditions": ["registered ACP harness has an existing supported credential configuration."],
+    "action": "Initialize authentication through the documented adapter path.",
+    "expected": [
+      "The driver uses the provider-supported authentication flow and does not copy credentials into task prompts, logs or canicode records."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c3_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C3-04",
+    "feature": "C3",
+    "title": "Cancel and reconcile active work",
+    "preconditions": ["An registered ACP harness turn is running with a tracked operation."],
+    "action": "Cancel the turn and reconnect.",
+    "expected": [
+      "Cancellation is sent through a supported method; operation state and any uncertain effects are reconciled before replacement or replay."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c3_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C3-05",
+    "feature": "C3",
+    "title": "Resume without duplicate execution",
+    "preconditions": [
+      "Connection drops after an registered ACP harness response or tool effect but before acknowledgment."
+    ],
+    "action": "Reconnect using stored session and operation identities.",
+    "expected": [
+      "The driver recovers/reconciles the existing operation and does not blindly issue it a second time."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c3_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C3-06",
+    "feature": "C3",
+    "title": "Project usage and subagent ownership accurately",
+    "preconditions": ["registered ACP harness emits parent and internal-subagent usage/events."],
+    "action": "Project them into canicode's event stream.",
+    "expected": [
+      "Events retain source/agent/request identities; aggregate rows are tagged to avoid double counting and internal spawning respects the configured owner."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c3_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C4-01",
+    "feature": "C4",
+    "title": "Run an approved setup in permitted scope",
+    "preconditions": [
+      "Setup content and invoked dependency manifest match a valid workspace approval; execution permissions allow the setup."
+    ],
+    "action": "Create a delegated worktree.",
+    "expected": [
+      "Setup runs once under the authorized scope, records command/result/artifacts and exposes a ready status."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c4_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C4-02",
+    "feature": "C4",
+    "title": "Reject changed setup content",
+    "preconditions": ["Setup script or a covered invoked file changed after approval."],
+    "action": "Create a delegated worktree.",
+    "expected": [
+      "The stale approval is not reused; setup is explicitly skipped_unapproved or blocked, with a reason visible to the parent."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c4_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C4-03",
+    "feature": "C4",
+    "title": "Do not equate content trust with execution authority",
+    "preconditions": [
+      "Setup hash is trusted but its required operation exceeds current runtime permission."
+    ],
+    "action": "Create a delegated worktree.",
+    "expected": [
+      "Permission checks still apply; trusted content does not grant broader filesystem, network or command authority."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c4_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C4-04",
+    "feature": "C4",
+    "title": "Do not silently treat setup failure as no script",
+    "preconditions": ["An approved setup command exits nonzero."],
+    "action": "Launch the worker.",
+    "expected": [
+      "A typed setup_failed result and full log artifact are recorded; the worker does not claim environment readiness."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c4_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C4-05",
+    "feature": "C4",
+    "title": "Recover uncertain setup outcomes",
+    "preconditions": ["Process stops after setup starts and before its result is persisted."],
+    "action": "Resume worktree initialization.",
+    "expected": [
+      "The runner reconciles completed effects and applies the operation retry policy; it does not rerun an uncertain mutating setup blindly."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c4_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C4-06",
+    "feature": "C4",
+    "title": "Separate missing setup from denied setup",
+    "preconditions": ["Fixtures cover no configured setup, unapproved setup and successful setup."],
+    "action": "Initialize all fixtures.",
+    "expected": [
+      "Statuses distinguish not_configured, skipped_unapproved and completed; dependency/environment readiness is never inferred from silence."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c4_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-01",
+    "feature": "C5",
+    "title": "Persist retry consumption across respawns",
+    "preconditions": ["A logical operation has already consumed its one allowed transient retry."],
+    "action": "Replace the worker and retry the same operation.",
+    "expected": [
+      "The durable operation identity preserves the consumed allowance; another unchanged retry is denied."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-02",
+    "feature": "C5",
+    "title": "Require trusted replay evidence",
+    "preconditions": [
+      "A timed-out mutation has uncertain outcome; the model supplies idempotencyConfirmed=true without provider evidence."
+    ],
+    "action": "Request replay.",
+    "expected": [
+      "A model assertion alone is insufficient; trusted idempotency or no-effect reconciliation is required."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-03",
+    "feature": "C5",
+    "title": "Allow safe idempotent retry once",
+    "preconditions": ["A provider-supported idempotency key and operation receipt are available."],
+    "action": "Retry a transient failure under the same logical operation.",
+    "expected": [
+      "The same operation key is reused, the retry is recorded atomically and at most one business effect occurs."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-04",
+    "feature": "C5",
+    "title": "Do not reset retry budgets by relabeling workers",
+    "preconditions": [
+      "An exhausted operation is resubmitted with a different task or worker ID but identical semantic identity."
+    ],
+    "action": "Attempt dispatch.",
+    "expected": [
+      "The ledger resolves the original operation lineage and denies a new retry allowance."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-05",
+    "feature": "C5",
+    "title": "Preserve human and external gates",
+    "preconditions": [
+      "A task has passing automated checks and an unresolved mandatory human or external gate."
+    ],
+    "action": "Ask the model to settle or mark the gate satisfied.",
+    "expected": [
+      "Settlement is blocked; only the authorized resolver can satisfy the gate using applicable evidence."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-06",
+    "feature": "C5",
+    "title": "Expire and revoke grants durably",
+    "preconditions": ["A grant is revoked or expires while work is checkpointed."],
+    "action": "Resume and request new above-policy execution.",
+    "expected": [
+      "New execution revalidates the grant and is denied; the original audit history remains available."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-07",
+    "feature": "C5",
+    "title": "Reject stale acceptance evidence",
+    "preconditions": [
+      "A required gate or verification result is bound to an earlier revision or criteria hash."
+    ],
+    "action": "Attempt acceptance of a changed revision.",
+    "expected": [
+      "The applicable evidence is marked stale and cannot satisfy acceptance until the proper updated requirement is met."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_07",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C5-08",
+    "feature": "C5",
+    "title": "Recover transactional state after crash",
+    "preconditions": ["A grant, retry reservation or gate resolution transaction is interrupted."],
+    "action": "Restart and replay durable records.",
+    "expected": [
+      "Committed transitions occur once; uncommitted transitions do not partially authorize execution."
+    ],
+    "gate": "phase_1",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c5_08",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C6-01",
+    "feature": "C6",
+    "title": "Order and audit hooks",
+    "preconditions": ["Multiple hooks are registered with explicit versions/order."],
+    "action": "Run a delegation through allow, rewrite and deny cases.",
+    "expected": [
+      "The deterministic hook order and final decision are recorded with source request and policy versions."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c6_01",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C6-02",
+    "feature": "C6",
+    "title": "Retain core guards when plugins are disabled",
+    "preconditions": ["All optional policy modules are disabled."],
+    "action": "Submit unauthorized delegation and valid ordinary work.",
+    "expected": [
+      "Core authorization/topology/budget invariants still deny invalid work while valid core behavior remains available."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c6_02",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C6-03",
+    "feature": "C6",
+    "title": "Handle hook failure explicitly",
+    "preconditions": ["A required dispatch or settlement hook times out or throws."],
+    "action": "Attempt the guarded transition.",
+    "expected": [
+      "Transition fails closed with a typed error; the system does not silently bypass a required policy decision."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c6_03",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C6-04",
+    "feature": "C6",
+    "title": "Deduplicate event-driven follow-ups",
+    "preconditions": ["The same completed-turn/verification event is delivered repeatedly."],
+    "action": "Execute hooks that request replacement, review or another optimization iteration.",
+    "expected": ["Stable action keys result in one follow-up intent per logical transition."],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c6_04",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C6-05",
+    "feature": "C6",
+    "title": "Persist intent before external dispatch",
+    "preconditions": ["A hook schedules a child and the server crashes near dispatch."],
+    "action": "Restart and process the outbox.",
+    "expected": [
+      "Intent and state are durable; reconciliation avoids both lost work and blind duplicate launch."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c6_05",
+      "required": true,
+      "fixture_refs": []
+    }
+  },
+  {
+    "id": "C6-06",
+    "feature": "C6",
+    "title": "Prevent policy privilege escalation",
+    "preconditions": ["A hook attempts to clear a human gate, mint a grant or widen permissions."],
+    "action": "Apply its result through the core boundary.",
+    "expected": [
+      "Unauthorized mutations are rejected even when originating from a trusted policy module."
+    ],
+    "gate": "phase_2",
+    "conformance": {
+      "driver": "rust",
+      "scenario": "c6_06",
+      "required": true,
+      "fixture_refs": []
+    }
+  }
+]

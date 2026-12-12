@@ -34,7 +34,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
-  type NodeId,
+  NodeId,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -10689,6 +10689,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
+      if (
+        parentProjection.thread.lineage.relationshipToParent === "subagent" ||
+        parentProjection.thread.delegatedFrom
+      ) {
+        const owner = yield* (yield* eventSink.core).ledger
+          .task(command.parentThreadId)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+            ),
+          );
+        if (owner?.role !== "coordinator") {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "DELEGATION_DENIED",
+          });
+        }
+      }
       const parentRun = parentProjection.runs.find(
         (candidate) => candidate.id === command.parentRunId,
       );
@@ -16774,6 +16794,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         offer: false,
       };
     }
+    const ready = yield* mapDelegatedCompletionError(
+      (yield* eventSink.core).delivery(
+        input.task.id,
+        input.updatedTask.status === "interrupted" ? "cancelled" : input.updatedTask.status,
+      ),
+    );
+    if (ready.length === 0) {
+      return { task: input.updatedTask, parentRun: undefined, message: undefined, offer: false };
+    }
+    const completedIds = ready.map((id) => NodeId.make(id));
     const cohort = input.parentRun?.delegatedCompletion;
     if (
       input.parentRun === undefined ||
@@ -16811,7 +16841,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const deliveryRun = completionDeliveryRun(input.parentProjection, delivery);
     if (delivery !== null) {
       if (deliveryRun?.status === "queued" && deliveryRun.userMessageId === delivery.messageId) {
-        const taskIds = Array.from(new Set([...delivery.taskIds, input.task.id]));
+        const taskIds = Array.from(new Set([...delivery.taskIds, ...completedIds]));
         const message = completionDeliveryMessage(input.parentProjection, delivery);
         const nextCohort = {
           ...cohort!,
@@ -16868,7 +16898,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           offer: false,
         };
       }
-      const taskIds = Array.from(new Set([...delivery.taskIds, input.task.id]));
+      const taskIds = Array.from(new Set([...delivery.taskIds, ...completedIds]));
       const nextCohort = {
         ...cohort!,
         delivery: {
@@ -16910,7 +16940,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       delivery: {
         generation,
         messageId,
-        taskIds: [input.task.id],
+        taskIds: completedIds,
       },
     };
     return {

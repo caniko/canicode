@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.1",
+  "synthetic_fixture": true,
+  "provider_request_ref": "wire-persistent.example.json",
+  "grant_ref": "grant-persistent-fixture-001",
+  "grant_schema_ref": "https://canicode.invalid/contracts/v1.1/capability.schema.json#/$defs/EffortAuthorizationGrant",
+  "evaluation_time_unix_ms": 1796992200000,
+  "objective_id": "objective-persistent-fixture",
+  "thread_id": "thread-main-fixture",
+  "route_id": "primary",
+  "requested_effort": "persistent",
+  "persistent_run_id": "persistent-run-fixture-001",
+  "observed_spend_usd_micros": "1000000",
+  "expected_decision": "allow",
+  "notes": [
+    "The fixture is active only relative to the fixed evaluation clock.",
+    "This file is local admission evidence, never sent to the provider.",
+    "Runtime authorization is resolved from the authenticated core store, never from model-supplied JSON.",
+    "grant_ref is an opaque store identity; grant_fixture_ref only locates synthetic test bytes.",
+    "The synthetic store budget includes this candidate reservation plus other reservations and observed spend; no unknown budget is treated as zero.",
+    "Expected allow is a conformance expectation. Offline arithmetic and scope checks do not execute the Rust admission service."
+  ],
+  "grant_fixture_ref": "grants/persistent.example.json",
+  "capability_fixture_ref": "capabilities/persistent.example.json",
+  "capability_schema_ref": "https://canicode.invalid/contracts/v1.1/capability.schema.json#/$defs/CapabilityProfile",
+  "caller_role": "main",
+  "other_reserved_usd_micros": "0",
+  "candidate_reserved_usd_micros": "2000000",
+  "observed_and_reserved_usd_micros": "3000000"
+}

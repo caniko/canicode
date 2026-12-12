@@ -363,6 +363,27 @@ function makeClient(
     Protocol.processSnapshot,
   );
   return {
+    invokeCore: operation()("invokeCore", "core.invoke", Protocol.coreDecision),
+    evaluatePolicy: operation()(
+      "evaluatePolicy",
+      "policy.evaluate",
+      Schema.Struct({
+        pack: Schema.String,
+        version: Schema.String,
+        snapshot: Schema.String,
+        result: Schema.Unknown,
+      }),
+    ),
+    openWire: operation<{
+      binary: string;
+      runtimeMode: string;
+      model?: string;
+      admission?: string;
+    }>()("openWire", "acp.openWire", Protocol.wireEndpoint),
+    wireTurn: operation<{
+      sessionId: string;
+      action: "begin" | "finish" | "cancel" | "close";
+    }>()("wireTurn", "acp.wireTurn", Protocol.wireTurn),
     health: () => health({}),
     verifyPeerUrl: Effect.fn("CanicodeNativeClient.verifyPeerUrl")(function* (input: VerifyInput) {
       const url = parsePeerUrl(input.url);

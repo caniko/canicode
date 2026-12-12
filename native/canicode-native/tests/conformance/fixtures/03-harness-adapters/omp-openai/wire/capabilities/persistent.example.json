@@ -1,0 +1,11 @@
+{
+  "capability_id": "cap-persistent-synthetic",
+  "route_id": "primary",
+  "allowed_roles": ["main"],
+  "allowed_efforts": ["persistent"],
+  "tier_class": "standard",
+  "requires_grant": true,
+  "max_review_passes": 1,
+  "available": true,
+  "version": "synthetic-fixture-1"
+}

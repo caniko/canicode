@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.1",
+  "packId": "openai-astra-sol",
+  "packVersion": "1.1.0",
+  "compatibleContractVersion": "1.1",
+  "configRefs": {
+    "policy": "policy.json",
+    "capabilities": "capabilities.json",
+    "rates": "rates.json"
+  },
+  "promptRefs": {
+    "main": "prompts/main.md",
+    "coordinator": "prompts/coordinator.md",
+    "leaf": "prompts/leaf.md",
+    "reviewer": "prompts/reviewer.md",
+    "visual": "prompts/visual.md"
+  },
+  "fileDigests": {
+    "policy.json": "3a20dfb1d04757de19be379dcd4dd9f94090e0b9df74343f3dc50ccf96a5aeb9",
+    "capabilities.json": "e4bbecffdbb5f4e57cd197505cbd30dcdee847e7c9019e7243680eb4abb393f3",
+    "rates.json": "25523255eebedf93749502ac60d73bff843b941169e52da888a0b0a9a9820629",
+    "prompts/main.md": "c4fe6cbb63f909ccefafe87de27cfcec40a91612f6d9f2b22787f3cb71e6664d",
+    "prompts/coordinator.md": "24817b6387cb3364c88db70d82ef6211272d37fe8eb0864e863aa0c2e2299e1a",
+    "prompts/leaf.md": "a90ef0f0d1e3e2afefadad6cbc4d2dc5ebb52702086d9a0654b4ba1d8175cf88",
+    "prompts/reviewer.md": "ce465c040341c3262db58aaf0145427092f21b4e6e9e5918d18259a50a982cfc",
+    "prompts/visual.md": "824a26c24e945ca2f142c65a4820a9ade9e4a85301211486172a5872ff3fd3f8"
+  },
+  "requiredHooks": [
+    "before_delegate_task",
+    "on_turn_completed",
+    "on_verification_result",
+    "before_thread_settle"
+  ],
+  "implementation": {
+    "kind": "compiled",
+    "entry": "policy-openai"
+  }
+}

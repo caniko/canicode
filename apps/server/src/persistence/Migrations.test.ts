@@ -161,6 +161,7 @@ describe("Web Push migration id collisions", () => {
       `;
 
       assert.deepStrictEqual(yield* runMigrations(), migrationsAfter(131));
+      assert.deepStrictEqual(yield* sql`SELECT task_id FROM core_task`, []);
       assert.deepStrictEqual(yield* history, migrationManifest);
       assert.strictEqual((yield* sql`SELECT endpoint FROM web_push_subscriptions`).length, 1);
       assert.deepStrictEqual(yield* sql`SELECT thread_id FROM deleted_thread_worktrees`, []);

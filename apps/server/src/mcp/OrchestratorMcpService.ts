@@ -1,3 +1,4 @@
+import { digest, type Child } from "../orchestration-v2/CoreLedger.ts";
 import {
   CommandId,
   ProviderDriverKind,
@@ -2436,6 +2437,7 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    readonly requireUnambiguousModel?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -2517,6 +2519,17 @@ const make = Effect.gen(function* () {
 
     const inheritedSelection = input.parent.thread.modelSelection;
     const requestedModel = input.target?.model;
+    if (
+      input.requireUnambiguousModel &&
+      requestedModel === undefined &&
+      instanceId !== inheritedSelection.instanceId &&
+      provider.models.length > 1
+    ) {
+      return yield* failure(
+        "model_unavailable",
+        "Multiple models are available. Select one explicitly.",
+      );
+    }
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =
@@ -3672,10 +3685,14 @@ const make = Effect.gen(function* () {
               parent.thread.projectId,
               provider.instanceId,
             );
-          const constraints = providerConstraints(
-            enabledForCaller ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
+          const constraints = [
+            ...providerConstraints(
+              enabledForCaller ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            ),
+          ];
+          if (scope.thread?.subagent && !scope.thread.coordinator)
+            constraints.push("DELEGATION_DENIED");
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3694,18 +3711,22 @@ const make = Effect.gen(function* () {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
+            models: constraints.length
+              ? []
+              : listed.map((model) => {
+                  const options = model.capabilities?.optionDescriptors ?? [];
+                  return {
+                    id: model.slug,
+                    ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                      ? {}
+                      : { label: model.name }),
+                    ...(options.length === 0
+                      ? {}
+                      : { options: options.map(capabilityModelOption) }),
+                    ...(isFavorite(model) ? { favorite: true as const } : {}),
+                  };
+                }),
+            ...(constraints.length || omitted === 0 ? {} : { omittedModels: omitted }),
             ...(provider.supportedRuntimeModes === undefined ||
             provider.supportedRuntimeModes.length === 0
               ? {}
@@ -3727,285 +3748,502 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
-      const title = firstLineTitle(input.title);
-      const environmentId =
-        input.target === undefined
-          ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-      if (input.target !== undefined && environmentId !== undefined) {
-        const { parent, scope } = yield* loadThreadCaller(callerScope, "delegate_task");
-        if (parent.thread.paperclipPolicy !== undefined) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(
+      function* (callerScope, request) {
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        const core =
+          Object.hasOwn(threadLaunch, "core") && threadLaunch.core
+            ? yield* threadLaunch.core
+            : undefined;
+        const nested =
+          scope.thread.subagent ||
+          parent.thread.lineage?.relationshipToParent === "subagent" ||
+          !!parent.thread.delegatedFrom;
+        const refusal = (error: unknown) => failure("capability_denied", errorMessage(error));
+        if (
+          nested &&
+          (!core ||
+            (yield* core.ledger.task(parent.thread.id).pipe(Effect.mapError(refusal)))?.role !==
+              "coordinator")
+        ) {
+          return yield* failure("capability_denied", "DELEGATION_DENIED");
+        }
+        const batch = request.children;
+        if (batch && (!core || batch.length < 1 || batch.length > 32 || request.mode === "wait")) {
           return yield* failure(
-            "capability_denied",
-            "Paperclip tasks must stay in the admitted checkout.",
+            "invalid_request",
+            "Expected 1–32 asynchronous children and a durable delegation service.",
           );
         }
-        // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
-          ...input,
-          ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
-        });
-        return yield* input.mode === "wait"
-          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-          : readTask(scope, taskId, false, true);
-      }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      const scoped = parent.thread.paperclipPolicy !== undefined;
-      const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({ scope, requestKey: key, operation: "delegate-task" });
-      const delegationFailure = (error: unknown) =>
-        failure(
-          "orchestration_error",
-          `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-        );
-      if (scoped) {
-        const receipt = yield* threadManagement
-          .getCommandReceipt(commandId)
-          .pipe(Effect.mapError(delegationFailure));
-        if (Option.isSome(receipt)) {
-          if (receipt.value.status === "rejected") {
-            return yield* delegationFailure({
-              detail: receipt.value.error ?? "Previously rejected.",
+        const dispatchKey = yield* requestKey(request.clientRequestId);
+        const prepare = Effect.fn("OrchestratorMcpService.prepareChild")(function* (
+          input: OrchestratorMcpDelegateTaskInput,
+        ) {
+          if (
+            nested &&
+            (input.role === "review" || input.role === "reviewer" || input.role === "coordinator")
+          )
+            return yield* failure("capability_denied", "DELEGATION_DENIED");
+          const title = firstLineTitle(input.title);
+          const environmentId =
+            input.target === undefined
+              ? undefined
+              : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          if (input.target !== undefined && environmentId !== undefined) {
+            if (
+              batch ||
+              nested ||
+              input.role === "coordinator" ||
+              input.grantRef ||
+              input.target.options?.some(
+                (option) => option.value === "max" || option.value === "persistent",
+              )
+            ) {
+              return yield* failure(
+                "capability_denied",
+                "Remote authority cannot verify the requested delegation.",
+              );
+            }
+            if (parent.thread.paperclipPolicy !== undefined) {
+              return yield* failure(
+                "capability_denied",
+                "Paperclip tasks must stay in the admitted checkout.",
+              );
+            }
+            // The task's child runs as an ordinary thread there; this thread keeps the task.
+            const remote = input.target;
+            const launch = Effect.gen(function* () {
+              const { taskId } = yield* remoteDelegation.delegate(scope, {
+                ...input,
+                ...(title === undefined ? {} : { title }),
+                target: { ...remote, environmentId },
+              });
+              return yield* input.mode === "wait"
+                ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+                : readTask(scope, taskId, false, true);
             });
+            return { child: undefined, launch };
           }
-          return yield* readAcceptedTask(scope, derive.delegatedTaskNode({ commandId }), input);
-        }
-      }
-      if (
-        scoped &&
-        (input.target?.providerInstanceId === undefined ||
-          input.target.model === undefined ||
-          !Paperclip.allowedChild(
-            {
-              instanceId: input.target.providerInstanceId,
-              model: input.target.model,
-              ...(input.target.options === undefined ? {} : { options: input.target.options }),
-            },
-            {
+          const scoped = parent.thread.paperclipPolicy !== undefined;
+          const key = input.clientRequestId ?? dispatchKey;
+          const commandId = stableCommandId({ scope, requestKey: key, operation: "delegate-task" });
+          const delegationFailure = (error: unknown) =>
+            failure(
+              "orchestration_error",
+              `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+            );
+          if (scoped) {
+            const receipt = yield* threadManagement
+              .getCommandReceipt(commandId)
+              .pipe(Effect.mapError(delegationFailure));
+            if (Option.isSome(receipt)) {
+              if (receipt.value.status === "rejected") {
+                return yield* delegationFailure({
+                  detail: receipt.value.error ?? "Previously rejected.",
+                });
+              }
+              return {
+                child: undefined,
+                launch: readAcceptedTask(scope, derive.delegatedTaskNode({ commandId }), input),
+              };
+            }
+          }
+          if (
+            scoped &&
+            (input.target?.providerInstanceId === undefined ||
+              input.target.model === undefined ||
+              !Paperclip.allowedChild(
+                {
+                  instanceId: input.target.providerInstanceId,
+                  model: input.target.model,
+                  ...(input.target.options === undefined ? {} : { options: input.target.options }),
+                },
+                {
+                  driverKind: yield* ProviderAdapterRegistry.resolveDriverKind(
+                    providerAdapters,
+                    input.target.providerInstanceId,
+                  ),
+                },
+              ))
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "Paperclip delegates require an explicit allowed Oh My Pi Sol or Astra tuple.",
+            );
+          }
+          if (scoped && input.isolation === "worktree") {
+            return yield* failure(
+              "capability_denied",
+              "Paperclip tasks must stay in the admitted checkout.",
+            );
+          }
+          if (
+            input.target?.projectId !== undefined &&
+            input.target.projectId !== parent.thread.projectId
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
+            );
+          }
+          const parentRun =
+            ThreadManagementService.latestActiveRun(parent) ??
+            (yield* backgroundSubagentRun(scope, parent.thread.id));
+          if (
+            parentRun === undefined ||
+            parentRun.rootNodeId === null ||
+            parentRun.providerInstanceId !== scope.thread.providerInstanceId
+          ) {
+            return yield* failure(
+              "parent_not_active",
+              "Delegated tasks require an active run owned by this MCP provider session.",
+            );
+          }
+          const isRetryOfAcceptedDelegation =
+            !scoped && (yield* threadManagement.hasReceipt(commandId));
+          if (batch && isRetryOfAcceptedDelegation) {
+            if (!core) return yield* failure("capability_denied", "RECONCILIATION_REQUIRED");
+            const child = yield* core
+              .accepted(derive.delegatedTaskThread({ commandId }), input)
+              .pipe(Effect.mapError(refusal));
+            return {
+              child,
+              launch: readAcceptedTask(scope, derive.delegatedTaskNode({ commandId }), input),
+            };
+          }
+          const role =
+            input.role === "coordinator"
+              ? "coordinator"
+              : input.role === "review" || input.role === "reviewer"
+                ? "reviewer"
+                : "leaf";
+          const requestedEffort =
+            input.target?.options?.find((o) => /(?:effort|thought_level|thinking)$/i.test(o.id))
+              ?.value ?? "medium";
+          const policy =
+            core && !isRetryOfAcceptedDelegation && typeof requestedEffort === "string"
+              ? yield* core.policy
+                  .plan(
+                    derive.delegatedTaskThread({ commandId }),
+                    input.target?.model,
+                    role,
+                    requestedEffort,
+                    !!input.grantRef,
+                    input.writeScope?.isolation === "read_only" &&
+                      input.runtimeMode === "approval-required" &&
+                      input.interactionMode === "plan",
+                    parent.thread.id,
+                  )
+                  .pipe(Effect.mapError(refusal))
+              : undefined;
+          const plannedTarget =
+            policy && input.target?.model === undefined
+              ? { ...input.target, model: policy.admission.plan.model }
+              : input.target;
+          const resolveChild = Effect.fn("OrchestratorMcpService.resolveChild")(function* () {
+            const fresh = yield* resolveTargetRechecking({
+              parent,
+              target: plannedTarget,
+              requireUnambiguousModel: true,
+              providers: yield* loadProviders,
+              cwd: yield* parentWorkspaceCwd(parent),
+              preserveMachineModels: !scoped && input.isolation === "worktree",
+            });
+            return fresh;
+          });
+          const target = isRetryOfAcceptedDelegation
+            ? {
+                modelSelection: parent.thread.modelSelection,
+                supportedRuntimeModes: undefined,
+              }
+            : yield* resolveChild();
+          if (
+            scoped &&
+            !Paperclip.allowedChild(target.modelSelection, {
               driverKind: yield* ProviderAdapterRegistry.resolveDriverKind(
                 providerAdapters,
-                input.target.providerInstanceId,
+                target.modelSelection.instanceId,
               ),
-            },
-          ))
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "Paperclip delegates require an explicit allowed Oh My Pi Sol or Astra tuple.",
-        );
-      }
-      if (scoped && input.isolation === "worktree") {
-        return yield* failure(
-          "capability_denied",
-          "Paperclip tasks must stay in the admitted checkout.",
-        );
-      }
-      if (
-        input.target?.projectId !== undefined &&
-        input.target.projectId !== parent.thread.projectId
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
-        );
-      }
-      const parentRun =
-        ThreadManagementService.latestActiveRun(parent) ??
-        (yield* backgroundSubagentRun(scope, parent.thread.id));
-      if (
-        parentRun === undefined ||
-        parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
-      ) {
-        return yield* failure(
-          "parent_not_active",
-          "Delegated tasks require an active run owned by this MCP provider session.",
-        );
-      }
-      const isRetryOfAcceptedDelegation =
-        !scoped && (yield* threadManagement.hasReceipt(commandId));
-      const providers = yield* loadProviders;
-      const target = isRetryOfAcceptedDelegation
-        ? {
-            modelSelection: parent.thread.modelSelection,
-            supportedRuntimeModes: undefined,
-          }
-        : yield* resolveTargetRechecking({
-            parent,
-            target: input.target,
-            providers,
-            cwd: yield* parentWorkspaceCwd(parent),
-            // The new worktree will not inherit the parent's untracked .envrc.
-            preserveMachineModels: !scoped && input.isolation === "worktree",
-          });
-      if (
-        scoped &&
-        !Paperclip.allowedChild(target.modelSelection, {
-          driverKind: yield* ProviderAdapterRegistry.resolveDriverKind(
-            providerAdapters,
-            target.modelSelection.instanceId,
-          ),
-        })
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "The resolved model is not allowed for Paperclip delegates.",
-        );
-      }
-      const runtimeMode = isRetryOfAcceptedDelegation
-        ? parent.thread.runtimeMode
-        : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode, target);
-      const interactionMode = isRetryOfAcceptedDelegation
-        ? parent.thread.interactionMode
-        : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
-      ) {
-        const repositories = yield* threadLaunch
-          .childWorktreeRepositories({
-            projectId: parent.thread.projectId,
-            parentWorktreePath: parent.thread.worktreePath,
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              failure(
-                "invalid_request",
-                `${error.detail} Use isolation "shared" to work in the parent's folder.`,
-              ),
-            ),
-          );
-        // A plain project folder has no commit of its own: each repository starts from the
-        // parent's branch where it has it, and `HEAD` leaves it on its default branch.
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: parent.thread.branch ?? "HEAD",
-          ...(repositories === undefined ? {} : { repositories }),
-        };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
-        // Launch preparation creates the worktree from the project root, so a
-        // parent checkout in another repository (such as a Git folder inside
-        // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
-          yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-            .pipe(
-              Effect.mapError(() =>
-                failure(
-                  "invalid_request",
-                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                ),
-              ),
+            })
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "The resolved model is not allowed for Paperclip delegates.",
             );
-        }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-            .pipe(
-              Effect.map((resolved) => resolved.commitSha === base.commitSha),
-              Effect.orElseSucceed(() => false),
-            ));
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
-          startFromOrigin: false,
-        };
-      }
-      const parentNodeId = parentRun.rootNodeId;
-      // The command commits the child's preparing run, which only this call
-      // prepares, so a caller that goes away must not stop it in between.
-      return yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          // ThreadManagementService.dispatch is the chokepoint for this command
-          // type's own enablement check, using the same command id and its
-          // receipt-replay exemption, so no separate assert runs here.
-          const result = yield* threadManagement
-            .dispatch({
-              type: "delegated_task.request",
-              createdBy: "agent",
-              creationSource: "mcp",
-              commandId,
-              parentThreadId: scope.thread.threadId,
-              parentRunId: parentRun.id,
-              parentNodeId,
-              task: taskPrompt(input),
-              ...(title === undefined ? {} : { title }),
-              modelSelection: target.modelSelection,
+          }
+          const runtimeMode = isRetryOfAcceptedDelegation
+            ? parent.thread.runtimeMode
+            : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode, target);
+          const interactionMode = isRetryOfAcceptedDelegation
+            ? parent.thread.interactionMode
+            : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+          let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+          if (
+            input.isolation === "worktree" &&
+            !isRetryOfAcceptedDelegation &&
+            (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
+          ) {
+            const repositories = yield* threadLaunch
+              .childWorktreeRepositories({
+                projectId: parent.thread.projectId,
+                parentWorktreePath: parent.thread.worktreePath,
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  failure(
+                    "invalid_request",
+                    `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                  ),
+                ),
+              );
+            // A plain project folder has no commit of its own: each repository starts from the
+            // parent's branch where it has it, and `HEAD` leaves it on its default branch.
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: parent.thread.branch ?? "HEAD",
+              ...(repositories === undefined ? {} : { repositories }),
+            };
+          } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+            const project = yield* requireProject(parent.thread.projectId);
+            const base = yield* gitDriver
+              .resolveCommit({
+                cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+                revision: "HEAD",
+              })
+              .pipe(
+                Effect.mapError(() =>
+                  failure("invalid_request", "Unable to resolve the parent checkout commit."),
+                ),
+              );
+            // Launch preparation creates the worktree from the project root, so a
+            // parent checkout in another repository (such as a Git folder inside
+            // Scratch) would hand it a commit it cannot find.
+            if (parent.thread.worktreePath !== null) {
+              yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                    ),
+                  ),
+                );
+            }
+            // Other repositories in the project can only match a branch name, so name the
+            // parent's branch when it still points at the parent's commit.
+            const branch = parent.thread.branch;
+            const branchAtBase =
+              branch !== null &&
+              (yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+                .pipe(
+                  Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                  Effect.orElseSucceed(() => false),
+                ));
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: branchAtBase ? branch : base.commitSha,
+              startFromOrigin: false,
+            };
+          }
+          const parentNodeId = parentRun.rootNodeId;
+          const selection = target.modelSelection;
+          const efforts = selection.options?.filter((o) =>
+            /(?:effort|thought_level|thinking)$/i.test(o.id),
+          );
+          if (efforts && efforts.length > 1)
+            return yield* failure("capability_denied", "AMBIGUOUS_EFFORT");
+          const effort = efforts?.[0]?.value ?? "medium";
+          if (
+            typeof effort !== "string" ||
+            (!isRetryOfAcceptedDelegation &&
+              (effort === "max" || effort === "persistent") &&
+              (!input.grantRef || !core))
+          )
+            return yield* failure("capability_denied", "AUTHORIZATION_REQUIRED");
+          if (
+            input.writeScope &&
+            (input.writeScope.isolation === "worktree") !== (input.isolation === "worktree")
+          )
+            return yield* failure(
+              "invalid_request",
+              "Write scope and checkout isolation disagree.",
+            );
+          if (policy && (requestedEffort !== effort || selection.model !== plannedTarget?.model))
+            return yield* failure("capability_denied", "STALE_CAPABILITY");
+          if (
+            policy &&
+            (yield* ProviderAdapterRegistry.resolveDriverKind(
+              providerAdapters,
+              selection.instanceId,
+            )) !== policy.admission.plan.driver
+          )
+            return yield* failure("capability_denied", "UNVERIFIED_ROUTE");
+          const child: Child = {
+            id: derive.delegatedTaskThread({ commandId }),
+            node: derive.delegatedTaskNode({ commandId }),
+            key: input.childKey ?? key,
+            route: policy?.admission.plan.route ?? digest([selection.instanceId, selection.model]),
+            ...(policy ? { admission: policy.admission } : {}),
+            role,
+            effort,
+            grant: input.grantRef ?? null,
+            permissions: digest({
+              projectId: parent.thread.projectId,
               runtimeMode,
               interactionMode,
-              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              // Async delegations wake the parent on every child terminal; wait
-              // delegations deliver through the blocking tool call until `awaitTask`
-              // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
-            })
-            .pipe(
-              Effect.provideService(
-                Paperclip.AuthorizedDelegationParent,
-                scoped ? parent.thread.id : undefined,
-              ),
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? threadManagementFailure(error)
-                  : delegationFailure(error),
-              ),
-            );
-          const taskEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "subagent.updated" &&
-              stored.event.payload.origin === "app_owned",
+              scope: input.writeScope,
+            }),
+            capability: digest({ selection, modes: target.supportedRuntimeModes }),
+            scope:
+              input.writeScope ??
+              (input.isolation === "worktree"
+                ? { isolation: "worktree", paths: [] }
+                : { isolation: "shared_workspace", paths: ["."] }),
+            request: input,
+          };
+          // The command commits the child's preparing run, which only this call
+          // prepares, so a caller that goes away must not stop it in between.
+          const launch = Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              if (core && !isRetryOfAcceptedDelegation) {
+                const live = yield* resolveChild();
+                if (
+                  digest({ selection: live.modelSelection, modes: live.supportedRuntimeModes }) !==
+                  child.capability
+                )
+                  return yield* failure(
+                    "capability_denied",
+                    `Child ${child.key}: STALE_CAPABILITY`,
+                  );
+                yield* core.launch(parent.thread.id, child).pipe(Effect.mapError(refusal));
+              }
+              // ThreadManagementService.dispatch is the chokepoint for this command
+              // type's own enablement check, using the same command id and its
+              // receipt-replay exemption, so no separate assert runs here.
+              const result = yield* threadManagement
+                .dispatch({
+                  type: "delegated_task.request",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  commandId,
+                  parentThreadId: scope.thread.threadId,
+                  parentRunId: parentRun.id,
+                  parentNodeId,
+                  task: policy && role === "reviewer" ? policy.prompt : taskPrompt(input),
+                  ...(title === undefined ? {} : { title }),
+                  modelSelection: target.modelSelection,
+                  runtimeMode,
+                  interactionMode,
+                  ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  // Async delegations wake the parent on every child terminal; wait
+                  // delegations deliver through the blocking tool call until `awaitTask`
+                  // gives up the wait (timeout, cancelled call) and upgrades the wake.
+                  completionWake: input.mode === "wait" ? "settled_only" : "always",
+                })
+                .pipe(
+                  Effect.provideService(
+                    Paperclip.AuthorizedDelegationParent,
+                    scoped ? parent.thread.id : undefined,
+                  ),
+                  Effect.mapError((error) =>
+                    error._tag === "ThreadManagementProviderInstanceDisabledError"
+                      ? threadManagementFailure(error)
+                      : delegationFailure(error),
+                  ),
+                );
+              const taskEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "subagent.updated" &&
+                  stored.event.payload.origin === "app_owned",
+              );
+              if (taskEvent?.event.type !== "subagent.updated") {
+                return yield* failure(
+                  "orchestration_error",
+                  "Delegated task command did not produce a task projection.",
+                );
+              }
+              const taskId = taskEvent.event.payload.id;
+              if (scoped && result.replayed === true)
+                return yield* restore(readAcceptedTask(scope, taskId, input));
+              const childThreadId = taskEvent.event.payload.childThreadId;
+              const childRunEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+              );
+              if (
+                result.replayed !== true &&
+                childThreadId !== null &&
+                childRunEvent?.event.type === "run.created" &&
+                childRunEvent.event.payload.workspacePreparation !== undefined
+              ) {
+                yield* threadLaunch.prepareRun({
+                  commandId,
+                  threadId: childThreadId,
+                  runId: childRunEvent.event.payload.id,
+                });
+              }
+              return yield* input.mode === "wait"
+                ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
+                : restore(readTask(scope, taskId, false, true));
+            }),
           );
-          if (taskEvent?.event.type !== "subagent.updated") {
-            return yield* failure(
-              "orchestration_error",
-              "Delegated task command did not produce a task projection.",
-            );
-          }
-          const taskId = taskEvent.event.payload.id;
-          if (scoped && result.replayed === true)
-            return yield* restore(readAcceptedTask(scope, taskId, input));
-          const childThreadId = taskEvent.event.payload.childThreadId;
-          const childRunEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "run.created" && stored.event.threadId === childThreadId,
-          );
+          return { child: isRetryOfAcceptedDelegation ? undefined : child, launch };
+        });
+        const plans = [];
+        for (const [index, item] of (batch ?? [request]).entries()) {
           if (
-            result.replayed !== true &&
-            childThreadId !== null &&
-            childRunEvent?.event.type === "run.created" &&
-            childRunEvent.event.payload.workspacePreparation !== undefined
+            batch &&
+            (!item.childKey ||
+              item.mode === "wait" ||
+              (!item.writeScope && item.isolation !== "worktree"))
           ) {
-            yield* threadLaunch.prepareRun({
-              commandId,
-              threadId: childThreadId,
-              runId: childRunEvent.event.payload.id,
-            });
+            return yield* failure(
+              "invalid_request",
+              `Child ${index}: provide childKey and a disjoint writeScope or worktree.`,
+            );
           }
-          return yield* input.mode === "wait"
-            ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-            : restore(readTask(scope, taskId, false, true));
-        }),
-      );
-    }),
+          plans.push(
+            yield* prepare(
+              batch
+                ? {
+                    ...request,
+                    ...item,
+                    children: undefined,
+                    task: [request.task, item.task].filter(Boolean).join("\n\n"),
+                    clientRequestId: digest([dispatchKey, item.childKey]),
+                  }
+                : request,
+            ),
+          );
+        }
+        const children = plans.flatMap(({ child }) => (child ? [child] : []));
+        if (core && children.length) {
+          yield* core
+            .reserve({
+              parent: parent.thread.id,
+              id: stableCommandId({ scope, requestKey: dispatchKey, operation: "delegate-task" }),
+              revision: parent.thread.id,
+              grouped: !!batch && request.wakePolicy !== "per_child",
+              children,
+            })
+            .pipe(Effect.mapError(refusal));
+        }
+        const results = yield* Effect.forEach(plans, (plan) => plan.launch);
+        const first = results[0]!;
+        return batch
+          ? {
+              ...first,
+              children: results.map(({ taskId, childThreadId, status }) => ({
+                taskId,
+                childThreadId,
+                status,
+              })),
+            }
+          : first;
+      },
+    ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true);

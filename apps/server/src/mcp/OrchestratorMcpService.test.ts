@@ -2106,7 +2106,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           for (const provider of providers) {
             assert.deepEqual(
               byId.get(provider.instanceId)?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              byId.get(provider.instanceId)?.canRunChildTask
+                ? provider.models.map((model) => model.slug)
+                : [],
             );
           }
 
@@ -2128,7 +2130,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               refreshed.providers
                 .find((entry) => entry.providerInstanceId === provider.instanceId)
                 ?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              byId.get(provider.instanceId)?.canRunChildTask
+                ? provider.models.map((model) => model.slug)
+                : [],
             );
           }
 
@@ -2265,6 +2269,12 @@ describe("OrchestratorMcpService provider resolution", () => {
                     ),
                 }),
                 ServerSettings.layerTest({
+                  providerInstances: {
+                    [opencodeInstanceId]: {
+                      driver: ProviderDriverKind.make("opencode"),
+                      enabled: true,
+                    },
+                  },
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
                     { provider: opencodeInstanceId, model: "oc/m10" },
@@ -2287,6 +2297,19 @@ describe("OrchestratorMcpService provider resolution", () => {
           ),
         ),
       );
+
+    it.effect("C1-08 unavailable routes expose a blocker, not substitute targets", () =>
+      Effect.gen(function* () {
+        const result = yield* capabilitiesWith(
+          undefined,
+          catalog.map((provider, i) => (i === 0 ? { ...provider, enabled: false } : provider)),
+        );
+        const [blocked, available] = result.providers;
+        assert.ok(blocked && !blocked.canRunChildTask && blocked.constraints.length > 0);
+        assert.deepEqual(blocked.models, []);
+        assert.ok(available?.canRunChildTask && available.models.length > 0);
+      }),
+    );
 
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
       capabilities.providers.map((provider) => ({
@@ -3992,7 +4015,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             { id: "serviceTier", value: "priority" },
           ],
         } as const;
-        const override = [{ id: "reasoningEffort", value: "max" }] as const;
+        const override = [{ id: "reasoningEffort", value: "medium" }] as const;
         const cases = [
           {
             name: "partial override",
@@ -4027,7 +4050,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
           {
             name: "change provider with override",
-            target: { providerInstanceId: peerId, options: { reasoningEffort: "max" } },
+            target: { providerInstanceId: peerId, options: { reasoningEffort: "medium" } },
             expected: { instanceId: peerId, model: inherited.model, options: override },
           },
           {
@@ -4182,6 +4205,16 @@ describe("OrchestratorMcpService provider resolution", () => {
             const service = yield* OrchestratorMcpService.OrchestratorMcpService;
             const capabilities = yield* service.capabilities(scope);
             assert.deepEqual(capabilities.inheritedOptions, inherited.options);
+            if (testCase.name === "partial override") {
+              const denied = yield* Effect.flip(
+                service.delegateTask(scope, {
+                  task: "Review the change.",
+                  target: yield* decodeTarget({ options: { reasoningEffort: "max" } }),
+                }),
+              );
+              assert.equal(denied.message, "AUTHORIZATION_REQUIRED");
+              assert.deepEqual(commands, []);
+            }
             yield* service.delegateTask(scope, {
               task: "Review the change.",
               target: yield* decodeTarget(testCase.target),

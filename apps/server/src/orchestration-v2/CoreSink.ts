@@ -1,0 +1,738 @@
+import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
+import { coreDecision } from "../native/NativeProtocol.ts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+import {
+  denied,
+  digest,
+  encode,
+  ledger,
+  now,
+  type Attempt,
+  type Child,
+  type Role,
+} from "./CoreLedger.ts";
+import { policySink, type ReviewScope } from "./PolicySink.ts";
+
+interface Batch {
+  id: string;
+  parent: string;
+  revision: string;
+  children: readonly Child[];
+  grouped: boolean;
+}
+type Method =
+  | "before_delegate_task"
+  | "before_thread_settle"
+  | "on_turn_completed"
+  | "on_verification_result";
+const terminal = ["completed", "cancelled", "failed", "blocked"];
+const decodeDecision = Schema.decodeEffect(Schema.fromJsonString(coreDecision));
+const decodeChild = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: Schema.String,
+      node: Schema.String,
+      key: Schema.String,
+      role: Schema.Literals(["leaf", "reviewer", "coordinator"]),
+      route: Schema.String,
+      effort: Schema.String,
+      grant: Schema.NullOr(Schema.String),
+      scope: Schema.Struct({
+        isolation: Schema.Literals(["shared_workspace", "worktree", "read_only"]),
+        paths: Schema.Array(Schema.String),
+      }),
+      permissions: Schema.String,
+      capability: Schema.String,
+      request: Schema.Unknown,
+    }),
+  ),
+);
+const policy = "1.1";
+export const checkpointRequired = (message: string) =>
+  /\b(?:HARD_)?CHECKPOINT_REQUIRED\b/.test(message);
+
+function validateChildren(role: Role, children: readonly Child[]) {
+  if (role !== "main" && role !== "coordinator") return "DELEGATION_DENIED";
+  if (!children.length || children.length > 32) return "INVALID_BATCH";
+  const keys = new Set<string>();
+  const paths = new Map<string, string>();
+  let coordinator = role === "coordinator";
+  for (const child of children) {
+    if (role === "coordinator" && child.role !== "leaf") return "DELEGATION_DENIED";
+    if (!child.key.trim() || keys.has(child.key)) return "INVALID_CHILD";
+    keys.add(child.key);
+    if (child.role === "coordinator" && coordinator) return "DELEGATION_DENIED";
+    coordinator ||= child.role === "coordinator";
+    if (
+      !child.route.trim() ||
+      !["low", "medium", "high", "xhigh", "max", "persistent"].includes(child.effort)
+    )
+      return "CAPABILITY_UNSUPPORTED";
+    if (child.scope.isolation === "shared_workspace" && !child.scope.paths.length)
+      return "INVALID_WRITE_SCOPE";
+    if (child.scope.isolation === "read_only" && child.scope.paths.length)
+      return "INVALID_WRITE_SCOPE";
+    if (child.scope.paths.length > 128) return "INVALID_WRITE_SCOPE";
+    for (const raw of child.scope.paths) {
+      const path = raw.replace(/\/+$/, "").toLowerCase();
+      if (path.length > 4096) return "INVALID_WRITE_SCOPE";
+      if (
+        path !== "." &&
+        (/[\\:*?\x00[]/.test(path) ||
+          path.split("/").some((p) => !p || p.trim() !== p || p === "." || p === ".."))
+      )
+        return "INVALID_WRITE_SCOPE";
+      for (const [other, key] of paths) {
+        if (
+          key !== child.key &&
+          (path === "." ||
+            other === "." ||
+            path === other ||
+            path.startsWith(`${other}/`) ||
+            other.startsWith(`${path}/`))
+        )
+          return "WRITE_SCOPE_CONFLICT";
+      }
+      paths.set(path, child.key);
+    }
+  }
+  return null;
+}
+
+export class CoreSink {
+  readonly ledger;
+  readonly policy;
+  readonly reserve;
+  readonly accepted;
+  readonly launch;
+  readonly delivery;
+  readonly expire;
+  readonly prepareSettlement;
+  readonly project;
+  readonly observe;
+  readonly checkpoint;
+  readonly verify;
+  readonly setup;
+  readonly recordSetup;
+  readonly logSetup;
+  readonly finishSetup;
+  constructor(sql: SqlClient.SqlClient, native?: CanicodeNativeClient["Service"]) {
+    const db = ledger(sql);
+    this.ledger = db;
+    const pack = policySink(sql, db, native);
+    this.policy = pack;
+    const context = Effect.fn("Core.context")(function* (thread: string) {
+      const task = yield* db.task(thread);
+      return {
+        owner: task?.objective_id ?? thread,
+        role: task?.role ?? "main",
+        item: task?.work_item_id ?? thread,
+      };
+    });
+    const evaluate = Effect.fn("Core.evaluate")(function* (
+      method: Method,
+      id: string,
+      thread: string,
+      data: object,
+      profiles: object = {},
+      permissions: object = {},
+      admission?: object,
+    ) {
+      const { owner, role } = yield* context(thread);
+      const state = { depth: role === "main" ? 0 : role === "coordinator" ? 1 : 2, ...data };
+      const snapshots = {
+        [digest(profiles)]: profiles,
+        [digest(permissions)]: permissions,
+        [digest(state)]: state,
+        ...(admission ? { admission } : {}),
+      };
+      const callId = `${method}:${id}`;
+      const start = yield* Clock.currentTimeMillis;
+      const ctx = {
+        schema_version: policy,
+        hook_call_id: callId,
+        event_id: id,
+        objective_id: owner,
+        caller_task_id: thread,
+        caller_role: role,
+        policy_version: policy,
+        capability_snapshot_ref: digest(profiles),
+        permission_snapshot_ref: digest(permissions),
+        state_snapshot_ref: digest(state),
+        deadline_unix_ms: start + 5000,
+      };
+      const call = { jsonrpc: "2.0", id: callId, method, params: { ctx, ...data } };
+      const hash = digest({ method, thread, owner, role, snapshots });
+      const [old] = yield* sql<{
+        request_sha256: string;
+        decision_ref: string;
+      }>`SELECT request_sha256,decision_ref FROM core_hook_audit WHERE hook_call_id=${callId}`;
+      if (old && old.request_sha256 !== hash) return yield* denied("IDEMPOTENCY_CONFLICT");
+      const result: typeof coreDecision.Type = old
+        ? yield* decodeDecision(old.decision_ref)
+        : native
+          ? yield* native.invokeCore({ call, snapshots }).pipe(
+              Effect.orElseSucceed(
+                () =>
+                  ({
+                    decision: "error",
+                    code: "POLICY_UNAVAILABLE",
+                    implementation: "builtin",
+                    result: null,
+                  }) as const,
+              ),
+            )
+          : {
+              decision:
+                method === "on_turn_completed"
+                  ? "ack"
+                  : method === "on_verification_result"
+                    ? "follow_up"
+                    : "allow",
+              implementation: "builtin",
+              code: "CORE_ONLY",
+              result: method === "on_verification_result" ? [] : null,
+            };
+      const elapsed = (yield* Clock.currentTimeMillis) - start;
+      const audit = Effect.gen(function* () {
+        if (old) return;
+        yield* db.event(owner, callId, method, { hash, call, result });
+        yield* sql`INSERT INTO core_hook_audit(hook_audit_id,hook_call_id,event_id,hook_name,implementation_id,implementation_kind,policy_version,request_sha256,decision_kind,decision_ref,duration_ms,created_at)
+          VALUES(${callId},${callId},${callId},${method},${result.implementation},${result.implementation},${policy},${hash},${result.decision},${encode(result)},${elapsed},${yield* now})`;
+      });
+      return { owner, result, audit, callId };
+    });
+    const reserve = Effect.fn("Core.reserve")(function* (batch: Batch) {
+      const { owner, role } = yield* context(batch.parent);
+      const problem = validateChildren(role, batch.children);
+      if (problem) return yield* denied(problem);
+      const permissions = batch.children.map((c) => c.permissions);
+      const profiles = Object.fromEntries(
+        batch.children.map((c) => [
+          c.key,
+          {
+            capability_id: c.capability,
+            route_id: c.route,
+            allowed_roles: role === "coordinator" ? ["leaf"] : ["leaf", "reviewer", "coordinator"],
+            allowed_efforts: [c.effort],
+            tier_class: "standard",
+            requires_grant: ["max", "persistent"].includes(c.effort),
+            max_review_passes: 1,
+            available: true,
+            version: c.capability,
+          },
+        ]),
+      );
+      const req = {
+        schema_version: policy,
+        dispatch_key: batch.id,
+        objective_id: owner,
+        parent_task_id: batch.parent,
+        wake_policy: batch.grouped ? "group_all" : "per_child",
+        brief: {
+          objective: owner,
+          constraints: permissions,
+          input_artifact_refs: [],
+          acceptance_checks: [],
+          deliverable: "task result",
+          baseline_revision_id: batch.revision,
+          permission_profile_ref: digest(permissions),
+        },
+        children: batch.children.map((c) => ({
+          child_key: c.key,
+          title: c.key,
+          role: c.role,
+          target: { kind: "explicit", route_id: c.route, effort: c.effort, grant_ref: c.grant },
+          extra: digest(c.request),
+          write_scope: c.scope,
+        })),
+      };
+      const hook = yield* evaluate(
+        "before_delegate_task",
+        batch.id,
+        batch.parent,
+        { req },
+        profiles,
+        permissions,
+        batch.children.some((c) => c.admission)
+          ? Object.fromEntries(batch.children.map((c) => [c.key, c.admission]))
+          : undefined,
+      );
+      const outcome = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          if ((yield* db.root(batch.parent, batch.revision, batch.parent)) !== owner)
+            return "STALE_OWNER";
+          yield* hook.audit;
+          if (hook.result.decision !== "allow") return hook.result.code;
+          if (!(yield* db.event(owner, batch.id, "delegation.reserved", { digest: digest(batch) })))
+            return null;
+          yield* sql`INSERT INTO core_group(group_id,objective_id,dispatch_key,request_sha256,state,wake_policy,deadline_at)
+          VALUES(${batch.id},${owner},${batch.id},${digest(batch)},'reserved',${req.wake_policy},${DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }))})`;
+          for (const c of batch.children) {
+            if (
+              c.role === "coordinator" &&
+              (yield* sql`SELECT 1 FROM core_task WHERE parent_task_id=${batch.parent} AND role='coordinator'`)
+                .length
+            )
+              return yield* denied("DELEGATION_DENIED");
+            const grant = yield* db.authorize(owner, batch.parent, c);
+            yield* sql`INSERT INTO core_work_item(work_item_id,objective_id,group_id,child_key,state,active_task_id,write_scope_json) VALUES(${c.id},${owner},${batch.id},${c.key},'reserved',${c.id},${encode(c.scope)})`;
+            yield* sql`INSERT INTO core_task(task_id,work_item_id,parent_task_id,role,model_route,effort_level,effort_grant_id,persistent_run_id,authorization_expiry,tier_class,execution_profile_ref,state,lease_epoch,policy_pack_id,policy_version,capability_snapshot_ref,permission_snapshot_ref)
+            VALUES(${c.id},${c.id},${batch.parent},${c.role},${c.route},${c.effort},${grant ? c.grant : null},${grant?.persistent_run_id ?? null},${grant?.expires_at ?? null},'standard',${c.node},'reserved',0,${c.admission?.pack ?? "core"},${c.admission?.version ?? policy},${c.capability},${c.permissions})`;
+            if (c.admission) yield* pack.record(owner, c, c.admission);
+            yield* db.intent(batch.id, `launch:${c.id}`, "delegate", c);
+          }
+          return null;
+        }),
+      );
+      if (outcome) return yield* denied(outcome);
+    });
+    this.reserve = reserve;
+    this.accepted = Effect.fn("Core.accepted")(function* (id: string, request: unknown) {
+      const [row] = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM core_outbox WHERE action_key=${`launch:${id}`} AND state='acknowledged'`;
+      if (!row) return yield* denied("RECONCILIATION_REQUIRED");
+      const child = yield* decodeChild(row.payload_json);
+      if (child.id !== id || digest(child.request) !== digest(request))
+        return yield* denied("IDEMPOTENCY_CONFLICT");
+      return child;
+    });
+    const expire = (at: string) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const groups = yield* sql<{
+            group_id: string;
+            objective_id: string;
+          }>`UPDATE core_group SET state='blocked'
+        WHERE state IN ('reserved','running') AND deadline_at<=${at} RETURNING group_id,objective_id`;
+          for (const group of groups) {
+            yield* sql`UPDATE core_work_item SET state='blocked',lease_epoch=lease_epoch+1
+          WHERE group_id=${group.group_id} AND state NOT IN ('completed','cancelled','failed','blocked')`;
+            yield* sql`UPDATE core_outbox SET state=CASE state WHEN 'pending' THEN 'dead' ELSE 'uncertain' END
+          WHERE event_id=${group.group_id} AND state IN ('pending','in_flight')`;
+            const bundle =
+              yield* sql`SELECT child_key,state FROM core_work_item WHERE group_id=${group.group_id} ORDER BY child_key`;
+            const key = `deadline:${group.group_id}`;
+            yield* db.event(group.objective_id, key, "group.blocked", bundle);
+            yield* sql`UPDATE core_group SET final_bundle_ref=${encode(bundle)} WHERE group_id=${group.group_id}`;
+          }
+          return groups;
+        }),
+      );
+    this.expire = expire;
+    this.launch = (parent: string, child: Child) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const current = yield* db.task(child.id);
+          if (
+            !current ||
+            current.capability_snapshot_ref !== child.capability ||
+            current.permission_snapshot_ref !== child.permissions ||
+            current.model_route !== child.route
+          )
+            return yield* denied("STALE_CAPABILITY");
+          yield* db.authorize(current.objective_id, parent, child);
+          const claimed =
+            yield* sql`UPDATE core_outbox SET state='in_flight',delivery_attempts=delivery_attempts+1 WHERE action_key=${`launch:${child.id}`} AND state='pending' AND payload_json=${encode(child)} RETURNING action_key`;
+          if (!claimed.length) return yield* denied("RECONCILIATION_REQUIRED");
+          yield* sql`UPDATE core_task SET state='launching' WHERE task_id=${child.id}`;
+        }),
+      );
+    this.delivery = Effect.fn("Core.delivery")(function* (node: string, status: string) {
+      const slots = yield* sql<{
+        node: string;
+        state: string;
+        wake: string | null;
+      }>`SELECT t.execution_profile_ref AS node,w.state,g.final_wake_key AS wake FROM core_task source
+        JOIN core_work_item origin ON origin.work_item_id=source.work_item_id JOIN core_group g ON g.group_id=origin.group_id
+        JOIN core_work_item w ON w.group_id=g.group_id JOIN core_task t ON t.task_id=w.active_task_id
+        WHERE source.execution_profile_ref=${node} AND source.role!='main' AND g.wake_policy='group_all' ORDER BY w.child_key`;
+      if (!slots.length) return [node];
+      if (
+        slots[0]?.wake ||
+        !slots.some((s) => s.node === node) ||
+        !terminal.includes(status) ||
+        slots.some((s) =>
+          s.node !== node
+            ? !terminal.includes(s.state)
+            : ["verifying", "replacing"].includes(s.state),
+        )
+      )
+        return [];
+      return slots.map((s) => s.node);
+    });
+    this.prepareSettlement = Effect.fn("Core.prepareSettlement")(function* (
+      id: string,
+      thread: string,
+    ) {
+      yield* expire(yield* now);
+      const { owner } = yield* context(thread);
+      const [row] = yield* sql<{
+        current_revision_id: string;
+      }>`SELECT current_revision_id FROM core_objective WHERE objective_id=${owner}`;
+      if (!row) return;
+      const { operations, work } = yield* db.blockers(owner);
+      const pending =
+        yield* sql`SELECT gate_id,objective_id,revision_id,kind,authority_ref,status,version,NULL AS resolution_evidence FROM core_gate WHERE objective_id=${owner} AND status!='satisfied'`;
+      const hook = yield* evaluate("before_thread_settle", id, thread, {
+        thread: {
+          thread_id: thread,
+          objective_id: owner,
+          revision_id: row.current_revision_id,
+          pending_gates: pending,
+          uncertain_operation_refs: operations.map((r) => r.logical_operation_id),
+          active_work_item_refs: work.map((r) => r.work_item_id),
+        },
+      });
+      yield* sql.withTransaction(hook.audit);
+      if (pending.length || operations.length || work.length) return yield* denied("PENDING_GATE");
+      if (hook.result.decision !== "allow") return yield* denied(hook.result.code);
+    });
+    const checkpoint = (
+      thread: string,
+      run: string,
+      revision: string,
+      reason: string,
+      files: unknown,
+    ) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const owner = yield* db.root(thread, revision, thread);
+          const key = `checkpoint:${run}`;
+          if (
+            (yield* sql`SELECT 1 FROM core_checkpoint WHERE checkpoint_id=${key} AND state='committed'`)
+              .length
+          )
+            return;
+          const task = yield* db.task(thread);
+          if (!task) return yield* denied("STALE_OWNER");
+          const checks = yield* sql<{
+            check_result_id: string;
+          }>`SELECT check_result_id FROM core_check_result WHERE objective_id=${owner} AND revision_id=${revision}`;
+          const operations = yield* sql<{
+            logical_operation_id: string;
+          }>`SELECT logical_operation_id FROM core_operation WHERE objective_id=${owner}`;
+          const artifacts = yield* sql<{
+            artifact_id: string;
+          }>`SELECT artifact_id FROM core_artifact WHERE producer_task_id=${thread} AND complete=1`;
+          const blockers = yield* db.blockers(owner);
+          const manifest = `manifest:${run}`;
+          yield* db.event(owner, manifest, "checkpoint.manifest", { revision, files });
+          yield* db.event(owner, key, "checkpoint.committed", {
+            schema_version: policy,
+            checkpoint_id: key,
+            objective_id: owner,
+            work_item_id: task.work_item_id,
+            task_id: thread,
+            session_id: run,
+            session_generation: task.session_generation,
+            created_at_unix_ms: yield* Clock.currentTimeMillis,
+            semantic: {
+              decisions: [reason],
+              constraints: blockers.operations.map((op) => `Reconcile ${op.logical_operation_id}`),
+              artifact_refs: artifacts.map((a) => a.artifact_id),
+              completed_check_refs: checks.map((c) => c.check_result_id),
+              next_action: "Resume in a fresh session after reconciling outstanding effects",
+              open_questions: [],
+            },
+            workspace_manifest_ref: manifest,
+            revision_id: revision,
+            operation_refs: operations.map((o) => o.logical_operation_id),
+            gate_refs: blockers.gates.map((g) => g.gate_id),
+            grant_refs: task.effort_grant_id ? [task.effort_grant_id] : [],
+            review_cycle_id: null,
+            persistent_run_id: task.persistent_run_id,
+            absolute_authorization_expiry_unix_ms: task.authorization_expiry
+              ? Date.parse(task.authorization_expiry)
+              : null,
+            remaining_budget_usd_micros: null,
+            policy_version: policy,
+            capability_snapshot_ref: task.capability_snapshot_ref,
+          });
+          yield* sql`INSERT INTO core_checkpoint(checkpoint_id,task_id,session_generation,revision_id,manifest_ref,semantic_ref,state,persistent_run_id,absolute_authorization_expiry,policy_version,created_at)
+        SELECT ${key},task_id,session_generation,${revision},${manifest},${key},'committed',persistent_run_id,authorization_expiry,policy_version,${yield* now} FROM core_task WHERE task_id=${thread}
+        ON CONFLICT(checkpoint_id) DO UPDATE SET revision_id=excluded.revision_id,state='committed',created_at=excluded.created_at WHERE core_checkpoint.state='preparing'`;
+          yield* sql`UPDATE core_task SET session_generation=session_generation+1,state='checkpointed' WHERE task_id=${thread}`;
+        }),
+      );
+    this.checkpoint = checkpoint;
+    this.project = Effect.fn("Core.project")(function* (e: OrchestrationV2DomainEvent) {
+      if (e.type === "thread.settled") {
+        const { owner } = yield* context(e.threadId);
+        const blockers = yield* db.blockers(owner);
+        if (Object.values(blockers).some((rows) => rows.length))
+          return yield* denied("PENDING_GATE");
+      }
+      if (
+        (e.type === "run.created" || e.type === "thread.settled") &&
+        (yield* sql`SELECT 1 FROM core_checkpoint WHERE task_id=${e.threadId} AND state='preparing'`)
+          .length
+      )
+        return yield* denied("CHECKPOINT_REQUIRED");
+      if (
+        e.type === "run.created" &&
+        !e.payload.freshContext &&
+        (yield* sql`SELECT 1 FROM core_task WHERE task_id=${e.threadId} AND state='checkpointed'`)
+          .length
+      )
+        return yield* denied("FRESH_SESSION_REQUIRED");
+      if (e.type === "thread.created" && e.payload.lineage.relationshipToParent === "subagent") {
+        yield* sql`UPDATE core_task SET state='running' WHERE task_id=${e.threadId} AND state='launching'`;
+        yield* sql`UPDATE core_work_item SET state='running' WHERE active_task_id=${e.threadId} AND state='reserved'`;
+        yield* sql`UPDATE core_outbox SET state='acknowledged',receipt_ref=${e.id} WHERE action_key=${`launch:${e.threadId}`}`;
+      }
+      if (e.type === "run.created" && e.payload.freshContext)
+        yield* sql`UPDATE core_task SET state='running' WHERE task_id=${e.threadId} AND state='checkpointed'`;
+      if (
+        e.type === "subagent.updated" &&
+        e.payload.origin === "app_owned" &&
+        e.payload.completedAt != null &&
+        e.payload.childThreadId != null
+      ) {
+        if (yield* pack.terminal(e.payload.childThreadId, e.id, e.payload.status)) return;
+        const state =
+          e.payload.status === "completed"
+            ? "completed"
+            : e.payload.status === "failed"
+              ? "failed"
+              : "cancelled";
+        const [slot] = yield* sql<{
+          group_id: string;
+        }>`UPDATE core_work_item SET state=${state} WHERE active_task_id=${e.payload.childThreadId} AND state IN ('running','reserved') RETURNING group_id`;
+        if (slot) {
+          yield* sql`UPDATE core_task SET state=${state} WHERE task_id=${e.payload.childThreadId}`;
+          const bundle =
+            yield* sql`SELECT w.child_key,w.state,t.execution_profile_ref,t.replaces_task_id FROM core_work_item w JOIN core_task t ON w.active_task_id=t.task_id WHERE group_id=${slot.group_id} ORDER BY child_key`;
+          yield* sql`UPDATE core_group SET state='completed',final_wake_key=${`wake:${slot.group_id}`},final_bundle_ref=${encode(bundle)} WHERE group_id=${slot.group_id} AND final_wake_key IS NULL AND NOT EXISTS(SELECT 1 FROM core_work_item WHERE group_id=${slot.group_id} AND state NOT IN ('completed','cancelled','failed','blocked'))`;
+        }
+      }
+      if (
+        (e.type === "provider-turn.updated" &&
+          (e.payload.tokenUsage || e.payload.turnTokenUsage)) ||
+        (e.type === "subagent.updated" && e.payload.origin === "provider_native" && e.payload.usage)
+      ) {
+        const task = yield* db.task(e.threadId);
+        // These are cumulative snapshots, not separately billable requests.
+        if (task)
+          yield* db.event(task.objective_id, `aggregate:${e.id}`, "usage.aggregate", {
+            source: e.type,
+            task: e.threadId,
+            aggregate: true,
+            ...(e.type === "provider-turn.updated"
+              ? {
+                  agent: e.payload.nodeId,
+                  request: e.payload.nativeTurnRef ?? e.payload.id,
+                  session: e.payload.providerThreadId,
+                  usage: e.payload.turnTokenUsage ?? e.payload.tokenUsage,
+                }
+              : {
+                  agent: e.payload.id,
+                  request: e.payload.nativeTaskRef ?? e.payload.id,
+                  session: e.payload.providerThreadId,
+                  usage: e.payload.usage,
+                }),
+          });
+      }
+      if (
+        e.type === "turn-item.updated" &&
+        e.payload.type === "error" &&
+        e.payload.runId &&
+        checkpointRequired(e.payload.failure.message)
+      ) {
+        const run = e.payload.runId;
+        const owner = yield* db.root(e.threadId, run, e.providerInstanceId ?? e.threadId);
+        if (
+          yield* db.event(owner, `boundary:${run}`, "checkpoint.required", {
+            run,
+            thread: e.threadId,
+          })
+        )
+          yield* sql`INSERT INTO core_checkpoint(checkpoint_id,task_id,session_generation,revision_id,manifest_ref,semantic_ref,state,persistent_run_id,absolute_authorization_expiry,policy_version,created_at)
+            SELECT ${`checkpoint:${run}`},task_id,session_generation,${run},${`manifest:${run}`},${`checkpoint:${run}`},'preparing',persistent_run_id,authorization_expiry,policy_version,${yield* now} FROM core_task WHERE task_id=${e.threadId}`;
+      }
+      if (e.type === "checkpoint.captured" && e.payload.status === "ready" && e.payload.runId) {
+        const run = e.payload.runId;
+        if ((yield* sql`SELECT 1 FROM core_event WHERE event_id=${`boundary:${run}`}`).length)
+          yield* checkpoint(e.threadId, run, e.payload.ref, "CHECKPOINT_REQUIRED", e.payload.files);
+        const owner = yield* context(e.threadId);
+        if (owner.role === "main") yield* db.advance(owner.owner, e.payload.ref);
+      }
+    });
+    const verify = Effect.fn("Core.verify")(function* (
+      thread: string,
+      id: string,
+      revision: string,
+      evidence: string,
+      exitCode: number,
+      checkId = id,
+      change?: ReviewScope,
+    ) {
+      const verification = {
+        check_id: checkId,
+        revision_id: revision,
+        check_version: policy,
+        environment_ref: thread,
+        outcome: {
+          status: exitCode === 0 ? "passed" : "failed",
+          evidence: { first: evidence, rest: [] },
+        },
+      };
+      const hook = yield* evaluate("on_verification_result", id, thread, { verification });
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* hook.audit;
+          yield* sql`INSERT INTO core_check_result(check_result_id,objective_id,check_id,check_version,revision_id,environment_sha256,command_sha256,status,exit_code,evidence_ref)
+          VALUES(${id},${hook.owner},${checkId},${policy},${revision},${digest(thread)},${digest(checkId)},${verification.outcome.status},${exitCode},${evidence}) ON CONFLICT DO NOTHING`;
+          if (change) yield* pack.risk(hook.owner, revision, evidence, change);
+          if (hook.result.decision === "follow_up" && Array.isArray(hook.result.result)) {
+            for (const action of hook.result.result) {
+              if (typeof action.action_key !== "string" || !action.action_key.trim())
+                return yield* denied("INVALID_ACTION");
+              yield* db.intent(
+                hook.callId,
+                `proposal:${action.action_key}`,
+                "policy.proposal",
+                action,
+              );
+            }
+          }
+        }),
+      );
+      if (hook.result.decision !== "follow_up") return yield* denied(hook.result.code);
+    });
+    this.verify = verify;
+    this.observe = Effect.fn("Core.observe")(function* (
+      events: readonly OrchestrationV2StoredEvent[],
+    ) {
+      for (const { event: e } of events) {
+        if (
+          e.type !== "run.updated" ||
+          !e.payload.completedAt ||
+          !["completed", "cancelled", "failed", "interrupted"].includes(e.payload.status)
+        )
+          continue;
+        const task = yield* db.task(e.threadId);
+        if (!task) continue;
+        const turn = {
+          schema_version: policy,
+          task_id: e.threadId,
+          work_item_id: task.work_item_id,
+          status: e.payload.status === "interrupted" ? "cancelled" : e.payload.status,
+          summary: e.payload.id,
+          revision_id: null,
+          changed_paths: [],
+          artifact_refs: [],
+          evidence_refs: [e.payload.id],
+          checks: [],
+          blockers: [],
+          next_action: null,
+        };
+        const hook = yield* evaluate("on_turn_completed", e.payload.id, e.threadId, { turn });
+        yield* sql.withTransaction(hook.audit);
+      }
+    });
+    this.setup = Effect.fn("Core.setup")(function* (thread: string, binding: string) {
+      const task = yield* db.task(thread);
+      if (!task) return undefined;
+      const time = yield* now;
+      const [grant] = yield* sql<{
+        grant_id: string;
+      }>`SELECT grant_id FROM core_grant WHERE objective_id=${task.objective_id} AND scope_type='setup' AND scope_id=${thread} AND grant_kind='setup' AND binding_digest=${binding} AND capability_snapshot_ref=${task.permission_snapshot_ref} AND approved_at<=${time} AND expires_at>${time} AND revoked_at IS NULL`;
+      return grant?.grant_id;
+    });
+    this.recordSetup = (
+      thread: string,
+      binding: string,
+      grant: string | null,
+      status: "running" | "skipped_unapproved",
+      command?: string,
+    ) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const task = yield* db.task(thread);
+          if (!task) return yield* denied("STALE_OWNER");
+          const attempt = yield* db.start(thread, task.lease_epoch, "worktree_setup", { binding });
+          yield* db.event(
+            task.objective_id,
+            `setup:${attempt.key}:${attempt.ordinal}`,
+            "setup.requested",
+            { thread, binding, command, grant, status },
+          );
+          yield* sql`INSERT INTO core_setup_run(setup_run_id,work_item_id,logical_operation_id,setup_grant_id,closure_sha256,required,status)
+          VALUES(${attempt.key},${task.work_item_id},${attempt.key},${grant},${binding},1,${status})
+          ON CONFLICT(setup_run_id) DO UPDATE SET setup_grant_id=excluded.setup_grant_id,status=excluded.status WHERE core_setup_run.status='skipped_unapproved'`;
+          if (status === "skipped_unapproved") {
+            yield* db.finish(attempt, {
+              adapter: "setup",
+              kind: "verified_no_effect",
+              ref: binding,
+            });
+            yield* db.addGate({
+              id: `setup:${thread}`,
+              objective: task.objective_id,
+              revision: task.objective_id,
+              kind: "human_approval",
+              authority: "setup-approver",
+            });
+          }
+          return attempt;
+        }),
+      );
+    this.logSetup = (owner: string, attempt: Attempt, offset: number, chunk: string) =>
+      sql.withTransaction(
+        db.event(owner, `setup-log:${attempt.key}:${attempt.ordinal}:${offset}`, "setup.output", {
+          operation: attempt.key,
+          offset,
+          chunk,
+        }),
+      );
+    this.finishSetup = Effect.fn("Core.finishSetup")(function* (
+      thread: string,
+      binding: string,
+      attempt: Attempt,
+      exit: number | null,
+      evidence: string,
+      skipped = false,
+    ) {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const task = yield* db.task(thread);
+          if (!task) return yield* denied("STALE_OWNER");
+          const status = skipped
+            ? "skipped_unapproved"
+            : exit === 0
+              ? "succeeded"
+              : exit === null
+                ? "uncertain"
+                : "failed";
+          const receipt = `setup-result:${attempt.key}:${attempt.ordinal}`;
+          yield* db.event(task.objective_id, receipt, "setup.finished", {
+            operation: attempt.key,
+            thread,
+            status,
+            exit,
+            evidence,
+            log: `setup-log:${attempt.key}:${attempt.ordinal}:`,
+          });
+          yield* db.finish(
+            attempt,
+            skipped
+              ? { adapter: "setup", kind: "verified_no_effect", ref: receipt }
+              : exit === null
+                ? null
+                : { adapter: "setup", kind: "confirmed_receipt", ref: receipt },
+          );
+          yield* sql`UPDATE core_setup_run SET status=${status},evidence_ref=${receipt} WHERE setup_run_id=${attempt.key}`;
+        }),
+      );
+      if (!skipped && exit !== null)
+        yield* verify(thread, `setup:${attempt.key}`, binding, evidence, exit);
+    });
+  }
+}

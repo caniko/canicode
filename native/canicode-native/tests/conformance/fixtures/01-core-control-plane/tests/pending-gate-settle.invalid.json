@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "settle_thread",
+  "state": {
+    "current_revision_id": "rev-1",
+    "gates": [
+      {
+        "kind": "human_approval",
+        "status": "pending",
+        "revision_id": "rev-1",
+        "substitutable_by_model": false
+      }
+    ]
+  },
+  "input": {
+    "revision_id": "rev-1",
+    "checks_passed": true
+  },
+  "expected": {
+    "decision": "deny",
+    "code": "PENDING_GATE"
+  }
+}

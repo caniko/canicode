@@ -1,0 +1,610 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
+import { denied, digest, encode, now, type Child, type ledger } from "./CoreLedger.ts";
+
+const planSchema = Schema.Struct({
+  driver: Schema.String,
+  route: Schema.String,
+  model: Schema.String,
+  inspection: Schema.Boolean,
+  prediction: Schema.Unknown,
+});
+const decodeFacts = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodePrediction = Schema.decodeUnknownEffect(
+  Schema.Struct({ plan: planSchema, snapshot: Schema.String }),
+);
+const decodeRestored = Schema.decodeUnknownEffect(Schema.Struct({ restored: Schema.String }));
+const routeSchema = Schema.Struct({
+  plan: Schema.optional(planSchema),
+  prompt: Schema.optional(Schema.String),
+  deny: Schema.optional(Schema.String),
+});
+export interface Admission {
+  pack: string;
+  version: string;
+  snapshot: string;
+  input: unknown;
+  plan: typeof planSchema.Type;
+}
+const stateSchema = Schema.Struct({
+  spec: Schema.Struct({
+    name: Schema.String,
+    unit: Schema.String,
+    direction: Schema.String,
+    command: Schema.String,
+    behavior_command: Schema.String,
+    checks: Schema.Array(Schema.String),
+    scope: Schema.String,
+    environment: Schema.String,
+    revision: Schema.String,
+    baseline: Schema.Number,
+    target: Schema.Number,
+    warmup: Schema.Number,
+    repetitions: Schema.Number,
+    tolerance: Schema.Number,
+    max_iterations: Schema.Number,
+    patience: Schema.Number,
+    per_iteration: Schema.Number,
+    budget: Schema.Number,
+    checkpoint: Schema.String,
+    baseline_evidence: Schema.String,
+  }),
+  best: Schema.Number,
+  gap: Schema.Number,
+  checkpoint: Schema.String,
+  iteration: Schema.Number,
+  plateau: Schema.Number,
+  remaining: Schema.Number,
+  status: Schema.String,
+  outcome: Schema.NullOr(Schema.String),
+  measured: Schema.NullOr(Schema.Number),
+  rollback: Schema.NullOr(Schema.String),
+  evidence: Schema.String,
+});
+type State = typeof stateSchema.Type;
+const recordSchema = Schema.Struct({
+  action: Schema.optional(Schema.String),
+  deny: Schema.optional(Schema.String),
+});
+const deltaSchema = Schema.Struct({
+  cycle: Schema.String,
+  failed: Schema.Array(Schema.String),
+  regression: Schema.NullOr(Schema.Number),
+});
+const assessmentSchema = Schema.Struct({
+  material: Schema.Boolean,
+  blocking: Schema.Array(Schema.Unknown),
+  checks: Schema.Array(Schema.String),
+  label: Schema.String,
+});
+const riskScope = Schema.Struct({
+  revision: Schema.String,
+  base: Schema.String,
+  behavior: Schema.Array(Schema.String),
+  rationale: Schema.String,
+  checks: Schema.Array(Schema.String),
+  requirements: Schema.Array(Schema.String),
+  interfaces: Schema.Array(Schema.String),
+  evidence: Schema.String,
+});
+export type ReviewScope = Omit<typeof riskScope.Type, "revision" | "evidence">;
+
+// Only EventSink constructs this projection. Facts and stop receipts are host inputs, not MCP fields.
+export function policySink(
+  sql: SqlClient.SqlClient,
+  db: ReturnType<typeof ledger>,
+  native?: CanicodeNativeClient["Service"],
+) {
+  const evaluate = Effect.fn("Policy.evaluate")(function* (
+    operation: string,
+    input: unknown,
+    state?: unknown,
+  ) {
+    if (!native) return yield* denied("POLICY_UNAVAILABLE");
+    return yield* native.evaluatePolicy({ operation, input, state });
+  });
+  const facts = Effect.fn("Policy.facts")(function* (key: string) {
+    const [row] = yield* sql<{
+      payload_json: string;
+    }>`SELECT payload_json FROM core_event WHERE event_id=${key}`;
+    return row ? yield* decodeFacts(row.payload_json) : undefined;
+  });
+  const plan = Effect.fn("Policy.plan")(function* (
+    id: string,
+    model: string | undefined,
+    role: Child["role"],
+    effort: string,
+    grant: boolean,
+    isolated: boolean,
+    parent: string,
+  ) {
+    if ((yield* HostProcess.Environment).CANICODE_POLICY_PACK === undefined) return;
+    const forecast = yield* facts(`forecast:${id}`);
+    const input = {
+      model,
+      role,
+      effort,
+      mode: "standard",
+      grant,
+      isolated_read_only: isolated,
+      forecast,
+    };
+    const { pack, version, snapshot, result } = yield* evaluate("route", input);
+    const route = yield* Schema.decodeUnknownEffect(routeSchema)(result);
+    if (route.deny || !route.plan || !route.prompt)
+      return yield* denied(route.deny ?? "INVALID_POLICY");
+    if (role === "reviewer") {
+      const owner = yield* db.task(parent);
+      if (owner?.role !== "main") return yield* denied("DELEGATION_DENIED");
+      const scope = yield* Schema.decodeUnknownEffect(riskScope)(
+        yield* facts(`risk:${owner.objective_id}`),
+      );
+      return {
+        admission: { pack, version, snapshot, input, plan: route.plan },
+        prompt: `${route.prompt}\n\n${encode(scope)}`,
+      };
+    }
+    return {
+      admission: { pack, version, snapshot, input, plan: route.plan },
+      prompt: route.prompt,
+    };
+  });
+  const requireGate = (owner: string, revision: string, id: string, authority: string) =>
+    db.addGate({ objective: owner, revision, id, authority, kind: "required_check" });
+  const risk = Effect.fn("Policy.risk")(function* (
+    owner: string,
+    revision: string,
+    evidence: string,
+    change: ReviewScope,
+  ) {
+    const scope = { ...change, revision, evidence };
+    const { result } = yield* evaluate("review", {
+      revision,
+      behavior: change.behavior,
+      rationale: change.rationale,
+      checks: change.checks,
+      findings: [],
+      limits: "scope assessment only",
+    });
+    const decision = yield* Schema.decodeUnknownEffect(assessmentSchema)(result);
+    if (!decision.material) return;
+    if (!change.base.trim() || !change.requirements.length || !change.interfaces.length)
+      return yield* denied("INCOMPLETE_REVIEW_SCOPE");
+    const key = `risk:${owner}`;
+    if (!(yield* db.event(owner, key, "policy.material_risk", scope))) return;
+    yield* requireGate(owner, revision, `review:${owner}`, "verification");
+    yield* db.intent(key, `review:${owner}`, "policy.review", {
+      ...scope,
+      label: decision.label,
+      role: "reviewer",
+      effort: "high",
+      isolation: "read_only",
+    });
+  });
+  const record = Effect.fn("Policy.record")(function* (
+    owner: string,
+    child: Child,
+    admission: Admission,
+  ) {
+    if (admission.plan.route !== child.route) return yield* denied("STALE_CAPABILITY");
+    const [objective] = yield* sql<{
+      current_revision_id: string;
+    }>`SELECT current_revision_id FROM core_objective WHERE objective_id=${owner}`;
+    if (!objective) return yield* denied("STALE_OWNER");
+    const revision = objective.current_revision_id;
+    yield* db.event(owner, `prediction:${child.id}`, "policy.prediction", admission);
+    if (admission.plan.inspection)
+      yield* requireGate(owner, revision, `inspection:${child.id}`, "primary");
+    if (child.role === "reviewer") {
+      if (
+        child.scope.isolation !== "read_only" ||
+        child.effort !== "high" ||
+        child.route !== "primary"
+      )
+        return yield* denied("INVALID_REVIEWER");
+      const cycle = `review:${owner}`;
+      const claim =
+        yield* sql`INSERT INTO core_review_cycle(review_cycle_id,objective_id,change_set_id,automatic_passes_consumed,reviewed_revision_id,reviewer_task_id,state,policy_version)
+        VALUES(${cycle},${owner},${owner},1,${revision},${child.id},'reserved',${admission.version}) ON CONFLICT DO NOTHING RETURNING review_cycle_id`;
+      if (!claim.length) return yield* denied("REVIEW_LIMIT_REACHED");
+      const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
+      if (scope.revision !== revision) return yield* denied("STALE_REVISION");
+      yield* sql`UPDATE core_outbox SET state='acknowledged',receipt_ref=${child.id} WHERE action_key=${cycle} AND action_kind='policy.review'`;
+    }
+  });
+  const completed = (task: string, evidence: string, status: string) =>
+    Effect.flatMap(
+      now,
+      (
+        time,
+      ) => sql`INSERT INTO policy_outcome(outcome_id,task_id,objective_id,work_item_id,pack_id,pack_version,model_route,outcome,candidate_revision_id,evidence_ref,total_cost_usd_micros,cost_kind,created_at)
+    SELECT t.task_id,t.task_id,w.objective_id,t.work_item_id,t.policy_pack_id,t.policy_version,t.model_route,${status === "completed" ? "ok" : status === "cancelled" ? "cancelled" : "blocked"},o.current_revision_id,${evidence},
+    CASE WHEN COUNT(u.usage_id)>0 AND COUNT(u.usage_id)=COUNT(u.cost_usd_micros) AND COUNT(DISTINCT u.cost_kind)=1 THEN SUM(u.cost_usd_micros) END,
+    CASE WHEN COUNT(u.usage_id)>0 AND COUNT(u.usage_id)=COUNT(u.cost_usd_micros) AND COUNT(DISTINCT u.cost_kind)=1 THEN MIN(u.cost_kind) ELSE 'unknown' END,${time}
+    FROM core_task t JOIN core_work_item w USING(work_item_id) JOIN core_objective o USING(objective_id) LEFT JOIN core_usage u ON u.task_id=t.task_id
+    WHERE t.task_id=${task} AND t.policy_pack_id!='core' GROUP BY t.task_id ON CONFLICT(task_id) DO NOTHING`,
+    );
+  const terminal = Effect.fn("Policy.terminal")(function* (
+    task: string,
+    evidence: string,
+    status: string,
+  ) {
+    yield* completed(task, evidence, status);
+    if (status !== "failed") return false;
+    // Transport termination can precede trusted baseline comparison. Do not wake the group yet.
+    const held = yield* sql`UPDATE core_work_item SET state='verifying' WHERE active_task_id=${task}
+      AND state IN ('running','reserved','verifying') AND EXISTS
+      (SELECT 1 FROM core_task t WHERE t.task_id=${task} AND t.policy_pack_id!='core' AND t.model_route='budget')
+      RETURNING work_item_id`;
+    return held.length > 0;
+  });
+  const inspect = Effect.fn("Policy.inspect")(function* (
+    id: string,
+    inspector: string,
+    revision: string,
+    diff: string,
+    contracts: string,
+  ) {
+    const task = yield* db.task(inspector);
+    if (!task || task.model_route !== "primary" || !diff.trim() || !contracts.trim())
+      return yield* denied("INSPECTION_REQUIRED");
+    const [row] =
+      yield* sql`SELECT 1 FROM core_gate WHERE gate_id=${`inspection:${id}`} AND objective_id=${task.objective_id}`;
+    if (!row) return yield* denied("STALE_OWNER");
+    const key = `inspection:${id}:${revision}`;
+    yield* db.event(task.objective_id, key, "policy.inspected", {
+      inspector,
+      diff,
+      contracts,
+      revision,
+    });
+    if (!(yield* db.resolve("primary", `inspection:${id}`, revision, key)).length)
+      return yield* denied("STALE_REVISION");
+  });
+  const recover = (
+    id: string,
+    epoch: number,
+    failure: {
+      kind: string;
+      operation: string;
+      request: unknown;
+      baseline: string;
+      candidate: string;
+      diff: string;
+      log: string;
+      stopped: string;
+    },
+    next?: Child,
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const [prior] = yield* sql<{
+          replacement_task_id: string;
+        }>`SELECT replacement_task_id FROM policy_escalation WHERE source_task_id=${id}`;
+        if (prior) {
+          if (prior.replacement_task_id !== next?.id) return yield* denied("IDEMPOTENCY_CONFLICT");
+          return prior.replacement_task_id;
+        }
+        const task = yield* db.task(id);
+        if (!task || task.lease_epoch !== epoch) return yield* denied("STALE_OWNER");
+        const key = digest([task.work_item_id, failure.operation]);
+        const [op] = yield* sql<{
+          transient_retries_used: number;
+          effect_state: string;
+          replay_evidence_kind: string;
+          evidence_adapter_id: string;
+          replay_evidence_ref: string;
+        }>`SELECT * FROM core_operation WHERE logical_operation_id=${key}`;
+        const [checks] = yield* sql<{
+          baseline: string;
+          candidate: string;
+        }>`SELECT a.status AS baseline,b.status AS candidate FROM core_check_result a JOIN core_check_result b USING(objective_id,check_id,check_version,command_sha256,environment_sha256) WHERE a.objective_id=${task.objective_id} AND a.check_result_id=${failure.baseline} AND b.check_result_id=${failure.candidate} AND a.revision_id!=b.revision_id`;
+        const receipt = yield* decodePrediction(yield* facts(`prediction:${id}`));
+        const decision = yield* evaluate(
+          "classify_failure",
+          {
+            failure_class: failure.kind,
+            baseline_passed: checks?.baseline === "passed",
+            candidate_failed: checks?.candidate === "failed",
+            diff_ref: failure.diff,
+            log_ref: failure.log,
+            replaces: id,
+            requested_replacement_model: next?.admission?.plan.model,
+          },
+          {
+            active_task_id: id,
+            work_item_id: task.work_item_id,
+            logical_operation_id: key,
+            model: receipt.plan.model,
+            transient_retries_used: op?.transient_retries_used,
+            mutation_uncertain: op?.effect_state === "uncertain",
+            replay_evidence: {
+              kind: op?.replay_evidence_kind,
+              adapter_id: op?.evidence_adapter_id,
+              evidence_ref: op?.replay_evidence_ref,
+            },
+          },
+        );
+        if (receipt.snapshot !== decision.snapshot) return yield* denied("STALE_POLICY");
+        const result = yield* Schema.decodeUnknownEffect(recordSchema)(decision.result);
+        if (result.action === "TRANSIENT_RETRY")
+          return yield* db.start(id, epoch, failure.operation, failure.request);
+        if (
+          result.action !== "REPLACE_WITH_PRIMARY" ||
+          !next?.admission ||
+          next.admission.snapshot !== receipt.snapshot ||
+          next.route !== "primary" ||
+          next.effort !== "medium"
+        )
+          return yield* denied(result.deny ?? "REPLACEMENT_DENIED");
+        yield* db.replace(id, epoch, next, failure.stopped);
+        yield* db.event(
+          task.objective_id,
+          `prediction:${next.id}`,
+          "policy.prediction",
+          next.admission,
+        );
+        yield* sql`INSERT INTO policy_escalation(escalation_id,action_key,source_task_id,replacement_task_id,work_item_id,failure_class,baseline_evidence_ref,failure_evidence_ref,diff_ref,log_ref,state) VALUES(${id},${`launch:${next.id}`},${id},${next.id},${task.work_item_id},${failure.kind},${failure.baseline},${failure.candidate},${failure.diff},${failure.log},'reserved')`;
+        yield* completed(id, failure.candidate, "failed");
+        yield* sql`UPDATE policy_outcome SET outcome='capability_fail',baseline_revision_id=(SELECT revision_id FROM core_check_result WHERE check_result_id=${failure.baseline}) WHERE task_id=${id}`;
+        return next.id;
+      }),
+    );
+  const review = (
+    owner: string,
+    revision: string,
+    report: { limits: string; findings: readonly object[] },
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
+        if (scope.revision !== revision) return yield* denied("STALE_REVISION");
+        const { result } = yield* evaluate("review", {
+          revision,
+          behavior: scope.behavior,
+          checks: scope.checks,
+          rationale: scope.rationale,
+          limits: report.limits,
+          findings: report.findings,
+        });
+        const verdict = yield* Schema.decodeUnknownEffect(assessmentSchema)(result);
+        const cycle = `review:${owner}`;
+        const key = `${cycle}:report`;
+        if (!(yield* db.event(owner, key, "policy.review", { revision, report, result })))
+          return verdict;
+        const accepted =
+          yield* sql`UPDATE core_review_cycle SET state='completed',finding_report_ref=${key} WHERE review_cycle_id=${cycle} AND reviewed_revision_id=${revision} AND state IN ('running','reserved') AND automatic_passes_consumed=1 RETURNING review_cycle_id`;
+        if (!accepted.length) return yield* denied("REVIEW_LIMIT_REACHED");
+        if (!verdict.blocking.length) {
+          for (const check of verdict.checks)
+            if (
+              !(yield* sql`SELECT 1 FROM core_check_result WHERE objective_id=${owner} AND revision_id=${revision} AND check_id=${check} AND status='passed'`)
+                .length
+            )
+              return yield* denied("TARGETED_CHECK_REQUIRED");
+          if (!(yield* db.resolve("verification", cycle, revision, key)).length)
+            return yield* denied("STALE_REVISION");
+        }
+        return verdict;
+      }),
+    );
+  const regression = (
+    owner: string,
+    baseline: string,
+    revision: string,
+    defects: readonly string[],
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const [cycle] = yield* sql<{
+          review_cycle_id: string;
+          automatic_passes_consumed: number;
+        }>`SELECT * FROM core_review_cycle WHERE objective_id=${owner} AND reviewed_revision_id=${baseline} AND state='completed'`;
+        if (!cycle || !defects.length) return yield* denied("MISSING_REVIEW");
+        const rows = yield* sql<{
+          check_id: string;
+          revision_id: string;
+          status: string;
+          check_version: string;
+          environment_sha256: string;
+          command_sha256: string;
+        }>`SELECT * FROM core_check_result WHERE objective_id=${owner} AND revision_id IN (${baseline},${revision})`;
+        const checks = (rev: string) =>
+          Object.fromEntries(
+            rows
+              .filter((r) => r.revision_id === rev)
+              .map((r) => [
+                digest([r.check_id, r.check_version, r.environment_sha256, r.command_sha256]),
+                r.status,
+              ]),
+          );
+        const candidate = checks(revision);
+        for (const id of defects)
+          candidate[id] =
+            rows.find((r) => r.revision_id === revision && r.check_id === id)?.status ?? "unrun";
+        const { result } = yield* evaluate(
+          "evaluate_regression",
+          { candidate_revision_id: revision, candidate_checks: candidate },
+          {
+            ...cycle,
+            baseline_revision_id: baseline,
+            baseline_checks: checks(baseline),
+            defect_checks: defects,
+          },
+        );
+        const delta = yield* Schema.decodeUnknownEffect(deltaSchema)(result);
+        const key = `${delta.cycle}:delta:${revision}`;
+        yield* db.event(owner, key, "policy.regression", { baseline, revision, defects, delta });
+        if (!delta.failed.length && delta.regression === null) {
+          yield* sql`UPDATE core_gate SET revision_id=${revision},status='pending' WHERE gate_id=${delta.cycle} AND objective_id=${owner} AND authority_ref='verification'`;
+          if (!(yield* db.resolve("verification", delta.cycle, revision, key)).length)
+            return yield* denied("STALE_REVISION");
+        }
+        return delta;
+      }),
+    );
+  const checkpoint = Effect.fn("Policy.checkpoint")(function* (owner: string, id: string) {
+    const [row] = yield* sql<{
+      revision_id: string;
+    }>`SELECT c.revision_id FROM core_checkpoint c JOIN core_task t USING(task_id) JOIN core_work_item w USING(work_item_id)
+      WHERE c.checkpoint_id=${id} AND w.objective_id=${owner} AND c.state='committed'`;
+    if (!row) return yield* denied("MISSING_CHECKPOINT");
+    return row.revision_id;
+  });
+  const start = (owner: string, version: number, spec: State["spec"]) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const id = digest([owner, version]);
+        if ((yield* checkpoint(owner, spec.checkpoint)) !== spec.revision)
+          return yield* denied("STALE_BASELINE");
+        for (const check of spec.checks) {
+          if (
+            !(yield* sql`SELECT 1 FROM core_check_result WHERE objective_id=${owner} AND revision_id=${spec.revision} AND check_id=${check} AND status='passed'`)
+              .length
+          )
+            return yield* denied("UNVERIFIED_BASELINE");
+        }
+        const reply = yield* evaluate("start", spec);
+        const state = yield* Schema.decodeUnknownEffect(stateSchema)(reply.result);
+        if (!(yield* db.event(owner, `${id}:0`, "policy.baseline", state))) return id;
+        yield* sql`INSERT INTO policy_optimization(optimization_id,objective_id,target_version,metric_name,metric_unit,direction,metric_command_ref,behavior_check_command_ref,environment_fingerprint,baseline_revision_id,original_baseline,target_value,current_value,minimum_improvement,repetitions,last_green_checkpoint_id,max_iterations,plateau_patience,per_iteration_budget_usd_micros,status) VALUES(${id},${owner},${version},${spec.name},${spec.unit},${spec.direction},${spec.command},${spec.behavior_command},${spec.environment},${spec.revision},${spec.baseline},${spec.target},${state.best},${spec.tolerance},${spec.repetitions},${state.checkpoint},${spec.max_iterations},${spec.patience},${spec.per_iteration},${state.status})`;
+        if (state.status === "running") yield* requireGate(owner, spec.revision, id, "measurement");
+        return id;
+      }),
+    );
+  const measure = (
+    id: string,
+    task: string,
+    epoch: number,
+    iteration: number,
+    check: string,
+    sample: object,
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const current = yield* db.task(task);
+        if (!current || current.lease_epoch !== epoch) return yield* denied("STALE_OWNER");
+        const owner = current.objective_id;
+        if (
+          (yield* sql`SELECT 1 FROM core_outbox WHERE action_key=${`rollback:${id}:${iteration}`} AND state!='acknowledged'`)
+            .length
+        )
+          return yield* denied("ROLLBACK_PENDING");
+        const [verification] = yield* sql<{
+          revision_id: string;
+          status: string;
+        }>`SELECT revision_id,status FROM core_check_result WHERE check_result_id=${check} AND objective_id=${owner}`;
+        if (!verification) return yield* denied("MISSING_VERIFICATION");
+        const prior = yield* Schema.decodeUnknownEffect(stateSchema)(
+          yield* facts(`${id}:${iteration}`),
+        );
+        const rows = yield* sql<{
+          check_id: string;
+          status: string;
+        }>`SELECT check_id,status FROM core_check_result WHERE objective_id=${owner} AND revision_id=${verification.revision_id}`;
+        const checks = Object.fromEntries(rows.map((r) => [r.check_id, r.status === "passed"]));
+        const reply = yield* evaluate("step", { ...sample, checks }, prior);
+        const next = yield* Schema.decodeUnknownEffect(stateSchema)(reply.result);
+        if (
+          !next.rollback &&
+          (yield* checkpoint(owner, next.checkpoint)) !== verification.revision_id
+        )
+          return yield* denied("STALE_CHECKPOINT");
+        const key = `${id}:${next.iteration}`;
+        const claim =
+          yield* sql`UPDATE policy_optimization SET iteration=${next.iteration},last_green_checkpoint_id=${next.checkpoint},current_value=${next.best},status=${next.status} WHERE optimization_id=${id} AND objective_id=${owner} AND iteration=${iteration} AND status='running' RETURNING optimization_id`;
+        if (!claim.length) return yield* denied("STALE_ITERATION");
+        yield* db.event(owner, key, "policy.iteration", next);
+        yield* sql`INSERT INTO policy_iteration(iteration_id,optimization_id,iteration_number,task_id,candidate_revision_id,measured_value,metric_evidence_ref,behavior_check_result_id,outcome,rollback_checkpoint_id) VALUES(${key},${id},${next.iteration},${task},${verification.revision_id},${next.measured},${next.evidence},${check},${next.outcome},${next.rollback})`;
+        if (next.rollback)
+          yield* db.intent(key, `rollback:${key}`, "policy.rollback", {
+            checkpoint: next.rollback,
+            task,
+            epoch,
+          });
+        if (next.status === "target_met") {
+          yield* sql`UPDATE core_gate SET revision_id=${verification.revision_id} WHERE gate_id=${id} AND authority_ref='measurement'`;
+          if (!(yield* db.resolve("measurement", id, verification.revision_id, key)).length)
+            return yield* denied("STALE_REVISION");
+        }
+        return next;
+      }),
+    );
+  const rollback = Effect.fn("Policy.rollback")(function* (
+    id: string,
+    iteration: number,
+    task: string,
+    epoch: number,
+    ownership: { fence: string; files: Readonly<Record<string, string>> },
+  ) {
+    const key = `rollback:${id}:${iteration}`;
+    const claim = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const owner = yield* db.task(task);
+        if (
+          !owner ||
+          owner.lease_epoch !== epoch ||
+          !ownership.fence.trim() ||
+          (yield* db.blockers(owner.objective_id)).operations.length
+        )
+          return yield* denied("RECONCILIATION_REQUIRED");
+        const [row] = yield* sql<{
+          checkpoint: string;
+        }>`UPDATE core_outbox SET state='in_flight',delivery_attempts=delivery_attempts+1
+        WHERE action_key=${key} AND state='pending' AND action_kind='policy.rollback'
+        AND json_extract(payload_json,'$.task')=${task} AND json_extract(payload_json,'$.epoch')=${epoch}
+        RETURNING json_extract(payload_json,'$.checkpoint') AS checkpoint`;
+        if (!row) return yield* denied("STALE_ROLLBACK");
+        const tree = yield* checkpoint(owner.objective_id, row.checkpoint);
+        yield* db.event(owner.objective_id, `${key}:fence`, "policy.rollback.fenced", {
+          tree,
+          ownership,
+        });
+        return { tree, owner: owner.objective_id };
+      }),
+    );
+    // No DB transaction spans Git. An interrupted or partial restore needs reconciliation, not replay.
+    const { result } = yield* evaluate("restore", { tree: claim.tree, ...ownership });
+    const receipt = yield* decodeRestored(result);
+    if (receipt.restored !== claim.tree) return yield* denied("STALE_ROLLBACK");
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* db.event(claim.owner, `${key}:restored`, "policy.rollback.restored", receipt);
+        yield* sql`UPDATE core_outbox SET state='acknowledged',receipt_ref=${`${key}:restored`} WHERE action_key=${key} AND state='in_flight'`;
+        yield* db.advance(claim.owner, claim.tree);
+      }),
+    );
+  });
+  const step = Effect.fn("Policy.step")(function* (
+    id: string,
+    task: string,
+    epoch: number,
+    iteration: number,
+    check: string,
+    sample: object,
+    ownership?: { fence: string; files: Readonly<Record<string, string>> },
+  ) {
+    const next = yield* measure(id, task, epoch, iteration, check, sample);
+    if (next.rollback) {
+      if (!ownership) return yield* denied("ROLLBACK_PENDING");
+      yield* rollback(id, next.iteration, task, epoch, ownership);
+    }
+    return next;
+  });
+  return {
+    plan,
+    record,
+    terminal,
+    inspect,
+    recover,
+    risk,
+    review,
+    regression,
+    start,
+    step,
+    rollback,
+  };
+}

@@ -11,6 +11,7 @@ import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   chatAttachmentStableKey,
@@ -20,6 +21,7 @@ import {
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
+import { CanicodeNativeClient, NativeError } from "../native/CanicodeNativeClient.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -43,6 +45,8 @@ export const layer = Layer.effect(
     const secrets = yield* ServerSecretStore.ServerSecretStore;
     const digest = yield* Digest.Digest;
     const fileSystem = yield* FileSystem.FileSystem;
+    const native = Option.getOrUndefined(yield* Effect.serviceOption(CanicodeNativeClient));
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
     // Optional so standalone provider layers in tests probe at once.
     const lifecycleEvents = yield* Effect.serviceOption(
       ServerLifecycleEvents.ServerLifecycleEvents,
@@ -56,6 +60,46 @@ export const layer = Layer.effect(
       onSome: (service) => service.current,
     });
     return ProviderHost.ProviderHost.of({
+      ...(native === undefined
+        ? {}
+        : {
+            openAcpWire: (input) =>
+              Effect.acquireRelease(
+                Effect.gen(function* () {
+                  const { threadId, ...wire } = input;
+                  if (!threadId) return yield* native.openWire(wire);
+                  if (!sql)
+                    return yield* new NativeError({
+                      op: "policy.admission",
+                      reason: "unavailable",
+                    });
+                  const [task] = yield* sql<{
+                    role: string;
+                    payload_json: string | null;
+                    active: number;
+                  }>`
+              SELECT t.role, e.payload_json, (w.active_task_id=t.task_id AND w.lease_epoch=t.lease_epoch
+                AND t.state IN ('running','launching','reserved','checkpointed')) AS active FROM core_task t
+              JOIN core_work_item w USING(work_item_id)
+              LEFT JOIN core_event e ON e.event_id='prediction:' || t.task_id
+              WHERE t.task_id=${threadId}`;
+                  if (task && (!task.active || (task.role !== "main" && !task.payload_json)))
+                    return yield* new NativeError({ op: "policy.admission", reason: "protocol" });
+                  return yield* native.openWire({
+                    ...wire,
+                    ...(task?.payload_json ? { admission: task.payload_json } : {}),
+                  });
+                }),
+                ({ sessionId }) =>
+                  native.wireTurn({ sessionId, action: "close" }).pipe(Effect.ignore),
+              ).pipe(
+                Effect.map((endpoint) => ({
+                  ...endpoint,
+                  turn: (action: "begin" | "finish" | "cancel") =>
+                    native.wireTurn({ sessionId: endpoint.sessionId, action }),
+                })),
+              ),
+          }),
       compatibility: Effect.fn("ProviderHost.compatibility")(function* (driver, version) {
         return ModelManifest.providerCompatibility(yield* currentManifest, driver, version);
       }),

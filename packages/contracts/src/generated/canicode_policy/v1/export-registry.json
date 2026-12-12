@@ -1,0 +1,143 @@
+{
+  "bindingOutput": "types.ts",
+  "modules": [
+    {
+      "exportedDefinitions": [
+        "CapabilityProfile",
+        "EffortAuthorizationGrant",
+        "GateKind",
+        "GateStatus",
+        "PendingGate"
+      ],
+      "rootType": "CapabilityProfile",
+      "rustModule": "capability",
+      "schemaFile": "schemas/capability.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "CheckpointRecord",
+        "SemanticCheckpoint"
+      ],
+      "rootType": "CheckpointRecord",
+      "rustModule": "checkpoint",
+      "schemaFile": "schemas/checkpoint.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "CheckStatus",
+        "ReviewRequest",
+        "VerificationResult",
+        "WorkerResult"
+      ],
+      "rootType": "VerificationResult",
+      "rustModule": "checks",
+      "schemaFile": "schemas/checks.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "ArtifactReference",
+        "Blocker",
+        "CommandSpec",
+        "EffortLevel",
+        "EvidenceRef",
+        "NonEmptyEvidenceRefs",
+        "Role",
+        "SchemaVersion",
+        "TierClass",
+        "WorkerStatus"
+      ],
+      "rootType": "NonEmptyEvidenceRefs",
+      "rustModule": "common",
+      "schemaFile": "schemas/common.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "ConformanceCase",
+        "ExpectedCaseOutcome",
+        "ExpectedDecision"
+      ],
+      "rootType": "ConformanceCase",
+      "rustModule": "conformance",
+      "schemaFile": "schemas/conformance-case.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "DelegateRequest",
+        "DelegationChild",
+        "Isolation",
+        "TargetRequest",
+        "TaskBrief",
+        "WakePolicy",
+        "WriteScope"
+      ],
+      "rootType": "DelegateRequest",
+      "rustModule": "delegation",
+      "schemaFile": "schemas/delegation.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "BeforeDelegateParams",
+        "DelegateHookDecision",
+        "FollowUpAction",
+        "HookContext",
+        "HookError",
+        "HookMethod",
+        "HookRpcRequest",
+        "HookRpcSuccess",
+        "RpcErrorBody",
+        "RpcErrorId",
+        "RpcFailure",
+        "RpcSuccess",
+        "RpcSuccess2",
+        "RpcSuccess3",
+        "RpcSuccess4",
+        "RpcVersion",
+        "SettleDecision",
+        "SettleParams",
+        "ThreadSnapshot",
+        "TurnCompletedParams",
+        "VerificationParams"
+      ],
+      "rootType": "HookRpcRequest",
+      "rustModule": "plugin_hooks",
+      "schemaFile": "schemas/plugin-hooks.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "ConfigRefs",
+        "PackImplementation",
+        "PolicyPackManifest",
+        "PromptRefs"
+      ],
+      "rootType": "PolicyPackManifest",
+      "rustModule": "policy_pack",
+      "schemaFile": "schemas/policy-pack.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "DeclarativeRule",
+        "Predicate",
+        "RuleEffect",
+        "RulePatch",
+        "RuleSet"
+      ],
+      "rootType": "RuleSet",
+      "rustModule": "rules",
+      "schemaFile": "schemas/rules.schema.json"
+    },
+    {
+      "exportedDefinitions": [
+        "CostEstimate",
+        "UsageRecord",
+        "UsageTelemetry",
+        "UsdMicros"
+      ],
+      "rootType": "UsageRecord",
+      "rustModule": "usage",
+      "schemaFile": "schemas/usage.schema.json"
+    }
+  ],
+  "namespace": "canicode_policy.v1",
+  "schemaVersion": "1.1",
+  "status": "rust_exported"
+}
