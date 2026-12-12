@@ -367,7 +367,7 @@ export type UsageRoutes = {
 
 /** The Chats, PRs, and Issues tabs' stacks: their root screen, then the details they push. */
 export type TabStackRoutes = {
-  Chats: undefined;
+  ChatList: undefined;
   PullRequestList: undefined;
   IssueList: undefined;
 } & DetailRoutes;

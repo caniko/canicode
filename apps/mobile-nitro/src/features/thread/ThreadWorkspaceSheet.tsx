@@ -275,7 +275,7 @@ export function ThreadWorkspaceSheet() {
       requestRevealHomeThread({ environmentId, threadId });
     }
     const rootRoute: string | undefined = navigation.getState().routes[0]?.name;
-    if (rootRoute === "Chats") {
+    if (rootRoute === "ChatList") {
       if (split !== null && !split.isCollapsed) {
         close();
         split.showSidebar();

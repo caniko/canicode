@@ -773,7 +773,7 @@ function ChatsContent() {
   const chatsList = useMemo(
     () => (
       <List
-        key={revealRevision}
+        key={`list:${revealRevision}`}
         dataSource={rows}
         renderers={renderers}
         estimatedItemSize={72}
@@ -973,7 +973,7 @@ function ChatsContent() {
   return (
     <View layout={{ flex: 1 }} style={{ background: inSidebar ? theme.drawer : theme.screen }}>
       <NavigationBar
-        key={revealRevision}
+        key={`search:${revealRevision}`}
         title={{
           text: "T3 Code",
           brand: true,

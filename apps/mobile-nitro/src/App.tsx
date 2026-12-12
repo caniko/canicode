@@ -70,12 +70,12 @@ function ChatsTab() {
   return (
     <TabStack.Navigator
       tabName="Chats"
-      initialRouteName="Chats"
+      initialRouteName="ChatList"
       screenOptions={routePresentation}
       placeholder={<SplitEmptyDetail kind="chats" />}
     >
       <TabStack.Screen
-        name="Chats"
+        name="ChatList"
         component={HomeScreen}
         options={{ title: m(msg({ context: "navigation tab, list of chat threads" })`Chats`) }}
       />
