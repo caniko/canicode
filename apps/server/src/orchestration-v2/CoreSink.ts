@@ -76,7 +76,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
   if (role !== "main" && role !== "coordinator") return "DELEGATION_DENIED";
   if (!children.length || children.length > 32) return "INVALID_BATCH";
   const keys = new Set<string>();
-  const paths = new Map<string, string>();
+  const sharedPaths = new Map<string, string>();
   let coordinator = role === "coordinator";
   for (const child of children) {
     if (role === "coordinator" && child.role !== "leaf") return "DELEGATION_DENIED";
@@ -103,7 +103,8 @@ function validateChildren(role: Role, children: readonly Child[]) {
           path.split("/").some((p) => !p || p.trim() !== p || p === "." || p === ".."))
       )
         return "INVALID_WRITE_SCOPE";
-      for (const [other, key] of paths) {
+      if (child.scope.isolation !== "shared_workspace") continue;
+      for (const [other, key] of sharedPaths) {
         if (
           key !== child.key &&
           (path === "." ||
@@ -114,7 +115,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
         )
           return "WRITE_SCOPE_CONFLICT";
       }
-      paths.set(path, child.key);
+      sharedPaths.set(path, child.key);
     }
   }
   return null;

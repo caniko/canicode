@@ -431,8 +431,14 @@ it.effect(
       assert.equal(invalid.message, "AUTHORIZATION_REQUIRED");
       assert.deepStrictEqual(yield* sql`SELECT * FROM core_outbox`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM core_work_item`, []);
-      yield* core.reserve(batch(a, b));
-      assert.equal((yield* sql`SELECT * FROM core_outbox`).length, 2);
+      const isolated = (key: string, path = "src"): Child => ({
+        ...child(key),
+        scope: { isolation: "worktree", paths: [path] },
+      });
+      const unsafe = yield* Effect.flip(core.reserve(batch(isolated("c", "../src"))));
+      assert.equal(unsafe.message, "INVALID_WRITE_SCOPE");
+      yield* core.reserve(batch(a, b, isolated("c"), isolated("d")));
+      assert.equal((yield* sql`SELECT * FROM core_outbox`).length, 4);
     }).pipe(Effect.provide(layer)),
 );
 
@@ -1387,12 +1393,10 @@ for (const [name, report] of [
       assert.equal((yield* Effect.flip(settle("no-check"))).message, "PENDING_GATE");
       if (name !== "failed check")
         assert.deepStrictEqual(yield* sql`SELECT * FROM core_check_result`, []);
-      yield* fs.writeFileString(
-        path,
-        JSON.stringify([
-          { ...entry, verification: [{ check: "contract", exitCode: 0, evidence: "ci:contract" }] },
-        ]),
-      );
+      const verified = JSON.stringify([
+        { ...entry, verification: [{ check: "contract", exitCode: 0, evidence: "ci:contract" }] },
+      ]);
+      yield* fs.writeFileString(path, verified);
       if (name === "failed check") {
         assert.equal((yield* Effect.flip(settle("conflict"))).message, "PENDING_GATE");
         assert.deepStrictEqual((yield* db.blockers("parent")).gates, [
@@ -1405,7 +1409,45 @@ for (const [name, report] of [
         assert.deepStrictEqual(yield* sql`SELECT state FROM core_review_cycle`, [
           { state: "inconclusive" },
         ]);
-        return;
+        if (name !== "incomplete") return;
+        const reconcile = (reviewer: string, completed: typeof cleanReport) => {
+          const reconciliation = {
+            reviewer,
+            issuer: "operator",
+            evidence: "manual:1",
+            report: completed,
+          };
+          return fs.writeFileString(path, JSON.stringify([{ ...entry, reconciliation }]));
+        };
+        for (const [task, candidate] of [
+          ["other", cleanReport],
+          ["reviewer", { ...cleanReport, revision: "other" }],
+          ["reviewer", { ...cleanReport, cycle: "other" }],
+          ["reviewer", { ...cleanReport, complete: false }],
+        ] as const) {
+          yield* reconcile(task, candidate);
+          assert.equal(
+            (yield* Effect.flip(settle("invalid"))).message,
+            "INVALID_REVIEW_RECONCILIATION",
+          );
+        }
+        yield* reconcile("reviewer", cleanReport);
+        assert.equal((yield* Effect.flip(settle("reconciled"))).message, "PENDING_GATE");
+        assert.deepStrictEqual(
+          yield* sql`SELECT c.state,c.automatic_passes_consumed,
+          json_extract(e.payload_json,'$.evidence') AS original,
+          json_extract(e.payload_json,'$.reconciliation.evidence') AS completion
+          FROM core_review_cycle c JOIN core_event e ON e.event_id=c.finding_report_ref`,
+          [
+            {
+              state: "completed",
+              automatic_passes_consumed: 1,
+              original: "finish:reviewer",
+              completion: "manual:1",
+            },
+          ],
+        );
+        yield* fs.writeFileString(path, verified);
       }
       yield* db.addGate({
         id: "external",

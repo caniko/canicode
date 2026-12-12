@@ -45,6 +45,14 @@ const verification = Schema.Struct({
 const hostAssessment = Schema.Struct({
   ...assessment.fields,
   verification: Schema.optionalKey(Schema.Array(verification)),
+  reconciliation: Schema.optionalKey(
+    Schema.Struct({
+      reviewer: TrimmedNonEmptyString,
+      issuer: TrimmedNonEmptyString,
+      evidence: TrimmedNonEmptyString,
+      report: Schema.Unknown,
+    }),
+  ),
   postFix: Schema.optionalKey(
     Schema.Struct({
       reviewer: TrimmedNonEmptyString,
@@ -55,27 +63,36 @@ const hostAssessment = Schema.Struct({
   ),
 });
 const decodeAssessments = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(hostAssessment)));
-const decodeReport = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
+const reportSchema = Schema.Struct({
+  cycle: TrimmedNonEmptyString,
+  revision: TrimmedNonEmptyString,
+  complete: Schema.Literal(true),
+  limits: TrimmedNonEmptyString,
+  findings: Schema.Array(
     Schema.Struct({
-      cycle: TrimmedNonEmptyString,
       revision: TrimmedNonEmptyString,
-      complete: Schema.Literal(true),
-      limits: TrimmedNonEmptyString,
-      findings: Schema.Array(
-        Schema.Struct({
-          revision: TrimmedNonEmptyString,
-          location: TrimmedNonEmptyString,
-          requirement: TrimmedNonEmptyString,
-          consequence: TrimmedNonEmptyString,
-          proof: Schema.Literals(["executed", "static_counterexample", "advisory"]),
-          evidence: TrimmedNonEmptyString,
-        }),
-      ),
+      location: TrimmedNonEmptyString,
+      requirement: TrimmedNonEmptyString,
+      consequence: TrimmedNonEmptyString,
+      proof: Schema.Literals(["executed", "static_counterexample", "advisory"]),
+      evidence: TrimmedNonEmptyString,
     }),
   ),
-  { onExcessProperty: "error" },
-);
+});
+const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(reportSchema), {
+  onExcessProperty: "error",
+});
+const decodeReconciliation = Schema.decodeUnknownOption(reportSchema, {
+  onExcessProperty: "error",
+});
+
+function matchesReview(report: typeof reportSchema.Type, cycle: string, revision: string) {
+  return (
+    report.cycle === cycle &&
+    report.revision === revision &&
+    report.findings.every((finding) => finding.revision === revision)
+  );
+}
 
 // Only the operator's file can supply verification receipts. Neither the delegation
 // request nor a reviewer report can attest that a check ran.
@@ -348,7 +365,7 @@ export function policySink(
     output: string | null,
   ) {
     yield* completed(task, evidence, status);
-    if (status === "completed") yield* review(task, evidence, output);
+    yield* review(task, evidence, status === "completed" ? output : null);
     if (status !== "failed") return false;
     // Transport termination can precede trusted baseline comparison. Do not wake the group yet.
     const held = yield* sql`UPDATE core_work_item SET state='verifying' WHERE active_task_id=${task}
@@ -512,18 +529,24 @@ export function policySink(
     const owner = cycle.objective_id;
     const revision = cycle.reviewed_revision_id;
     const report = Option.getOrUndefined(decodeReport(output));
-    if (
-      !report ||
-      report.cycle !== cycle.review_cycle_id ||
-      report.revision !== revision ||
-      report.findings.some((f) => f.revision !== revision)
-    ) {
+    if (!report || !matchesReview(report, cycle.review_cycle_id, revision)) {
       yield* sql`UPDATE core_review_cycle SET state='inconclusive',finding_report_ref=${evidence}
         WHERE reviewer_task_id=${task}`;
       return;
     }
     const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
     if (scope.revision !== revision) return yield* denied("STALE_REVISION");
+    yield* recordReview(owner, task, evidence, scope, report);
+  });
+  const recordReview = Effect.fn("Policy.recordReview")(function* (
+    owner: string,
+    task: string,
+    evidence: string,
+    scope: typeof riskScope.Type,
+    report: typeof reportSchema.Type,
+    reconciliation?: { issuer: string; evidence: string },
+  ) {
+    const revision = scope.revision;
     const { result, snapshot } = yield* evaluate("review", {
       revision,
       behavior: scope.behavior,
@@ -535,11 +558,18 @@ export function policySink(
     const admission = yield* decodePrediction(yield* facts(`prediction:${task}`));
     if (snapshot !== admission.snapshot) return yield* denied("STALE_POLICY");
     const verdict = yield* Schema.decodeUnknownEffect(assessmentSchema)(result);
-    const key = `${cycle.review_cycle_id}:report`;
-    yield* db.event(owner, key, "policy.review", { task, evidence, revision, report, result });
+    const key = `${report.cycle}:report`;
+    yield* db.event(owner, key, "policy.review", {
+      task,
+      evidence,
+      revision,
+      report,
+      result,
+      reconciliation,
+    });
     yield* sql`UPDATE core_review_cycle SET state='completed',finding_report_ref=${key}
-      WHERE reviewer_task_id=${task}`;
-    if (!verdict.blocking.length) yield* resolveReview(owner, revision);
+      WHERE reviewer_task_id=${task} AND review_cycle_id=${report.cycle}`;
+    if (!reconciliation && !verdict.blocking.length) yield* resolveReview(owner, revision);
   });
   const settleReview = Effect.fn("Policy.settleReview")(function* <E>(
     owner: string,
@@ -550,10 +580,31 @@ export function policySink(
     if (status === "verified") return;
     const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
     const baseline = scope.revision;
-    if (baseline === revision && status !== "needs_checks") return;
+    const [inconclusive] = yield* sql<{ reviewer_task_id: string; finding_report_ref: string }>`
+      SELECT reviewer_task_id,finding_report_ref FROM core_review_cycle
+      WHERE review_cycle_id=${`review:${owner}`} AND objective_id=${owner}
+        AND reviewed_revision_id=${baseline} AND state='inconclusive' AND automatic_passes_consumed=1`;
+    if (baseline === revision && status !== "needs_checks" && !inconclusive) return;
     const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
     const entry = yield* readAssessment(owner, baseline, Option.getOrUndefined(fs));
     if (digest(scope) !== digest(entry.scope)) return yield* denied("STALE_REVISION");
+    if (inconclusive) {
+      const recovery = entry.reconciliation;
+      if (!recovery) return;
+      const report = Option.getOrUndefined(decodeReconciliation(recovery.report));
+      if (
+        recovery.reviewer !== inconclusive.reviewer_task_id ||
+        !report ||
+        !matchesReview(report, `review:${owner}`, baseline)
+      )
+        return yield* denied("INVALID_REVIEW_RECONCILIATION");
+      yield* sql.withTransaction(
+        recordReview(owner, recovery.reviewer, inconclusive.finding_report_ref, scope, report, {
+          issuer: recovery.issuer,
+          evidence: recovery.evidence,
+        }),
+      );
+    }
     if (baseline === revision) {
       for (const result of entry.verification ?? [])
         if (scope.checks.includes(result.check)) yield* verify(revision, result);

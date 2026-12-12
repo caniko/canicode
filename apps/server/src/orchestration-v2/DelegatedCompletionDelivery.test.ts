@@ -1784,6 +1784,110 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
 });
 
 it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
+  "grouped completion recovery",
+  (it) => {
+    it.effect(
+      "accepting a group_all wake delivers every result without reserving a successor",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const core = yield* (yield* EventSink.EventSinkV2).core;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("thread:group-all");
+          const projectId = ProjectId.make("project:group-all");
+          const runId = RunId.make("run:group-all");
+          const rootNodeId = NodeId.make("node:group-all");
+          yield* seedParentWithTerminalTask({
+            threadId,
+            projectId,
+            runId,
+            rootNodeId,
+            now,
+            taskId: NodeId.make("node:group-seed"),
+            deliveryState: "acknowledged",
+          });
+          const names = ["group-first", "group-last"];
+          yield* core.reserve({
+            id: "group-all",
+            parent: threadId,
+            revision: "rev",
+            grouped: true,
+            children: names.map((key) => ({
+              key,
+              id: `thread:${key}`,
+              node: `node:${key}`,
+              role: "leaf" as const,
+              scope: { isolation: "read_only" as const, paths: [] },
+              route: "route",
+              effort: "medium",
+              capability: "v1",
+              permissions: "restricted",
+              grant: null,
+              request: { key },
+            })),
+          });
+          for (const name of names) {
+            yield* seedRestartCancelledChild({
+              parentThreadId: threadId,
+              projectId,
+              parentRunId: runId,
+              rootNodeId,
+              name,
+              completionWake: "always",
+              continuationPending: false,
+              runStatus: "completed",
+              now,
+            });
+          }
+          yield* orchestrator.recoverDelegatedTasks;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const delivery = projection.runs.find((run) => run.id === runId)!.delegatedCompletion!
+            .delivery!;
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const wake = yield* requests.take;
+          assert.equal(wake.delegatedCompletion?.parentRunId, runId);
+          assert.deepEqual(
+            delivery.taskIds,
+            names.map((name) => NodeId.make(`node:${name}`)),
+          );
+          const states = (tasks: typeof projection.subagents) =>
+            delivery.taskIds.map(
+              (id) => tasks.find((task) => task.id === id)?.completionDelivery?.state,
+            );
+          assert.deepEqual(states(projection.subagents), ["claimed", "claimed"]);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make("group-all-wake"),
+            threadId,
+            messageId: delivery.messageId,
+            text: "Group finished",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            delegatedCompletion: {
+              parentRunId: runId,
+              generation: delivery.generation,
+              taskIds: delivery.taskIds,
+            },
+          });
+          yield* orchestrator.dispatch({
+            type: "notification.delivery.accept",
+            commandId: CommandId.make("group-all-accept"),
+            threadId,
+            messageId: delivery.messageId,
+          });
+          const accepted = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(states(accepted.subagents), ["delivered", "delivered"]);
+          assert.isNull(
+            accepted.runs.find((run) => run.id === runId)?.delegatedCompletion?.delivery,
+          );
+        }),
+    );
+  },
+);
+
+it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
   "subagent follow-ups",
   (it) => {
     it.effect("rejects a Paperclip follow-up while six other descendants are active", () =>
