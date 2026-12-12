@@ -1,3 +1,8 @@
+import * as NodeOS from "node:os";
+
+// Fixture repositories must not run the developer's global hooks or use their Git templates.
+process.env.GIT_CONFIG_GLOBAL = NodeOS.devNull;
+
 // Override inherited autocrlf, signing and init-branch settings through env so every git child gets stable fixtures.
 const entries: ReadonlyArray<readonly [key: string, value: string]> = [
   ["core.autocrlf", "false"],
