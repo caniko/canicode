@@ -73,7 +73,7 @@ import {
   withOmpConfigOverlay,
   withOmpNativeSubagentsPolicy,
 } from "./compactionOverlay.ts";
-import { guardedRuntime, isolatedEnvironment } from "./wireSession.ts";
+import { guardedRuntime, isolatedEnvironment, wireMcpSessions } from "./wireSession.ts";
 
 export interface OhMyPiAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
@@ -238,10 +238,6 @@ function makeOmpRuntime(
             ? {
                 cancelBehavior: "wait-for-prompt" as const,
                 ownDetachedProcessGroup: true,
-                withholdProjectStdio: true,
-                mcpServers: [],
-                httpMcpServers: [],
-                acpMcpServers: [],
               }
             : {}),
           spawn: {
@@ -313,9 +309,8 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
     fallbackHome,
     fileSystem,
   });
-  const managed =
-    liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined ||
-    liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
+  const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
+  const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
   const sessionsDataRoot = managed ? undefined : pinnedProfile.sessionsDataRoot;
   const readChildAgentTranscript =
     path === undefined || sessionsDataRoot === undefined
@@ -419,7 +414,7 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
             runtimeCoordinator.withForegroundStartup(startupKey, effect),
         }),
   };
-  const adapter = yield* makeAcpAdapterV2({
+  const makeAdapter = makeAcpAdapterV2({
     instanceId: options.instanceId,
     flavor,
     selfInvocation: options.selfInvocation,
@@ -428,6 +423,13 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
       : { continuationRequests: options.continuationRequests }),
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
   });
+  const adapter = yield* managed
+    ? makeAdapter.pipe(
+        Effect.updateService(McpProviderSessions.McpProviderSessions, (sessions) =>
+          wireMcpSessions(sessions, governed),
+        ),
+      )
+    : makeAdapter;
   return Object.assign(adapter, { supportsSubagentStop: stopSubagent !== undefined });
 });
 

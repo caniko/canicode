@@ -105,6 +105,66 @@ async fn incomplete_streams_and_missing_counts_poison_even_a_masked_end_turn() {
 }
 
 #[test]
+fn only_the_exact_governed_delegate_is_eligible_for_coordinators_and_main() {
+    for role in [Some(Role::Main), Some(Role::Coordinator), Some(Role::Leaf), Some(Role::Reviewer), None] {
+        let mut p = profile();
+        let privileged = matches!(role, Some(Role::Main | Role::Coordinator));
+        p.role = role;
+        p.tools.push(T3_DELEGATE.into());
+        p.approvals.insert(T3_DELEGATE.into(), "ask".into());
+        let mut body = standard();
+        body["tools"] = json!([{"type":"function","name":T3_DELEGATE}]);
+        let mut history = History::default();
+        let compiled = history.compile(&p, body, None);
+        assert_eq!(compiled.is_ok(), privileged);
+        assert_eq!(p.verify(&p.binary, &p.runtime_mode).is_ok(), privileged);
+        if let Ok(request) = compiled {
+            history.commit(&request, &json!({"id":"r","status":"completed","output":[
+                {"type":"function_call","name":T3_DELEGATE,"arguments":"{}"}
+            ]})).unwrap();
+        }
+        p.approvals.insert(T3_DELEGATE.into(), "deny".into());
+        assert!(!p.permits_tool(T3_DELEGATE));
+        for name in ["task", "delegate_task", "mcp__t3_code__delegate_task", "mcp__other_delegate_task", "mcp__t3_code_delegate_task_extra"] {
+            p.tools.push(name.into());
+            p.approvals.insert(name.into(), "ask".into());
+            assert!(!p.permits_tool(name), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn refused_and_invalid_output_keep_the_wire_receipt_without_delivering_output() {
+    for (stream, reply, code) in [
+        (false, r#"{"id":"r","status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"hidden"}]}],"usage":{"input_tokens":8,"input_tokens_details":{"cached_tokens":0}}}"#, "PROVIDER_REFUSAL"),
+        (false, r#"{"id":"r","status":"completed","output":[],"usage":{"input_tokens":8,"input_tokens_details":{"cached_tokens":0}}}"#, "INCOMPLETE_OUTPUT"),
+        (false, r#"{"id":"r","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"hidden"}]}],"usage":{"input_tokens":8,"input_tokens_details":{"cached_tokens":0}}}"#, "INVALID_WORKER_RESULT"),
+        (true, "data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r\",\"status\":\"incomplete\",\"usage\":{\"input_tokens\":8,\"input_tokens_details\":{\"cached_tokens\":0}}}}\n\n", "INCOMPLETE_OUTPUT"),
+        (true, concat!("data: {\"type\":\"response.refusal.delta\",\"delta\":\"hidden\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"usage\":{\"input_tokens\":8,\"input_tokens_details\":{\"cached_tokens\":0}}}}\n\n"), "PROVIDER_REFUSAL"),
+    ] {
+        let mut sessions = Sessions::default();
+        let mut p = profile();
+        if code == "INVALID_WORKER_RESULT" {
+            p.worker = Some(Worker { role: Role::Leaf, task_id: "a".into(), work_item_id: "w".into(), revision: "v1".into() });
+        }
+        let endpoint = sessions.listen(p, Transport { count: Some(5), reply, calls: Default::default() }).await.unwrap();
+        transition(&mut sessions, &endpoint, "begin");
+        let mut body = standard();
+        body["stream"] = json!(stream);
+        let response = send(&endpoint, endpoint["token"].as_str().unwrap(), body.clone()).await;
+        assert!(response.starts_with("HTTP/1.1 400") && response.contains(code) && !response.contains("hidden"), "{response}");
+        assert!(send(&endpoint, endpoint["token"].as_str().unwrap(), body).await.starts_with("HTTP/1.1 409"));
+        let receipt = transition(&mut sessions, &endpoint, "finish");
+        assert_eq!(receipt["failure"], code);
+        let usage = json!({"inputTokens":8,"outputTokens":null,"cachedReadTokens":0,"cachedWriteTokens":null,"thoughtTokens":null});
+        assert_eq!(receipt["usage"], usage);
+        assert_eq!(receipt["requests"], json!([{"requestId":"r","usage":usage}]));
+        assert_eq!(transition(&mut sessions, &endpoint, "close")["requests"], json!([]));
+    }
+}
+
+#[test]
 fn streamed_tool_deltas_must_match_the_terminal_proposal() {
     let mut stream = String::new();
     let call = json!({"type":"function_call","call_id":"c","name":"read","arguments":"{}"});

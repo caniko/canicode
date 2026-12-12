@@ -1,4 +1,6 @@
 import type { AcpSessionRuntime } from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import type { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
+import { EMPTY_MCP_PROVIDER_SESSION_TOOLS } from "@t3tools/provider-core/server/mcpSession";
 import type { AcpWireSession } from "@t3tools/provider-core/server/ProviderHost";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -10,6 +12,26 @@ import * as Errors from "effect-acp/errors";
 const blocked = (detail: string) =>
   new Errors.AcpTransportError({ detail: `OMP wire: ${detail}`, cause: detail });
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+// Scope every ACP activation, including credential refreshes, before OMP sanitizes server names.
+export function wireMcpSessions(
+  sessions: McpProviderSessions["Service"],
+  governed: boolean,
+): McpProviderSessions["Service"] {
+  return {
+    ...sessions,
+    read: (id) =>
+      governed
+        ? sessions
+            .read(id)
+            .pipe(
+              Effect.map((session) =>
+                session?.tools ? { ...session, tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS } : session,
+              ),
+            )
+        : Effect.undefined,
+  };
+}
 
 export const isolatedEnvironment = Effect.fn("OMP.isolatedEnvironment")(function* (
   wire: AcpWireSession,

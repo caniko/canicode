@@ -50,6 +50,7 @@ struct State {
     failure: Option<&'static str>,
     usage: Option<Usage>,
     requests: Vec<Value>,
+    seen_requests: BTreeSet<String>,
     effective: Option<String>,
     hint: Option<&'static str>,
     cancel: CancellationToken,
@@ -229,16 +230,12 @@ impl<U: Upstream> Guard<U> {
         state.in_flight = false;
         if state.cancel.is_cancelled() { return Ok(error(409, "CANCELLED")); }
         match result {
-            Ok((response, usage, effective)) => {
-                if let Some(total) = &mut state.usage { total.add(usage); } else { state.usage = Some(usage); }
-                state.effective = effective;
-                Ok(response)
-            }
+            Ok(response) => Ok(response),
             Err(code) => { state.failure = Some(code); Ok(error(400, code)) }
         }
     }
 
-    async fn exchange(&self, req: HttpRequest<Incoming>) -> Check<(Response<Full<Bytes>>, Usage, Option<String>)> {
+    async fn exchange(&self, req: HttpRequest<Incoming>) -> Check<Response<Full<Bytes>>> {
         if req.method() != "POST" || req.uri() != "/v1/responses" || req.uri().authority().is_some()
             || req.headers().get("host").is_none_or(|h| h != self.host.as_str()) || req.headers().contains_key("content-encoding") {
             return Err("UNVERIFIED_ROUTE");
@@ -262,8 +259,7 @@ impl<U: Upstream> Guard<U> {
             }
         }
         if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
-            tools.retain(|t| t["name"].as_str().is_none_or(|name|
-                !forbidden(name) && self.profile.tools.iter().any(|allowed| name == allowed)));
+            tools.retain(|t| t["name"].as_str().is_none_or(|name| self.profile.permits_tool(name)));
         }
         let mut session = self.history.lock().await;
         let (history, phase, hints) = &mut *session;
@@ -280,7 +276,21 @@ impl<U: Upstream> Guard<U> {
         let mut bytes = timeout(Duration::from_millis(3_600_000 - phase.active_ms), self.upstream.request("/v1/responses", Some(body))).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??;
         phase.active_ms += start.elapsed().as_millis() as u64;
         let stream = body["stream"] == true;
-        let mut response: Value = if stream { terminal(&bytes)? } else { serde_json::from_slice(&bytes).map_err(|_| "TRUNCATED_TRANSPORT")? };
+        let mut response: Value = if stream {
+            match terminal(&bytes) {
+                Ok(response) => response,
+                Err(code) => {
+                    if let Some(response) = failed_stream_receipt(&bytes) {
+                        if let Ok(id) = response_identity(&response, body) {
+                            self.record_receipt(&request, &response, id)?;
+                        }
+                    }
+                    return Err(code);
+                }
+            }
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| "TRUNCATED_TRANSPORT")?
+        };
         if matches!(request.mode, Mode::Background2h | Mode::Background8h) {
             let id = response["id"].as_str().ok_or("INVALID_PROVIDER_ID")?.to_owned();
             let mut job = Job::new(request.mode, &id, None)?;
@@ -294,19 +304,54 @@ impl<U: Upstream> Guard<U> {
                 if response["id"] != id { return Err("UNVERIFIED_JOB"); }
             }
         }
+        let accounting = response_identity(&response, body).and_then(|id| {
+            self.record_receipt(&request, &response, id)?;
+            Ok(id)
+        });
         let hint = self.profile.inspect_output(hints, &response)?;
-        let usage = history.commit(&request, &response)?;
+        completed(&response, body)?;
+        history.accept(&request, &response, accounting?);
         {
             let mut state = self.state.lock().map_err(|_| "WIRE_UNAVAILABLE")?;
-            state.requests.push(json!({"requestId":response["id"], "usage":usage}));
             state.pending_tool = response["output"].as_array().is_some_and(|items|
                 items.iter().any(|item| item["type"] == "function_call"));
             if hint.is_some() { state.hint = hint; }
         }
         let content_type = if stream { "text/event-stream" } else { "application/json" };
-        let result = Response::builder().header("content-type", content_type).body(Full::new(bytes)).map_err(|_| "INVALID_RESPONSE")?;
-        Ok((result, usage, request.effective_effort))
+        Response::builder().header("content-type", content_type).body(Full::new(bytes)).map_err(|_| "INVALID_RESPONSE")
     }
+
+    fn record_receipt(&self, request: &Request, response: &Value, id: &str) -> Check<()> {
+        let usage = response_usage(response);
+        let mut state = self.state.lock().map_err(|_| "WIRE_UNAVAILABLE")?;
+        if !state.seen_requests.insert(id.to_owned()) {
+            return Err("UNVERIFIED_RESPONSE");
+        }
+        state.requests.push(json!({"requestId":id, "usage":usage}));
+        if let Some(total) = &mut state.usage { total.add(usage); } else { state.usage = Some(usage); }
+        state.effective.clone_from(&request.effective_effort);
+        Ok(())
+    }
+}
+
+// Output validation can stop before the terminal event (e.g. on a refusal delta).
+// Recover accounting only from an unambiguous terminal envelope, never from deltas.
+fn failed_stream_receipt(bytes: &[u8]) -> Option<Value> {
+    let mut response = None;
+    for data in std::str::from_utf8(bytes).ok()?.lines().filter_map(|line| line.strip_prefix("data:").map(str::trim)) {
+        if data == "[DONE]" && response.is_some() { continue; }
+        if response.is_some() { return None; }
+        let mut event: Value = serde_json::from_str(data).ok()?;
+        let status = match event["type"].as_str() {
+            Some("response.completed") => "completed",
+            Some("response.incomplete") => "incomplete",
+            Some("response.failed") => "failed",
+            _ => continue,
+        };
+        if event["response"]["status"] != status { return None; }
+        response = Some(event["response"].take());
+    }
+    response
 }
 
 // No token, patch, or tool delta crosses the boundary before the terminal event.
@@ -374,16 +419,20 @@ fn bind(mut profile: Profile, model: &str, admission: Option<&str>) -> Result<Pr
         let plan = pack.route(&req).map_err(anyhow::Error::msg)?;
         ensure!(receipt["plan"] == json!(plan), "stale admission");
         profile.effort = serde_json::from_value(json!(req.effort))?;
-        let role: String = serde_json::from_value(json!(req.role))?;
-        if role == "reviewer" {
-            ensure!(profile.runtime_mode == "approval-required", "review requires isolation");
-            profile.tools.retain(|t| t == "read");
-            profile.approvals.retain(|tool, _| tool == "read");
-        }
-        (plan.route, role)
+        (plan.route, req.role)
     } else {
-        ("primary".to_owned(), "main".to_owned())
+        ("primary".to_owned(), Role::Main)
     };
+    if role == Role::Reviewer {
+        ensure!(profile.runtime_mode == "approval-required", "review requires isolation");
+        profile.tools.retain(|t| t == "read");
+        profile.approvals.retain(|tool, _| tool == "read");
+    } else if role == Role::Leaf {
+        profile.tools.retain(|t| t != T3_DELEGATE);
+        profile.approvals.remove(T3_DELEGATE);
+    }
+    let prompt_role: String = serde_json::from_value(json!(role))?;
+    profile.role = Some(role);
     let binding = pack.binding(&route)?;
     ensure!(pack.supports(binding, &ExecutionModeBinding::Standard)
         && (model == binding.provider_model_id || model == binding.display_model_id), "unverified model");
@@ -392,7 +441,7 @@ fn bind(mut profile: Profile, model: &str, admission: Option<&str>) -> Result<Pr
     profile.configuration_update &= matches!(binding.configuration_update, ObservationStatus::Supported);
     profile.batch &= binding.batch_verified;
     profile.windows.retain(|w| binding.discounted_background_windows.iter().any(|v| json!(v) == *w));
-    profile.developer.clone_from(pack.prompts.get(&role).context("unbound prompt")?);
-    profile.cache_key.push_str(&format!(":{}:{role}", pack.snapshot));
+    profile.developer.clone_from(pack.prompts.get(&prompt_role).context("unbound prompt")?);
+    profile.cache_key.push_str(&format!(":{}:{prompt_role}", pack.snapshot));
     Ok(profile)
 }

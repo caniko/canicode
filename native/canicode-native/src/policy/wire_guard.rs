@@ -5,7 +5,7 @@ mod transport;
 pub(crate) use transport::{Open, Sessions, Turn};
 pub use transport::terminal;
 
-use crate::contracts::canicode_policy::{EffortLevel, authorize_effort};
+use crate::contracts::canicode_policy::{EffortLevel, Role, authorize_effort};
 use crate::provider::acp::recovery::Authority;
 use crate::provider::acp::{OmpAcpSupport, Phase};
 use crate::provider::acp::output::{Hints, VisualPreferences, Worker};
@@ -37,6 +37,8 @@ pub struct Profile {
     tools: Vec<String>,
     worker: Option<Worker>,
     visual_preferences: Option<VisualPreferences>,
+    #[serde(skip)]
+    role: Option<Role>,
 }
 
 impl Profile {
@@ -49,7 +51,7 @@ impl Profile {
             || self.windows.iter().any(|w| !matches!(w.as_str(), "2h" | "8h"))
             || self.approvals.is_empty() || self.approvals.values().any(|v| !matches!(v.as_str(), "allow" | "ask" | "deny"))
             || (mode == "approval-required" && self.approvals.values().any(|v| v == "allow"))
-            || self.tools.iter().any(|t| forbidden(t) || !self.approvals.contains_key(t)) {
+            || self.tools.iter().any(|t| self.tool_forbidden(t) || !self.approvals.contains_key(t)) {
             return Err("UNVERIFIED_ROUTE");
         }
         Ok(())
@@ -67,6 +69,20 @@ impl Profile {
             "retry":{"enabled":false,"modelFallback":false,"fallbackChains":{"default":[]}},
             "task":{"maxRecursionDepth":0},"tools":{"approval":approval}
         }))
+    }
+
+    fn tool_forbidden(&self, name: &str) -> bool {
+        if name == T3_DELEGATE {
+            return self.worker.is_some()
+                || !matches!(self.role, Some(Role::Main | Role::Coordinator))
+                || !self.approvals.get(name).is_some_and(|approval| matches!(approval.as_str(), "ask" | "allow"));
+        }
+        forbidden(name)
+    }
+
+    fn permits_tool(&self, name: &str) -> bool {
+        !self.tool_forbidden(name) && self.tools.iter().any(|t| t == name)
+            && self.approvals.get(name).is_some_and(|approval| matches!(approval.as_str(), "ask" | "allow"))
     }
 
     pub fn admit_call(&self, active: bool, already_answered: bool, pending_tool: bool) -> Check<()> {
@@ -102,6 +118,9 @@ impl Profile {
         Ok(hints.inspect(self.visual_preferences.as_ref(), &text))
     }
 }
+
+// OMP 19.4 mints mcp__<sanitized server>_<tool> for the host-injected t3-code server.
+const T3_DELEGATE: &str = "mcp__t3_code_delegate_task";
 
 fn forbidden(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -183,7 +202,7 @@ impl History {
                 for tool in tools.as_array().ok_or("INVALID_TOOLS")? {
                     fields(tool, &["type", "name", "description", "parameters", "strict"])?;
                     let name = tool["name"].as_str().ok_or("INVALID_TOOLS")?;
-                    if tool["type"] != "function" || forbidden(name) || !profile.tools.iter().any(|t| t == name) || profile.approvals.get(name).is_none_or(|v| v == "deny") {
+                    if tool["type"] != "function" || !profile.permits_tool(name) {
                         return Err("TOOL_DENIED");
                     }
                 }
@@ -237,15 +256,19 @@ impl History {
     }
 
     pub fn commit(&mut self, request: &Request, response: &Value) -> Check<Usage> {
-        let usage = completed(response, &request.body)?;
-        let id = response["id"].as_str().filter(|s| !s.is_empty()).ok_or("UNVERIFIED_RESPONSE")?;
+        completed(response, &request.body)?;
+        let id = response_identity(response, &request.body)?;
+        self.accept(request, response, id);
+        Ok(response_usage(response))
+    }
+
+    fn accept(&mut self, request: &Request, response: &Value, id: &str) {
         self.response_id = (request.body["store"] == true).then(|| id.to_owned());
         self.tools = Some(hash(&request.body["tools"]));
         self.effective_effort.clone_from(&request.effective_effort);
         if request.body.get("previous_response_id").is_none() { self.prefix.clear(); }
         self.prefix.extend(request.body["input"].as_array().unwrap().iter().map(hash));
         self.prefix.extend(response["output"].as_array().unwrap().iter().map(hash));
-        Ok(usage)
     }
 }
 
@@ -301,11 +324,15 @@ impl Usage {
     }
 }
 
-fn completed(response: &Value, body: &Value) -> Check<Usage> {
-    OmpAcpSupport::require_complete(response["status"].as_str().unwrap_or_default(), !response["incomplete_details"].is_null() || !response["error"].is_null(), true)?;
+fn response_identity<'a>(response: &'a Value, body: &Value) -> Check<&'a str> {
     if response.get("service_tier").is_some_and(|v| v != "default") || response.get("model").is_some_and(|v| v != &body["model"]) {
         return Err("ROUTE_MISMATCH");
     }
+    response["id"].as_str().filter(|s| !s.trim().is_empty()).ok_or("UNVERIFIED_RESPONSE")
+}
+
+fn completed(response: &Value, body: &Value) -> Check<()> {
+    OmpAcpSupport::require_complete(response["status"].as_str().unwrap_or_default(), !response["incomplete_details"].is_null() || !response["error"].is_null(), true)?;
     let output = response["output"].as_array().ok_or("INCOMPLETE_OUTPUT")?;
     let mut deliverable = false;
     for item in output {
@@ -323,7 +350,8 @@ fn completed(response: &Value, body: &Value) -> Check<Usage> {
                 let args: Value = serde_json::from_str(item["arguments"].as_str().ok_or("INCOMPLETE_OUTPUT")?).map_err(|_| "INCOMPLETE_OUTPUT")?;
                 let tool = body["tools"].as_array().and_then(|tools| tools.iter().find(|t| t["name"] == item["name"]))
                     .ok_or("TOOL_DENIED")?;
-                if !args.is_object() || !item["name"].as_str().is_some_and(|n| !forbidden(n))
+                // Every request tool was already checked against the trusted profile.
+                if !args.is_object()
                     || tool["parameters"]["required"].as_array().is_some_and(|names| names.iter().any(|name|
                         name.as_str().is_none_or(|key| args.get(key).is_none_or(Value::is_null)))) {
                     return Err("TOOL_DENIED");
@@ -334,11 +362,15 @@ fn completed(response: &Value, body: &Value) -> Check<Usage> {
         }
     }
     if !deliverable { return Err("INCOMPLETE_OUTPUT"); }
+    Ok(())
+}
+
+fn response_usage(response: &Value) -> Usage {
     let usage = &response["usage"];
-    Ok(Usage {
+    Usage {
         input_tokens: usage["input_tokens"].as_u64(), output_tokens: usage["output_tokens"].as_u64(),
         cached_read_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
         cached_write_tokens: usage["input_tokens_details"]["cache_write_tokens"].as_u64(),
         thought_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
-    })
+    }
 }

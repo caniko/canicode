@@ -1,11 +1,62 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId, McpServerName, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { acpMcpContext } from "@t3tools/provider-acp/server/adapter";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { AcpWireSession } from "@t3tools/provider-core/server/ProviderHost";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { AcpTransportError } from "effect-acp/errors";
-import { guardedRuntime, isolatedEnvironment } from "./wireSession.ts";
+import { guardedRuntime, isolatedEnvironment, wireMcpSessions } from "./wireSession.ts";
+
+it.effect("only the host MCP bridge survives managed activation and credential refresh", () =>
+  Effect.gen(function* () {
+    const sessions = yield* McpProviderSessions.McpProviderSessions;
+    const threadId = ThreadId.make("managed");
+    const governed = wireMcpSessions(sessions, true);
+    const endpoint = "http://127.0.0.1:23456/mcp";
+    for (const authorizationHeader of ["Bearer initial", "Bearer refreshed"]) {
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("local"),
+        providerInstanceId: ProviderInstanceId.make("omp"),
+        threadId,
+        providerSessionId: "session",
+        endpoint,
+        authorizationHeader,
+        browserToolsAvailable: false,
+        tools: {
+          servers: [
+            {
+              name: McpServerName.make("t3_code"),
+              transport: { type: "http", url: `${endpoint}/up/other`, headers: [] },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "other",
+        },
+      });
+      const context = acpMcpContext(
+        yield* governed.read(threadId),
+        { command: "t3", entrypoint: undefined },
+        true,
+        undefined,
+        undefined,
+      );
+      expect(context.httpServers).toEqual([
+        {
+          type: "http",
+          name: "t3-code",
+          url: endpoint,
+          headers: [{ name: "Authorization", value: authorizationHeader }],
+        },
+      ]);
+      expect(context.servers.map((s) => s.name)).toEqual(["t3-code"]);
+      expect(context.acpServers.map((s) => s.name)).toEqual(["t3-code"]);
+      expect(yield* wireMcpSessions(sessions, false).read(threadId)).toBeUndefined();
+    }
+  }).pipe(Effect.provide(McpProviderSessions.layer)),
+);
 
 const session: AcpWireSession = {
   baseUrl: "http://127.0.0.1:23456/v1",
