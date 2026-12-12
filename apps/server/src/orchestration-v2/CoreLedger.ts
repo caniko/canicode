@@ -217,7 +217,7 @@ export function ledger(sql: SqlClient.SqlClient) {
     }>`SELECT logical_operation_id FROM core_operation WHERE objective_id=${owner} AND effect_state IN ('in_flight','uncertain')`;
     const work = yield* sql<{
       work_item_id: string;
-    }>`SELECT work_item_id FROM core_work_item WHERE objective_id=${owner} AND group_id IS NOT NULL AND state NOT IN ('completed','cancelled')`;
+    }>`SELECT work_item_id FROM core_work_item WHERE objective_id=${owner} AND group_id IS NOT NULL AND state NOT IN ('completed','cancelled','failed')`;
     return { gates, operations, work };
   });
   const start = (taskId: string, epoch: number, kind: string, request: unknown) =>

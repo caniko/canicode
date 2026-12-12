@@ -18,17 +18,21 @@ const decodePrediction = Schema.decodeUnknownEffect(
 );
 const decodeRestored = Schema.decodeUnknownEffect(Schema.Struct({ restored: Schema.String }));
 const routeSchema = Schema.Struct({
+  maxActiveLeaves: Schema.optionalKey(Schema.Int),
   plan: Schema.optional(planSchema),
   prompt: Schema.optional(Schema.String),
   deny: Schema.optional(Schema.String),
 });
-export interface Admission {
-  pack: string;
-  version: string;
-  snapshot: string;
-  input: unknown;
-  plan: typeof planSchema.Type;
-}
+export const Admission = Schema.Struct({
+  pack: Schema.String,
+  version: Schema.String,
+  snapshot: Schema.String,
+  input: Schema.Unknown,
+  plan: planSchema,
+  // Previously acknowledged launches predate the limit and can still be replayed.
+  maxActiveLeaves: Schema.optionalKey(Schema.Int),
+});
+export type Admission = typeof Admission.Type;
 const stateSchema = Schema.Struct({
   spec: Schema.Struct({
     name: Schema.String,
@@ -136,6 +140,10 @@ export function policySink(
     const route = yield* Schema.decodeUnknownEffect(routeSchema)(result);
     if (route.deny || !route.plan || !route.prompt)
       return yield* denied(route.deny ?? "INVALID_POLICY");
+    const { maxActiveLeaves } = route;
+    if (maxActiveLeaves === undefined || maxActiveLeaves < 1)
+      return yield* denied("INVALID_POLICY");
+    const admission = { pack, version, snapshot, input, plan: route.plan, maxActiveLeaves };
     if (role === "reviewer") {
       const owner = yield* db.task(parent);
       if (owner?.role !== "main") return yield* denied("DELEGATION_DENIED");
@@ -143,14 +151,32 @@ export function policySink(
         yield* facts(`risk:${owner.objective_id}`),
       );
       return {
-        admission: { pack, version, snapshot, input, plan: route.plan },
+        admission,
         prompt: `${route.prompt}\n\n${encode(scope)}`,
       };
     }
-    return {
-      admission: { pack, version, snapshot, input, plan: route.plan },
-      prompt: route.prompt,
-    };
+    return { admission, prompt: route.prompt };
+  });
+  const checkCapacity = Effect.fn("Policy.checkCapacity")(function* (
+    owner: string,
+    children: readonly Child[],
+  ) {
+    let leaves = 0;
+    let limit: number | undefined;
+    for (const child of children) {
+      if (child.role === "leaf") leaves++;
+      if (!child.admission) continue;
+      const cap = child.admission.maxActiveLeaves;
+      if (cap === undefined || cap < 1 || (limit !== undefined && cap !== limit))
+        return yield* denied("INVALID_POLICY");
+      limit = cap;
+    }
+    if (limit === undefined || !leaves) return;
+    const [active] = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
+      FROM core_work_item w JOIN core_task t ON t.task_id=w.active_task_id
+      WHERE w.objective_id=${owner} AND t.role='leaf'
+        AND w.state IN ('reserved','running','replacing','verifying')`;
+    if (!active || active.count + leaves > limit) return yield* denied("ACTIVE_LEAF_LIMIT");
   });
   const requireGate = (owner: string, revision: string, id: string, authority: string) =>
     db.addGate({ objective: owner, revision, id, authority, kind: "required_check" });
@@ -596,6 +622,7 @@ export function policySink(
   });
   return {
     plan,
+    checkCapacity,
     record,
     terminal,
     inspect,

@@ -161,7 +161,8 @@ pub fn evaluate(request:Value)->Result<Value>{
         Some("route")=>{
             let req:RouteRequest=serde_json::from_value(input.clone())?;
             match pack.route(&req){
-                Ok(plan)=>json!({"plan":plan,"prompt":pack.prompts.get(json!(req.role).as_str().context("role")?)}),
+                Ok(plan)=>json!({"plan":plan,"prompt":pack.prompts.get(json!(req.role).as_str().context("role")?),
+                    "maxActiveLeaves":pack.document.settings.delegation.max_active_leaves}),
                 Err(code)=>json!({"deny":code}),
             }
         },
@@ -196,6 +197,7 @@ pub(super) fn hook(call:&HookRpcRequest,snapshots:&BTreeMap<String,Value>)->Resu
             let TargetRequest::Explicit{route_id,effort,grant_ref}=&child.target else {bail!("unresolved route")};
             let receipt=&proof[&child.child_key];
             ensure!(receipt["snapshot"]==pack.snapshot,"stale policy");
+            ensure!(receipt["maxActiveLeaves"]==pack.document.settings.delegation.max_active_leaves,"stale delegation limit");
             let req:RouteRequest=serde_json::from_value(receipt["input"].clone())?;
             let plan=pack.route(&req).map_err(anyhow::Error::msg)?;
             ensure!(plan.route==*route_id && req.effort==*effort && req.role==child.role && req.grant==grant_ref.is_some(),"admission mismatch");

@@ -19,6 +19,7 @@ import {
   EventId,
   NodeId,
   MessageId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
@@ -423,6 +424,89 @@ it.effect(
 );
 
 it.effect(
+  "acknowledged policy children replay at capacity and release one slot on completion",
+  () =>
+    Effect.gen(function* () {
+      const { sql, core, sink, time, threadId, finish } = yield* rig;
+      const leaf = (key: string): Child => ({
+        ...child(key),
+        admission: {
+          pack: "test",
+          version: "1",
+          snapshot: "v1",
+          maxActiveLeaves: 2,
+          input: { role: "leaf", effort: "medium" },
+          plan: {
+            driver: "acp",
+            route: "route",
+            model: "model",
+            inspection: false,
+            prediction: { cost: 1 },
+          },
+        },
+      });
+      const a = leaf("a");
+      const b = leaf("b");
+      const next = { ...batch(leaf("c")), id: "next" };
+      yield* core.reserve(batch(a, b));
+      yield* core.launch(threadId, a);
+      const id = ThreadId.make(a.id);
+      const instanceId = ProviderInstanceId.make("instance");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("created:a"),
+            type: "thread.created",
+            threadId: id,
+            occurredAt: time,
+            payload: {
+              id,
+              createdBy: "agent",
+              creationSource: "server",
+              projectId: ProjectId.make("project"),
+              title: a.key,
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model: "model" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: threadId,
+                rootThreadId: threadId,
+                relationshipToParent: "subagent",
+              },
+              forkedFrom: { type: "node", nodeId: NodeId.make(a.node) },
+              createdAt: time,
+              updatedAt: time,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          },
+        ],
+      });
+      const accepted = yield* core.accepted(a.id, a.request);
+      yield* core.reserve(batch(accepted, b));
+      assert.equal(
+        (yield* Effect.flip(core.accepted(a.id, { key: "changed" }))).message,
+        "IDEMPOTENCY_CONFLICT",
+      );
+      assert.equal((yield* Effect.flip(core.reserve(next))).message, "ACTIVE_LEAF_LIMIT");
+      assert.deepStrictEqual(yield* sql`SELECT * FROM core_group WHERE group_id='next'`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM core_outbox WHERE event_id='next'`, []);
+      yield* finish(a.id);
+      yield* core.reserve(next);
+      assert.deepStrictEqual(yield* sql`SELECT state FROM core_outbox WHERE event_id='next'`, [
+        { state: "pending" },
+      ]);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
   "C2-06 C2-08 C5-04 replacements fence predecessors, retain retry lineage and preserve terminal failures",
   () =>
     Effect.gen(function* () {
@@ -470,6 +554,19 @@ it.effect(
         },
       ]);
       assert.deepStrictEqual(yield* core.delivery("node:a", "completed"), []);
+      yield* db.addGate({
+        id: "verification",
+        objective: "parent",
+        revision: "rev",
+        kind: "required_check",
+        authority: "runner",
+      });
+      assert.equal(
+        (yield* Effect.flip(core.prepareSettlement("blocked", "parent"))).message,
+        "PENDING_GATE",
+      );
+      yield* db.resolve("runner", "verification", "rev", "green");
+      yield* core.prepareSettlement("after-failure", "parent");
     }).pipe(Effect.provide(layer)),
 );
 
@@ -826,6 +923,15 @@ policyTest(
       const next = { ...(yield* planned("b")), scope: first.scope };
       assert.equal(first.route, "budget");
       assert.equal(next.route, "primary");
+      const extra = yield* Effect.forEach(["c", "d", "e", "f"], (id) => planned(id));
+      assert.equal(
+        (yield* Effect.flip(core.reserve(batch(first, ...extra)))).message,
+        "ACTIVE_LEAF_LIMIT",
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM core_outbox WHERE action_kind='delegate'`,
+        [],
+      );
       yield* core.reserve(batch(first));
       const attempt = yield* db.start("a", 0, "build", {});
       yield* db.finish(attempt, { kind: "verified_no_effect", adapter: "runner", ref: "receipt" });

@@ -16,7 +16,7 @@ import {
   type Child,
   type Role,
 } from "./CoreLedger.ts";
-import { policySink, type ReviewScope } from "./PolicySink.ts";
+import { Admission, policySink, type ReviewScope } from "./PolicySink.ts";
 
 interface Batch {
   id: string;
@@ -40,6 +40,7 @@ const decodeChild = Schema.decodeEffect(
       key: Schema.String,
       role: Schema.Literals(["leaf", "reviewer", "coordinator"]),
       route: Schema.String,
+      admission: Schema.optionalKey(Admission),
       effort: Schema.String,
       grant: Schema.NullOr(Schema.String),
       scope: Schema.Struct({
@@ -298,6 +299,7 @@ export class CoreSink {
           if (hook.result.decision !== "allow") return hook.result.code;
           if (!(yield* db.event(owner, batch.id, "delegation.reserved", { digest: digest(batch) })))
             return null;
+          yield* pack.checkCapacity(owner, batch.children);
           yield* sql`INSERT INTO core_group(group_id,objective_id,dispatch_key,request_sha256,state,wake_policy,deadline_at)
           VALUES(${batch.id},${owner},${batch.id},${digest(batch)},'reserved',${req.wake_policy},${DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }))})`;
           for (const c of batch.children) {
