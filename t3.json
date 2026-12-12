@@ -1,6 +1,6 @@
 {
   "$schema": "./t3.schema.json",
-  "iconPath": "assets/dev/blueprint-web-apple-touch-180.png",
+  "iconPath": "assets/brand/generated/icon-180.png",
   "scripts": [
     {
       "name": "Dev",
