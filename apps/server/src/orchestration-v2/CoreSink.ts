@@ -33,6 +33,12 @@ type Method =
   | "on_verification_result";
 const terminal = ["completed", "cancelled", "failed", "blocked"];
 const decodeDecision = Schema.decodeEffect(Schema.fromJsonString(coreDecision));
+const unavailable = {
+  decision: "error",
+  code: "POLICY_UNAVAILABLE",
+  implementation: "builtin",
+  result: null,
+} as const;
 const decodeChild = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -137,6 +143,7 @@ export class CoreSink {
   readonly accepted;
   readonly launch;
   readonly delivery;
+  readonly heldSuccessors;
   readonly expire;
   readonly prepareSettlement;
   readonly project;
@@ -229,31 +236,32 @@ export class CoreSink {
         decision_ref: string;
       }>`SELECT request_sha256,decision_ref FROM core_hook_audit WHERE hook_call_id=${callId}`;
       if (old && old.request_sha256 !== hash) return yield* denied("IDEMPOTENCY_CONFLICT");
-      const result: typeof coreDecision.Type = old
-        ? yield* decodeDecision(old.decision_ref)
-        : native
-          ? yield* native.invokeCore({ call, snapshots }).pipe(
-              Effect.orElseSucceed(
-                () =>
-                  ({
-                    decision: "error",
-                    code: "POLICY_UNAVAILABLE",
-                    implementation: "builtin",
-                    result: null,
-                  }) as const,
-              ),
-            )
-          : {
-              decision:
-                method === "on_turn_completed"
-                  ? "ack"
-                  : method === "on_verification_result"
-                    ? "follow_up"
-                    : "allow",
-              implementation: "builtin",
-              code: "CORE_ONLY",
-              result: method === "on_verification_result" ? [] : null,
-            };
+      let result: typeof coreDecision.Type;
+      if (old) {
+        result = yield* decodeDecision(old.decision_ref);
+      } else if (native?.hasTransport) {
+        result = yield* native
+          .invokeCore({ call, snapshots })
+          .pipe(Effect.orElseSucceed(() => unavailable));
+      } else {
+        const env = yield* HostProcess.Environment;
+        result =
+          env.CANICODE_POLICY_PACK !== undefined ||
+          env.CANICODE_CORE_PLUGIN !== undefined ||
+          env.CANICODE_CORE_RULES !== undefined
+            ? unavailable
+            : {
+                decision:
+                  method === "on_turn_completed"
+                    ? "ack"
+                    : method === "on_verification_result"
+                      ? "follow_up"
+                      : "allow",
+                implementation: "builtin",
+                code: "CORE_ONLY",
+                result: method === "on_verification_result" ? [] : null,
+              };
+      }
       const elapsed = (yield* Clock.currentTimeMillis) - start;
       const audit = Effect.gen(function* () {
         if (old) return;
@@ -661,6 +669,17 @@ export class CoreSink {
           yield* sql`UPDATE core_task SET state='launching' WHERE task_id=${child.id}`;
         }),
       );
+    // Successors drain committed results. A final wake key closes initial planning,
+    // not delivery of a group that finished while another wake owned the cohort.
+    this.heldSuccessors = Effect.fn("Core.heldSuccessors")(function* (children: readonly string[]) {
+      const held = yield* sql<{ task_id: string }>`
+        SELECT t.task_id FROM core_task t
+        JOIN core_work_item w ON w.work_item_id=t.work_item_id
+        JOIN core_group g ON g.group_id=w.group_id
+        WHERE t.task_id IN ${sql.in(children)} AND g.wake_policy='group_all'
+          AND (w.active_task_id IS NOT t.task_id OR g.state NOT IN ('completed','failed'))`;
+      return new Set(held.map((row) => row.task_id));
+    });
     this.delivery = Effect.fn("Core.delivery")(function* (node: string, status: string) {
       const slots = yield* sql<{
         node: string;

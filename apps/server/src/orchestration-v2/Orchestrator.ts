@@ -2408,6 +2408,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     });
 
+  const successorTaskIds = Effect.fn("Orchestrator.successorTaskIds")(function* (
+    tasks: readonly OrchestrationV2Subagent[],
+    parentRunId: RunId,
+    eligible: (task: OrchestrationV2Subagent) => boolean,
+  ) {
+    const pending = tasks.filter(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.runId === parentRunId &&
+        isTerminalDelegatedTaskStatus(task.status) &&
+        eligible(task),
+    );
+    const children = pending.flatMap((task) => task.childThreadId ?? []);
+    if (children.length === 0) return pending.map((task) => task.id);
+    const held = yield* mapDelegatedCompletionError(
+      (yield* eventSink.core).heldSuccessors(children),
+    );
+    return pending.flatMap((task) =>
+      task.childThreadId !== null && held.has(task.childThreadId) ? [] : task.id,
+    );
+  });
+
   /** Marks a wake the provider received delivered and reserves the next one for pending siblings. */
   const acceptDelegatedCompletionDelivery = Effect.fn(
     "Orchestrator.acceptDelegatedCompletionDelivery",
@@ -2441,16 +2463,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const parentIsLive = hasLiveRun({ runs: [parentRun] });
     const pendingTaskIds =
       projection.thread.archivedAt === null && projection.thread.deletedAt === null
-        ? projection.subagents
-            .filter(
-              (task) =>
-                task.origin === "app_owned" &&
-                task.runId === parentRun.id &&
-                task.completionDelivery?.state === "pending" &&
-                isTerminalDelegatedTaskStatus(task.status) &&
-                (!parentIsLive || task.completionWake === "always"),
-            )
-            .map((task) => task.id)
+        ? yield* successorTaskIds(
+            projection.subagents,
+            parentRun.id,
+            (task) =>
+              task.completionDelivery?.state === "pending" &&
+              (!parentIsLive || task.completionWake === "always"),
+          )
         : [];
     const nextDelivery =
       pendingTaskIds.length === 0
@@ -17531,16 +17550,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         observedByRunId: null,
       });
     }
-    const pendingTaskIds = projection.subagents
-      .filter(
-        (task) =>
-          task.origin === "app_owned" &&
-          task.runId === parentRun.id &&
-          isTerminalDelegatedTaskStatus(task.status) &&
-          (task.completionDelivery?.state === "pending" ||
-            nextTaskStates.get(task.id)?.state === "pending"),
-      )
-      .map((task) => task.id);
+    const pendingTaskIds = yield* successorTaskIds(
+      projection.subagents,
+      parentRun.id,
+      (task) =>
+        task.completionDelivery?.state === "pending" ||
+        nextTaskStates.get(task.id)?.state === "pending",
+    );
     const canReserveFollowUp =
       cohort.disposition === "open" &&
       projection.thread.archivedAt === null &&

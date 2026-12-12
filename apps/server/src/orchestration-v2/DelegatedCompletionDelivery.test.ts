@@ -213,7 +213,8 @@ const seedParentWithTerminalTask = (input: {
   readonly paperclipPolicy?: OrchestrationV2PaperclipPolicy;
   readonly siblingTasks?: ReadonlyArray<{
     readonly id: NodeId;
-    readonly deliveryState: "delivered" | "claimed";
+    readonly deliveryState: "delivered" | "claimed" | "pending";
+    readonly childThreadId?: ThreadId;
   }>;
   readonly now: DateTime.Utc;
 }) =>
@@ -319,7 +320,7 @@ const seedParentWithTerminalTask = (input: {
           },
         },
         ...[
-          { id: input.taskId, deliveryState: input.deliveryState },
+          { id: input.taskId, deliveryState: input.deliveryState, childThreadId: null },
           ...(input.siblingTasks ?? []),
         ].map((task) => ({
           id: EventId.make(`event:seed-task:${input.threadId}:${task.id}`),
@@ -340,7 +341,7 @@ const seedParentWithTerminalTask = (input: {
             driver,
             providerInstanceId: modelSelection.instanceId,
             providerThreadId: null,
-            childThreadId: null,
+            childThreadId: task.childThreadId ?? null,
             nativeTaskRef: null,
             prompt: "Inspect the delivered ownership edge.",
             title: null,
@@ -1538,6 +1539,41 @@ const seedRestartCancelledChild = (input: {
     return { taskId, childThreadId, childRunId };
   });
 
+const reserveGroup = (parent: ThreadId, id: string, names: string[]) =>
+  Effect.gen(function* () {
+    const core = yield* (yield* EventSink.EventSinkV2).core;
+    yield* core.reserve({
+      id,
+      parent,
+      revision: "rev",
+      grouped: true,
+      children: names.map((key) => ({
+        key,
+        id: `thread:${key}`,
+        node: `node:${key}`,
+        role: "leaf" as const,
+        scope: { isolation: "read_only" as const, paths: [] },
+        route: "route",
+        effort: "medium",
+        capability: "v1",
+        permissions: "restricted",
+        grant: null,
+        request: { key },
+      })),
+    });
+  });
+
+const pendingGroupMember = (parent: ThreadId) =>
+  Effect.gen(function* () {
+    const first = `${parent}-first`;
+    yield* reserveGroup(parent, `${parent}-busy`, [first, `${parent}-outstanding`]);
+    return {
+      id: NodeId.make(`node:${first}`),
+      childThreadId: ThreadId.make(`thread:${first}`),
+      deliveryState: "pending" as const,
+    };
+  });
+
 it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
   it.effect.each([
     { name: "an interrupt keeps", holdQueue: false, siblingFinishesFirst: false },
@@ -1564,6 +1600,7 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
         taskId: incomingTaskId,
         deliveryState: "claimed",
         deliveryTaskIds: [incomingTaskId],
+        siblingTasks: siblingFinishesFirst ? [yield* pendingGroupMember(threadId)] : [],
         completionWake: "always",
         now,
       });
@@ -1613,7 +1650,7 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
       });
       const seeded = yield* orchestrator.getThreadProjection(threadId);
       const origin = seeded.runs.find((run) => run.id === originRunId)!;
-      const sibling = seeded.subagents.find((task) => task.id !== incomingTaskId)!;
+      const sibling = seeded.subagents.find((task) => task.status === "running")!;
       yield* sink.write({
         events: [
           {
@@ -1791,12 +1828,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
       () =>
         Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const core = yield* (yield* EventSink.EventSinkV2).core;
           const now = yield* DateTime.now;
           const threadId = ThreadId.make("thread:group-all");
           const projectId = ProjectId.make("project:group-all");
           const runId = RunId.make("run:group-all");
           const rootNodeId = NodeId.make("node:group-all");
+          const pending = yield* pendingGroupMember(threadId);
           yield* seedParentWithTerminalTask({
             threadId,
             projectId,
@@ -1805,27 +1842,11 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             now,
             taskId: NodeId.make("node:group-seed"),
             deliveryState: "acknowledged",
+            completionWake: "always",
+            siblingTasks: [pending],
           });
           const names = ["group-first", "group-last"];
-          yield* core.reserve({
-            id: "group-all",
-            parent: threadId,
-            revision: "rev",
-            grouped: true,
-            children: names.map((key) => ({
-              key,
-              id: `thread:${key}`,
-              node: `node:${key}`,
-              role: "leaf" as const,
-              scope: { isolation: "read_only" as const, paths: [] },
-              route: "route",
-              effort: "medium",
-              capability: "v1",
-              permissions: "restricted",
-              grant: null,
-              request: { key },
-            })),
-          });
+          yield* reserveGroup(threadId, "group-all", names);
           for (const name of names) {
             yield* seedRestartCancelledChild({
               parentThreadId: threadId,
@@ -1879,6 +1900,10 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           });
           const accepted = yield* orchestrator.getThreadProjection(threadId);
           assert.deepEqual(states(accepted.subagents), ["delivered", "delivered"]);
+          assert.equal(
+            accepted.subagents.find((task) => task.id === pending.id)?.completionDelivery?.state,
+            "pending",
+          );
           assert.isNull(
             accepted.runs.find((run) => run.id === runId)?.delegatedCompletion?.delivery,
           );

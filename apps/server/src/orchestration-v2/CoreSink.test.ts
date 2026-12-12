@@ -687,6 +687,7 @@ it.effect(
         },
       ]);
       assert.deepStrictEqual(yield* core.delivery("node:a", "completed"), []);
+      assert.deepStrictEqual(yield* core.heldSuccessors(["a", "b", "replacement"]), new Set(["a"]));
       yield* db.addGate({
         id: "verification",
         objective: "parent",
@@ -786,6 +787,25 @@ it.effect(
       );
       assert.equal((yield* sql`SELECT * FROM core_grant WHERE revoked_at IS NOT NULL`).length, 1);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a server without a native transport admits only core-only delegations", () =>
+  Effect.gen(function* () {
+    const { core, sql } = yield* rig;
+    for (const setting of ["CANICODE_CORE_RULES", "CANICODE_CORE_PLUGIN", "CANICODE_POLICY_PACK"]) {
+      const error = yield* core
+        .reserve({ ...batch(child("a")), id: setting })
+        .pipe(
+          Effect.provideService(HostProcess.Environment, { [setting]: "configured" }),
+          Effect.flip,
+        );
+      assert.match(String(error), /POLICY_UNAVAILABLE/);
+    }
+    yield* core.reserve(batch(child("a"))).pipe(Effect.provideService(HostProcess.Environment, {}));
+    assert.deepStrictEqual(yield* sql`SELECT action_key FROM core_outbox`, [
+      { action_key: "launch:a" },
+    ]);
+  }).pipe(Effect.provide(layer.pipe(Layer.provide(CanicodeNativeClient.layerDisabled)))),
 );
 
 it.live("C6-01 C6-04 pinned audit order and stable action keys survive event redelivery", () =>
@@ -1163,6 +1183,7 @@ it.effect("C2-07 expired groups fence stale owners and publish a blocked bundle"
     assert.deepStrictEqual(yield* core.delivery(a.node, "completed"), []);
     yield* finish("a");
     assert.equal(yield* db.task("a"), undefined);
+    assert.isTrue((yield* core.heldSuccessors(["a"])).has("a"));
     assert.deepStrictEqual((yield* db.blockers("parent")).work, [{ work_item_id: "b" }]);
     assert.equal(
       (yield* Effect.flip(core.prepareSettlement("waiting", "parent"))).message,

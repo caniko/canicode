@@ -364,6 +364,7 @@ function makeClient(
     Protocol.processSnapshot,
   );
   return {
+    hasTransport: binary !== undefined || socketPath !== undefined,
     invokeCore: operation()("invokeCore", "core.invoke", Protocol.coreDecision),
     evaluatePolicy: operation()(
       "evaluatePolicy",

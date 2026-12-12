@@ -101,6 +101,9 @@ export interface OhMyPiAdapterV2Options {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapterV2>[0]["continuationRequests"];
 }
 
+const selectedEffort = (selection: AcpAdapterV2RuntimeInput["modelSelection"]) =>
+  selection?.options?.find(({ id }) => id === "thinking")?.value;
+
 function ompEnvironmentValue(env: NodeJS.ProcessEnv, name: string, windows: boolean) {
   return windows
     ? env[
@@ -185,7 +188,7 @@ function makeOmpRuntime(
             ) {
               return yield* spawnError("OMP wire: UNVERIFIED_ROUTE");
             }
-            const effort = modelSelection?.options?.find(({ id }) => id === "thinking")?.value;
+            const effort = selectedEffort(modelSelection);
             if (effort !== undefined && typeof effort !== "string") {
               return yield* spawnError("OMP wire: UNAUTHORIZED_EFFORT");
             }
@@ -437,7 +440,22 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
         ),
       )
     : makeAdapter;
-  return Object.assign(adapter, { supportsSubagentStop: stopSubagent !== undefined });
+  const planAcpTransition = adapter.planSelectionTransition;
+  // The wire profile is bound at startup. ACP config writes cannot reauthorize it.
+  const planSelectionTransition: typeof planAcpTransition = managed
+    ? (input) =>
+        input.current.model !== input.target.model ||
+        selectedEffort(input.current) !== selectedEffort(input.target)
+          ? Effect.succeed({
+              type: "reject" as const,
+              reason: "Start a new managed OMP session to change the model or thinking level.",
+            })
+          : planAcpTransition(input)
+    : planAcpTransition;
+  return Object.assign(adapter, {
+    planSelectionTransition,
+    supportsSubagentStop: stopSubagent !== undefined,
+  });
 });
 
 export type OhMyPiAdapterV2DriverEnv =
