@@ -22,8 +22,35 @@ const HOST: &str = "api.openai.com";
 pub(crate) struct Open {
     binary: String,
     runtime_mode: String,
+    effort: Option<String>,
     model: Option<String>,
     admission: Option<String>,
+}
+
+impl Open {
+    fn bind_profile(&self, mut profile: Profile, governed: bool) -> Result<Profile> {
+        #[cfg(feature="policy-openai")]
+        if governed {
+            return bind(
+                crate::policy::openai::active()?,
+                profile,
+                self.model.as_deref().context("missing model")?,
+                self.effort.as_deref(),
+                self.admission.as_deref(),
+            );
+        }
+        ensure!(!governed && self.model.is_none() && self.admission.is_none(), "policy host mismatch");
+        if let Some(effort) = self.effort.as_deref() {
+            select_effort(&mut profile, effort)?;
+        }
+        Ok(profile)
+    }
+}
+
+fn select_effort(profile: &mut Profile, effort: &str) -> Result<()> {
+    ensure!(profile.allowed_efforts.iter().any(|e| e == effort), "UNAUTHORIZED_EFFORT");
+    profile.effort.replace_range(.., effort);
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -104,15 +131,7 @@ impl Sessions {
         ensure!(self.0.len() < 64, "wire session limit");
         let (profile, upstream) = tokio::task::spawn_blocking(move || {
             let profile: Profile = serde_json::from_slice(&std::fs::read(std::env::var_os("CANICODE_OMP_WIRE_PROFILE").context("wire profile unavailable")?)?)?;
-            #[cfg(feature="policy-openai")]
-            let profile = if std::env::var_os("CANICODE_POLICY_PACK").is_some() {
-                bind(profile, input.model.as_deref().context("missing model")?, input.admission.as_deref())?
-            } else {
-                ensure!(input.model.is_none() && input.admission.is_none(), "policy host mismatch");
-                profile
-            };
-            #[cfg(not(feature="policy-openai"))]
-            ensure!(input.model.is_none() && input.admission.is_none() && std::env::var_os("CANICODE_POLICY_PACK").is_none(), "pack unavailable");
+            let profile = input.bind_profile(profile, std::env::var_os("CANICODE_POLICY_PACK").is_some())?;
             profile.verify(&input.binary, &input.runtime_mode).map_err(anyhow::Error::msg)?;
             Ok::<_, anyhow::Error>((profile, Provider::load()?))
         }).await??;
@@ -426,20 +445,37 @@ pub fn terminal(bytes: &[u8]) -> Check<Value> {
 }
 
 #[cfg(feature="policy-openai")]
-fn bind(mut profile: Profile, model: &str, admission: Option<&str>) -> Result<Profile> {
-    use crate::policy::{openai::{active, RouteRequest}, pack_settings::{ExecutionModeBinding, ObservationStatus}};
-    let pack = active()?;
-    let (route, role) = if let Some(raw) = admission {
-        let receipt: Value = serde_json::from_str(raw)?;
+fn bind(
+    pack: &crate::policy::openai::Pack,
+    mut profile: Profile,
+    model: &str,
+    effort: Option<&str>,
+    admission: Option<&str>,
+) -> Result<Profile> {
+    use crate::policy::{openai::RouteRequest, pack_settings::{ExecutionModeBinding, ObservationStatus}};
+    let receipt: Option<Value> = admission.map(serde_json::from_str).transpose()?;
+    let req: RouteRequest = if let Some(receipt) = &receipt {
         ensure!(receipt["snapshot"] == pack.snapshot, "stale policy");
-        let req: RouteRequest = serde_json::from_value(receipt["input"].clone())?;
-        let plan = pack.route(&req).map_err(anyhow::Error::msg)?;
-        ensure!(receipt["plan"] == json!(plan), "stale admission");
-        profile.effort = serde_json::from_value(json!(req.effort))?;
-        (plan.route, req.role)
+        serde_json::from_value(receipt["input"].clone())?
     } else {
-        ("primary".to_owned(), Role::Main)
+        let selected = effort.unwrap_or(&profile.effort);
+        RouteRequest {
+            model: Some(model.to_owned()),
+            role: Role::Main,
+            effort: serde_json::from_value(json!(selected)).map_err(|_| anyhow::anyhow!("UNAUTHORIZED_EFFORT"))?,
+            mode: ExecutionModeBinding::Standard,
+            grant: false,
+            isolated_read_only: false,
+            forecast: None,
+        }
     };
+    let plan = pack.route(&req).map_err(anyhow::Error::msg)?;
+    let selected: String = serde_json::from_value(json!(req.effort))?;
+    if let Some(receipt) = receipt {
+        ensure!(receipt["plan"] == json!(plan), "stale admission");
+        ensure!(effort.is_none_or(|e| e == selected), "UNAUTHORIZED_EFFORT");
+    }
+    let role = req.role;
     if role == Role::Reviewer {
         ensure!(profile.runtime_mode == "approval-required", "review requires isolation");
         profile.tools.retain(|t| t == "read");
@@ -450,11 +486,12 @@ fn bind(mut profile: Profile, model: &str, admission: Option<&str>) -> Result<Pr
     }
     let prompt_role: String = serde_json::from_value(json!(role))?;
     profile.role = Some(role);
-    let binding = pack.binding(&route)?;
+    let binding = pack.binding(&plan.route)?;
     ensure!(pack.supports(binding, &ExecutionModeBinding::Standard)
         && (model == binding.provider_model_id || model == binding.display_model_id), "unverified model");
     profile.model.clone_from(&binding.provider_model_id);
     profile.allowed_efforts.retain(|e| binding.allowed_efforts.iter().any(|a| json!(a) == *e));
+    select_effort(&mut profile, &selected)?;
     profile.configuration_update &= matches!(binding.configuration_update, ObservationStatus::Supported);
     profile.batch &= binding.batch_verified;
     profile.windows.retain(|w| binding.discounted_background_windows.iter().any(|v| json!(v) == *w));

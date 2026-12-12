@@ -164,36 +164,43 @@ function makeOmpRuntime(
       const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
       const spawnError = (cause: unknown) =>
         new EffectAcpErrors.AcpSpawnError({ command: resolved.spawn.command, cause });
-      if (
-        managed &&
-        (!options.openWire ||
-          !path ||
-          input.resumeSessionId !== undefined ||
-          input.runtimePolicy.sandboxPolicy != null ||
-          input.runtimePolicy.approvalPolicy != null ||
-          resolved.spawn.args.length !== 1 ||
-          resolved.spawn.args[0] !== "acp")
-      ) {
-        return yield* spawnError("OMP wire: UNVERIFIED_CAPABILITY");
-      }
-      if (
-        governed &&
-        (!input.threadId || !input.modelSelection || !liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE)
-      )
-        return yield* spawnError("OMP wire: UNVERIFIED_ROUTE");
-      const wire =
-        managed && options.openWire
-          ? yield* options
+      const wire = managed
+        ? yield* Effect.gen(function* () {
+            if (
+              !options.openWire ||
+              !path ||
+              input.resumeSessionId !== undefined ||
+              input.runtimePolicy.sandboxPolicy != null ||
+              input.runtimePolicy.approvalPolicy != null ||
+              resolved.spawn.args.length !== 1 ||
+              resolved.spawn.args[0] !== "acp"
+            ) {
+              return yield* spawnError("OMP wire: UNVERIFIED_CAPABILITY");
+            }
+            const { threadId, modelSelection } = input;
+            const model = governed ? modelSelection?.model : undefined;
+            if (
+              !threadId ||
+              (governed && (!model || !liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE))
+            ) {
+              return yield* spawnError("OMP wire: UNVERIFIED_ROUTE");
+            }
+            const effort = modelSelection?.options?.find(({ id }) => id === "thinking")?.value;
+            if (effort !== undefined && typeof effort !== "string") {
+              return yield* spawnError("OMP wire: UNAUTHORIZED_EFFORT");
+            }
+            return yield* options
               .openWire({
                 instanceId: options.instanceId,
+                threadId,
                 binary: resolved.spawn.command,
                 runtimeMode: input.runtimePolicy.runtimeMode,
-                ...(governed && input.threadId && input.modelSelection
-                  ? { threadId: input.threadId, model: input.modelSelection.model }
-                  : {}),
+                ...(effort === undefined ? {} : { effort }),
+                ...(model === undefined ? {} : { model }),
               })
-              .pipe(Effect.mapError(spawnError))
-          : undefined;
+              .pipe(Effect.mapError(spawnError));
+          })
+        : undefined;
       // OMP always resolves a local command: the catalog returns the inherited env unchanged.
       const env: NodeJS.ProcessEnv =
         wire && path

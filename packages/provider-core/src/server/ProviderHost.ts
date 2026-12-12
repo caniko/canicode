@@ -62,7 +62,8 @@ export class ProviderHost extends Context.Service<
       instanceId: string;
       binary: string;
       runtimeMode: RuntimeMode;
-      threadId?: string;
+      threadId: string;
+      effort?: string;
       model?: string;
     }) => Effect.Effect<AcpWireSession, Error, Scope.Scope>;
     readonly settings: {

@@ -62,15 +62,15 @@ export const layer = Layer.effect(
       onSome: (service) => service.current,
     });
     return ProviderHost.ProviderHost.of({
-      ...(native === undefined
+      ...(native === undefined || sink === undefined
         ? {}
         : {
             openAcpWire: (input) =>
               Effect.acquireRelease(
                 Effect.gen(function* () {
                   const { threadId, instanceId: _, ...wire } = input;
-                  if (!threadId) return yield* native.openWire(wire);
-                  if (!sql || !sink)
+                  if (wire.model === undefined) return yield* native.openWire(wire);
+                  if (!sql)
                     return yield* new NativeError({
                       op: "policy.admission",
                       reason: "unavailable",
@@ -100,11 +100,10 @@ export const layer = Layer.effect(
                   turn: (action: Parameters<ProviderHost.AcpWireSession["turn"]>[0]) =>
                     native.wireTurn({ sessionId: endpoint.sessionId, action }).pipe(
                       Effect.tap(({ requests }) => {
-                        if (!input.threadId || !sink || !requests.length) return Effect.void;
-                        const thread = input.threadId;
+                        if (!requests.length) return Effect.void;
                         return sink.core.pipe(
                           Effect.flatMap((core) =>
-                            core.recordUsage(thread, input.instanceId, requests),
+                            core.recordUsage(input.threadId, input.instanceId, requests),
                           ),
                         );
                       }),

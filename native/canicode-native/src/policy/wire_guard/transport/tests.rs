@@ -9,6 +9,77 @@ fn standard() -> Value {
     serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/conformance/fixtures/03-harness-adapters/omp-openai/wire/wire-standard.example.json"))).unwrap()
 }
 
+fn assert_effort(profile: &Profile, expected: &str) {
+    let config = profile.session_config().unwrap();
+    assert_eq!(config["defaultThinkingLevel"], expected);
+    assert_eq!(config["modelRoles"]["default"], format!("openai/{}:{expected}", profile.model));
+    let mut body = standard();
+    body["prompt_cache_key"] = json!(profile.cache_key);
+    body["input"][0]["content"] = json!(profile.developer);
+    body["reasoning"]["effort"] = json!(expected);
+    assert!(History::default().compile(profile, body.clone(), None).is_ok());
+    body["reasoning"]["effort"] = json!(if expected == "high" { "medium" } else { "high" });
+    assert_eq!(History::default().compile(profile, body, None).err(), Some("UNAUTHORIZED_EFFORT"));
+}
+
+#[test]
+fn wire_only_binds_selected_effort_without_policy_fields() {
+    let mut input: Open = serde_json::from_value(json!({
+        "binary": profile().binary, "runtimeMode": "approval-required", "effort": "high"
+    })).unwrap();
+    assert_effort(&input.bind_profile(profile(), false).unwrap(), "high");
+    input.effort = None;
+    assert_effort(&input.bind_profile(profile(), false).unwrap(), "medium");
+    input.effort = Some("low".into());
+    assert!(input.bind_profile(profile(), false).is_err());
+    input.effort = None;
+    input.model = Some(profile().model);
+    assert!(input.bind_profile(profile(), false).is_err());
+}
+
+#[cfg(feature="policy-openai")]
+#[test]
+fn commissioned_wire_binds_root_effort_without_overriding_delegated_admission() {
+    use crate::policy::{openai::{Pack, RouteRequest}, pack_settings::ObservationStatus};
+    let mut pack = Pack::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../config/canicode/policy-packs/openai-astra-sol"
+    ))).unwrap();
+    pack.document.settings.enabled = true;
+    pack.document.settings.objective_budget_usd_micros = serde_json::from_value(json!("50000")).unwrap();
+    pack.capabilities.account_verified = true;
+    pack.capabilities.production_ready = true;
+    pack.capabilities.observed_at = Some("offline-test".into());
+    pack.capabilities.canicode_commit = Some("offline-test".into());
+    pack.capabilities.adapter_version = Some("offline-test".into());
+    for route in &mut pack.capabilities.routes {
+        route.account_available = ObservationStatus::Supported;
+        route.exact_input_count = ObservationStatus::Supported;
+    }
+    pack.validate().unwrap();
+    let model = pack.binding("primary").unwrap().display_model_id.as_str();
+    assert_effort(&bind(&pack, profile(), model, Some("high"), None).unwrap(), "high");
+    assert_effort(&bind(&pack, profile(), model, None, None).unwrap(), "medium");
+
+    let mut restrictive = profile();
+    restrictive.allowed_efforts.retain(|effort| effort != "high");
+    assert!(bind(&pack, restrictive, model, Some("high"), None).is_err());
+    let mut permissive = profile();
+    permissive.allowed_efforts.extend(["low".into(), "max".into()]);
+    assert!(bind(&pack, permissive, model, Some("low"), None).is_err());
+    let mut permissive = profile();
+    permissive.allowed_efforts.push("max".into());
+    assert!(bind(&pack, permissive, model, Some("max"), None).is_err());
+
+    let input = json!({"model":model, "role":"leaf", "effort":"high", "mode":"standard",
+        "grant":false, "isolated_read_only":false});
+    let req: RouteRequest = serde_json::from_value(input.clone()).unwrap();
+    let mut receipt = json!({"snapshot":pack.snapshot, "input":input, "plan":pack.route(&req).unwrap()});
+    assert_effort(&bind(&pack, profile(), model, None, Some(&receipt.to_string())).unwrap(), "high");
+    assert!(bind(&pack, profile(), model, Some("medium"), Some(&receipt.to_string())).is_err());
+    receipt["snapshot"] = json!("stale");
+    assert!(bind(&pack, profile(), model, None, Some(&receipt.to_string())).is_err());
+}
+
 #[derive(Clone)]
 struct Transport {
     count: Option<u64>,

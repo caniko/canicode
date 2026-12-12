@@ -378,6 +378,7 @@ function makeClient(
     openWire: operation<{
       binary: string;
       runtimeMode: string;
+      effort?: string;
       model?: string;
       admission?: string;
     }>()("openWire", "acp.openWire", Protocol.wireEndpoint),
