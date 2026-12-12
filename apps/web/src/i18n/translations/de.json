@@ -16,10 +16,10 @@
   "ece7c59acc26a52f": "Deltas werden aufgelöst",
   "72ff7998c0bc5796": "Dateien werden ausgecheckt",
   "f999afca00c8768e": "Stockt",
-  "1c0b60942485e277": [["organization"], " verwaltet die Updates von T3 Code."],
-  "3790963245580be2": [
+  "2881b136496183e3": [["organization"], " verwaltet die Updates von Canicode."],
+  "cd453d898014c91d": [
     ["organization"],
-    " verwaltet die Updates von T3 Code. Nur stabile Versionen können installiert werden."
+    " verwaltet die Updates von Canicode. Nur stabile Versionen können installiert werden."
   ],
   "78f24f0bffc911e5": [["organization"], " beschränkt Threads auf „Beaufsichtigt“."],
   "3d01047596ba4f86": [
@@ -61,7 +61,7 @@
   "173fdc5b4643db9d": "Auf diesem Rechner nicht installiert.",
   "844111bf06abda7b": "Benötigt Zugriff auf den Schlüsselbund, um die Cookies zu lesen.",
   "5200d1e06ba2b6af": "Kein Verschlüsselungsschlüssel in deinem Schlüsselbund. Melde dich einmal in diesem Browser an und versuche es dann erneut.",
-  "5ca851d41763ed6e": "Gib T3 Code in Systemeinstellungen → Datenschutz & Sicherheit den Festplattenvollzugriff und versuche es dann erneut.",
+  "f9fc57372ea2e6bd": "Gib Canicode in Systemeinstellungen → Datenschutz & Sicherheit den Festplattenvollzugriff und versuche es dann erneut.",
   "0014fd338f658c7e": "Beende zuerst den Browser, damit seine Cookie-Datenbank gelesen werden kann.",
   "a9c9b92f663fa340": "Der Import aus diesem Browser ist auf dieser Plattform nicht möglich.",
   "d8429a8868b599d8": "Auf den System-Schlüsselbund konnte nicht zugegriffen werden. Stelle sicher, dass der Schlüsselbund deines Desktops läuft und entsperrt ist, und versuche es dann erneut.",
@@ -2721,27 +2721,27 @@
     ["host"],
     " zu verbinden."
   ],
-  "c74f5d4944999841": [
-    "Dieser Client benötigt einen neueren Server. Aktualisiere T3 Code auf ",
+  "eef9b4ad09319662": [
+    "Dieser Client benötigt einen neueren Server. Aktualisiere Canicode auf ",
     ["host"],
     ", um dich zu verbinden."
   ],
   "061db4286660c980": "Dieses Gerät ist offline",
   "7ada273df5553bca": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
   "bc1e9f13486ec3a5": [["host"], " wartet darauf, dass jemand dieses Gerät genehmigt"],
-  "48914c27b7c236c1": [["host"], " verwendet eine ältere T3-Code-Version"],
+  "f47e67782b2bb1a3": [["host"], " verwendet eine ältere Canicode-Version"],
   "1264a8595d7f54c0": "Die Uhr dieses Geräts geht falsch",
   "7f1fbbeca06af652": [["host"], " ist nicht mit deinem T3-Connect-Konto verknüpft"],
   "a74cb03733de05dd": "T3 Connect hat einen Fehler zurückgegeben",
   "9cb566bb725d2984": ["Der Tunnel von ", ["host"], " wird noch eingerichtet"],
   "57dea97fc7fb406f": ["T3 Connect ist für ", ["host"], " nicht aktiviert"],
   "ec84381209552a7a": ["Der Tunnel von ", ["host"], " ist offline"],
-  "ff7dd3aab2eb7853": [
-    "Der Tunnel funktioniert, aber T3 Code auf ",
+  "4a6e4bc9489f9a5a": [
+    "Der Tunnel funktioniert, aber Canicode auf ",
     ["host"],
     " hat nicht geantwortet"
   ],
-  "d5e292bd317ce0f5": ["T3 Code auf ", ["host"], " hat eine unerwartete Antwort gesendet"],
+  "4c1f78f680194cc3": ["Canicode auf ", ["host"], " hat eine unerwartete Antwort gesendet"],
   "1eaee247ae41504e": ["Die Tunneladresse von ", ["host"], " konnte nicht aufgelöst werden"],
   "e10f24b8aaffb6cc": ["Sichere Verbindung zum Tunnel von ", ["host"], " fehlgeschlagen"],
   "89afd6fd3f7e1da0": ["Der Tunnel von ", ["host"], " hat die Verbindung abgelehnt"],
@@ -2751,16 +2751,16 @@
   "c987a6d0235cc6c4": "Dieses Gerät kann T3 Connect nicht erreichen",
   "8f820ec6dbabefd2": ["Dieses Gerät kann den Tunnel von ", ["host"], " nicht erreichen"],
   "5ec39810fe974f5c": ["T3 Connect konnte den Tunnel von ", ["host"], " nicht erreichen"],
-  "51ae508ed80acee6": ["T3 Code auf ", ["host"], " hat dieses Gerät nicht akzeptiert"],
-  "0bdc021cb93821d7": ["T3 Code auf ", ["host"], " hat nicht geantwortet"],
+  "13d696bf45b71080": ["Canicode auf ", ["host"], " hat dieses Gerät nicht akzeptiert"],
+  "9734b893b1697e80": ["Canicode auf ", ["host"], " hat nicht geantwortet"],
   "bb54c41bcdcd711b": [
     "Prüfe auf ",
     ["host"],
     " Einstellungen > Freigabe & Zugriff oder führe `t3 connect status` aus."
   ],
-  "b3fb340aca1c3cf1": "Verbinde dieses Gerät mit dem Internet. T3 Code verbindet sich von selbst neu.",
-  "6c121f1343c70355": "Warte einen Moment. T3 Code versucht es von selbst erneut.",
-  "50aa3d832d08ed63": "Wenn es weiter wartet, lade T3 Code auf diesem Gerät neu oder starte es neu.",
+  "2d88d2a98e0d5462": "Verbinde dieses Gerät mit dem Internet. Canicode verbindet sich von selbst neu.",
+  "b85b515f2f8362e1": "Warte einen Moment. Canicode versucht es von selbst erneut.",
+  "7d065a3fed4573ad": "Wenn es weiter wartet, lade Canicode auf diesem Gerät neu oder starte es neu.",
   "d8acbd125d2486c5": [
     "Öffne auf einem Gerät, das bereits mit ",
     ["host"],
@@ -2780,7 +2780,7 @@
     ["host"],
     " aus."
   ],
-  "2cdb53a074eaf3e2": ["Aktualisiere T3 Code auf ", ["host"], "."],
+  "4e825ce5bdafa738": ["Aktualisiere Canicode auf ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Aktiviere automatisches Datum und Uhrzeit auf diesem Gerät und auf ",
     ["host"],
@@ -2792,18 +2792,18 @@
     ["host"],
     " Einstellungen > Freigabe & Zugriff und aktiviere T3 Connect."
   ],
-  "5aa542d96a0586e4": "Warte eine Minute. T3 Code versucht es von selbst erneut.",
-  "da20a85d67fc4a71": "Warte ein paar Minuten. T3 Code versucht es von selbst erneut.",
+  "cbb4225338e187c6": "Warte eine Minute. Canicode versucht es von selbst erneut.",
+  "4a53c90884382342": "Warte ein paar Minuten. Canicode versucht es von selbst erneut.",
   "e3f82d69d5f4af68": "Wenn es weiter fehlschlägt, kopiere die Diagnosedaten und melde den Fehler.",
-  "22c061bbf746d551": ["Stelle sicher, dass ", ["host"], " wach ist und T3 Code darauf läuft."],
+  "aaf5af0c0f0c9918": ["Stelle sicher, dass ", ["host"], " wach ist und Canicode darauf läuft."],
   "39eb7a38b5f05efa": [
     "Ein VPN oder Tailscale-Exit-Node auf ",
     ["host"],
     " kann den Tunnel blockieren (Port 7844). Deaktiviere ihn oder lass den Tunnel zu."
   ],
-  "3819e28f9f4791d8": ["Öffne T3 Code auf ", ["host"], " oder starte es neu."],
+  "957c4177203b6d75": ["Öffne Canicode auf ", ["host"], " oder starte es neu."],
   "9bf7e48e6694d2cf": ["Stelle sicher, dass ", ["host"], " wach und online ist."],
-  "66be29976146fa46": "Starte T3 Code auf diesem Gerät neu.",
+  "f601921b5cc466cf": "Starte Canicode auf diesem Gerät neu.",
   "a06bdd94d9a766d7": [
     "Wenn es weiter fehlschlägt, entferne ",
     ["host"],
@@ -2821,11 +2821,11 @@
     ["host"],
     "."
   ],
-  "af6e26f55b8534f4": ["Stelle sicher, dass T3 Code auf ", ["host"], " läuft."],
+  "3a1c36f846610db5": ["Stelle sicher, dass Canicode auf ", ["host"], " läuft."],
   "908211dc25baaa25": "Versuche es erneut. Wenn es weiter fehlschlägt, kopiere die Diagnosedaten.",
   "d794ec1b0592d85a": "Dieses Gerät",
   "febd60fc49e52e52": ["Tunnel von ", ["host"]],
-  "77cf0dd437e97fc8": ["T3 Code auf ", ["host"]],
+  "12140dd59c222fb1": ["Canicode auf ", ["host"]],
   "19525502f7f9d83d": "Ursache",
   "142615b813f083e3": "HTTP-Status",
   "5097e97ca9105f0b": "Versuche",
@@ -2839,8 +2839,8 @@
   "1a0b465bc6ae14a6": [["host"], " hat auf keiner gespeicherten Route geantwortet."],
   "f5ab5f07f6647836": ["Verbindungsprofil ", ["connectionId"], " ist nicht verfügbar."],
   "1b71a62f4551088c": ["Zugangsdaten der Verbindung ", ["connectionId"], " sind nicht verfügbar."],
-  "14c3786a3f156c23": [
-    "Unter dieser Adresse läuft jetzt eine andere T3 Code-Installation (",
+  "a547d924607c47a3": [
+    "Unter dieser Adresse läuft jetzt eine andere Canicode-Installation (",
     ["actual"],
     ", nicht ",
     ["expected"],
@@ -2867,7 +2867,7 @@
     ],
     ")."
   ],
-  "c8b5aa11f271a13f": ["T3 Code auf ", ["host"], " war zu beschäftigt, um zu antworten."],
+  "afe3b5c9b5169f80": ["Canicode auf ", ["host"], " war zu beschäftigt, um zu antworten."],
   "8abbb805af80b2a5": "Die Kopplungsdaten sind ungültig.",
   "f0d1a3ad1f6a872f": [
     "Diese Adresse führt zu ",
@@ -2878,14 +2878,14 @@
   "78b74c9039fcde9a": "Nur gespeicherte Bearer-Umgebungen können bearbeitet werden.",
   "3aebd53b885b54da": "Die gespeicherten Bearer-Zugangsdaten sind nicht verfügbar.",
   "91944040850cf263": "Die Bezeichnung der Umgebung darf nicht leer sein.",
-  "b621c5f18bf15dbe": [
-    "Aktualisiere T3 Code auf ",
+  "605ee28ad6e59520": [
+    "Aktualisiere Canicode auf ",
     ["host"],
     " manuell; es kann sich nicht selbst aktualisieren."
   ],
-  "eb5348123c451d7e": [
+  "fb6e241cb4233faa": [
     ["host"],
-    " ist nicht mit einer kompatiblen T3-Code-Version zurückgekommen."
+    " ist nicht mit einer kompatiblen Canicode-Version zurückgekommen."
   ],
   "967e098b5f1cd486": "Verfügbar",
   "7ca97056e5a14fad": "Offline",
@@ -3044,7 +3044,7 @@
   "95690dfe04bff138": ["Im Relay ist ein interner Fehler aufgetreten (", ["reason"], ")."],
   "451052f59781a678": "Zeitüberschreitung des Relays vor Abschluss der Anfrage (HTTP 504). Versuche es in ein paar Minuten erneut. Wenn es weiter fehlschlägt, kopiere beim Melden die Trace-ID.",
   "cd1b7f7fe4209f60": ["Das Relay hat unerwartet HTTP ", ["status"], " zurückgegeben."],
-  "9aaa21da01497d8d": "Eine Weile offline, daher wurde der T3-Connect-Tunnel entfernt. Starte T3 Code auf diesem Computer und aktualisiere es auf die neueste Version, um die Verbindung wiederherzustellen.",
+  "0a0fcd0d8fcb40d7": "Eine Weile offline, daher wurde der T3-Connect-Tunnel entfernt. Starte Canicode auf diesem Computer und aktualisiere es auf die neueste Version, um die Verbindung wiederherzustellen.",
   "2047a3b7ca77f365": "Der DPoP-Nachweisschlüssel des Relays konnte nicht geladen werden.",
   "9516251633488486": "Zeitüberschreitung beim Austausch des DPoP-Zugriffstokens des Relays.",
   "1860144bdea16f13": "Zeitüberschreitung beim Auflisten der Relay-Umgebungen.",
@@ -3439,12 +3439,12 @@
   "94e485621988ab44": ["Pfad: ", ["path"]],
   "ff56417bdb195448": ["Umgebung: ", ["environment"]],
   "d4c2ae84e841347e": ["Dadurch werden ", ["count"], " gruppierte Projekteinträge entfernt."],
-  "883dcb0264d65bf1": "Diese Threads und alle archivierten Threads werden aus T3 Code gelöscht. Anbietersitzungen bleiben erhalten.",
-  "f8991a490732b907": "Alle archivierten Threads werden aus T3 Code gelöscht. Anbietersitzungen bleiben erhalten.",
+  "0aa93e328f69c35f": "Diese Threads und alle archivierten Threads werden aus Canicode gelöscht. Anbietersitzungen bleiben erhalten.",
+  "6595ecbf929780e7": "Alle archivierten Threads werden aus Canicode gelöscht. Anbietersitzungen bleiben erhalten.",
   "bebcd316dae945d9": "Dadurch werden nur die Projekteinträge entfernt, nicht die Dateien auf der Festplatte.",
   "35dbd4fa0d95b57e": "Andere Einträge in diesem gruppierten Projekt sind nicht betroffen.",
   "0e54bead1984a4c7": "Diese Aktion kann nicht rückgängig gemacht werden.",
-  "fc2ffe5f298d89fa": "Diese Umgebungssitzung ist nicht mehr gültig (invalid_credential). Lade die Seite neu oder beende T3 Code und öffne es erneut.",
+  "61380ddb05050623": "Diese Umgebungssitzung ist nicht mehr gültig (invalid_credential). Lade die Seite neu oder beende Canicode und öffne es erneut.",
   "f35ed412353e4761": "Die Umgebung hat nicht auf die PR-Anfrage geantwortet.",
   "fbd8f6c6e68baa18": "Die Umgebung wurde entfernt.",
   "d08ccb18ce9f350f": "Die HTTP-Verbindung der Umgebung ist nicht bereit.",
@@ -3696,7 +3696,7 @@
   "86fd5e56fce46f08": "Konfigurierter Hook",
   "983f531acc51c3c2": "Warum werde ich das gefragt?",
   "2f74dfe54d8347e3": "Vollzugriff überspringt Genehmigungen, aber eine Nachfrageregel in den Einstellungen des Agenten trifft auf diese Aktion zu, daher fragt er trotzdem. Entferne diese Regel oder schränke sie ein, um diese Nachfragen zu beenden.",
-  "ec72bcb7a2beb08b": "Vollzugriff überspringt Genehmigungen, aber der Agent hält trotzdem für einige eigene Sicherheitsprüfungen an, die keine Einstellung überspringen kann, etwa beim Löschen eines Pfads, den er nicht prüfen kann. T3 Code kann diese nicht abschalten. Prüfe also die Anfrage und genehmige sie, wenn sie deinen Erwartungen entspricht.",
+  "4a08fb36fac9418e": "Vollzugriff überspringt Genehmigungen, aber der Agent hält trotzdem für einige eigene Sicherheitsprüfungen an, die keine Einstellung überspringen kann, etwa beim Löschen eines Pfads, den er nicht prüfen kann. Canicode kann diese nicht abschalten. Prüfe also die Anfrage und genehmige sie, wenn sie deinen Erwartungen entspricht.",
   "1c7d050a23500052": [
     [
       "count",
@@ -5791,15 +5791,15 @@
   "b6696b946a92478c": [["name"], " (Setup, beim Erledigen)"],
   "28876a1af0f91aaf": [["name"], " (Setup)"],
   "88cabe9d3d76aa3c": [["name"], " (beim Erledigen)"],
-  "1d532ae8b2574e59": [
+  "e771617c173c8a2e": [
     "Dieser Prompt ist länger als ",
     ["maxLength"],
-    " Zeichen, daher hat T3 Code ihn nicht geöffnet."
+    " Zeichen, daher hat Canicode ihn nicht geöffnet."
   ],
-  "6c259b0d84925fb1": "Dieser Prompt enthielt nur unsichtbare Zeichen und ist daher möglicherweise schädlich. T3 Code hat ihn nicht geöffnet.",
-  "5ce2e1997e265e92": "Dieser Link verweist auf einen Pull Request, den T3 Code nicht lesen kann.",
+  "c4a76b1dee87fcd6": "Dieser Prompt enthielt nur unsichtbare Zeichen und ist daher möglicherweise schädlich. Canicode hat ihn nicht geöffnet.",
+  "b22adacdc21d3d50": "Dieser Link verweist auf einen Pull Request, den Canicode nicht lesen kann.",
   "7e2a2a42f64ae9aa": "Dieser Link enthält keinen Prompt.",
-  "a1c2c8fb58478ef7": "Dieser Link verweist auf ein Repository, das T3 Code nicht lesen kann.",
+  "c01a9b2f7264cfb2": "Dieser Link verweist auf ein Repository, das Canicode nicht lesen kann.",
   "f6dd82054d2c8b75": [
     "Wenn du stoppst, sendet ",
     ["environment"],
@@ -8503,6 +8503,7 @@
   "bceed73aed25e9b6": "Nebeneinander",
   "d3b0cba53b777347": [["terminal"], " schließen (", ["shortcut"], ")"],
   "b628586cd575faab": [["terminal"], " schließen"],
+  "6d6cdb8a1ef0aa43": "Veraltete Arbeitsumgebung",
   "e7a3239dc21174b3": ["Terminal horizontal teilen (max. ", ["max"], " pro Gruppe)"],
   "2dabec80d98ce6b2": ["Terminal horizontal teilen (", ["shortcut"], ")"],
   "aaafb6a4f3355d07": "Terminal horizontal teilen",
@@ -8514,6 +8515,28 @@
   "cbbd08753f9cc234": ["Terminal schließen (", ["shortcut"], ")"],
   "c058cbab7f260701": "Terminal schließen",
   "9b1326a11cfe3308": "Noch keine Terminal-Sitzungen für diesen Thread.",
+  "7b48305ed33b0247": ".envrc prüfen",
+  "9400d901eaa9e871": "Genehmige nur Dateien, denen du vertraust. Direnv führt die Befehle auf diesem Rechner mit deinen Berechtigungen aus.",
+  "5884fa1dea940097": "Arbeitsverzeichnis",
+  "0d1a6b4d21ca649f": "Aufgelöstes Verzeichnis",
+  "fd03673aaf60f81b": "Primärer Checkout",
+  "f469c6bcca6a33e7": ".envrc-Pfad",
+  "bbabe4a73b4a9cb2": "Diese Verbindung darf .envrc nicht prüfen und genehmigen.",
+  "5fc4195cd900d897": ".envrc-Vorschau wird geladen…",
+  "c1b11a8fa308dbe0": "Die .envrc-Vorschau konnte nicht geladen werden. Nichts wurde genehmigt.",
+  "2fc2cb3372a88bb9": ".envrc konnte nicht genehmigt werden. Prüfe die Datei vor einem erneuten Versuch.",
+  "a596f158a6ed91c9": "Diese .envrc-Datei wurde zuvor abgelehnt.",
+  "a8129eb29447b43d": "Diese .envrc-Datei wurde noch nicht genehmigt.",
+  "db429a23b519f8e9": "Dieser Arbeitsbereich verwendet die Umgebung des primären Checkouts.",
+  "6dc833db277abd04": "Diese .envrc-Datei wartet nicht auf eine Genehmigung.",
+  "a7bc9d2e9068995d": "Diese .envrc-Datei entspricht der Datei im primären Checkout.",
+  "297c34321517f671": "Diese .envrc-Datei unterscheidet sich von der Datei im primären Checkout.",
+  "04528e7023d6d8fa": "Unterschiede zum primären Checkout",
+  "67d0510bceb21fb8": ".envrc-Vorschau",
+  "a8c2dd2550ea3f8f": "Die Vorschau ist gekürzt. Prüfe vor dem Genehmigen die vollständige Datei.",
+  "88a4b504f76971e1": "Erneut prüfen",
+  "ca1c0cadb13f7ba8": ".envrc wird genehmigt…",
+  "b503800cdac1d16d": ".envrc genehmigen",
   "f49a87f1d9610d58": "Läuft, wenn ein Worktree-Thread startet und wenn sein Ordner wiederhergestellt wird",
   "98afc858aabb8604": "Läuft, wenn der Worktree eines Threads entfernt wird",
   "7e8476e7306acabe": "Darf dieses Projekt seine Worktree-Befehle ausführen?",
@@ -8736,6 +8759,8 @@
   "53f81ff92ff07943": "Thread-ID",
   "91a1a8ccadd8243d": "Bereinigter Thread (für KI optimiert)",
   "d90e6727f3b341f0": "Bereinigter Thread (gut lesbar)",
+  "7f38b0c042840397": "Arbeitsumgebung neu laden",
+  "776363c0a595a2bc": ".envrc genehmigen…",
   "875235e18aff9e7e": "Thread archivieren",
   "22cdd22bba830acc": "Löschen",
   "6ac6617c5cc58099": "Titelerzeugung fehlgeschlagen.",
@@ -9345,6 +9370,7 @@
   "516ba3b741c07f77": "Ungültige Eingabe zum Starten des Terminals",
   "49413c094f376c9d": "Diese Umgebung konnte keine Nutzung melden.",
   "78a3c5c5e2ef4710": "Diese Verbindung kann keine Threads oder Projekte ändern.",
+  "5b735cc81293ed65": "Die Arbeitsumgebung konnte nicht neu geladen werden.",
   "6d094f19f872ffda": "Tools",
   "8d87824265c42352": "Errors",
   "ca3e574d4e2ad304": "Replies",
@@ -11559,6 +11585,14 @@
   "fc1ade45e18cea7e": ["Phase ", ["title"]],
   "44ac2acedecb3119": "Vollständiges Skript anzeigen",
   "24eea689f67a94a3": "Workflow gestartet",
+  "e17c8e9ee6d86450": "direnv übernommen",
+  "527e92ef1d5adbfc": "direnv bereit",
+  "7e6249d8eecc8899": "direnv abgelehnt",
+  "d06016d5f3592e4f": "direnv-Fehler",
+  "764524a4c72d18d7": "direnv blockiert",
+  "0beb18c9b76b5727": ".envrc prüfen und genehmigen",
+  "7c0335a009f8faad": "Die Arbeitsumgebung konnte nicht geladen werden.",
+  "c8e5d8e9e51be6fb": "Neu laden",
   "9ec40be10697b223": "Worktree wird eingerichtet…",
   "46f608cd8fa95054": "Worktree bereit, Setup-Skript fehlgeschlagen",
   "969bb2ebedd0a18d": "Worktree bereit",
@@ -13714,7 +13748,6 @@
   "6ed1357c34d130ae": "Bestätigen, dass der Dev-Server läuft",
   "8dde65fb15633837": "Im Browser der Umgebung öffnen, der ihr Netzwerk erreicht",
   "a7cc5ea7388fc0bd": "Proxy und Firewall prüfen",
-  "c8e5d8e9e51be6fb": "Neu laden",
   "765a5bd90b0d110e": "Profil entfernt",
   "3e2baa73d40b4fe6": "Diese Adresse konnte nicht geöffnet werden",
   "c51251c6922d0597": "Gib eine http- oder https-URL ein.",
@@ -22379,6 +22412,24 @@
     " erneut über die Update-Schaltfläche."
   ],
   "9e415f0ae5ad30e1": "Anbieter-Update unterbrochen",
+  "18c4ba464a8d5120": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wird neu gestartet…"
+  ],
+  "5b0c3f5c3d08526e": [
+    "Die Arbeitsumgebung für ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ist veraltet. Ein Neustart beendet die laufende Shell."
+  ],
+  "e74ec5cdb5ec4731": "Interaktive Shells benötigen eine lokale .envrc-Genehmigung.",
+  "96b64fd634618b2b": "Shell neu starten",
+  "33e7db199bf86939": "Die Shell konnte nicht neu gestartet werden.",
   "aed147971ae54e39": "Kopieren fehlgeschlagen",
   "6f1987ad33d55517": ["Sättigung und Helligkeit von ", ["label"]],
   "7370efcc114209eb": ["Sättigung von ", ["label"]],

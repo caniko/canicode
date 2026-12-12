@@ -16,10 +16,10 @@
   "ece7c59acc26a52f": "Resolviendo deltas",
   "72ff7998c0bc5796": "Haciendo checkout de archivos",
   "f999afca00c8768e": "Detenido",
-  "1c0b60942485e277": [["organization"], " gestiona las actualizaciones de T3 Code."],
-  "3790963245580be2": [
+  "2881b136496183e3": [["organization"], " gestiona las actualizaciones de Canicode."],
+  "cd453d898014c91d": [
     ["organization"],
-    " gestiona las actualizaciones de T3 Code. Solo se pueden instalar versiones estables."
+    " gestiona las actualizaciones de Canicode. Solo se pueden instalar versiones estables."
   ],
   "78f24f0bffc911e5": [["organization"], " limita los hilos a Supervisado."],
   "3d01047596ba4f86": [["organization"], " limita los hilos a Aceptar ediciones automáticamente."],
@@ -58,7 +58,7 @@
   "173fdc5b4643db9d": "No está instalado en esta máquina.",
   "844111bf06abda7b": "Necesita acceso al Llavero para leer sus cookies.",
   "5200d1e06ba2b6af": "No hay clave de cifrado en tu Llavero. Inicia sesión una vez en ese navegador y vuelve a intentarlo.",
-  "5ca851d41763ed6e": "Concede a T3 Code acceso total al disco en Ajustes del Sistema → Privacidad y seguridad y vuelve a intentarlo.",
+  "f9fc57372ea2e6bd": "Concede a Canicode acceso total al disco en Ajustes del Sistema → Privacidad y seguridad y vuelve a intentarlo.",
   "0014fd338f658c7e": "Cierra primero el navegador para poder leer su base de datos de cookies.",
   "a9c9b92f663fa340": "No se puede importar desde este navegador en esta plataforma.",
   "d8429a8868b599d8": "No se pudo acceder al llavero del sistema. Asegúrate de que el llavero de tu escritorio está en ejecución y desbloqueado y vuelve a intentarlo.",
@@ -2706,23 +2706,23 @@
     ["host"],
     "."
   ],
-  "c74f5d4944999841": [
-    "Este cliente necesita un servidor más reciente. Actualiza T3 Code en ",
+  "eef9b4ad09319662": [
+    "Este cliente necesita un servidor más reciente. Actualiza Canicode en ",
     ["host"],
     " para conectarte."
   ],
   "061db4286660c980": "Este dispositivo no tiene conexión",
   "7ada273df5553bca": "Este dispositivo aún está cargando su inicio de sesión de T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " está esperando a que alguien apruebe este dispositivo"],
-  "48914c27b7c236c1": [["host"], " ejecuta una versión antigua de T3 Code"],
+  "f47e67782b2bb1a3": [["host"], " ejecuta una versión antigua de Canicode"],
   "1264a8595d7f54c0": "El reloj de este dispositivo no está en hora",
   "7f1fbbeca06af652": [["host"], " no está vinculado a tu cuenta de T3 Connect"],
   "a74cb03733de05dd": "T3 Connect devolvió un error",
   "9cb566bb725d2984": ["El túnel de ", ["host"], " aún se está configurando"],
   "57dea97fc7fb406f": ["T3 Connect no está activado en ", ["host"]],
   "ec84381209552a7a": ["El túnel de ", ["host"], " no tiene conexión"],
-  "ff7dd3aab2eb7853": ["El túnel funciona, pero T3 Code en ", ["host"], " no respondió"],
-  "d5e292bd317ce0f5": ["T3 Code en ", ["host"], " envió una respuesta inesperada"],
+  "4a6e4bc9489f9a5a": ["El túnel funciona, pero Canicode en ", ["host"], " no respondió"],
+  "4c1f78f680194cc3": ["Canicode en ", ["host"], " envió una respuesta inesperada"],
   "1eaee247ae41504e": ["No se pudo resolver la dirección del túnel de ", ["host"]],
   "e10f24b8aaffb6cc": ["Falló la conexión segura con el túnel de ", ["host"]],
   "89afd6fd3f7e1da0": ["El túnel de ", ["host"], " rechazó la conexión"],
@@ -2732,16 +2732,16 @@
   "c987a6d0235cc6c4": "Este dispositivo no puede acceder a T3 Connect",
   "8f820ec6dbabefd2": ["Este dispositivo no puede acceder al túnel de ", ["host"]],
   "5ec39810fe974f5c": ["T3 Connect no pudo acceder al túnel de ", ["host"]],
-  "51ae508ed80acee6": ["T3 Code en ", ["host"], " no aceptó este dispositivo"],
-  "0bdc021cb93821d7": ["T3 Code en ", ["host"], " no respondió"],
+  "13d696bf45b71080": ["Canicode en ", ["host"], " no aceptó este dispositivo"],
+  "9734b893b1697e80": ["Canicode en ", ["host"], " no respondió"],
   "bb54c41bcdcd711b": [
     "En ",
     ["host"],
     ", revisa Ajustes > Compartir y acceso o ejecuta `t3 connect status`."
   ],
-  "b3fb340aca1c3cf1": "Conecta este dispositivo a internet. T3 Code se vuelve a conectar solo.",
-  "6c121f1343c70355": "Espera un momento. T3 Code lo reintenta solo.",
-  "50aa3d832d08ed63": "Si sigue esperando, recarga o reinicia T3 Code en este dispositivo.",
+  "2d88d2a98e0d5462": "Conecta este dispositivo a internet. Canicode se vuelve a conectar solo.",
+  "b85b515f2f8362e1": "Espera un momento. Canicode lo reintenta solo.",
+  "7d065a3fed4573ad": "Si sigue esperando, recarga o reinicia Canicode en este dispositivo.",
   "d8acbd125d2486c5": [
     "En un dispositivo ya conectado a ",
     ["host"],
@@ -2761,7 +2761,7 @@
     ["host"],
     "."
   ],
-  "2cdb53a074eaf3e2": ["Actualiza T3 Code en ", ["host"], "."],
+  "4e825ce5bdafa738": ["Actualiza Canicode en ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Activa la fecha y hora automáticas en este dispositivo y en ",
     ["host"],
@@ -2769,22 +2769,22 @@
   ],
   "959db46811a67482": "Comprueba que este dispositivo ha iniciado sesión en la misma cuenta de T3 Connect que el host.",
   "08623649139481e8": ["En ", ["host"], ", abre Ajustes > Compartir y acceso y activa T3 Connect."],
-  "5aa542d96a0586e4": "Espera un minuto. T3 Code lo reintenta solo.",
-  "da20a85d67fc4a71": "Espera unos minutos. T3 Code lo reintenta solo.",
+  "cbb4225338e187c6": "Espera un minuto. Canicode lo reintenta solo.",
+  "4a53c90884382342": "Espera unos minutos. Canicode lo reintenta solo.",
   "e3f82d69d5f4af68": "Si sigue fallando, copia el diagnóstico e infórmalo.",
-  "22c061bbf746d551": [
+  "aaf5af0c0f0c9918": [
     "Asegúrate de que ",
     ["host"],
-    " está activo y de que T3 Code se está ejecutando en él."
+    " está activo y de que Canicode se está ejecutando en él."
   ],
   "39eb7a38b5f05efa": [
     "Una VPN o un nodo de salida de Tailscale en ",
     ["host"],
     " puede bloquear el túnel (puerto 7844). Desactívalo o permite el túnel."
   ],
-  "3819e28f9f4791d8": ["Abre o reinicia T3 Code en ", ["host"], "."],
+  "957c4177203b6d75": ["Abre o reinicia Canicode en ", ["host"], "."],
   "9bf7e48e6694d2cf": ["Asegúrate de que ", ["host"], " está activo y conectado."],
-  "66be29976146fa46": "Reinicia T3 Code en este dispositivo.",
+  "f601921b5cc466cf": "Reinicia Canicode en este dispositivo.",
   "a06bdd94d9a766d7": [
     "Si sigue fallando, quita ",
     ["host"],
@@ -2802,11 +2802,11 @@
     ["host"],
     "."
   ],
-  "af6e26f55b8534f4": ["Asegúrate de que T3 Code se está ejecutando en ", ["host"], "."],
+  "3a1c36f846610db5": ["Asegúrate de que Canicode se está ejecutando en ", ["host"], "."],
   "908211dc25baaa25": "Vuelve a intentarlo. Si sigue fallando, copia el diagnóstico.",
   "d794ec1b0592d85a": "Este dispositivo",
   "febd60fc49e52e52": ["Túnel de ", ["host"]],
-  "77cf0dd437e97fc8": ["T3 Code en ", ["host"]],
+  "12140dd59c222fb1": ["Canicode en ", ["host"]],
   "19525502f7f9d83d": "Causa",
   "142615b813f083e3": "Estado HTTP",
   "5097e97ca9105f0b": "Intentos",
@@ -2820,8 +2820,8 @@
   "1a0b465bc6ae14a6": [["host"], " no respondió en ninguna de las rutas guardadas."],
   "f5ab5f07f6647836": ["El perfil de conexión ", ["connectionId"], " no está disponible."],
   "1b71a62f4551088c": ["La credencial de conexión ", ["connectionId"], " no está disponible."],
-  "14c3786a3f156c23": [
-    "Esta dirección ahora ejecuta otra instalación de T3 Code (",
+  "a547d924607c47a3": [
+    "Esta dirección ahora ejecuta otra instalación de Canicode (",
     ["actual"],
     ", no ",
     ["expected"],
@@ -2848,7 +2848,7 @@
     ],
     ")."
   ],
-  "c8b5aa11f271a13f": ["T3 Code en ", ["host"], " estaba demasiado ocupado para responder."],
+  "afe3b5c9b5169f80": ["Canicode en ", ["host"], " estaba demasiado ocupado para responder."],
   "8abbb805af80b2a5": "Los datos de emparejamiento no son válidos.",
   "f0d1a3ad1f6a872f": [
     "Esa dirección lleva a ",
@@ -2859,12 +2859,12 @@
   "78b74c9039fcde9a": "Solo se pueden editar los entornos bearer guardados.",
   "3aebd53b885b54da": "La credencial bearer guardada no está disponible.",
   "91944040850cf263": "La etiqueta del entorno no puede estar vacía.",
-  "b621c5f18bf15dbe": [
-    "Actualiza T3 Code en ",
+  "605ee28ad6e59520": [
+    "Actualiza Canicode en ",
     ["host"],
     " manualmente; no puede actualizarse solo."
   ],
-  "eb5348123c451d7e": [["host"], " no volvió con una versión compatible de T3 Code."],
+  "fb6e241cb4233faa": [["host"], " no volvió con una versión compatible de Canicode."],
   "967e098b5f1cd486": "Disponible",
   "7ca97056e5a14fad": "Sin conexión",
   "e5178e2feb17b236": "Conectando...",
@@ -3010,7 +3010,7 @@
   "95690dfe04bff138": ["El relay encontró un error interno (", ["reason"], ")."],
   "451052f59781a678": "Se agotó el tiempo de espera del relay antes de terminar la solicitud (HTTP 504). Vuelve a intentarlo en unos minutos. Si sigue fallando, copia el ID de traza cuando lo informes.",
   "cd1b7f7fe4209f60": ["El relay devolvió un HTTP ", ["status"], " inesperado."],
-  "9aaa21da01497d8d": "Estuvo sin conexión un tiempo, así que se eliminó su túnel de T3 Connect. Inicia T3 Code en ese equipo y actualízalo a la última versión para volver a conectar.",
+  "0a0fcd0d8fcb40d7": "Estuvo sin conexión un tiempo, así que se eliminó su túnel de T3 Connect. Inicia Canicode en ese equipo y actualízalo a la última versión para volver a conectar.",
   "2047a3b7ca77f365": "No se pudo cargar la clave de prueba DPoP del relay.",
   "9516251633488486": "Se agotó el tiempo del intercambio del token de acceso DPoP del relay.",
   "1860144bdea16f13": "Se agotó el tiempo al listar los entornos del relay.",
@@ -3398,12 +3398,12 @@
   "94e485621988ab44": ["Ruta: ", ["path"]],
   "ff56417bdb195448": ["Entorno: ", ["environment"]],
   "d4c2ae84e841347e": ["Esto quita ", ["count"], " entradas de proyecto agrupadas."],
-  "883dcb0264d65bf1": "Esos hilos y los hilos archivados se eliminan de T3 Code. Las sesiones del proveedor se conservan.",
-  "f8991a490732b907": "Los hilos archivados se eliminan de T3 Code. Las sesiones del proveedor se conservan.",
+  "0aa93e328f69c35f": "Esos hilos y los hilos archivados se eliminan de Canicode. Las sesiones del proveedor se conservan.",
+  "6595ecbf929780e7": "Los hilos archivados se eliminan de Canicode. Las sesiones del proveedor se conservan.",
   "bebcd316dae945d9": "Esto solo quita las entradas del proyecto, no los archivos del disco.",
   "35dbd4fa0d95b57e": "Las demás entradas de este proyecto agrupado no se ven afectadas.",
   "0e54bead1984a4c7": "Esta acción no se puede deshacer.",
-  "fc2ffe5f298d89fa": "Esta sesión del entorno ya no es válida (invalid_credential). Actualiza la página o cierra y vuelve a abrir T3 Code.",
+  "61380ddb05050623": "Esta sesión del entorno ya no es válida (invalid_credential). Actualiza la página o cierra y vuelve a abrir Canicode.",
   "f35ed412353e4761": "El entorno no respondió a la solicitud de la PR.",
   "fbd8f6c6e68baa18": "Se eliminó el entorno.",
   "d08ccb18ce9f350f": "La conexión HTTP del entorno no está lista.",
@@ -3655,7 +3655,7 @@
   "86fd5e56fce46f08": "Hook configurado",
   "983f531acc51c3c2": "¿Por qué se me pregunta esto?",
   "2f74dfe54d8347e3": "El acceso completo omite las aprobaciones, pero una regla de preguntar en los ajustes del propio agente coincide con esta acción, así que sigue preguntando. Quita o restringe esa regla para dejar de ver estas solicitudes.",
-  "ec72bcb7a2beb08b": "El acceso completo omite las aprobaciones, pero el agente sigue deteniéndose en algunas comprobaciones de seguridad propias que ningún ajuste puede omitir, como una eliminación cuya ruta no puede verificar. T3 Code no puede desactivarlas, así que revisa la solicitud y apruébala si es lo que esperas.",
+  "4a08fb36fac9418e": "El acceso completo omite las aprobaciones, pero el agente sigue deteniéndose en algunas comprobaciones de seguridad propias que ningún ajuste puede omitir, como una eliminación cuya ruta no puede verificar. Canicode no puede desactivarlas, así que revisa la solicitud y apruébala si es lo que esperas.",
   "1c7d050a23500052": [
     [
       "count",
@@ -5730,15 +5730,15 @@
   "b6696b946a92478c": [["name"], " (configuración, al resolver)"],
   "28876a1af0f91aaf": [["name"], " (configuración)"],
   "88cabe9d3d76aa3c": [["name"], " (al resolver)"],
-  "1d532ae8b2574e59": [
+  "e771617c173c8a2e": [
     "Este prompt tiene más de ",
     ["maxLength"],
-    " caracteres, así que T3 Code no lo abrió."
+    " caracteres, así que Canicode no lo abrió."
   ],
-  "6c259b0d84925fb1": "Este prompt solo tenía caracteres ocultos, así que puede ser malicioso. T3 Code no lo abrió.",
-  "5ce2e1997e265e92": "Este enlace apunta a una pull request que T3 Code no puede leer.",
+  "c4a76b1dee87fcd6": "Este prompt solo tenía caracteres ocultos, así que puede ser malicioso. Canicode no lo abrió.",
+  "b22adacdc21d3d50": "Este enlace apunta a una pull request que Canicode no puede leer.",
   "7e2a2a42f64ae9aa": "Este enlace no tiene prompt.",
-  "a1c2c8fb58478ef7": "Este enlace apunta a un repositorio que T3 Code no puede leer.",
+  "c01a9b2f7264cfb2": "Este enlace apunta a un repositorio que Canicode no puede leer.",
   "f6dd82054d2c8b75": [
     "Cuando te detengas, ",
     ["environment"],
@@ -8456,6 +8456,7 @@
   "bceed73aed25e9b6": "En paralelo",
   "d3b0cba53b777347": ["Cerrar ", ["terminal"], " (", ["shortcut"], ")"],
   "b628586cd575faab": ["Cerrar ", ["terminal"]],
+  "6d6cdb8a1ef0aa43": "Entorno de trabajo desactualizado",
   "e7a3239dc21174b3": ["Dividir la terminal horizontalmente (máx. ", ["max"], " por grupo)"],
   "2dabec80d98ce6b2": ["Dividir la terminal horizontalmente (", ["shortcut"], ")"],
   "aaafb6a4f3355d07": "Dividir la terminal horizontalmente",
@@ -8467,6 +8468,28 @@
   "cbbd08753f9cc234": ["Cerrar terminal (", ["shortcut"], ")"],
   "c058cbab7f260701": "Cerrar terminal",
   "9b1326a11cfe3308": "Aún no hay sesiones de terminal en este hilo.",
+  "7b48305ed33b0247": "Revisar .envrc",
+  "9400d901eaa9e871": "Aprueba solo archivos de confianza. Direnv ejecuta sus comandos en esta máquina con tus permisos.",
+  "5884fa1dea940097": "Directorio del espacio de trabajo",
+  "0d1a6b4d21ca649f": "Directorio resuelto",
+  "fd03673aaf60f81b": "Copia de trabajo principal",
+  "f469c6bcca6a33e7": "Ruta de .envrc",
+  "bbabe4a73b4a9cb2": "Esta conexión no permite revisar ni aprobar .envrc.",
+  "5fc4195cd900d897": "Cargando la revisión de .envrc…",
+  "c1b11a8fa308dbe0": "No se pudo cargar la revisión de este .envrc. No se aprobó nada.",
+  "2fc2cb3372a88bb9": "No se pudo aprobar .envrc. Revísalo de nuevo antes de reintentar.",
+  "a596f158a6ed91c9": "Este .envrc se rechazó anteriormente.",
+  "a8129eb29447b43d": "Este .envrc aún no se ha aprobado.",
+  "db429a23b519f8e9": "Este espacio de trabajo usa el entorno de la copia de trabajo principal.",
+  "6dc833db277abd04": "Este .envrc no está pendiente de aprobación.",
+  "a7bc9d2e9068995d": "Este .envrc coincide con el de la copia de trabajo principal.",
+  "297c34321517f671": "Este .envrc es distinto al de la copia de trabajo principal.",
+  "04528e7023d6d8fa": "Cambios respecto a la copia de trabajo principal",
+  "67d0510bceb21fb8": "Vista previa de .envrc",
+  "a8c2dd2550ea3f8f": "La vista previa está incompleta. Revisa todo el archivo antes de aprobarlo.",
+  "88a4b504f76971e1": "Volver a revisar",
+  "ca1c0cadb13f7ba8": "Aprobando .envrc…",
+  "b503800cdac1d16d": "Aprobar .envrc",
   "f49a87f1d9610d58": "Se ejecuta cuando empieza un hilo en un worktree y cuando se restaura su carpeta",
   "98afc858aabb8604": "Se ejecuta cuando se elimina el worktree de un hilo",
   "7e8476e7306acabe": "¿Permitir que este proyecto ejecute sus comandos de worktree?",
@@ -8681,6 +8704,8 @@
   "53f81ff92ff07943": "ID del hilo",
   "91a1a8ccadd8243d": "Hilo depurado (optimizado para IA)",
   "d90e6727f3b341f0": "Hilo depurado (fácil de leer)",
+  "7f38b0c042840397": "Recargar el entorno de trabajo",
+  "776363c0a595a2bc": "Aprobar .envrc…",
   "875235e18aff9e7e": "Archivar hilo",
   "22cdd22bba830acc": "Eliminar",
   "6ac6617c5cc58099": "Falló la generación del título.",
@@ -9255,6 +9280,7 @@
   "516ba3b741c07f77": "Datos de inicio de terminal no válidos",
   "49413c094f376c9d": "Este entorno no pudo informar del uso.",
   "78a3c5c5e2ef4710": "Esta conexión no puede cambiar hilos ni proyectos.",
+  "5b735cc81293ed65": "No se pudo recargar el entorno de trabajo.",
   "6d094f19f872ffda": "Herramientas",
   "8d87824265c42352": "Errors",
   "ca3e574d4e2ad304": "Replies",
@@ -11424,6 +11450,14 @@
   "fc1ade45e18cea7e": ["Fase ", ["title"]],
   "44ac2acedecb3119": "Mostrar el script completo",
   "24eea689f67a94a3": "Flujo de trabajo iniciado",
+  "e17c8e9ee6d86450": "direnv heredado",
+  "527e92ef1d5adbfc": "direnv listo",
+  "7e6249d8eecc8899": "direnv rechazado",
+  "d06016d5f3592e4f": "Error de direnv",
+  "764524a4c72d18d7": "direnv bloqueado",
+  "0beb18c9b76b5727": "Revisar y aprobar .envrc",
+  "7c0335a009f8faad": "No se pudo cargar el entorno de trabajo.",
+  "c8e5d8e9e51be6fb": "Recargar",
   "9ec40be10697b223": "Configurando el worktree…",
   "46f608cd8fa95054": "Worktree listo, falló el script de configuración",
   "969bb2ebedd0a18d": "Worktree listo",
@@ -13579,7 +13613,6 @@
   "6ed1357c34d130ae": "Confirmar que el servidor de desarrollo se está ejecutando",
   "8dde65fb15633837": "Abrirlo en el navegador del entorno, que accede a su red",
   "a7cc5ea7388fc0bd": "Revisar el proxy y el firewall",
-  "c8e5d8e9e51be6fb": "Recargar",
   "765a5bd90b0d110e": "Perfil eliminado",
   "3e2baa73d40b4fe6": "No se pudo abrir esta dirección",
   "c51251c6922d0597": "Introduce una URL http o https.",
@@ -22291,6 +22324,25 @@
     " desde el botón de actualizar."
   ],
   "9e415f0ae5ad30e1": "Actualización del proveedor interrumpida",
+  "18c4ba464a8d5120": [
+    "Reiniciando ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "5b0c3f5c3d08526e": [
+    "El entorno de trabajo de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " está desactualizado. Al reiniciar, se detendrá el shell en ejecución."
+  ],
+  "e74ec5cdb5ec4731": "Los shells interactivos requieren la aprobación local de .envrc.",
+  "96b64fd634618b2b": "Reiniciar el shell",
+  "33e7db199bf86939": "No se pudo reiniciar el shell.",
   "aed147971ae54e39": "No se pudo copiar",
   "6f1987ad33d55517": ["Saturación y brillo de ", ["label"]],
   "7370efcc114209eb": ["Saturación de ", ["label"]],
