@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeNet from "node:net";
 import type * as NodeStream from "node:stream";
+import type { AcpWireSession } from "@t3tools/provider-core/server/ProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -382,7 +383,7 @@ function makeClient(
     }>()("openWire", "acp.openWire", Protocol.wireEndpoint),
     wireTurn: operation<{
       sessionId: string;
-      action: "begin" | "finish" | "cancel" | "close";
+      action: Parameters<AcpWireSession["turn"]>[0] | "close";
     }>()("wireTurn", "acp.wireTurn", Protocol.wireTurn),
     health: () => health({}),
     verifyPeerUrl: Effect.fn("CanicodeNativeClient.verifyPeerUrl")(function* (input: VerifyInput) {

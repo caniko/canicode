@@ -184,6 +184,50 @@ fn streamed_tool_deltas_must_match_the_terminal_proposal() {
     assert_eq!(terminal(changed.as_bytes()).unwrap_err(), "INCOMPLETE_OUTPUT");
 }
 
+#[tokio::test]
+async fn confirmed_stop_drains_the_exchange_then_allows_a_new_prompt() {
+    struct Paused {
+        started: Arc<tokio::sync::Notify>,
+        first: std::sync::atomic::AtomicBool,
+        transport: Transport,
+    }
+    impl Upstream for Paused {
+        async fn request(&self, path: &str, body: Option<&Value>) -> Check<Bytes> {
+            if path == "/v1/responses" && self.first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                self.started.notify_one();
+                return std::future::pending().await;
+            }
+            self.transport.request(path, body).await
+        }
+    }
+    let mut sessions = Sessions::default();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let endpoint = sessions.listen(profile(), Paused {
+        started: started.clone(),
+        first: true.into(),
+        transport: Transport { count: Some(5), calls: Default::default(),
+            reply: r#"{"id":"next","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":8}}"# },
+    }).await.unwrap();
+    let token = endpoint["token"].as_str().unwrap();
+    transition(&mut sessions, &endpoint, "begin");
+    let mut request = std::pin::pin!(send(&endpoint, token, standard()));
+    tokio::select! {
+        response = &mut request => panic!("unexpected early response: {response}"),
+        _ = started.notified() => {}
+    }
+    transition(&mut sessions, &endpoint, "cancel");
+    assert_eq!(transition(&mut sessions, &endpoint, "finish_cancelled")["failure"], "CANCELLED");
+    let id = endpoint["sessionId"].as_str().unwrap();
+    assert!(sessions.turn(Turn { session_id: id.into(), action: "begin".into() }).is_err());
+    assert!(timeout(Duration::from_secs(5), request).await.unwrap().contains("CANCELLED"));
+    transition(&mut sessions, &endpoint, "begin");
+    assert!(send(&endpoint, token, standard()).await.starts_with("HTTP/1.1 200"));
+    let receipt = transition(&mut sessions, &endpoint, "finish");
+    assert!(receipt["failure"].is_null());
+    assert_eq!(receipt["requests"][0]["requestId"], "next");
+    assert_eq!(receipt["usage"]["inputTokens"], 8);
+}
+
 #[test]
 fn turns_duration_and_cancellation_are_independent_of_usage() {
     for (turns, active_ms, expected) in [(24,2699999,Ok(())),(25,1,Err("CHECKPOINT_REQUIRED")),(1,2700000,Err("CHECKPOINT_REQUIRED")),(35,1,Err("HARD_CHECKPOINT_REQUIRED")),(1,3600000,Err("HARD_CHECKPOINT_REQUIRED"))] {
@@ -195,6 +239,10 @@ fn turns_duration_and_cancellation_are_independent_of_usage() {
     assert!(state.cancel.is_cancelled());
     assert_eq!(state.transition("finish").unwrap()["failure"], "CANCELLED");
     assert!(state.transition("begin").is_err());
+    let mut failed = State { failure: Some("INCOMPLETE_OUTPUT"), active: true, ..Default::default() };
+    failed.transition("cancel").unwrap();
+    assert_eq!(failed.transition("finish_cancelled").unwrap()["failure"], "INCOMPLETE_OUTPUT");
+    assert!(failed.transition("begin").is_err());
     assert!(profile().verify("/run/current-system/sw/bin/omp", "full-access").is_err());
 }
 

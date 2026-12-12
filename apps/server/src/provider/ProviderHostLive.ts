@@ -97,7 +97,7 @@ export const layer = Layer.effect(
               ).pipe(
                 Effect.map((endpoint) => ({
                   ...endpoint,
-                  turn: (action: "begin" | "finish" | "cancel") =>
+                  turn: (action: Parameters<ProviderHost.AcpWireSession["turn"]>[0]) =>
                     native.wireTurn({ sessionId: endpoint.sessionId, action }).pipe(
                       Effect.tap(({ requests }) => {
                         if (!input.threadId || !sink || !requests.length) return Effect.void;

@@ -121,6 +121,31 @@ it.effect("measured zero differs from missing wire counters", () =>
   }),
 );
 
+it.effect("only an ACP-confirmed stop can finish cancellation and never hide a wire failure", () =>
+  Effect.gen(function* () {
+    for (const failure of ["CANCELLED", "INCOMPLETE_OUTPUT"]) {
+      const guarded = guardedRuntime(
+        { ...runtime, prompt: () => Effect.succeed({ stopReason: "cancelled" as const }) },
+        {
+          ...session,
+          turn: (action) =>
+            Effect.succeed({
+              failure: action === "finish_cancelled" ? failure : null,
+              usage: null,
+              effectiveEffort: null,
+            }),
+        },
+      );
+      const prompt = guarded.prompt({ prompt: [] });
+      if (failure === "CANCELLED") {
+        expect((yield* prompt).stopReason).toBe("cancelled");
+      } else {
+        expect(yield* Effect.flip(prompt)).toMatchObject({ detail: "OMP wire: INCOMPLETE_OUTPUT" });
+      }
+    }
+  }),
+);
+
 it.effect("wire cancellation does not substitute for ACP cancellation", () =>
   Effect.gen(function* () {
     let requested = false;

@@ -60,11 +60,15 @@ impl State {
     fn transition(&mut self, action: &str) -> Result<Value> {
         match action {
             "begin" if !self.active && !self.in_flight && self.failure.is_none() => {
+                if self.cancel.is_cancelled() { self.cancel = CancellationToken::new(); }
                 self.active = true;
+                self.pending_tool = false;
                 self.usage = None;
                 self.hint = None;
             }
-            "cancel" => {
+            "cancel" if !self.active => {}
+            "cancel" | "finish_cancelled" if self.active => {
+                if action == "finish_cancelled" { self.active = false; }
                 self.failure.get_or_insert("CANCELLED");
                 self.cancel.cancel();
             }
@@ -80,6 +84,10 @@ impl State {
         }
         let mut reply = json!({"failure":self.failure, "usage":self.usage, "effectiveEffort":self.effective, "visualHeuristic": self.hint});
         reply["requests"] = Value::Array(std::mem::take(&mut self.requests));
+        // Only a terminal ACP cancellation releases the fence, never a masked end_turn.
+        if action == "finish_cancelled" && self.failure == Some("CANCELLED") {
+            self.failure = None;
+        }
         Ok(reply)
     }
 }
@@ -206,6 +214,15 @@ fn error(status: u16, code: &'static str) -> Response<Full<Bytes>> {
         .body(Full::new(Bytes::from(json!({"error":{"code":code,"message":code}}).to_string()))).unwrap()
 }
 
+// Hyper can drop the handler when the agent disconnects during cancellation.
+struct InFlight<'a>(&'a Mutex<State>);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() { state.in_flight = false; }
+    }
+}
+
 impl<U: Upstream> Guard<U> {
     async fn handle(&self, req: HttpRequest<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
         if req.headers().get_all("authorization").iter().count() != 1 || !req.headers().get("authorization")
@@ -222,12 +239,12 @@ impl<U: Upstream> Guard<U> {
             state.in_flight = true;
             state.cancel.clone()
         };
+        let _in_flight = InFlight(&self.state);
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err("CANCELLED"),
             result = self.exchange(req) => result,
         };
         let Ok(mut state) = self.state.lock() else { return Ok(error(503, "WIRE_UNAVAILABLE")); };
-        state.in_flight = false;
         if state.cancel.is_cancelled() { return Ok(error(409, "CANCELLED")); }
         match result {
             Ok(response) => Ok(response),

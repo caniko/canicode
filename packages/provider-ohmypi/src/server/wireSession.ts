@@ -99,9 +99,13 @@ export function guardedRuntime(
         Effect.result,
         Effect.onInterrupt(() => action("cancel").pipe(Effect.ignore)),
       );
-      const receipt = yield* action("finish");
-      if (Result.isSuccess(outcome) && outcome.success.stopReason === "cancelled")
+      if (Result.isSuccess(outcome) && outcome.success.stopReason === "cancelled") {
+        const stopped = yield* action("finish_cancelled");
+        if (stopped.failure !== "CANCELLED")
+          return yield* blocked(stopped.failure ?? "CANCELLATION_UNCONFIRMED");
         return outcome.success;
+      }
+      const receipt = yield* action("finish");
       // OMP 19.4 can map an incomplete upstream response to end_turn.
       if (receipt.failure !== null) return yield* blocked(receipt.failure);
       if (Result.isFailure(outcome)) return yield* outcome.failure;
