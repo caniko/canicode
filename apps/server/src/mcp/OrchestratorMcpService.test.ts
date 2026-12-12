@@ -4122,6 +4122,15 @@ describe("OrchestratorMcpService provider resolution", () => {
             },
           },
           {
+            name: "commissioned first-turn reviewer",
+            parent: primary,
+            target: { model: primary.model },
+            expected: primary,
+            ledgerEffort: "high",
+            commissioned: true,
+            reviewer: true,
+          },
+          {
             name: "commissioned explicit primary inherits effort",
             parent: primary,
             target: { model: primary.model },
@@ -4346,12 +4355,60 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.include(refused.message, "disabled");
               assert.deepEqual((yield* (yield* core).ledger.blockers(parentThreadId)).work, []);
             }
-            yield* service.delegateTask(scope, {
+            const delegation = {
               task: "Review the change.",
               target: yield* decodeTarget(testCase.target),
               mode: "async",
               clientRequestId: testCase.name,
-            });
+            } as const;
+            if ("reviewer" in testCase) {
+              const ledger = (yield* core).ledger;
+              const request = {
+                ...delegation,
+                role: "reviewer",
+                writeScope: { isolation: "read_only", paths: [] },
+                runtimeMode: "approval-required",
+                interactionMode: "plan",
+              } as const;
+              const nested = { ...scope, thread: { ...scope.thread!, subagent: true } };
+              assert.equal(
+                (yield* Effect.flip(service.delegateTask(nested, request))).message,
+                "DELEGATION_DENIED",
+              );
+              assert.isUndefined(yield* ledger.task(parentThreadId));
+              const fs = yield* FileSystem.FileSystem;
+              const path = yield* fs.makeTempFileScoped();
+              yield* fs.writeFileString(
+                path,
+                JSON.stringify([
+                  {
+                    objective: parentThreadId,
+                    scope: {
+                      revision: parentThreadId,
+                      base: "base",
+                      behavior: ["persistence"],
+                      rationale: "durable write",
+                      checks: ["contract"],
+                      requirements: ["at most once"],
+                      interfaces: ["store"],
+                      evidence: "diff",
+                    },
+                  },
+                ]),
+              );
+              yield* service.delegateTask(scope, request).pipe(
+                Effect.provideService(HostProcess.Environment, {
+                  ...(yield* HostProcess.Environment),
+                  CANICODE_REVIEW_ASSESSMENTS_FILE: path,
+                }),
+              );
+              assert.equal((yield* ledger.task(parentThreadId))?.role, "main");
+              assert.deepEqual((yield* ledger.blockers(parentThreadId)).gates, [
+                { gate_id: `review:${parentThreadId}` },
+              ]);
+            } else {
+              yield* service.delegateTask(scope, delegation);
+            }
             const launched = commands[0] as { modelSelection: unknown; commandId: CommandId };
             assert.deepEqual(launched.modelSelection, testCase.expected, testCase.name);
             if ("ledgerEffort" in testCase) {
@@ -4376,6 +4433,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.provide(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
             Layer.provideMerge(SqlitePersistence.layerMemory),
             Layer.provide(native),
+            Layer.provideMerge(NodeServices.layer),
           ),
         ),
         Effect.provideService(HostProcess.Environment, {
@@ -4391,7 +4449,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   );
   const deployment = HostProcess.Environment.defaultValue().CANICODE_TEST_POLICY;
   it.live.skipIf(!deployment)(
-    "P1-03 policy admission matches inherited, cleared and automatically routed effort",
+    "P1-03 first-turn review and delegated effort use the authenticated parent selection",
     delegatedOptions(deployment),
   );
 

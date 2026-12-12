@@ -30,6 +30,15 @@ fn wire_only_binds_selected_effort_without_policy_fields() {
     assert_effort(&input.bind_profile(profile(), false).unwrap(), "high");
     input.effort = None;
     assert_effort(&input.bind_profile(profile(), false).unwrap(), "medium");
+    let wire_only = input.bind_profile(profile(), false).unwrap();
+    for (tokens, expected) in [
+        (209_999, Ok(())),
+        (210_000, Err("CHECKPOINT_REQUIRED")),
+        (272_000, Err("CHECKPOINT_REQUIRED")),
+        (272_001, Err("HARD_CHECKPOINT_REQUIRED")),
+    ] {
+        assert_eq!(wire_only.admit_count(Phase::default(), tokens), expected, "{tokens}");
+    }
     input.effort = Some("low".into());
     assert!(input.bind_profile(profile(), false).is_err());
     input.effort = None;
@@ -38,9 +47,8 @@ fn wire_only_binds_selected_effort_without_policy_fields() {
 }
 
 #[cfg(feature="policy-openai")]
-#[tokio::test]
-async fn commissioned_wire_binds_phase_limits_and_preserves_delegated_effort() {
-    use crate::policy::{openai::{Pack, RouteRequest}, pack_settings::ObservationStatus};
+fn commissioned_pack() -> crate::policy::openai::Pack {
+    use crate::policy::{openai::Pack, pack_settings::ObservationStatus};
     let mut pack = Pack::load(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"), "/../../config/canicode/policy-packs/openai-astra-sol"
     ))).unwrap();
@@ -55,6 +63,84 @@ async fn commissioned_wire_binds_phase_limits_and_preserves_delegated_effort() {
         route.account_available = ObservationStatus::Supported;
         route.exact_input_count = ObservationStatus::Supported;
     }
+    pack
+}
+
+#[cfg(feature="policy-openai")]
+#[tokio::test]
+async fn commissioned_wire_enforces_pack_context_before_inference() {
+    let mut pack = commissioned_pack();
+    let limits = &mut pack.document.settings.context;
+    limits.input_hard_tokens = 100_000;
+    limits.input_soft_tokens = 50_000;
+    limits.output_reserve_tokens = 20_000;
+    limits.checkpoint_reserve_tokens = 12_000;
+    pack.validate().unwrap();
+    let model = pack.binding("primary").unwrap().display_model_id.as_str();
+    let governed = bind(&pack, profile(), model, None, None).unwrap();
+    let phase = Phase::default();
+    let soft = Err("CHECKPOINT_REQUIRED");
+    let hard = Err("HARD_CHECKPOINT_REQUIRED");
+    for (tokens, expected) in [(49_999, Ok(())), (50_000, soft), (100_000, soft), (100_001, hard)] {
+        assert_eq!(governed.admit_count(phase, tokens), expected, "{tokens}");
+    }
+
+    // The total window, rather than the more generous input caps, limits this route.
+    let mut tight_window = profile();
+    tight_window.context_window = 80_000;
+    let constrained = bind(&pack, tight_window, model, None, None).unwrap();
+    for (tokens, expected) in [(47_999, Ok(())), (48_000, soft), (60_000, soft), (60_001, hard)] {
+        assert_eq!(constrained.admit_count(phase, tokens), expected, "{tokens}");
+    }
+
+    let mut tight_profile = profile();
+    tight_profile.context_window = 100_000;
+    tight_profile.reserved_output = 30_000;
+    tight_profile.route_max_input = 65_000;
+    let constrained = bind(&pack, tight_profile, model, None, None).unwrap();
+    assert_eq!(constrained.admit_count(phase, 65_000), soft);
+    assert_eq!(constrained.admit_count(phase, 65_001), hard);
+    let mut tight_reserve = profile();
+    tight_reserve.context_window = 80_000;
+    tight_reserve.reserved_output = 30_000;
+    let constrained = bind(&pack, tight_reserve, model, None, None).unwrap();
+    assert_eq!(constrained.admit_count(phase, 37_999), Ok(()));
+    assert_eq!(constrained.admit_count(phase, 38_000), soft);
+    assert_eq!(constrained.admit_count(phase, 50_001), hard);
+
+    struct OversizedCount;
+    impl Upstream for OversizedCount {
+        async fn request(&self, path: &str, _: Option<&Value>) -> Check<Bytes> {
+            assert_eq!(path, "/v1/responses/input_tokens");
+            Ok(Bytes::from_static(br#"{"input_tokens":150000}"#))
+        }
+    }
+
+    let mut body = standard();
+    body["model"] = json!(governed.model);
+    body["input"][0]["content"] = json!(governed.developer);
+    body["prompt_cache_key"] = json!(governed.cache_key);
+    let mut excessive_output = body.clone();
+    excessive_output["max_output_tokens"] = json!(16_385);
+    assert_eq!(
+        History::default().compile(&governed, excessive_output, None).err(),
+        Some("UNSAFE_LIMIT")
+    );
+    let mut sessions = Sessions::default();
+    let endpoint = sessions.listen(governed, OversizedCount).await.unwrap();
+    transition(&mut sessions, &endpoint, "begin");
+    let response = send(&endpoint, endpoint["token"].as_str().unwrap(), body).await;
+    assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    let receipt = transition(&mut sessions, &endpoint, "finish");
+    assert_eq!(receipt["failure"], "HARD_CHECKPOINT_REQUIRED");
+    assert_eq!(receipt["requests"], json!([]));
+}
+
+#[cfg(feature="policy-openai")]
+#[tokio::test]
+async fn commissioned_wire_binds_phase_limits_and_preserves_delegated_effort() {
+    use crate::policy::openai::RouteRequest;
+    let mut pack = commissioned_pack();
     let phase = &mut pack.document.settings.phase;
     phase.soft_turns = 5;
     phase.hard_turns = 10;

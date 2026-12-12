@@ -232,6 +232,8 @@ export function policySink(
       return yield* denied("INVALID_POLICY");
     const admission = { pack, version, snapshot, input, plan: route.plan, maxActiveLeaves };
     if (role === "reviewer") {
+      // The authenticated main can request review before its first usage receipt or reservation.
+      yield* sql.withTransaction(db.root(parent, parent, parent));
       const owner = yield* db.task(parent);
       if (owner?.role !== "main") return yield* denied("DELEGATION_DENIED");
       const saved = yield* facts(`risk:${owner.objective_id}`);

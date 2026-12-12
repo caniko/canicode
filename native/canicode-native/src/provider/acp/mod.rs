@@ -110,14 +110,12 @@ impl PhaseBudget {
         self,
         phase: Phase,
         tokens: u64,
-        route_limit: u64,
-        context: u64,
-        reserve: u64,
+        hard_tokens: u64,
+        soft_tokens: u64,
     ) -> Result<(), &'static str> {
-        let cap = 272_000.min(route_limit).min(context.saturating_sub(reserve));
-        if tokens > cap || phase.turns >= self.hard_turns || self.remaining_active_ms(phase) == 0 {
+        if tokens > hard_tokens || phase.turns >= self.hard_turns || self.remaining_active_ms(phase) == 0 {
             Err("HARD_CHECKPOINT_REQUIRED")
-        } else if tokens >= 210_000.min(cap.saturating_sub(8192))
+        } else if tokens >= soft_tokens
             || phase.turns >= self.soft_turns
             || phase.active_ms >= self.soft_active_ms
         {

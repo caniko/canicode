@@ -16,6 +16,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Check<T> = Result<T, &'static str>;
 
+const ABSOLUTE_HARD_INPUT_TOKENS: u64 = 272_000;
+const ABSOLUTE_SOFT_INPUT_TOKENS: u64 = 210_000;
+
+struct InputBudget {
+    hard_tokens: u64,
+    soft_tokens: u64,
+    output_reserve: u64,
+    checkpoint_reserve: u64,
+}
+
+impl Default for InputBudget {
+    fn default() -> Self {
+        Self {
+            hard_tokens: ABSOLUTE_HARD_INPUT_TOKENS,
+            soft_tokens: ABSOLUTE_SOFT_INPUT_TOKENS,
+            output_reserve: 0,
+            checkpoint_reserve: 8192,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
@@ -41,6 +62,8 @@ pub struct Profile {
     role: Option<Role>,
     #[serde(skip)]
     phase_budget: PhaseBudget,
+    #[serde(skip)]
+    input_budget: InputBudget,
 }
 
 impl Profile {
@@ -95,7 +118,12 @@ impl Profile {
     }
 
     pub fn admit_count(&self, phase: Phase, tokens: u64) -> Check<()> {
-        self.phase_budget.admit(phase, tokens, self.route_max_input, self.context_window, self.reserved_output)
+        let budget = &self.input_budget;
+        // Route and policy caps already count input only; only the total window needs an output deduction.
+        let output_reserve = self.reserved_output.max(budget.output_reserve);
+        let hard = budget.hard_tokens.min(self.route_max_input).min(self.context_window.saturating_sub(output_reserve));
+        let soft = budget.soft_tokens.min(hard.saturating_sub(budget.checkpoint_reserve));
+        self.phase_budget.admit(phase, tokens, hard, soft)
     }
 
     pub fn inspect_output(&self, hints: &mut Hints, response: &Value) -> Check<Option<&'static str>> {

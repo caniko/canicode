@@ -511,6 +511,15 @@ fn bind(
     profile.batch &= binding.batch_verified;
     profile.windows.retain(|w| binding.discounted_background_windows.iter().any(|v| json!(v) == *w));
     profile.phase_budget = pack.document.settings.phase.budget().context("unsafe phase")?;
+    let context = &pack.document.settings.context;
+    profile.input_budget = InputBudget {
+        hard_tokens: ABSOLUTE_HARD_INPUT_TOKENS.min(context.input_hard_tokens),
+        soft_tokens: ABSOLUTE_SOFT_INPUT_TOKENS.min(context.input_soft_tokens),
+        output_reserve: profile.reserved_output.max(context.output_reserve_tokens),
+        checkpoint_reserve: context.checkpoint_reserve_tokens,
+    };
+    // Keep a stricter request cap without giving up either side's context headroom.
+    profile.reserved_output = profile.reserved_output.min(context.output_reserve_tokens);
     profile.developer.clone_from(pack.prompts.get(&prompt_role).context("unbound prompt")?);
     profile.cache_key.push_str(&format!(":{}:{prompt_role}", pack.snapshot));
     Ok(profile)
