@@ -6,6 +6,7 @@ import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type ModelSelection,
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
@@ -30,6 +31,68 @@ import { makeOhMyPiAdapterV2 } from "./adapter.ts";
 import { T3_OMP_STOP_DIR_ENV } from "./stopExtension.ts";
 
 const decodeSettings = Schema.decodeEffect(OhMyPiSettings);
+
+const providerHost = (cwd: string, root = cwd) =>
+  Layer.mock(ProviderHost.ProviderHost)({
+    paths: {
+      cwd,
+      baseDir: root,
+      stateDir: root,
+      providerStatusCacheDir: root,
+      attachmentsDir: root,
+    },
+    resolveAttachmentPath: () => null,
+    settings: {
+      get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
+      changes: Stream.empty,
+      subscribe: Effect.succeed(Stream.empty),
+    },
+  });
+
+it.live("rejects changes to a bound wire selection before ACP reconfiguration", () =>
+  Effect.gen(function* () {
+    const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const instanceId = ProviderInstanceId.make("omp-selection");
+    const settings = yield* decodeSettings({});
+    const selection = (value: string) => ({
+      instanceId,
+      model: "primary",
+      options: [{ id: "thinking", value }],
+    });
+    for (const environment of [
+      {},
+      { CANICODE_OMP_WIRE_PROFILE: "profile" },
+      { CANICODE_OMP_WIRE_PROFILE: "profile", CANICODE_POLICY_PACK: "pack" },
+    ]) {
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId,
+        settings,
+        environment: { HOME: cwd, ...environment },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(cwd))));
+      const sessionCapabilities = yield* adapter.getCapabilities();
+      const current = selection("medium");
+      const plan = (target: ModelSelection) =>
+        adapter.planSelectionTransition({ current, target, sessionCapabilities });
+      const managed = "CANICODE_OMP_WIRE_PROFILE" in environment;
+      for (const target of [selection("high"), { instanceId, model: current.model }]) {
+        expect((yield* plan(target)).type).toBe(managed ? "reject" : "apply_on_next_turn");
+      }
+      if (managed) expect((yield* plan({ ...current, model: "other" })).type).toBe("reject");
+      expect((yield* plan(selection("medium"))).type).toBe("apply_on_next_turn");
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ),
+    ),
+  ),
+);
 
 it.live.each(["linux", "win32"] as const)(
   "applies workspace env before private overlays on %s",
@@ -62,22 +125,7 @@ it.live.each(["linux", "win32"] as const)(
         return spawner.spawn(command);
       });
       const layers = Layer.mergeAll(
-        Layer.mock(ProviderHost.ProviderHost)({
-          paths: {
-            cwd,
-            baseDir: cwd,
-            stateDir: cwd,
-            providerStatusCacheDir: cwd,
-            attachmentsDir: cwd,
-          },
-          resolveAttachmentPath: () => null,
-          settings: {
-            get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-            withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
-            changes: Stream.empty,
-            subscribe: Effect.succeed(Stream.empty),
-          },
-        }),
+        providerHost(cwd),
         Layer.mock(AcpRegistryCatalog)({
           resolve: (settings, cwd, env) => {
             expect(settings.source).toBe("local");
@@ -230,22 +278,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         ).toString("base64url"),
       };
       const layers = Layer.mergeAll(
-        Layer.mock(ProviderHost.ProviderHost)({
-          paths: {
-            cwd,
-            baseDir: root,
-            stateDir: root,
-            providerStatusCacheDir: root,
-            attachmentsDir: root,
-          },
-          resolveAttachmentPath: () => null,
-          settings: {
-            get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-            withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
-            changes: Stream.empty,
-            subscribe: Effect.succeed(Stream.empty),
-          },
-        }),
+        providerHost(cwd, root),
         Layer.mock(AcpRegistryCatalog)({
           resolve: (_settings, resolveCwd, env) => {
             lookupEnvs.push({ ...env });

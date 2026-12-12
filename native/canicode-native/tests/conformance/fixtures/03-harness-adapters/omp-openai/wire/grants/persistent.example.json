@@ -1,0 +1,14 @@
+{
+  "grant_id": "grant-persistent-fixture-001",
+  "objective_id": "objective-persistent-fixture",
+  "thread_id": "thread-main-fixture",
+  "route_id": "primary",
+  "permitted_effort": "persistent",
+  "issued_at_unix_ms": 1796990400000,
+  "expires_at_unix_ms": 1797076800000,
+  "spend_ceiling_usd_micros": "10000000",
+  "approved_by": "synthetic-test-principal",
+  "revoked_at_unix_ms": null,
+  "persistent_run_id": "persistent-run-fixture-001",
+  "active_phase_limit_seconds": 3600
+}

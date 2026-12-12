@@ -1,8 +1,13 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { delegatedSetup } from "./DelegatedSetup.ts";
+import { resolveProjectScripts, setupProjectScript } from "@t3tools/shared/projectScripts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  isRuntimeModeAbove,
+  linkOriginIsFenced,
   CommandId,
   type ChatAttachment,
   type MessageId,
@@ -309,6 +314,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
     readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
+    readonly core?: EventSink.EventSinkV2Shape["core"];
   }
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
@@ -1152,8 +1158,48 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
+      const setupError = mapError(input, "run-setup-script", threadId);
+      const child =
+        tracked && worktreePath && input.askedByAgent
+          ? yield* threads.getThreadShell(threadId).pipe(Effect.mapError(setupError))
+          : null;
+      const auto =
+        child?.runtimeMode === "auto" &&
+        child.lineage.relationshipToParent === "subagent" &&
+        worktreePath
+          ? yield* delegatedSetup(
+              yield* eventSink.core,
+              threadId,
+              project.workspaceRoot,
+              worktreePath,
+              setupProjectScript(
+                resolveProjectScripts(
+                  yield* serverSettings.getSettings.pipe(Effect.mapError(setupError)),
+                  project,
+                ),
+              )?.command,
+              (yield* HostProcess.Environment).CANICODE_SETUP_APPROVALS,
+              threads.getThreadShell(threadId).pipe(
+                Effect.map(
+                  (live) =>
+                    !!live &&
+                    live.deletedAt === null &&
+                    live.runtimeMode === "auto" &&
+                    live.interactionMode === "default" &&
+                    !isRuntimeModeAbove("auto", maxRuntimeMode) &&
+                    (!live.linkOrigin || !linkOriginIsFenced(live.linkOrigin)),
+                ),
+                Effect.orElseSucceed(() => false),
+              ),
+            ).pipe(Effect.mapError(setupError))
+          : undefined;
+      if (auto?.status === "skipped_unapproved") {
+        yield* setupTracker.stageStatus(threadId, "setup-script", "skipped", auto.status);
+        return yield* setupError(auto.status);
+      }
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+        worktreePath === null ||
+        (auto ? auto.status !== "running" : (yield* projectCommandsNow) !== "permitted")
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1161,12 +1207,15 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
                 worktreePath,
-                canWriteCommand: projectCommandsNow.pipe(
-                  Effect.map((policy) => policy === "permitted"),
-                ),
+                ...(auto?.status === "running" ? { approvedSetupCommand: auto.command } : {}),
+                canWriteCommand:
+                  auto?.status === "running"
+                    ? auto.recheck
+                    : projectCommandsNow.pipe(Effect.map((policy) => policy === "permitted")),
                 ...(tracked
                   ? {
                       observeCompletion: {
+                        ...(auto?.status === "running" ? { onOutput: auto.onOutput } : {}),
                         onOutputLine: (line: string) =>
                           setupTracker.appendTail(threadId, "setup-script", line),
                       },
@@ -1178,7 +1227,26 @@ const make = Effect.gen(function* () {
                   scripts: project.scripts,
                 },
               })
-              .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+              .pipe(
+                Effect.tapError((cause) =>
+                  auto?.status === "running"
+                    ? auto
+                        .finish(
+                          null,
+                          "setup:launch-error",
+                          "operation" in cause && cause.operation === "skipped_unapproved",
+                        )
+                        .pipe(Effect.mapError(setupError))
+                    : Effect.void,
+                ),
+                Effect.mapError(setupError),
+              );
+      if (auto?.status === "running" && (setup.status !== "started" || !setup.completion)) {
+        yield* auto
+          .finish(null, "setup:unavailable", setup.status !== "started")
+          .pipe(Effect.mapError(setupError));
+        return yield* setupError("skipped_unapproved");
+      }
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {
@@ -1194,6 +1262,19 @@ const make = Effect.gen(function* () {
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
+            if (auto?.status === "running") {
+              yield* auto
+                .finish(
+                  completion.exitCode,
+                  `terminal:${threadId}:${setup.terminalId}`,
+                  completion.skipped,
+                )
+                .pipe(Effect.mapError(setupError));
+              if (completion.skipped || completion.exitCode !== 0)
+                return yield* setupError(
+                  completion.skipped ? "skipped_unapproved" : "setup_failed",
+                );
+            }
             if (completion.skipped) {
               yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
               return;
@@ -1211,7 +1292,7 @@ const make = Effect.gen(function* () {
                 threadId,
               )(`Setup script exited with ${completion.exitCode ?? "no exit code"}.`);
           });
-          if (setup.async) {
+          if (setup.async && !auto) {
             // Record the result when the script ends, not after the agent starts.
             const asyncSetup = yield* awaitCompletion.pipe(
               Effect.catchCause((cause) =>
@@ -2027,6 +2108,7 @@ const make = Effect.gen(function* () {
     });
 
   return ThreadLaunchService.of({
+    core: eventSink.core,
     launch,
     checkWorktreeBase,
     isNonGitProject,

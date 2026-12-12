@@ -875,8 +875,14 @@ export const layerWithOptions = (
                 }
                 const subagent = yield* projectionStore.getThread(threadId).pipe(
                   Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                  Effect.orElseSucceed(() => false),
+                  Effect.orElseSucceed(() => true),
                 );
+                const coordinator =
+                  subagent &&
+                  (yield* (yield* eventSink.core).ledger.task(threadId).pipe(
+                    Effect.map((task) => task?.role === "coordinator"),
+                    Effect.orElseSucceed(() => false),
+                  ));
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -904,7 +910,8 @@ export const layerWithOptions = (
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
-                    (resolved.thread.subagent === true) === subagent
+                    (resolved.thread.subagent === true) === subagent &&
+                    (resolved.thread.coordinator === true) === coordinator
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit. Routing reads the
@@ -952,6 +959,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(coordinator ? { coordinator: true } : {}),
                   ...(driver === "opencode" ? { toolPolicy: "wrapped" as const } : {}),
                   ...(driver === "codex" ? { issueWrappedCredential: true } : {}),
                 });

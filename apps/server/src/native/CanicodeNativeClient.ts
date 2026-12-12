@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeNet from "node:net";
 import type * as NodeStream from "node:stream";
+import type { AcpWireSession } from "@t3tools/provider-core/server/ProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -363,6 +364,29 @@ function makeClient(
     Protocol.processSnapshot,
   );
   return {
+    hasTransport: binary !== undefined || socketPath !== undefined,
+    invokeCore: operation()("invokeCore", "core.invoke", Protocol.coreDecision),
+    evaluatePolicy: operation()(
+      "evaluatePolicy",
+      "policy.evaluate",
+      Schema.Struct({
+        pack: Schema.String,
+        version: Schema.String,
+        snapshot: Schema.String,
+        result: Schema.Unknown,
+      }),
+    ),
+    openWire: operation<{
+      binary: string;
+      runtimeMode: string;
+      effort?: string;
+      model?: string;
+      admission?: string;
+    }>()("openWire", "acp.openWire", Protocol.wireEndpoint),
+    wireTurn: operation<{
+      sessionId: string;
+      action: Parameters<AcpWireSession["turn"]>[0] | "close";
+    }>()("wireTurn", "acp.wireTurn", Protocol.wireTurn),
     health: () => health({}),
     verifyPeerUrl: Effect.fn("CanicodeNativeClient.verifyPeerUrl")(function* (input: VerifyInput) {
       const url = parsePeerUrl(input.url);

@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./canicode_policy/v1": {
+      "types": "./src/generated/canicode_policy/v1/types.ts",
+      "import": "./src/generated/canicode_policy/v1/types.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"

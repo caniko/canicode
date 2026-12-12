@@ -2651,6 +2651,23 @@ it.effect("does not refresh pull requests for auxiliary or stale provider termin
   }),
 );
 
+it.effect.each(["CHECKPOINT_REQUIRED", "HARD_CHECKPOINT_REQUIRED", "unrelated failure"])(
+  "H3-03 failed provider turn enqueues a workspace capture only for a checkpoint boundary: %s",
+  (message) =>
+    Effect.gen(function* () {
+      const { observed, committedEffects } = yield* captureRootRunTermination({
+        key: "checkpoint-boundary",
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) => Stream.make(rootTerminalEvent(ids, "failed", message)),
+      });
+      assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+      assert.deepEqual(
+        committedEffects.map((effect) => effect.request.type),
+        message === "unrelated failure" ? [] : ["checkpoint.capture"],
+      );
+    }),
+);
+
 it.effect("refreshes pull requests after a provider stream exits with an error", () =>
   Effect.gen(function* () {
     const { written, observed } = yield* captureRootRunTermination({
@@ -3823,6 +3840,7 @@ function makeRunOwnedSubagentChildNodeFixture(input: {
 function rootTerminalEvent(
   ids: BackgroundScenarioIds,
   status: "completed" | "interrupted" | "cancelled" | "failed",
+  failureMessage = "Provider failed",
 ): ProviderAdapter.ProviderAdapterV2Event {
   const common = {
     type: "turn.terminal" as const,
@@ -3839,7 +3857,7 @@ function rootTerminalEvent(
         failureItemOrdinal: 101,
         failure: {
           class: "provider_error",
-          message: "Provider failed",
+          message: failureMessage,
           code: null,
           retryable: null,
         },

@@ -1,0 +1,263 @@
+{
+  "$defs": {
+    "DeclarativeRule": {
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "$ref": "#/$defs/RuleEffect"
+        },
+        "hook": {
+          "$ref": "plugin-hooks.schema.json#/$defs/HookMethod"
+        },
+        "id": {
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/Predicate"
+        }
+      },
+      "required": [
+        "id",
+        "hook",
+        "when",
+        "effect"
+      ],
+      "title": "DeclarativeRule",
+      "type": "object"
+    },
+    "Predicate": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "eq",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "value": true
+          },
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "in",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "values": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "path",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "conditions": {
+              "items": {
+                "$ref": "#/$defs/Predicate"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "conditions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "conditions": {
+              "items": {
+                "$ref": "#/$defs/Predicate"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "any",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "conditions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/Predicate"
+            },
+            "op": {
+              "const": "not",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "condition"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "Predicate"
+    },
+    "RuleEffect": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "allow",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "deny",
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "code",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "rewrite",
+              "type": "string"
+            },
+            "patch": {
+              "items": {
+                "$ref": "#/$defs/RulePatch"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "patch",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "record",
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "code",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "RuleEffect"
+    },
+    "RulePatch": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "replace",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "value": true
+          },
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "RulePatch"
+    },
+    "RuleSet": {
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/DeclarativeRule"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        }
+      },
+      "required": [
+        "schema_version",
+        "rules"
+      ],
+      "title": "RuleSet",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/rules.schema.json",
+  "$ref": "#/$defs/RuleSet",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

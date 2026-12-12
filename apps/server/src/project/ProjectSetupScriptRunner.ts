@@ -73,12 +73,14 @@ export interface ProjectSetupScriptRunnerInput {
   readonly worktreePath: string;
   readonly trigger?: "setup" | "settle";
   readonly canWriteCommand?: Effect.Effect<boolean>;
+  readonly approvedSetupCommand?: string;
   readonly project?: {
     readonly id: ProjectId;
     readonly workspaceRoot: string;
     readonly scripts: ReadonlyArray<ProjectScript>;
   };
   readonly observeCompletion?: {
+    readonly onOutput?: (chunk: string) => Effect.Effect<void>;
     readonly onOutputLine?: (line: string) => Effect.Effect<void>;
   };
 }
@@ -90,7 +92,13 @@ export class ProjectSetupScriptOperationError extends Schema.TaggedError<Project
     projectId: Schema.optional(Schema.String),
     projectCwd: Schema.optional(Schema.String),
     worktreePath: Schema.String,
-    operation: Schema.Literals(["readThread", "resolveProject", "readSettings", "openTerminal"]),
+    operation: Schema.Literals([
+      "readThread",
+      "resolveProject",
+      "readSettings",
+      "openTerminal",
+      "skipped_unapproved",
+    ]),
     cause: Schema.Defect(),
   },
 ) {
@@ -285,6 +293,7 @@ export const make = Effect.gen(function* () {
       /** The shell echoes typed input; lines ending with these are the wrapper, not output. */
       readonly echoedWrapperLines: ReadonlyArray<string>;
       readonly onOutputLine: ((line: string) => Effect.Effect<void>) | undefined;
+      readonly onOutput: ((chunk: string) => Effect.Effect<void>) | undefined;
     }) {
       const startedAtMs = yield* Clock.currentTimeMillis;
       const done = yield* Deferred.make<ProjectSetupScriptCompletion>();
@@ -359,7 +368,9 @@ export const make = Effect.gen(function* () {
               splitsSurrogatePair(lineBuffer, start) ? start + 1 : start,
             );
           }
-          return Effect.forEach(lines, handleLine, { discard: true }).pipe(
+          const record = !settled && input.onOutput ? input.onOutput(event.data) : Effect.void;
+          return record.pipe(
+            Effect.andThen(Effect.forEach(lines, handleLine, { discard: true })),
             Effect.andThen(
               Effect.suspend(() =>
                 settled && (reading || !lineEditor) && stripTerminalControl(lineBuffer).length > 0
@@ -520,6 +531,12 @@ export const make = Effect.gen(function* () {
     const scripts = resolveProjectScripts(settings, project);
     const script =
       trigger === "settle" ? settleProjectScript(scripts) : setupProjectScript(scripts);
+    if (input.approvedSetupCommand !== undefined && script?.command !== input.approvedSetupCommand)
+      return yield* new ProjectSetupScriptOperationError({
+        ...errorContext,
+        operation: "skipped_unapproved",
+        cause: "Setup changed after approval",
+      });
     if (!script) {
       return {
         status: "no-script",
@@ -568,6 +585,7 @@ export const make = Effect.gen(function* () {
             sentinelPattern: completionSentinelPattern(completionToken),
             echoedWrapperLines,
             onOutputLine: observe.onOutputLine,
+            onOutput: observe.onOutput,
           })
         : undefined;
     const readiness = yield* watchShellReadiness({

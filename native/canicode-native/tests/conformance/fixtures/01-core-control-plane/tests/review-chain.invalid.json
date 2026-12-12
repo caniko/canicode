@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "request_review",
+  "state": {
+    "review_cycle_id": "cycle-001",
+    "automatic_passes_consumed": 1,
+    "max_review_passes": 1,
+    "caller_role": "main"
+  },
+  "input": {
+    "change_set_id": "change-001",
+    "revision_id": "fix-002",
+    "review_cycle_id": "cycle-001"
+  },
+  "expected": {
+    "decision": "deny",
+    "code": "REVIEW_LIMIT_REACHED"
+  }
+}

@@ -1,0 +1,1 @@
+{"custom_id":"example-objective-003:work-item-01","method":"POST","url":"/v1/responses","body":{"model":"gpt-6.2-sol","reasoning":{"effort":"low"},"input":[{"role":"developer","content":"Stable execution policy from the governed pack/prompt manifest."},{"role":"user","content":"Classify the supplied independent record under the approved contract."}]}}

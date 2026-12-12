@@ -36,6 +36,8 @@ export interface VcsCheckpointRange {
   readonly endHead: string;
   /** `to` holds the same files as `from`, so the turn changed nothing. */
   readonly unchanged: boolean;
+  /** Unlike `from`, the previous snapshot predates any branch switch during this turn. */
+  readonly sameAsPreviousTree: boolean;
 }
 
 export interface VcsCaptureHeadCheckpointInput {

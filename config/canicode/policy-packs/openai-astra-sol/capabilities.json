@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.1",
+  "observed_at": null,
+  "canicode_commit": null,
+  "adapter_version": null,
+  "account_verified": false,
+  "production_ready": false,
+  "routes": [
+    {
+      "route_id": "primary",
+      "provider": "openai",
+      "provider_model_id": "gpt-6.3-astra",
+      "display_model_id": "openai/gpt-6.3-astra",
+      "allowed_roles": ["main", "coordinator", "leaf", "reviewer"],
+      "allowed_efforts": ["medium", "high", "xhigh", "max", "persistent"],
+      "requires_grant": ["max", "persistent"],
+      "allowed_tier_classes": ["standard", "deferred"],
+      "account_available": "unknown",
+      "configuration_update": "unknown",
+      "exact_input_count": "unknown",
+      "discounted_background_windows": [],
+      "batch_verified": false,
+      "persistent_verified": false
+    },
+    {
+      "route_id": "budget",
+      "provider": "openai",
+      "provider_model_id": "gpt-6.2-sol",
+      "display_model_id": "openai/gpt-6.2-sol",
+      "allowed_roles": ["leaf"],
+      "allowed_efforts": ["low", "medium"],
+      "requires_grant": [],
+      "allowed_tier_classes": ["standard", "deferred"],
+      "account_available": "unknown",
+      "configuration_update": "unknown",
+      "exact_input_count": "unknown",
+      "discounted_background_windows": [],
+      "batch_verified": false,
+      "persistent_verified": false
+    }
+  ],
+  "notes": [
+    "Documentation capability is not installed-adapter or account availability.",
+    "Populate exact mode/window/continuation support before commissioning.",
+    "A grant never creates provider capability."
+  ]
+}

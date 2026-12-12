@@ -2182,6 +2182,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           startHead: turnStart?.landedOn ?? previous.head,
           endHead: parentHead,
           unchanged: treeOid === (turnStart?.tree ?? previous.tree),
+          sameAsPreviousTree: treeOid === previous.tree,
         } satisfies VcsDriver.VcsCheckpointRange;
       }).pipe(Effect.ensuring(cleanupTempIndex));
 

@@ -1422,6 +1422,13 @@ it.effect.each([{ snapshot: "before the switch" }, { snapshot: "after the switch
           seenAt: 1_700_001_000,
         });
       }
+      const switched = yield* driver.checkpoints.captureCheckpoint({
+        cwd,
+        checkpointRef: CheckpointRef.make("refs/t3/checkpoints/clean-switch/landing"),
+        previousCheckpointRef: first,
+      });
+      assert.isTrue(switched?.unchanged);
+      assert.isFalse(switched?.sameAsPreviousTree);
       yield* fileSystem.writeFileString(path.join(cwd, "b.txt"), "b\n");
       yield* driver.checkpoints.captureCheckpoint({
         cwd,

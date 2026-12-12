@@ -4,6 +4,7 @@ import {
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderOptionSelection,
   type ProviderRuntimeModeLimit,
   type SecretReference,
   type ServerProvider,
@@ -65,6 +66,35 @@ import {
   latestProviderVersionCacheKeys,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
+
+// The delegation ledger records effort tiers, not provider option values.
+export function delegationEffort(
+  driver: ProviderDriverKind | undefined,
+  option: ProviderOptionSelection | undefined,
+) {
+  const value = option?.value ?? "medium";
+  if (driver === "claudeAgent") {
+    if (option?.id === "effort") {
+      if (value === "ultracode") return "xhigh";
+      // Ultrathink is a prompt prefix, not an override of the default runtime effort.
+      if (value === "ultrathink") return "medium";
+    }
+    if (option?.id === "thinking" && typeof value === "boolean") {
+      return value ? "medium" : "low";
+    }
+  }
+  if (
+    (driver === "codex" &&
+      option?.id === "reasoningEffort" &&
+      (value === "none" || value === "minimal")) ||
+    ((driver === "pi" || driver === "ohmypi") &&
+      option?.id === "thinking" &&
+      (value === "off" || value === "minimal"))
+  ) {
+    return "low";
+  }
+  return value;
+}
 
 export type ProviderMaintenanceActionKind = "update";
 

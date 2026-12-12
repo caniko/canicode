@@ -122,6 +122,7 @@ it.effect("reports native mesh status when available", () =>
       const a = yield* makeA(laptop);
       expect(yield* a.links.meshStatus()).toEqual(Option.none());
       const mesh = Layer.mock(CanicodeNativeClient)({
+        hasTransport: true,
         allowedCidrs: undefined,
         peerMeshStatus: () =>
           Effect.succeed({

@@ -1,0 +1,5 @@
+{
+  "input_file_id": "file-example-uploaded-batch-input",
+  "endpoint": "/v1/responses",
+  "completion_window": "24h"
+}

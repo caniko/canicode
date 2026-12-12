@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "classify_failure",
+  "state": {
+    "active_task_id": "sol-task-3",
+    "work_item_id": "work-3",
+    "logical_operation_id": "op-3",
+    "model": "openai/gpt-6.2-sol",
+    "transient_retries_used": 1,
+    "mutation_uncertain": false
+  },
+  "input": {
+    "failure_class": "infra_transient",
+    "http_status": 503
+  },
+  "expected": {
+    "decision": "deny",
+    "code": "RETRY_EXHAUSTED"
+  }
+}

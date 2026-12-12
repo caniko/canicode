@@ -1,0 +1,160 @@
+{
+  "$defs": {
+    "ConfigRefs": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "string"
+        },
+        "rates": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy",
+        "capabilities",
+        "rates"
+      ],
+      "title": "ConfigRefs",
+      "type": "object"
+    },
+    "PackImplementation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "declarative",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "compiled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "stdio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "PackImplementation"
+    },
+    "PolicyPackManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "compatibleContractVersion": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "configRefs": {
+          "$ref": "#/$defs/ConfigRefs"
+        },
+        "fileDigests": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "implementation": {
+          "$ref": "#/$defs/PackImplementation"
+        },
+        "packId": {
+          "type": "string"
+        },
+        "packVersion": {
+          "type": "string"
+        },
+        "promptRefs": {
+          "$ref": "#/$defs/PromptRefs"
+        },
+        "requiredHooks": {
+          "items": {
+            "$ref": "plugin-hooks.schema.json#/$defs/HookMethod"
+          },
+          "type": "array"
+        },
+        "schemaVersion": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "packId",
+        "packVersion",
+        "compatibleContractVersion",
+        "configRefs",
+        "promptRefs",
+        "fileDigests",
+        "requiredHooks",
+        "implementation"
+      ],
+      "title": "PolicyPackManifest",
+      "type": "object"
+    },
+    "PromptRefs": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinator": {
+          "type": "string"
+        },
+        "leaf": {
+          "type": "string"
+        },
+        "main": {
+          "type": "string"
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "visual": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "main",
+        "coordinator",
+        "leaf",
+        "reviewer",
+        "visual"
+      ],
+      "title": "PromptRefs",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/policy-pack.schema.json",
+  "$ref": "#/$defs/PolicyPackManifest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

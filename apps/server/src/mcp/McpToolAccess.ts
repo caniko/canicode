@@ -54,6 +54,7 @@ export const isOperatorRequestTool = (name: string): boolean =>
   name === "t3_operator_request" || name.startsWith("t3_operator_request_");
 
 export function allowsTool(scope: McpInvocationContext.McpInvocationScope, name: string): boolean {
+  if (name === "delegate_task" && scope.thread?.subagent && !scope.thread.coordinator) return false;
   switch (scope.toolPolicy) {
     case "operator-request-create":
       return name === "t3_operator_request";

@@ -73,12 +73,14 @@ import {
   withOmpConfigOverlay,
   withOmpNativeSubagentsPolicy,
 } from "./compactionOverlay.ts";
+import { guardedRuntime, isolatedEnvironment, wireMcpSessions } from "./wireSession.ts";
 
 export interface OhMyPiAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
   readonly settings: OhMyPiSettings;
   readonly environment: NodeJS.ProcessEnv;
   readonly hostEnvironment?: NodeJS.ProcessEnv | undefined;
+  readonly openWire?: ProviderHost.ProviderHost["Service"]["openAcpWire"];
   readonly instanceEnv?: NodeJS.ProcessEnv | undefined;
   readonly selfInvocation: SelfInvocation;
   /** When set, omp loads the extension that lets one subagent be cancelled on request. */
@@ -98,6 +100,9 @@ export interface OhMyPiAdapterV2Options {
   >;
   readonly continuationRequests?: Parameters<typeof makeAcpAdapterV2>[0]["continuationRequests"];
 }
+
+const selectedEffort = (selection: AcpAdapterV2RuntimeInput["modelSelection"]) =>
+  selection?.options?.find(({ id }) => id === "thinking")?.value;
 
 function ompEnvironmentValue(env: NodeJS.ProcessEnv, name: string, windows: boolean) {
   return windows
@@ -158,20 +163,67 @@ function makeOmpRuntime(
               new EffectAcpErrors.AcpSpawnError({ command: options.settings.binaryPath, cause }),
           ),
         );
+      const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
+      const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
+      const spawnError = (cause: unknown) =>
+        new EffectAcpErrors.AcpSpawnError({ command: resolved.spawn.command, cause });
+      const wire = managed
+        ? yield* Effect.gen(function* () {
+            if (
+              !options.openWire ||
+              !path ||
+              input.resumeSessionId !== undefined ||
+              input.runtimePolicy.sandboxPolicy != null ||
+              input.runtimePolicy.approvalPolicy != null ||
+              resolved.spawn.args.length !== 1 ||
+              resolved.spawn.args[0] !== "acp"
+            ) {
+              return yield* spawnError("OMP wire: UNVERIFIED_CAPABILITY");
+            }
+            const { threadId, modelSelection } = input;
+            const model = governed ? modelSelection?.model : undefined;
+            if (
+              !threadId ||
+              (governed && (!model || !liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE))
+            ) {
+              return yield* spawnError("OMP wire: UNVERIFIED_ROUTE");
+            }
+            const effort = selectedEffort(modelSelection);
+            if (effort !== undefined && typeof effort !== "string") {
+              return yield* spawnError("OMP wire: UNAUTHORIZED_EFFORT");
+            }
+            return yield* options
+              .openWire({
+                instanceId: options.instanceId,
+                threadId,
+                binary: resolved.spawn.command,
+                runtimeMode: input.runtimePolicy.runtimeMode,
+                ...(effort === undefined ? {} : { effort }),
+                ...(model === undefined ? {} : { model }),
+              })
+              .pipe(Effect.mapError(spawnError));
+          })
+        : undefined;
       // OMP always resolves a local command: the catalog returns the inherited env unchanged.
-      const env: NodeJS.ProcessEnv = composeWorkspaceConsumerEnv({
-        kind: "provider",
-        baseEnv: liveHostEnvironment,
-        isWindows: windows,
-        delta: workspaceEnvironmentDelta ?? {},
-        ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
-        ...(processEnvironment === undefined ? {} : { bridgeEnv: processEnvironment }),
-      }).env;
-      if (options.stopExtension !== undefined) {
+      const env: NodeJS.ProcessEnv =
+        wire && path
+          ? yield* isolatedEnvironment(wire, liveHostEnvironment, path).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.mapError(spawnError),
+            )
+          : composeWorkspaceConsumerEnv({
+              kind: "provider",
+              baseEnv: liveHostEnvironment,
+              isWindows: windows,
+              delta: workspaceEnvironmentDelta ?? {},
+              ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
+              ...(processEnvironment === undefined ? {} : { bridgeEnv: processEnvironment }),
+            }).env;
+      if (!wire && options.stopExtension !== undefined) {
         env[T3_OMP_STOP_DIR_ENV] = options.stopExtension.stopDir;
       }
-      yield* applyOmpPinnedProfileEffect(env, pinnedProfile, path, fileSystem, windows);
-      if (options.autoCompactionOff !== undefined) {
+      if (!wire) yield* applyOmpPinnedProfileEffect(env, pinnedProfile, path, fileSystem, windows);
+      if (!wire && options.autoCompactionOff !== undefined) {
         const { configPath, platform } = options.autoCompactionOff;
         const windows = platform === "win32";
         const existing = ompEnvironmentValue(env, "PI_CONFIG_FILES", windows);
@@ -181,7 +233,7 @@ function makeOmpRuntime(
       const configFiles = yield* withOmpNativeSubagentsPolicy(
         env.PI_CONFIG_FILES,
         platform,
-        runtimeInput.runtimePolicy,
+        wire ? { disableNativeSubagents: true } : runtimeInput.runtimePolicy,
       ).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.mapError(
@@ -192,9 +244,15 @@ function makeOmpRuntime(
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
+          ...(wire
+            ? {
+                cancelBehavior: "wait-for-prompt" as const,
+                ownDetachedProcessGroup: true,
+              }
+            : {}),
           spawn: {
             ...resolved.spawn,
-            ...(options.stopExtension === undefined
+            ...(wire || options.stopExtension === undefined
               ? {}
               : {
                   args: [
@@ -203,18 +261,30 @@ function makeOmpRuntime(
                     options.stopExtension.extensionPath,
                   ],
                 }),
+            extendEnv: false,
             env,
           },
           customModels: readCustomModelEntries(options.settings.customModels).map(
             (entry) => entry.slug,
           ),
           agentMcpServers: (input) =>
-            readOmpConfiguredMcpServers(input, runtimeInput.runtimePolicy?.disableNativeSubagents),
+            wire
+              ? Effect.succeed([])
+              : readOmpConfiguredMcpServers(
+                  input,
+                  runtimeInput.runtimePolicy?.disableNativeSubagents,
+                ),
         }),
       );
-      return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
+      const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
         Effect.provide(context),
       );
+      if (!wire) return runtime;
+      const initialized = yield* runtime.initialize();
+      if (initialized.agentInfo?.version !== wire.version) {
+        return yield* spawnError("OMP wire: UNVERIFIED_VERSION");
+      }
+      return { ...runtime, ...guardedRuntime(runtime, wire) };
     });
 }
 
@@ -249,7 +319,9 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
     fallbackHome,
     fileSystem,
   });
-  const sessionsDataRoot = pinnedProfile.sessionsDataRoot;
+  const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
+  const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
+  const sessionsDataRoot = managed ? undefined : pinnedProfile.sessionsDataRoot;
   const readChildAgentTranscript =
     path === undefined || sessionsDataRoot === undefined
       ? undefined
@@ -288,12 +360,13 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
     extractProposedPlanMarkdown: extractOmpProposedPlanMarkdown,
     planApprovalElicitation: extractOmpPlanApprovalElicitation,
     interactionModeOptionIds: [OMP_MODE_OPTION_ID],
-    supportsSessionSteering: true,
-    supportsCompaction: true,
+    reportsPerTurnPromptUsage: true,
+    supportsSessionSteering: !managed,
+    supportsCompaction: !managed,
     registerExtensions: registerOmpAcpExtensions,
     extractSubagentUpdate: extractOmpSubagentUpdate,
     subagentUpdatesIncludeInput: true,
-    subagentsOutlivePrompt: true,
+    subagentsOutlivePrompt: !managed,
     ...(readChildAgentTranscript === undefined ? {} : { readChildAgentTranscript }),
     ...(readSessionMetadata === undefined ? {} : { readSessionMetadata }),
     ...(stopSubagent === undefined ? {} : { stopSubagent }),
@@ -351,7 +424,7 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
             runtimeCoordinator.withForegroundStartup(startupKey, effect),
         }),
   };
-  const adapter = yield* makeAcpAdapterV2({
+  const makeAdapter = makeAcpAdapterV2({
     instanceId: options.instanceId,
     flavor,
     selfInvocation: options.selfInvocation,
@@ -360,7 +433,29 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
       : { continuationRequests: options.continuationRequests }),
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
   });
-  return Object.assign(adapter, { supportsSubagentStop: stopSubagent !== undefined });
+  const adapter = yield* managed
+    ? makeAdapter.pipe(
+        Effect.updateService(McpProviderSessions.McpProviderSessions, (sessions) =>
+          wireMcpSessions(sessions, governed),
+        ),
+      )
+    : makeAdapter;
+  const planAcpTransition = adapter.planSelectionTransition;
+  // The wire profile is bound at startup. ACP config writes cannot reauthorize it.
+  const planSelectionTransition: typeof planAcpTransition = managed
+    ? (input) =>
+        input.current.model !== input.target.model ||
+        selectedEffort(input.current) !== selectedEffort(input.target)
+          ? Effect.succeed({
+              type: "reject" as const,
+              reason: "Start a new managed OMP session to change the model or thinking level.",
+            })
+          : planAcpTransition(input)
+    : planAcpTransition;
+  return Object.assign(adapter, {
+    planSelectionTransition,
+    supportsSubagentStop: stopSubagent !== undefined,
+  });
 });
 
 export type OhMyPiAdapterV2DriverEnv =
@@ -399,6 +494,7 @@ export const createOhMyPiAdapter = Effect.fn("OhMyPiAdapterV2Driver.create")(
       settings: { ...input.config, enabled: input.enabled },
       environment,
       hostEnvironment,
+      openWire: providerHost.openAcpWire,
       instanceEnv,
       selfInvocation,
       ...(stopExtension === undefined ? {} : { stopExtension }),

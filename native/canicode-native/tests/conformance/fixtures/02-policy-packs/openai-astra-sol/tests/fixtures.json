@@ -1,0 +1,102 @@
+[
+  {
+    "id": "legacy-delegation.valid",
+    "file": "legacy/v1.0/delegation.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/DelegateTaskRequest.schema.json",
+    "rust_type": "LegacyV10::DelegateTaskRequest",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-usage-unknown.valid",
+    "file": "legacy/v1.0/usage-unknown.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/UsageRecord.schema.json",
+    "rust_type": "LegacyV10::UsageRecord",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-sol-reviewer.invalid",
+    "file": "legacy/v1.0/sol-reviewer.invalid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/DelegateTaskRequest.schema.json",
+    "rust_type": "LegacyV10::DelegateTaskRequest",
+    "expected_valid": false,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-accelerated.invalid",
+    "file": "legacy/v1.0/accelerated.invalid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/ExecutionMode.schema.json",
+    "rust_type": "LegacyV10::ExecutionMode",
+    "expected_valid": false,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-unknown-cost-zero.invalid",
+    "file": "legacy/v1.0/unknown-cost-zero.invalid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/UsageRecord.schema.json",
+    "rust_type": "LegacyV10::UsageRecord",
+    "expected_valid": false,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "sol-capability-escalation.valid",
+    "file": "sol-capability-escalation.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "classify_failure"
+  },
+  {
+    "id": "sol-transient-retry.valid",
+    "file": "sol-transient-retry.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "classify_failure"
+  },
+  {
+    "id": "post-fix-regression.invalid",
+    "file": "post-fix-regression.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "evaluate_regression"
+  },
+  {
+    "id": "post-fix-no-regression.valid",
+    "file": "post-fix-no-regression.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "evaluate_regression"
+  },
+  {
+    "id": "sol-retry-exhausted.invalid",
+    "file": "sol-retry-exhausted.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "classify_failure"
+  }
+]

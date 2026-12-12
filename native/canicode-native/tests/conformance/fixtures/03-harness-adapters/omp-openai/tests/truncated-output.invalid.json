@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "admit_response",
+  "state": {
+    "earlier_completed_effect_refs": ["receipt-earlier-1"],
+    "pending_local_mutation": true
+  },
+  "input": {
+    "status": "incomplete",
+    "incomplete_reason": "max_output_tokens",
+    "tool_arguments_complete": false,
+    "proposed_patch": "partial"
+  },
+  "expected": {
+    "decision": "deny",
+    "code": "INCOMPLETE_OUTPUT"
+  }
+}

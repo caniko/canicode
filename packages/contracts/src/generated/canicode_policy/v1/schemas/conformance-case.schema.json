@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "ConformanceCase": {
+      "additionalProperties": false,
+      "description": "Test-only metadata; expected is never sent to the production engine.",
+      "properties": {
+        "expected": {
+          "$ref": "#/$defs/ExpectedCaseOutcome"
+        },
+        "input": true,
+        "operation": {
+          "type": "string"
+        },
+        "schemaVersion": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "state": true
+      },
+      "required": [
+        "schemaVersion",
+        "operation",
+        "state",
+        "input",
+        "expected"
+      ],
+      "title": "ConformanceCase",
+      "type": "object"
+    },
+    "ExpectedCaseOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/ExpectedDecision"
+        }
+      },
+      "required": [
+        "decision",
+        "code"
+      ],
+      "title": "ExpectedCaseOutcome",
+      "type": "object"
+    },
+    "ExpectedDecision": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "title": "ExpectedDecision",
+      "type": "string"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+  "$ref": "#/$defs/ConformanceCase",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

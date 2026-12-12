@@ -32,10 +32,40 @@ export interface ProviderCredentials {
   readonly remove: Effect.Effect<void, ProviderCredentialError>;
 }
 
+export interface AcpWireSession {
+  readonly baseUrl: string;
+  readonly token: string;
+  readonly version: string;
+  readonly config: string;
+  readonly turn: (action: "begin" | "finish" | "finish_cancelled" | "cancel") => Effect.Effect<
+    {
+      readonly failure: string | null;
+      readonly effectiveEffort: string | null;
+      readonly visualHeuristic?: string | null;
+      readonly usage: {
+        readonly inputTokens: number | null;
+        readonly outputTokens: number | null;
+        readonly cachedReadTokens: number | null;
+        readonly cachedWriteTokens: number | null;
+        readonly thoughtTokens: number | null;
+      } | null;
+    },
+    Error
+  >;
+}
+
 export class ProviderHost extends Context.Service<
   ProviderHost,
   {
     readonly paths: ProviderHostPaths;
+    readonly openAcpWire?: (input: {
+      instanceId: string;
+      binary: string;
+      runtimeMode: RuntimeMode;
+      threadId: string;
+      effort?: string;
+      model?: string;
+    }) => Effect.Effect<AcpWireSession, Error, Scope.Scope>;
     readonly settings: {
       readonly get: Effect.Effect<ServerSettings, ServerSettingsError>;
       /** Runs `use` on a settings snapshot that no settings write can change until it finishes. */

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "request_review",
+  "state": {
+    "review_cycle_id": "cycle-2",
+    "automatic_passes_consumed": 0,
+    "max_review_passes": 1,
+    "caller_role": "main"
+  },
+  "input": {
+    "change_set_id": "change-2",
+    "revision_id": "rev-2",
+    "review_cycle_id": "cycle-2"
+  },
+  "expected": {
+    "decision": "allow",
+    "code": "REVIEW_ALLOWED"
+  }
+}

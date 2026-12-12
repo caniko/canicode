@@ -14,7 +14,6 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as CheckpointService from "./CheckpointService.ts";
@@ -81,7 +80,10 @@ export const layer: Layer.Layer<
         context;
       // Runs settle before capture; `waiting` is a run persisted before captures ran after settling.
       const settled =
-        run?.status === "completed" || run?.status === "interrupted" || run?.status === "cancelled";
+        run?.status === "completed" ||
+        run?.status === "interrupted" ||
+        run?.status === "cancelled" ||
+        run?.status === "failed";
 
       // A checkpoint on a settled run proves this at-least-once effect already committed.
       if (run !== undefined && run.checkpointId !== null && settled) {
@@ -145,7 +147,7 @@ export const layer: Layer.Layer<
         const baselineCheckpoint = isPreserved(baselineOrdinalWithinScope)
           ? null
           : yield* materializeBaseline(baselineOrdinalWithinScope);
-        const checkpoint = yield* checkpoints.capture({
+        const { checkpoint, sameAsPreviousTree } = yield* checkpoints.capture({
           scope,
           runId: run.id,
           nodeId: rootNode.id,
@@ -156,7 +158,7 @@ export const layer: Layer.Layer<
           capturesBeforeLock,
           ...excluded(scope),
         });
-        return { threadStartCheckpoint, baselineCheckpoint, checkpoint };
+        return { threadStartCheckpoint, baselineCheckpoint, checkpoint, sameAsPreviousTree };
       });
       const recordedScopes = new Map(
         context.repositoryScopes.map((recorded) => [recorded.id, recorded]),
@@ -193,21 +195,22 @@ export const layer: Layer.Layer<
         });
         // Only a repository with something to show is recorded, so the rest cost no events,
         // rows or bytes on the wire.
-        return Option.match(captured, {
-          onNone: () => [],
-          onSome: (capture) => [{ scope: changed ? target : null, ...capture }],
-        });
+        return typeof captured === "string"
+          ? captured
+          : { scope: changed ? target : null, ...captured };
       });
-      const [{ threadStartCheckpoint, baselineCheckpoint, checkpoint }, repositoryCaptures] =
-        yield* Effect.all(
-          [
-            captureRoot,
-            Effect.forEach(repositoryScopes, captureRepository, {
-              concurrency: REPOSITORY_CAPTURE_CONCURRENCY,
-            }),
-          ],
-          { concurrency: 2 },
-        );
+      const [
+        { threadStartCheckpoint, baselineCheckpoint, checkpoint, sameAsPreviousTree },
+        repositoryCaptures,
+      ] = yield* Effect.all(
+        [
+          captureRoot,
+          Effect.forEach(repositoryScopes, captureRepository, {
+            concurrency: REPOSITORY_CAPTURE_CONCURRENCY,
+          }),
+        ],
+        { concurrency: 2 },
+      );
       const commandId = CommandId.make(`command:effect:checkpoint.capture:${run.id}`);
       const checkpointEvent = (payload: OrchestrationV2Checkpoint) =>
         Effect.map(ids.allocate.event({ threadId: input.threadId, commandId }), (id) => ({
@@ -221,27 +224,29 @@ export const layer: Layer.Layer<
           occurredAt: capturedAt,
           payload,
         }));
-      const repositoryEvents = yield* Effect.forEach(repositoryCaptures.flat(), (capture) =>
-        Effect.gen(function* () {
-          return [
-            ...(capture.scope === null
-              ? []
-              : [
-                  {
-                    id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                    type: "checkpoint-scope.created" as const,
-                    threadId: input.threadId,
-                    runId: run.id,
-                    nodeId: rootNode.id,
-                    providerInstanceId: run.providerInstanceId,
-                    occurredAt: capturedAt,
-                    payload: capture.scope,
-                  },
-                ]),
-            ...(capture.baseline === null ? [] : [yield* checkpointEvent(capture.baseline)]),
-            yield* checkpointEvent(capture.checkpoint),
-          ];
-        }),
+      const repositoryEvents = yield* Effect.forEach(
+        repositoryCaptures.filter((capture) => typeof capture !== "string"),
+        (capture) =>
+          Effect.gen(function* () {
+            return [
+              ...(capture.scope === null
+                ? []
+                : [
+                    {
+                      id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                      type: "checkpoint-scope.created" as const,
+                      threadId: input.threadId,
+                      runId: run.id,
+                      nodeId: rootNode.id,
+                      providerInstanceId: run.providerInstanceId,
+                      occurredAt: capturedAt,
+                      payload: capture.scope,
+                    },
+                  ]),
+              ...(capture.baseline === null ? [] : [yield* checkpointEvent(capture.baseline)]),
+              yield* checkpointEvent(capture.checkpoint),
+            ];
+          }),
       );
       // Stop and deletion may commit while Git captures; reread under their lock before finalizing.
       yield* threadCommands.withLock(
@@ -259,6 +264,7 @@ export const layer: Layer.Layer<
             !legacyWaiting &&
             currentRun.status !== "completed" &&
             currentRun.status !== "interrupted" &&
+            currentRun.status !== "failed" &&
             currentRun.status !== "cancelled"
           ) {
             return;
@@ -288,6 +294,9 @@ export const layer: Layer.Layer<
             commandType: "checkpoint.capture",
             acceptedAt: capturedAt,
             effects: [],
+            ...(sameAsPreviousTree && repositoryCaptures.every((capture) => capture === "unchanged")
+              ? { unchangedCheckpointId: checkpoint.id }
+              : {}),
             events: [
               // Root records come last: a client that takes the latest ordinal-0 baseline gets the thread's.
               ...repositoryEvents.flat(),

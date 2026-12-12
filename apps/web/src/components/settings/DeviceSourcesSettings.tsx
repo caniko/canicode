@@ -146,7 +146,7 @@ const hostPlatforms = (state: DeviceServiceState | undefined, hostId: string) =>
 export function DeviceSourcesSettings(props: { readonly supportsSimlock: boolean }) {
   const gt = useGT();
   const m = useMessages();
-  const { scope, environments, connectedEnvironments, environment: primary } = useSettingsScope();
+  const { scope, environments, connectedEnvironments } = useSettingsScope();
   const projectScope = scope.kind === "project" || scope.kind === "checkout";
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });

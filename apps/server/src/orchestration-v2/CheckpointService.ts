@@ -226,12 +226,15 @@ export interface CheckpointServiceV2Shape {
     readonly excludePaths?: ReadonlyArray<string>;
     /** `capturesSoFar` from before an earlier wait on the folder's lock, when there was one. */
     readonly capturesBeforeLock?: number;
-  }) => Effect.Effect<OrchestrationV2Checkpoint, CheckpointServiceV2Error>;
+  }) => Effect.Effect<
+    { readonly checkpoint: OrchestrationV2Checkpoint; readonly sameAsPreviousTree: boolean },
+    CheckpointServiceV2Error
+  >;
   /** How many captures have finished in a folder, for a caller that waits on it before `capture`. */
   readonly capturesSoFar: (cwd: string) => Effect.Effect<number>;
   /**
    * A tracked repository's checkpoint for a run, with the baseline before it unless that is
-   * already recorded. None when the run left the repository as it found it, which costs a status
+   * already recorded. Distinguish an empty summary from proven equality, which costs a status
    * and, with uncommitted work in it, a copied ref instead of a capture: a project can track
    * dozens of repositories a turn never touches.
    */
@@ -245,10 +248,12 @@ export interface CheckpointServiceV2Shape {
     readonly baselineRecorded: boolean;
     readonly excludePaths?: ReadonlyArray<string>;
   }) => Effect.Effect<
-    Option.Option<{
-      readonly baseline: OrchestrationV2Checkpoint | null;
-      readonly checkpoint: OrchestrationV2Checkpoint;
-    }>,
+    | "unchanged"
+    | "unverified"
+    | {
+        readonly baseline: OrchestrationV2Checkpoint | null;
+        readonly checkpoint: OrchestrationV2Checkpoint;
+      },
     CheckpointServiceV2Error
   >;
   /**
@@ -705,6 +710,7 @@ export const layer: Layer.Layer<
                 capturedAt: input.capturedAt,
               }),
               summaryFailed: false,
+              sameAsPreviousTree: false,
             };
           }
 
@@ -771,6 +777,7 @@ export const layer: Layer.Layer<
                 capturedAt: input.capturedAt,
               }),
               summaryFailed: false,
+              sameAsPreviousTree: false,
             };
           }
 
@@ -857,6 +864,7 @@ export const layer: Layer.Layer<
               capturedAt: input.capturedAt,
             }),
             summaryFailed: files === null,
+            sameAsPreviousTree: range?.sameAsPreviousTree === true,
           };
         }),
       ).pipe(
@@ -868,9 +876,6 @@ export const layer: Layer.Layer<
             }),
         ),
       );
-
-    const capture = (input: Parameters<typeof captureSummarized>[0]) =>
-      captureSummarized(input).pipe(Effect.map((captured) => captured.checkpoint));
 
     const resolveNestedScopePaths: CheckpointServiceV2Shape["nestedScopePaths"] = (scopes) =>
       nestedScopePaths(scopes).pipe(
@@ -1079,7 +1084,7 @@ export const layer: Layer.Layer<
           const stored = repositoryStates.get(id);
           const known = stored?.ordinal === baselineOrdinal ? stored : undefined;
           const cleanAtStart = known?.cleanHead ?? null;
-          const unchanged = { changed: false as const, cleanHead };
+          const unchanged = { changed: false as const, cleanHead, verified: true };
           if (cleanHead !== null && cleanAtStart === cleanHead) return unchanged;
           const baselineRef = yield* checkpointRefFor({
             scopeId: id,
@@ -1120,7 +1125,7 @@ export const layer: Layer.Layer<
                 .pipe(Effect.ignore);
             } else if (cleanHead !== null) {
               // How the turn started is unknown and nothing is uncommitted: nothing to show.
-              return unchanged;
+              return { ...unchanged, verified: false };
             }
           }
           return { changed: true as const, cleanHead };
@@ -1129,7 +1134,7 @@ export const layer: Layer.Layer<
       const settled = { ordinal: input.ordinalWithinScope, cleanHead: start.cleanHead };
       if (!start.changed) {
         yield* noteRepositoryState(id, settled);
-        return Option.none();
+        return start.verified ? ("unchanged" as const) : ("unverified" as const);
       }
       const baseline = input.baselineRecorded
         ? null
@@ -1139,7 +1144,7 @@ export const layer: Layer.Layer<
             nodeId: input.nodeId,
             capturedAt: input.baselineCapturedAt,
           });
-      const { checkpoint, summaryFailed } = yield* captureSummarized({
+      const { checkpoint, summaryFailed, sameAsPreviousTree } = yield* captureSummarized({
         scope: input.scope,
         runId: input.runId,
         nodeId: input.nodeId,
@@ -1152,15 +1157,17 @@ export const layer: Layer.Layer<
       });
       if (checkpoint.status !== "ready") {
         repositoryStates.delete(id);
-        return Option.some({ baseline, checkpoint });
+        return { baseline, checkpoint };
       }
       yield* noteRepositoryState(id, settled);
       // A pull or a commit of what was already there moves the snapshot and lists no file.
-      return !summaryFailed &&
+      if (
+        !summaryFailed &&
         checkpoint.files.length === 0 &&
         (baseline === null || baseline.status === "ready")
-        ? Option.none()
-        : Option.some({ baseline, checkpoint });
+      )
+        return sameAsPreviousTree ? ("unchanged" as const) : ("unverified" as const);
+      return { baseline, checkpoint };
     });
 
     const discardRepositorySnapshots: CheckpointServiceV2Shape["discardRepositorySnapshots"] =
@@ -1258,7 +1265,7 @@ export const layer: Layer.Layer<
       nestedScopePaths: resolveNestedScopePaths,
       captureBaseline,
       materializeBaselineCheckpoint,
-      capture,
+      capture: captureSummarized,
       capturesSoFar: (cwd: string) => Effect.sync(() => capturesSoFar(cwd)),
       captureRepository,
       restore,

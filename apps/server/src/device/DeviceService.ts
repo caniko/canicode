@@ -1628,8 +1628,9 @@ export const make = Effect.gen(function* () {
     readonly simlockDeviceHosts: ReadonlyArray<SimlockDeviceHostConfig>;
     readonly simlockDeviceHostsEnabled: boolean;
   }): ReadonlyArray<DeviceHostConfig> => {
+    if (!value.simlockDeviceHostsEnabled) return value.deviceHosts;
     const hosts: Array<DeviceHostConfig> = [...value.deviceHosts];
-    for (const host of [...(value.simlockDeviceHostsEnabled ? value.simlockDeviceHosts : [])]) {
+    for (const host of value.simlockDeviceHosts) {
       if (!hosts.some((existing) => existing.id === host.id)) hosts.push(host);
     }
     return hosts;

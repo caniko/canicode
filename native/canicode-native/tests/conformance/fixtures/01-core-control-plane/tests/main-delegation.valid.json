@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "delegate_task",
+  "state": {
+    "caller_role": "main",
+    "depth": 0,
+    "max_coordinator_layers": 1
+  },
+  "input": {
+    "children": [
+      {
+        "child_key": "a",
+        "role": "leaf",
+        "write_scope": {
+          "isolation": "shared_workspace",
+          "paths": ["src/a/"]
+        }
+      },
+      {
+        "child_key": "b",
+        "role": "leaf",
+        "write_scope": {
+          "isolation": "shared_workspace",
+          "paths": ["src/b/"]
+        }
+      }
+    ]
+  },
+  "expected": {
+    "decision": "allow",
+    "code": "ADMISSION_ALLOWED"
+  }
+}

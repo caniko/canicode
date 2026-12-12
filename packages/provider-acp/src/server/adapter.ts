@@ -286,6 +286,8 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 
 export interface AcpAdapterV2RuntimeInput {
   readonly cwd: string;
+  readonly threadId?: string;
+  readonly modelSelection?: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -400,13 +402,14 @@ const refusedWithSessionIntact = (cause: unknown) =>
 
 /** A prompt-steered turn spans several prompts, each reporting its own usage. */
 function addAcpUsage(
-  total: EffectAcpSchema.Usage | undefined,
+  total: EffectAcpSchema.Usage | null | undefined,
   usage: EffectAcpSchema.Usage | null | undefined,
-): EffectAcpSchema.Usage | undefined {
-  if (usage == null) return total;
+): EffectAcpSchema.Usage | null {
+  // A missing sample poisons the aggregate; a later sample is not a whole turn.
+  if (usage == null || total === null) return null;
   if (total === undefined) return usage;
   const optional = (left: number | null | undefined, right: number | null | undefined) =>
-    left == null && right == null ? {} : { value: (left ?? 0) + (right ?? 0) };
+    left == null || right == null ? {} : { value: left + right };
   const thought = optional(total.thoughtTokens, usage.thoughtTokens);
   const cachedRead = optional(total.cachedReadTokens, usage.cachedReadTokens);
   const cachedWrite = optional(total.cachedWriteTokens, usage.cachedWriteTokens);
@@ -2306,7 +2309,7 @@ interface ActiveAcpTurn {
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
-  promptUsage: EffectAcpSchema.Usage | undefined;
+  promptUsage: EffectAcpSchema.Usage | null | undefined;
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -4049,6 +4052,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ): AcpAdapterV2RuntimeInput => {
           return {
             cwd,
+            threadId: input.threadId,
+            modelSelection: input.modelSelection,
             runtimePolicy: input.runtimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}

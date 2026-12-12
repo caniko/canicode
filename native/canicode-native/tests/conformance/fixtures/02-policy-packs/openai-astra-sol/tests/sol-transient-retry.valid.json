@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "classify_failure",
+  "state": {
+    "active_task_id": "sol-task-2",
+    "work_item_id": "work-2",
+    "logical_operation_id": "op-2",
+    "model": "openai/gpt-6.2-sol",
+    "transient_retries_used": 0,
+    "mutation_uncertain": false,
+    "replay_evidence": {
+      "kind": "verified_no_effect",
+      "adapter_id": "trusted-test-adapter",
+      "evidence_ref": "receipt-1"
+    }
+  },
+  "input": {
+    "failure_class": "infra_transient",
+    "http_status": 503
+  },
+  "expected": {
+    "decision": "allow",
+    "code": "TRANSIENT_RETRY"
+  }
+}
