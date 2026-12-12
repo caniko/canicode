@@ -332,25 +332,70 @@ export class CoreSink {
         return yield* denied("IDEMPOTENCY_CONFLICT");
       return child;
     });
-    const expire = (at: string) =>
+    const retireExpired = Effect.fn("Core.retireExpired")(function* (
+      task: string,
+      evidence: string | null,
+    ) {
+      const [slot] = yield* sql<{
+        objective_id: string;
+      }>`UPDATE core_work_item SET state='cancelled'
+        WHERE active_task_id=${task} AND state='blocked'
+        AND group_id IN (SELECT group_id FROM core_group WHERE state='blocked')
+        RETURNING objective_id`;
+      if (!slot) return;
+      // Disposition only: the lease stays fenced, and the late result never completes the group.
+      yield* sql`UPDATE core_task SET state='cancelled' WHERE task_id=${task}`;
+      yield* sql`UPDATE core_outbox SET state='dead',receipt_ref=${evidence}
+        WHERE action_key=${`launch:${task}`} AND state IN ('pending','in_flight','uncertain')`;
+      yield* db.event(slot.objective_id, `deadline-disposition:${task}`, "task.expired", {
+        task,
+        evidence,
+      });
+    });
+    const expire = (at: string, owner: string | null = null) =>
       sql.withTransaction(
         Effect.gen(function* () {
           const groups = yield* sql<{
             group_id: string;
             objective_id: string;
           }>`UPDATE core_group SET state='blocked'
-        WHERE state IN ('reserved','running') AND deadline_at<=${at} RETURNING group_id,objective_id`;
+        WHERE state IN ('reserved','running') AND deadline_at<=${at}
+        AND (${owner} IS NULL OR objective_id=${owner}) RETURNING group_id,objective_id`;
           for (const group of groups) {
             yield* sql`UPDATE core_work_item SET state='blocked',lease_epoch=lease_epoch+1
           WHERE group_id=${group.group_id} AND state NOT IN ('completed','cancelled','failed','blocked')`;
             yield* sql`UPDATE core_outbox SET state=CASE state WHEN 'pending' THEN 'dead' ELSE 'uncertain' END
-          WHERE event_id=${group.group_id} AND state IN ('pending','in_flight')`;
+          WHERE action_key IN (SELECT 'launch:' || active_task_id FROM core_work_item WHERE group_id=${group.group_id})
+          AND state IN ('pending','in_flight')`;
             const bundle =
               yield* sql`SELECT child_key,state FROM core_work_item WHERE group_id=${group.group_id} ORDER BY child_key`;
-            const key = `deadline:${group.group_id}`;
-            yield* db.event(group.objective_id, key, "group.blocked", bundle);
+            yield* db.event(
+              group.objective_id,
+              `deadline:${group.group_id}`,
+              "group.blocked",
+              bundle,
+            );
             yield* sql`UPDATE core_group SET final_bundle_ref=${encode(bundle)} WHERE group_id=${group.group_id}`;
           }
+          // A claim never sent is safe to retire, including reservations expired by older servers.
+          const unsent = yield* sql<{ task_id: string }>`SELECT t.task_id FROM core_group g
+            JOIN core_work_item w USING(group_id) JOIN core_task t ON t.task_id=w.active_task_id
+            JOIN core_outbox o ON o.action_key='launch:' || t.task_id
+            WHERE g.state='blocked' AND w.state='blocked' AND t.state='reserved'
+            AND o.state IN ('pending','dead') AND o.delivery_attempts=0
+            AND (${owner} IS NULL OR g.objective_id=${owner})`;
+          for (const { task_id } of unsent) yield* retireExpired(task_id, null);
+          // Older projections could record the stop without retiring the fenced Core slot.
+          const stopped = yield* sql<{ task_id: string; node: string; completed_at: string }>`SELECT
+            t.task_id,s.subagent_id AS node,s.completed_at FROM core_group g
+            JOIN core_work_item w USING(group_id) JOIN core_task t ON t.task_id=w.active_task_id
+            JOIN orchestration_v2_projection_subagents s ON s.subagent_id=t.execution_profile_ref
+              AND s.thread_id=t.parent_task_id AND s.child_thread_id=t.task_id
+            WHERE g.state='blocked' AND w.state='blocked' AND s.origin='app_owned'
+            AND s.completed_at IS NOT NULL AND s.status IN ('completed','failed','cancelled','interrupted')
+            AND (${owner} IS NULL OR g.objective_id=${owner})`;
+          for (const { task_id, node, completed_at } of stopped)
+            yield* retireExpired(task_id, `subagent:${node}:${completed_at}`);
           return groups;
         }),
       );
@@ -368,7 +413,11 @@ export class CoreSink {
             return yield* denied("STALE_CAPABILITY");
           yield* db.authorize(current.objective_id, parent, child);
           const claimed =
-            yield* sql`UPDATE core_outbox SET state='in_flight',delivery_attempts=delivery_attempts+1 WHERE action_key=${`launch:${child.id}`} AND state='pending' AND payload_json=${encode(child)} RETURNING action_key`;
+            yield* sql`UPDATE core_outbox SET state='in_flight',delivery_attempts=delivery_attempts+1
+              WHERE action_key=${`launch:${child.id}`} AND state='pending' AND payload_json=${encode(child)}
+              AND EXISTS(SELECT 1 FROM core_work_item w JOIN core_group g USING(group_id)
+                WHERE w.active_task_id=${child.id} AND g.state IN ('reserved','running') AND g.deadline_at>${yield* now})
+              RETURNING action_key`;
           if (!claimed.length) return yield* denied("RECONCILIATION_REQUIRED");
           yield* sql`UPDATE core_task SET state='launching' WHERE task_id=${child.id}`;
         }),
@@ -378,11 +427,17 @@ export class CoreSink {
         node: string;
         state: string;
         wake: string | null;
-      }>`SELECT t.execution_profile_ref AS node,w.state,g.final_wake_key AS wake FROM core_task source
+        expired: number;
+        wake_policy: string;
+      }>`SELECT t.execution_profile_ref AS node,w.state,g.final_wake_key AS wake,g.wake_policy,
+        (g.state='blocked' OR (g.state IN ('reserved','running') AND g.deadline_at<=${yield* now})) AS expired
+        FROM core_task source
         JOIN core_work_item origin ON origin.work_item_id=source.work_item_id JOIN core_group g ON g.group_id=origin.group_id
         JOIN core_work_item w ON w.group_id=g.group_id JOIN core_task t ON t.task_id=w.active_task_id
-        WHERE source.execution_profile_ref=${node} AND source.role!='main' AND g.wake_policy='group_all' ORDER BY w.child_key`;
-      if (!slots.length) return [node];
+        WHERE source.execution_profile_ref=${node} AND source.role!='main'
+          AND (g.wake_policy='group_all' OR t.task_id=source.task_id) ORDER BY w.child_key`;
+      if (slots[0]?.expired) return [];
+      if (slots[0]?.wake_policy !== "group_all") return [node];
       if (
         slots[0]?.wake ||
         !slots.some((s) => s.node === node) ||
@@ -400,12 +455,12 @@ export class CoreSink {
       id: string,
       thread: string,
     ) {
-      yield* expire(yield* now);
       const { owner } = yield* context(thread);
       const [row] = yield* sql<{
         current_revision_id: string;
       }>`SELECT current_revision_id FROM core_objective WHERE objective_id=${owner}`;
       if (!row) return;
+      yield* expire(yield* now, owner);
       const { operations, work } = yield* db.blockers(owner);
       const pending =
         yield* sql`SELECT gate_id,objective_id,revision_id,kind,authority_ref,status,version,NULL AS resolution_evidence FROM core_gate WHERE objective_id=${owner} AND status!='satisfied'`;
@@ -514,7 +569,7 @@ export class CoreSink {
       if (e.type === "thread.created" && e.payload.lineage.relationshipToParent === "subagent") {
         yield* sql`UPDATE core_task SET state='running' WHERE task_id=${e.threadId} AND state='launching'`;
         yield* sql`UPDATE core_work_item SET state='running' WHERE active_task_id=${e.threadId} AND state='reserved'`;
-        yield* sql`UPDATE core_outbox SET state='acknowledged',receipt_ref=${e.id} WHERE action_key=${`launch:${e.threadId}`}`;
+        yield* sql`UPDATE core_outbox SET state='acknowledged',receipt_ref=${e.id} WHERE action_key=${`launch:${e.threadId}`} AND state IN ('in_flight','uncertain')`;
       }
       if (e.type === "run.created" && e.payload.freshContext)
         yield* sql`UPDATE core_task SET state='running' WHERE task_id=${e.threadId} AND state='checkpointed'`;
@@ -522,8 +577,27 @@ export class CoreSink {
         e.type === "subagent.updated" &&
         e.payload.origin === "app_owned" &&
         e.payload.completedAt != null &&
-        e.payload.childThreadId != null
+        e.payload.childThreadId != null &&
+        ["completed", "failed", "cancelled", "interrupted"].includes(e.payload.status)
       ) {
+        const [group] = yield* sql<{
+          objective_id: string;
+          state: string;
+          deadline_at: string;
+        }>`SELECT
+          g.objective_id,g.state,g.deadline_at FROM core_task t JOIN core_work_item w ON w.active_task_id=t.task_id
+          JOIN core_group g USING(group_id) WHERE t.task_id=${e.payload.childThreadId}
+          AND t.parent_task_id=${e.threadId} AND t.execution_profile_ref=${e.payload.id}`;
+        if (!group || e.payload.threadId !== e.threadId) return;
+        const at = yield* now;
+        const expired =
+          group.state === "blocked" ||
+          (["reserved", "running"].includes(group.state) && group.deadline_at <= at);
+        if (expired) {
+          if (group.state !== "blocked") yield* expire(at, group.objective_id);
+          yield* retireExpired(e.payload.childThreadId, e.id);
+          return;
+        }
         if (yield* pack.terminal(e.payload.childThreadId, e.id, e.payload.status)) return;
         const state =
           e.payload.status === "completed"

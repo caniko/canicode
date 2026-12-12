@@ -1,5 +1,7 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
@@ -23,6 +25,18 @@ const routeSchema = Schema.Struct({
   prompt: Schema.optional(Schema.String),
   deny: Schema.optional(Schema.String),
 });
+const riskScope = Schema.Struct({
+  revision: TrimmedNonEmptyString,
+  base: TrimmedNonEmptyString,
+  behavior: Schema.NonEmptyArray(TrimmedNonEmptyString),
+  rationale: TrimmedNonEmptyString,
+  checks: Schema.NonEmptyArray(TrimmedNonEmptyString),
+  requirements: Schema.NonEmptyArray(TrimmedNonEmptyString),
+  interfaces: Schema.NonEmptyArray(TrimmedNonEmptyString),
+  evidence: TrimmedNonEmptyString,
+});
+const assessment = Schema.Struct({ objective: TrimmedNonEmptyString, scope: riskScope });
+const decodeAssessments = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(assessment)));
 export const Admission = Schema.Struct({
   pack: Schema.String,
   version: Schema.String,
@@ -31,6 +45,7 @@ export const Admission = Schema.Struct({
   plan: planSchema,
   // Previously acknowledged launches predate the limit and can still be replayed.
   maxActiveLeaves: Schema.optionalKey(Schema.Int),
+  assessment: Schema.optionalKey(assessment),
 });
 export type Admission = typeof Admission.Type;
 const stateSchema = Schema.Struct({
@@ -84,16 +99,6 @@ const assessmentSchema = Schema.Struct({
   checks: Schema.Array(Schema.String),
   label: Schema.String,
 });
-const riskScope = Schema.Struct({
-  revision: Schema.String,
-  base: Schema.String,
-  behavior: Schema.Array(Schema.String),
-  rationale: Schema.String,
-  checks: Schema.Array(Schema.String),
-  requirements: Schema.Array(Schema.String),
-  interfaces: Schema.Array(Schema.String),
-  evidence: Schema.String,
-});
 export type ReviewScope = Omit<typeof riskScope.Type, "revision" | "evidence">;
 
 // Only EventSink constructs this projection. Facts and stop receipts are host inputs, not MCP fields.
@@ -124,6 +129,7 @@ export function policySink(
     grant: boolean,
     isolated: boolean,
     parent: string,
+    fs?: FileSystem.FileSystem,
   ) {
     if ((yield* HostProcess.Environment).CANICODE_POLICY_PACK === undefined) return;
     const forecast = yield* facts(`forecast:${id}`);
@@ -147,11 +153,37 @@ export function policySink(
     if (role === "reviewer") {
       const owner = yield* db.task(parent);
       if (owner?.role !== "main") return yield* denied("DELEGATION_DENIED");
-      const scope = yield* Schema.decodeUnknownEffect(riskScope)(
-        yield* facts(`risk:${owner.objective_id}`),
-      );
+      const saved = yield* facts(`risk:${owner.objective_id}`);
+      let scope: typeof riskScope.Type;
+      if (saved !== undefined) {
+        scope = yield* Schema.decodeUnknownEffect(riskScope)(saved);
+      } else {
+        // The host provisions this file outside the checkout. The caller cannot nominate
+        // a path, assert a check result, or supply the reviewer's instructions.
+        const path = (yield* HostProcess.Environment).CANICODE_REVIEW_ASSESSMENTS_FILE;
+        if (!fs || !path) return yield* denied("REVIEW_ASSESSMENT_REQUIRED");
+        const info = yield* fs
+          .stat(path)
+          .pipe(Effect.catch(() => denied("INVALID_REVIEW_ASSESSMENTS")));
+        if (info.type !== "File" || info.size > 524288n)
+          return yield* denied("INVALID_REVIEW_ASSESSMENTS");
+        const entries = yield* fs.readFileString(path).pipe(
+          Effect.flatMap(decodeAssessments),
+          Effect.catch(() => denied("INVALID_REVIEW_ASSESSMENTS")),
+        );
+        const [objective] = yield* sql<{ current_revision_id: string }>`
+          SELECT current_revision_id FROM core_objective WHERE objective_id=${owner.objective_id}`;
+        const matches = entries.filter(
+          (entry) =>
+            entry.objective === owner.objective_id &&
+            entry.scope.revision === objective?.current_revision_id,
+        );
+        const [entry] = matches;
+        if (!entry || matches.length !== 1) return yield* denied("REVIEW_ASSESSMENT_REQUIRED");
+        scope = entry.scope;
+      }
       return {
-        admission,
+        admission: { ...admission, assessment: { objective: owner.objective_id, scope } },
         prompt: `${route.prompt}\n\n${encode(scope)}`,
       };
     }
@@ -231,13 +263,23 @@ export function policySink(
         child.route !== "primary"
       )
         return yield* denied("INVALID_REVIEWER");
+      if (admission.assessment?.objective !== owner)
+        return yield* denied("REVIEW_ASSESSMENT_REQUIRED");
+      const proposed = admission.assessment.scope;
+      if (proposed.revision !== revision) return yield* denied("STALE_REVISION");
+      if ((yield* facts(`risk:${owner}`)) === undefined) {
+        const { revision: candidate, evidence, ...change } = proposed;
+        yield* risk(owner, candidate, evidence, change);
+      }
       const cycle = `review:${owner}`;
       const claim =
         yield* sql`INSERT INTO core_review_cycle(review_cycle_id,objective_id,change_set_id,automatic_passes_consumed,reviewed_revision_id,reviewer_task_id,state,policy_version)
         VALUES(${cycle},${owner},${owner},1,${revision},${child.id},'reserved',${admission.version}) ON CONFLICT DO NOTHING RETURNING review_cycle_id`;
       if (!claim.length) return yield* denied("REVIEW_LIMIT_REACHED");
-      const scope = yield* Schema.decodeUnknownEffect(riskScope)(yield* facts(`risk:${owner}`));
-      if (scope.revision !== revision) return yield* denied("STALE_REVISION");
+      const receipt = yield* facts(`risk:${owner}`);
+      if (receipt === undefined) return yield* denied("MATERIAL_RISK_REQUIRED");
+      const scope = yield* Schema.decodeUnknownEffect(riskScope)(receipt);
+      if (digest(scope) !== digest(proposed)) return yield* denied("STALE_REVISION");
       yield* sql`UPDATE core_outbox SET state='acknowledged',receipt_ref=${child.id} WHERE action_key=${cycle} AND action_kind='policy.review'`;
     }
   });

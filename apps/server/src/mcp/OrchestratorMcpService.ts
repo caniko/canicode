@@ -3935,6 +3935,7 @@ const make = Effect.gen(function* () {
                       input.runtimeMode === "approval-required" &&
                       input.interactionMode === "plan",
                     parent.thread.id,
+                    Option.getOrUndefined(fileSystemOption),
                   )
                   .pipe(Effect.mapError(refusal))
               : undefined;

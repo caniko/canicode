@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - disposable Git index and real setup subprocess.
 import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as NodeChildProcess from "node:child_process";
@@ -842,18 +844,68 @@ it.effect("C1-07 C3-02 caller and runtime ceilings intersect before dispatch", (
 
 it.effect("C2-07 expired groups fence stale owners and publish a blocked bundle", () =>
   Effect.gen(function* () {
-    const { core, sql, db } = yield* rig;
+    const { core, sql, db, finish } = yield* rig;
     const a = child("a");
-    yield* core.reserve(batch(a));
+    const b = child("b");
+    const unsent = child("unsent");
+    yield* core.reserve(batch(a, b, unsent));
     yield* core.launch("parent", a);
+    yield* core.launch("parent", b);
     assert.equal((yield* core.expire("2099-01-01T00:00:00.000Z")).length, 1);
     assert.equal(yield* db.task("a"), undefined);
-    assert.deepStrictEqual(yield* sql`SELECT state FROM core_outbox`, [{ state: "uncertain" }]);
+    assert.deepStrictEqual(yield* sql`SELECT state FROM core_outbox ORDER BY action_key`, [
+      { state: "uncertain" },
+      { state: "uncertain" },
+      { state: "dead" },
+    ]);
+    assert.isTrue(yield* Effect.isFailure(core.launch("parent", unsent)));
+    assert.deepStrictEqual(yield* core.delivery(a.node, "completed"), []);
+    yield* finish("a");
+    assert.equal(yield* db.task("a"), undefined);
+    assert.deepStrictEqual((yield* db.blockers("parent")).work, [{ work_item_id: "b" }]);
+    assert.equal(
+      (yield* Effect.flip(core.prepareSettlement("waiting", "parent"))).message,
+      "PENDING_GATE",
+    );
+    yield* db.addGate({
+      id: "human",
+      objective: "parent",
+      revision: "rev",
+      authority: "operator",
+      kind: "human_approval",
+    });
+    yield* finish("b", "cancelled");
+    assert.deepStrictEqual((yield* db.blockers("parent")).work, []);
+    assert.equal(
+      (yield* Effect.flip(core.prepareSettlement("human", "parent"))).message,
+      "PENDING_GATE",
+    );
+    yield* db.resolve("operator", "human", "rev", "approved");
+    yield* core.prepareSettlement("done", "parent");
     assert.deepStrictEqual(
       yield* sql`SELECT state FROM core_group WHERE final_bundle_ref IS NOT NULL`,
       [{ state: "blocked" }],
     );
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "settlement reconciles a previously recorded stop only for the expired task's own node",
+  () =>
+    Effect.gen(function* () {
+      const { core, sql, finish, db } = yield* rig;
+      const a = child("a");
+      yield* core.reserve(batch(a));
+      yield* core.launch("parent", a);
+      yield* core.expire("2099-01-01T00:00:00.000Z");
+      yield* finish("other", "cancelled");
+      yield* sql`UPDATE orchestration_v2_projection_subagents SET child_thread_id='a'`;
+      assert.isTrue(yield* Effect.isFailure(core.prepareSettlement("wrong-node", "parent")));
+      yield* sql`UPDATE orchestration_v2_projection_subagents SET subagent_id='node:a'`;
+      yield* core.prepareSettlement("matched", "parent");
+      assert.isUndefined(yield* db.task("a"));
+      assert.deepStrictEqual(yield* sql`SELECT state FROM core_outbox`, [{ state: "dead" }]);
+    }).pipe(Effect.provide(layer)),
 );
 
 const deployment = HostProcess.Environment.defaultValue().CANICODE_TEST_POLICY;
@@ -865,7 +917,11 @@ const environment = { ...HostProcess.Environment.defaultValue(), CANICODE_POLICY
 const policyRig = Effect.gen(function* () {
   const ctx = yield* rig;
   yield* ctx.sql.withTransaction(ctx.db.root("parent", "rev", "primary"));
-  const planned = Effect.fn("test.plan")(function* (id: string, reviewer = false) {
+  const planned = Effect.fn("test.plan")(function* (
+    id: string,
+    reviewer = false,
+    fs?: FileSystem.FileSystem,
+  ) {
     const role = reviewer ? "reviewer" : "leaf";
     const effort = reviewer ? "high" : "medium";
     const plan = yield* ctx.core.policy.plan(
@@ -876,6 +932,7 @@ const policyRig = Effect.gen(function* () {
       false,
       reviewer,
       "parent",
+      fs,
     );
     assert.ok(plan);
     const result: Child = {
@@ -1005,18 +1062,56 @@ policyTest(
   () =>
     Effect.gen(function* () {
       const { db, sql, core, planned, pack } = yield* policyRig;
-      yield* core.verify("parent", "base", "rev", "proof", 0, "contract", {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* fs.makeTempFileScoped();
+      const assess = (id: string) =>
+        planned(id, true, fs).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...environment,
+            CANICODE_REVIEW_ASSESSMENTS_FILE: path,
+          }),
+        );
+      const scope = {
+        revision: "rev",
+        evidence: "diff:base..rev",
         behavior: ["persistence"],
         rationale: "durable write",
         checks: ["contract"],
         base: "base",
         requirements: ["at most once"],
         interfaces: ["store"],
-      });
+      };
+      for (const entries of [
+        [{ objective: "other", scope }],
+        [{ objective: "parent", scope: { ...scope, revision: "old" } }],
+        [
+          { objective: "parent", scope },
+          { objective: "parent", scope },
+        ],
+      ]) {
+        yield* fs.writeFileString(path, JSON.stringify(entries));
+        assert.isTrue(yield* Effect.isFailure(assess("reviewer")));
+      }
+      yield* fs.writeFileString(
+        path,
+        JSON.stringify([{ objective: "parent", scope: { ...scope, behavior: ["cosmetic"] } }]),
+      );
+      assert.isTrue(yield* Effect.isFailure(core.reserve(batch(yield* assess("cosmetic")))));
+      assert.deepStrictEqual((yield* db.blockers("parent")).gates, []);
+      yield* fs.writeFileString(path, JSON.stringify([{ objective: "parent", scope }]));
+      const request = batch(yield* assess("reviewer"));
+      yield* db.advance("parent", "moved");
+      assert.isTrue(yield* Effect.isFailure(core.reserve(request)));
+      yield* db.advance("parent", "rev");
+      yield* core.reserve(request);
+      yield* core.reserve(request);
       assert.deepStrictEqual((yield* db.blockers("parent")).gates, [{ gate_id: "review:parent" }]);
-      const request = batch(yield* planned("reviewer", true));
-      yield* core.reserve(request);
-      yield* core.reserve(request);
+      assert.deepStrictEqual(
+        yield* sql`SELECT json_extract(payload_json,'$.evidence') AS evidence FROM core_event WHERE event_id='risk:parent'`,
+        [{ evidence: scope.evidence }],
+      );
+      assert.deepStrictEqual(yield* sql`SELECT * FROM core_check_result`, []);
+      yield* core.verify("parent", "base", "rev", "proof", 0, "contract");
       yield* db.addGate({
         id: "human",
         objective: "parent",
@@ -1067,7 +1162,8 @@ policyTest(
         { gate_id: "human" },
       ]);
     }).pipe(
-      Effect.provide(policyLayer),
+      Effect.scoped,
+      Effect.provide(Layer.merge(policyLayer, NodeServices.layer)),
       Effect.provideService(HostProcess.Environment, environment),
     ),
 );
