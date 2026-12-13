@@ -37,11 +37,13 @@ describe("buildPairingUrl", () => {
 
 describe("extractPairingUrlFromQrPayload", () => {
   it.each(["canicode", "t3code"])("unwraps %s QR links", (scheme) => {
-    expect(
-      extractPairingUrlFromQrPayload(
-        `${scheme}://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token`,
-      ),
-    ).toBe("https://remote.example.com/pair#token=pairing-token");
+    const pairingUrl = "https://remote.example.com/pair#token=pairing-token";
+    const link = `${scheme}://pair?${new URLSearchParams({ pairingUrl })}`;
+    expect(extractPairingUrlFromQrPayload(link)).toBe(pairingUrl);
+    expect(parsePairingUrl(link)).toEqual({
+      host: "https://remote.example.com",
+      code: "pairing-token",
+    });
   });
 
   it("extracts the native WireGuard endpoint and preserves the token as a fragment", () => {
@@ -63,6 +65,7 @@ describe("extractPairingUrlFromQrPayload", () => {
     "canicode://pair?url=https%3A%2F%2Fexample.com&token=first&token=second",
   ])("does not translate malformed native pairing links: %s", (payload) => {
     expect(extractPairingUrlFromQrPayload(payload)).toBe(payload);
+    expect(parsePairingUrl(payload)).toEqual({ host: payload, code: "" });
   });
 });
 

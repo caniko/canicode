@@ -38,7 +38,13 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
   if (!trimmed) return { host: "", code: "" };
 
   try {
-    const parsed = new URL(trimmed);
+    const address = /^(?:canicode|t3code):/i.test(trimmed)
+      ? extractPairingUrlFromQrPayload(trimmed)
+      : trimmed;
+    const parsed = new URL(address);
+    if (parsed.protocol === "canicode:" || parsed.protocol === "t3code:") {
+      return { host: trimmed, code: "" };
+    }
     const hostedPairingRequest = readHostedPairingRequest(parsed);
     if (hostedPairingRequest) {
       return {

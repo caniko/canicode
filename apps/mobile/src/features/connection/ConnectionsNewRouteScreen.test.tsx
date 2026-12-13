@@ -164,6 +164,11 @@ it("splits a pasted pairing link and preserves the code during address edits", (
     expect(address.value).toBe("http://100.82.53.91:3773");
     expect(code.value).toBe("test-pairing-code");
 
+    const link = new URLSearchParams({ url: "https://box.lan:3773/pair", token: "one+time&code" });
+    enter(address, `canicode://pair?${link}`);
+    expect(address.value).toBe("https://box.lan:3773");
+    expect(code.value).toBe("one+time&code");
+
     enter(code, "replacement-code");
     for (const value of ["", "100.82.53.92:3773", "http://100.82.53.92:3773/"]) {
       enter(address, value);
