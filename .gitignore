@@ -21,6 +21,7 @@ release-mock/
 apps/web/.playwright
 apps/web/playwright-report
 apps/web/src/components/__screenshots__
+apps/web/.vitest/
 .vitest-*
 __screenshots__/
 .tanstack
@@ -36,6 +37,7 @@ apps/mobile/.showcase/
 apps/mobile/.generated/
 apps/mobile/.android-cache/
 /.generated/
+/.nix-results/
 artifacts/app-store/screenshots/
 artifacts/mobile-e2e/
 artifacts/mobile-behavior/
