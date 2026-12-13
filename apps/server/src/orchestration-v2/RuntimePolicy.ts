@@ -216,6 +216,8 @@ export const layerFromProjectStore: Layer.Layer<
             ? {
                 disableNativeSubagents: true,
                 requireExactModelSelection: true,
+                // Null marks historical admissions with no enforceable scope.
+                paperclipSandbox: input.thread.paperclipPolicy?.sandbox ?? null,
                 workspace: { folders: [], extraRoots: [] },
               }
             : workspace === undefined || workspace.folders.length === 0

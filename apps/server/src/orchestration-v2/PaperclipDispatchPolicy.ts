@@ -11,6 +11,7 @@ import {
   type OrchestrationV2PaperclipPolicy,
   PaperclipAdmissionRequestId,
   PaperclipAdmissionThreadId,
+  PaperclipSandbox,
   PaperclipTaskSnapshot,
   ProjectId,
   type ProviderDriverKind,
@@ -107,11 +108,13 @@ const Admission = Schema.Union([
     ...binding.fields,
     action: Schema.Literal("start"),
     taskSnapshot: Schema.optional(PaperclipTaskSnapshot),
+    sandbox: Schema.optional(PaperclipSandbox),
   }),
   Schema.Struct({
     ...binding.fields,
     action: Schema.Literal("send"),
     taskSnapshot: Schema.optional(Schema.Never),
+    sandbox: Schema.optional(Schema.Never),
     threadId: PaperclipAdmissionThreadId,
   }),
 ]);
@@ -129,19 +132,15 @@ export function verifyAdmission(
   }
   const [, payload, signature] = match;
   if (payload === undefined || signature === undefined) return undefined;
-  if (
-    !NodeCrypto.verify(
-      null,
-      Buffer.from(`canicode-paperclip-launch-v1.${payload}`),
-      key,
-      Buffer.from(signature, "base64url"),
-    )
-  ) {
-    return undefined;
-  }
+  const bytes = Buffer.from(signature, "base64url");
+  const verifies = (purpose: string) =>
+    NodeCrypto.verify(null, Buffer.from(`${purpose}.${payload}`), key, bytes);
+  const sandboxed = verifies("canicode-paperclip-sandbox-v1");
+  if (!sandboxed && !verifies("canicode-paperclip-launch-v1")) return undefined;
   const decoded = decodeAdmission(Buffer.from(payload, "base64url").toString("utf8"));
   if (decoded._tag === "None") return undefined;
   const admission = decoded.value;
+  if (sandboxed !== (admission.sandbox !== undefined)) return undefined;
   return admission.expiresAt > now &&
     admission.expiresAt <= now + 300 &&
     allowedPrimary(admittedSelection(admission), undefined, admission)
@@ -249,8 +248,15 @@ export function allowedChild(
 export function allowedPrimary(
   selection: ModelSelection | undefined,
   driver?: CheckedDriver,
-  policy?: Pick<OrchestrationV2PaperclipPolicy, "taskSnapshot" | "canDelegate">,
+  policy?: Pick<OrchestrationV2PaperclipPolicy, "taskSnapshot" | "canDelegate" | "sandbox">,
 ): boolean {
+  if (policy?.sandbox !== undefined) {
+    return (
+      policy.taskSnapshot !== undefined &&
+      policy.canDelegate !== true &&
+      allowedChild(selection, driver)
+    );
+  }
   return policy?.taskSnapshot === undefined
     ? allowedChild(selection, driver)
     : policy.canDelegate !== true && matchesRoute(selection, route.justifiedEffort, driver);

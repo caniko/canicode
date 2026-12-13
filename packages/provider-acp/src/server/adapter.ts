@@ -2912,7 +2912,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
-  const readMcpContext = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+  const readHostMcpContext = Effect.fnUntraced(function* (threadId: ThreadId | null) {
     const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
     const commands = yield* resolveCommands(session);
     return acpMcpContext(
@@ -2953,6 +2953,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
+        const sandbox = input.runtimePolicy.paperclipSandbox;
+        const readMcpContext =
+          sandbox === undefined
+            ? readHostMcpContext
+            : () => Effect.succeed<AcpMcpContext>({ servers: [], acpServers: [], httpServers: [] });
         const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
         let activeRuntimeCwd = sessionCwd;
         let publishRuntimeCwd: (cwd: string) => Effect.Effect<void> = () => Effect.void;
@@ -12539,6 +12544,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver,
                 detail: "The ACP runtime was not opened with native subagents disabled.",
+              });
+            }
+            const requestedSandbox = turnInput.runtimePolicy.paperclipSandbox;
+            if (
+              sandbox?.authId !== requestedSandbox?.authId ||
+              sandbox?.permissions !== requestedSandbox?.permissions ||
+              requestedSandbox === null ||
+              (sandbox && turnInput.runtimePolicy.cwd !== sessionCwd)
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: "The ACP session does not match the admitted Paperclip run.",
               });
             }
             useProviderThreadIdentity(turnInput.providerThread);

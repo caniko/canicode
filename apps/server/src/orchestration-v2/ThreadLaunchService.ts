@@ -1875,6 +1875,8 @@ const make = Effect.gen(function* () {
             committedPolicy.projectUpdatedAt !== admission.projectUpdatedAt ||
             committedPolicy.workspaceRoot !== admission.workspaceRoot ||
             committedPolicy.taskSnapshot !== admission.taskSnapshot ||
+            committedPolicy.sandbox?.permissions !== admission.sandbox?.permissions ||
+            committedPolicy.sandbox?.authId !== admission.sandbox?.authId ||
             (committedPolicy.canDelegate === true) !== (admission.canDelegate === true) ||
             !modelSelectionsEqual(committedPolicy.primary, admission.primary) ||
             !Paperclip.allowedThreadSelection(committedThread, input.modelSelection, {

@@ -20,6 +20,7 @@ import {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
+  PaperclipSandbox,
   ProviderApprovalDecision,
   ProviderInteractionMode,
   ProviderDriverKind,
@@ -77,6 +78,7 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   workspaceProviderRoot: Schema.optional(Schema.String),
   disableNativeSubagents: Schema.optional(Schema.Boolean),
   requireExactModelSelection: Schema.optional(Schema.Boolean),
+  paperclipSandbox: Schema.optional(Schema.NullOr(PaperclipSandbox)),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 

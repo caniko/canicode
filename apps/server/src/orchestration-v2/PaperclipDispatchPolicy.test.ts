@@ -71,6 +71,25 @@ const keyConfig = (path?: string) =>
   );
 
 describe("Paperclip admission and persisted run policy", () => {
+  it("binds sandbox authority to one nondelegating medium start and a distinct signature", () => {
+    const purpose = "canicode-paperclip-sandbox-v1";
+    const sandbox = { permissions: "read_only", authId: "305731b7-89ea-41fc-9ff2-b2f4d3287746" };
+    const claim = { ...start, sandbox, taskSnapshot: "ab".repeat(32) };
+    expect(verifyAdmission(sign(claim, purpose), key, now)).toEqual(claim);
+    expect(verifyAdmission(sign(claim), key, now)).toBeUndefined();
+    for (const patch of [
+      { sandbox: undefined },
+      { sandbox: { ...sandbox, permissions: "unrestricted" } },
+      { sandbox: { ...sandbox, authId: "../other" } },
+      { canDelegate: true },
+      { taskSnapshot: undefined },
+      { action: "send", threadId: rootThreadId },
+      { primary: { ...start.primary, options: [{ id: "thinking", value: "high" }] } },
+    ]) {
+      expect(verifyAdmission(sign({ ...claim, ...patch }, purpose), key, now)).toBeUndefined();
+    }
+  });
+
   it("authenticates action and target with a distinct key purpose and bounded expiry", () => {
     const claim: Admission = {
       ...start,

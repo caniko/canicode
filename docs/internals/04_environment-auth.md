@@ -150,9 +150,14 @@ or a folder a worktree links in from outside it). Writes stay inside the workspa
 included; see [`WorkspaceFileSystem.ts`](../../apps/server/src/workspace/WorkspaceFileSystem.ts).
 
 `delegate_task` rejects read-only and path-limited write scopes before dispatch. No current
-adapter enforces those limits across provider tools, subprocesses and MCP. Plan mode and
+general-purpose adapter enforces those limits across provider tools, subprocesses and MCP. Plan mode and
 approval prompts do not establish read-only access. Recheck stored delegations before workspace
 preparation and session attachment: queued work can outlive the server that admitted it.
+
+Paperclip uses a separate, signed, single-run launch. The signature domain differs so an older
+server cannot silently discard the sandbox scope. The host launcher must enforce checkout access
+for the entire process tree. Never fall back to an interactive provider, reuse its session or pass
+its MCP bridge into the sandbox.
 
 Signed asset URLs are bearer credentials for a single canonical file, rechecked by device/inode
 identity on serve ([`AssetAccess.ts`](../../apps/server/src/assets/AssetAccess.ts)). They never

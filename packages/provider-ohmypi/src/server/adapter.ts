@@ -148,6 +148,49 @@ function makeOmpRuntime(
   > =>
     Effect.gen(function* () {
       const { processEnvironment, workspaceEnvironmentDelta, ...runtimeInput } = input;
+      const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
+      const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
+      const sandbox = input.runtimePolicy.paperclipSandbox;
+      if (sandbox !== undefined) {
+        const launcher = liveHostEnvironment.CANICODE_PAPERCLIP_SANDBOX;
+        if (
+          managed ||
+          !sandbox ||
+          !launcher ||
+          !/^\/nix\/store\/[a-z0-9]{32}-[\w.+-]+\/bin\/paperclip-omp$/.test(launcher) ||
+          input.resumeSessionId !== undefined ||
+          input.cwd !== input.runtimePolicy.cwd ||
+          input.runtimePolicy.runtimeMode !== "approval-required" ||
+          input.runtimePolicy.disableNativeSubagents !== true ||
+          input.runtimePolicy.requireExactModelSelection !== true ||
+          input.extraRoots?.length ||
+          input.mcpServers.length ||
+          input.acpMcpServers?.length ||
+          input.httpMcpServers?.length
+        ) {
+          return yield* new EffectAcpErrors.AcpSpawnError({
+            command: "paperclip-omp",
+            cause: "Paperclip requires a fresh, isolated provider launch.",
+          });
+        }
+        const context = yield* Layer.build(
+          AcpSessionRuntime.layer({
+            ...runtimeInput,
+            ownDetachedProcessGroup: true,
+            cancelBehavior: "wait-for-prompt",
+            spawn: {
+              command: launcher,
+              args: [sandbox.permissions, sandbox.authId, input.cwd],
+              cwd: "/",
+              extendEnv: false,
+              env: {},
+            },
+          }),
+        );
+        return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
+          Effect.provide(context),
+        );
+      }
       const lookupEnv = composeWorkspaceConsumerEnv({
         kind: "provider",
         baseEnv: liveHostEnvironment,
@@ -163,8 +206,6 @@ function makeOmpRuntime(
               new EffectAcpErrors.AcpSpawnError({ command: options.settings.binaryPath, cause }),
           ),
         );
-      const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
-      const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
       const spawnError = (cause: unknown) =>
         new EffectAcpErrors.AcpSpawnError({ command: resolved.spawn.command, cause });
       const wire = managed
