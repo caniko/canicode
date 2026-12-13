@@ -17,6 +17,8 @@ import * as Stream from "effect/Stream";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { EXPO_APP_IDS, EXPO_SCHEME } from "./lib/mobile-identity.ts";
+
 export type NativePlatform = "ios" | "android";
 const NativeClientRecord = Schema.Struct({ fingerprint: Schema.String, binary: Schema.String });
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(NativeClientRecord));
@@ -148,7 +150,7 @@ const clientApps = {
   expo: {
     name: "expo",
     directory: "apps/mobile",
-    bundleId: { ios: "dev.canicode.mobile.dev", android: "dev.canicode.mobile.dev" },
+    bundleId: { ios: EXPO_APP_IDS.development, android: EXPO_APP_IDS.development },
     artifactNames: { ios: "T3CodeDev.app", android: "app-debug.apk" },
     variant: "development",
     install: "vp run mobile:install",
@@ -841,7 +843,7 @@ const installIntoSession = Effect.fn("nativeClient.installIntoSession")(function
         ...(app.name === "nitro"
           ? ["--relaunch", ...server.flatMap((argument) => ["--launch-args", argument])]
           : [
-              `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
+              `${EXPO_SCHEME}://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
             ]),
         ...target,
       ],

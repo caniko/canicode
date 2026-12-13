@@ -1,8 +1,9 @@
 import type { ExpoConfig } from "expo/config";
 
+import { EXPO_APP_IDS, EXPO_SCHEME } from "../../scripts/lib/mobile-identity.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
-type AppVariant = "development" | "preview" | "production";
+type AppVariant = keyof typeof EXPO_APP_IDS;
 
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
@@ -35,21 +36,6 @@ if (
   );
 }
 
-const VARIANT_CONFIG = {
-  development: {
-    iosBundleIdentifier: "dev.canicode.mobile.dev",
-    androidPackage: "dev.canicode.mobile.dev",
-  },
-  preview: {
-    iosBundleIdentifier: "dev.canicode.mobile.nightly",
-    androidPackage: "dev.canicode.mobile.nightly",
-  },
-  production: {
-    iosBundleIdentifier: "dev.canicode.mobile",
-    androidPackage: "dev.canicode.mobile",
-  },
-} as const;
-
 function resolveAppVariant(value: string | undefined): AppVariant {
   switch (value) {
     case "development":
@@ -63,10 +49,8 @@ function resolveAppVariant(value: string | undefined): AppVariant {
   }
 }
 
-const variant = VARIANT_CONFIG[APP_VARIANT];
-const iosBundleIdentifier = isIosPersonalTeamBuild
-  ? personalTeamBundleIdentifier!
-  : variant.iosBundleIdentifier;
+const appId = EXPO_APP_IDS[APP_VARIANT];
+const iosBundleIdentifier = isIosPersonalTeamBuild ? personalTeamBundleIdentifier! : appId;
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -187,7 +171,7 @@ const config: ExpoConfig = {
   name: "Canicode",
   slug: "canicode",
   platforms: ["ios", "android"],
-  scheme: "canicode",
+  scheme: EXPO_SCHEME,
   version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0",
   runtimeVersion: {
     policy: runtimeVersionPolicy,
@@ -202,7 +186,7 @@ const config: ExpoConfig = {
     bundleIdentifier: iosBundleIdentifier,
     ...(appleTeamId ? { appleTeamId } : {}),
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
+      "keychain-access-groups": [`$(AppIdentifierPrefix)${appId}`],
     },
     infoPlist: {
       UISupportedInterfaceOrientations: [
@@ -236,7 +220,7 @@ const config: ExpoConfig = {
     },
   },
   android: {
-    package: variant.androidPackage,
+    package: appId,
     adaptiveIcon: androidAdaptiveIcon,
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,

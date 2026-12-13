@@ -1,8 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 
+import { EXPO_APP_IDS } from "../lib/mobile-identity.ts";
 import { layoutChecks, type Snapshot, type SnapshotNode } from "./checks.ts";
 
-const APP = "com.t3tools.t3code.dev";
+const APP = EXPO_APP_IDS.development;
 const node = (index: number, fields: Omit<SnapshotNode, "index">): SnapshotNode => ({
   index,
   hittable: true,

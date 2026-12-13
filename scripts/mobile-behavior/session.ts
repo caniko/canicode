@@ -13,7 +13,8 @@ import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ChildProcess } from "effect/process";
 
-import { APP_ID, DeviceError, makeDevice, SCHEME, type ProbeState } from "./device.ts";
+import { EXPO_SCHEME as SCHEME } from "../lib/mobile-identity.ts";
+import { APP_ID, DeviceError, makeDevice, type ProbeState } from "./device.ts";
 import {
   freePort,
   spawnLogged,
