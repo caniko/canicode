@@ -19,3 +19,4 @@
 - Restoring a settled thread reveals it in the sidebar, even outside the folder preview.
 - Text selection in WebKit no longer highlights the gaps between blocks.
 - Capturing a checkpoint after a failed run preserves the failure status.
+- Pasting a Canicode pairing link into the mobile app’s Address field fills in the server address and pairing code.
