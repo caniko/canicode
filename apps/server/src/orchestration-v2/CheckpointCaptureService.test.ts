@@ -878,10 +878,11 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       }),
   );
 
-  it.effect.each([true])(
-    "records the checkpoint and keeps a run cancelled, cancelled during capture=%s",
-    (cancelDuringCapture) =>
+  it.effect.each(["cancelled", "failed"] as const)(
+    "H3-03 records the checkpoint without masking a %s run on retry",
+    (terminalStatus) =>
       Effect.gen(function* () {
+        const cancelDuringCapture = terminalStatus === "cancelled";
         const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
         const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
         const now = yield* DateTime.now;
@@ -1031,7 +1032,10 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             capturedAt: now,
           },
         });
-        const applyStatus = (status: "waiting" | "cancelled", completedAt: DateTime.Utc | null) =>
+        const applyStatus = (
+          status: "waiting" | "cancelled" | "failed",
+          completedAt: DateTime.Utc | null,
+        ) =>
           Effect.gen(function* () {
             yield* projectionStore.apply({
               id: EventId.make(`event:checkpoint-capture-cancelled:run-${status}`),
@@ -1055,7 +1059,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             });
           }).pipe((effect) => threadCommands.withLock(cancelledThreadId, effect));
         yield* applyStatus("waiting", null);
-        if (!cancelDuringCapture) yield* applyStatus("cancelled", cancelledAt);
+        if (!cancelDuringCapture) yield* applyStatus(terminalStatus, cancelledAt);
 
         const captured = {
           id: CheckpointId.make("checkpoint:cancelled-captured-1"),
@@ -1118,14 +1122,14 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           runId: cancelledRunId,
           scopeId: cancelledScopeId,
         });
-        assert.equal(projected.run?.status, "cancelled");
+        assert.equal(projected.run?.status, terminalStatus);
         assert.equal(projected.run?.checkpointId, captured.id);
         const completedAt = projected.run?.completedAt;
         assert.equal(
           completedAt ? DateTime.formatIso(completedAt) : completedAt,
           DateTime.formatIso(cancelledAt),
         );
-        assert.equal(projected.rootNode?.status, "cancelled");
+        assert.equal(projected.rootNode?.status, terminalStatus);
         assert.deepEqual([...projected.preservedCheckpointOrdinals].toSorted(), [0, 1]);
 
         // A rewind leaves the run's checkpoint stale; the next capture must rebaseline it.
