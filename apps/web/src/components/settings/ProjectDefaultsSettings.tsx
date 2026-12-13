@@ -30,6 +30,7 @@ import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettin
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
 import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { EnvironmentScopeMenu } from "./SettingsScopeSentence";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
   SettingResetButton,
@@ -53,7 +54,8 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
-  const { scope, target, targets, connectedEnvironments } = useSettingsScope();
+  const { scope, target, targets, connectedEnvironments, search, groups, selectScope } =
+    useSettingsScope();
   const settings = useScopedSettings();
   const clientSettings = useClientSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -151,14 +153,29 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             : gt`Default model for new threads. Projects can override it.`
       }
       status={
-        mixedModel
-          ? automaticModel
-            ? gt`Automatic defaults differ. Select one environment or choose a shared model to edit effort.`
-            : gt`Defaults differ. Select one environment or choose a shared model to edit effort.`
-          : (presentation.providerNote ?? effortDisabledReason)
+        mixedModel ? (
+          <>
+            {automaticModel
+              ? gt`Automatic defaults differ. Select one environment or choose a shared model to edit effort.`
+              : gt`Defaults differ. Select one environment or choose a shared model to edit effort.`}
+            {connectedEnvironments.length > 1 ? (
+              <div className="mt-1">
+                <EnvironmentScopeMenu
+                  value={search}
+                  groups={groups}
+                  environments={environments}
+                  singleEnvironment={false}
+                  onChange={selectScope}
+                />
+              </div>
+            ) : null}
+          </>
+        ) : (
+          (presentation.providerNote ?? effortDisabledReason)
+        )
       }
       resetAction={
-        settings.defaultModelSelection !== null ? (
+        !automaticModel && targets.length > 0 ? (
           <SettingResetButton
             ariaLabel={gt`Reset default model to default`}
             onClick={() => setModel(null)}
@@ -171,14 +188,15 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             <ProviderModelPicker
               environmentId={representative?.environmentId ?? null}
               activeInstanceId={selection.instanceId}
-              model={selection.model}
+              model={mixedModel ? "" : selection.model}
               lockedProvider={null}
               instanceEntries={entries}
               modelOptionsByInstance={modelOptions}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               {...(mixedModel
                 ? {
-                    triggerLabel: automaticModel
+                    triggerLabel: gt`Choose model`,
+                    triggerDetail: automaticModel
                       ? gt`Automatic (mixed)`
                       : gt({ context: "values differ across targets" })`Mixed`,
                   }
@@ -210,11 +228,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             ) : null}
           </div>
         ) : (
-          <span className="text-sm text-muted-foreground">
-            {mixedModel
-              ? gt({ context: "values differ across targets" })`Mixed`
-              : gt`No providers available`}
-          </span>
+          <span className="text-sm text-muted-foreground">{gt`No providers available`}</span>
         )
       }
     />
