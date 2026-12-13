@@ -1838,6 +1838,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
+    setComposerCursor(nextCursor);
+    updateTrigger(trigger);
+    if (
+      contextIds.length === 0 &&
+      composerTerminalContexts.length === 0 &&
+      composerThreadContexts.length === 0 &&
+      composerEnvironmentContexts.length === 0 &&
+      composerReviewComments.length === 0 &&
+      composerFiles.length === 0 &&
+      composerPreviewAnnotations.length === 0 &&
+      !activeEditingQueuedAttachments?.length &&
+      !activeRemovedEditingQueuedAttachments?.length
+    ) {
+      return;
+    }
     const referenced = new Set(contextIds);
     const retained = retainedContextPayloads;
 
@@ -1956,8 +1971,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     for (const attachment of attachmentChanges.queuedAttachmentsToRestore) {
       onRestoreEditingQueuedAttachment?.(attachment);
     }
-    setComposerCursor(nextCursor);
-    updateTrigger(trigger);
   };
   const onPromptChangeStable = useStableCallback(onPromptChange);
 
