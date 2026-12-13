@@ -259,6 +259,27 @@ function startThreadOverlayRetention(router: AppRouter): void {
   });
 }
 
+// WebKit fills the gaps between selected blocks. Mirror the native range for paint only.
+function installWebKitSelectionHighlight() {
+  if (
+    !CSS.supports("-webkit-hyphens", "auto") ||
+    !CSS.highlights ||
+    typeof Highlight === "undefined"
+  ) {
+    return;
+  }
+
+  document.documentElement.classList.add("text-only-selection");
+  document.addEventListener("selectionchange", () => {
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+      CSS.highlights.delete("t3-selection");
+      return;
+    }
+    CSS.highlights.set("t3-selection", new Highlight(selection.getRangeAt(0)));
+  });
+}
+
 /**
  * Starts every app-lifetime service once, before the first render, and returns the router.
  * They run for the life of the page, so their disposers are dropped here.
@@ -276,6 +297,7 @@ export function startAppServices(): AppRouter {
   }
 
   installDesktopPasteAsText(window.desktopBridge, window);
+  installWebKitSelectionHighlight();
   guardDomAgainstPageTranslation();
 
   startClientAppearance();

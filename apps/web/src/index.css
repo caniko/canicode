@@ -482,6 +482,20 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+@layer base {
+  @media (forced-colors: none) {
+    :where(.text-only-selection, .text-only-selection *) {
+      &:not(input, textarea, :read-write)::selection {
+        background-color: transparent;
+      }
+
+      &:not(input, textarea, :read-write, .select-none, .select-none *)::highlight(t3-selection) {
+        background-color: color-mix(in srgb, Highlight 40%, transparent);
+      }
+    }
+  }
+}
+
 /* Paint find results without changing rendered markdown or copied text. */
 ::highlight(t3-thread-find) {
   color: var(--app-theme-search-match-foreground, oklch(0.216164 0.028283 77.423));
