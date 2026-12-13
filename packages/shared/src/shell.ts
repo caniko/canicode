@@ -2794,16 +2794,3 @@ export async function readBoundedRegularFileDetailed(
     await handle?.close().catch(() => {});
   }
 }
-
-/**
- * Opens `filePath` without blocking on POSIX FIFOs (`O_RDONLY | O_NONBLOCK`), verifies via `fstat`
- * on the opened handle that it is a regular file within `maxBytes`, and reads at most `maxBytes + 1`
- * bytes. Returns `undefined` when missing, non-regular, unreadable, or larger than `maxBytes`.
- */
-export async function readBoundedRegularFile(
-  filePath: string,
-  maxBytes: number,
-): Promise<string | undefined> {
-  const result = await readBoundedRegularFileDetailed(filePath, maxBytes);
-  return result.status === "ok" ? result.content : undefined;
-}
