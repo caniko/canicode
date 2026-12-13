@@ -303,6 +303,17 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
     );
     const textGeneration = yield* makeOhMyPiTextGeneration({
       resolveSpawn: (cwd) => {
+        if (
+          hostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined ||
+          hostEnvironment.CANICODE_POLICY_PACK !== undefined
+        ) {
+          return Effect.fail(
+            new AcpRegistryOperationError({
+              reason: "provider_configuration_failed",
+              message: "Managed OMP sessions do not allow unguarded print-mode inference.",
+            }),
+          );
+        }
         const env = hostProfileEnv();
         return catalog.resolve(registrySettings, cwd, env).pipe(
           Effect.map(({ spawn }) => ({

@@ -73,6 +73,77 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `;
 
+it.live(
+  "C3-01 C3-03 C3-04 negotiate operations, authenticate by method and cancel the tracked prompt",
+  () =>
+    Effect.gen(function* () {
+      const endpoint = String.raw`
+      let authenticated = false, active;
+      const reply = (id, result) => process.stdout.write(JSON.stringify({jsonrpc:'2.0', id, result})+'\n');
+      require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+        const {id,method,params} = JSON.parse(line);
+        switch (method) {
+          case 'initialize': return reply(id, {protocolVersion:1,agentInfo:{name:'fixture',version:'2.1.3'},
+            agentCapabilities:{loadSession:false,promptCapabilities:{image:true,audio:false}},
+            authMethods:[{id:'stored',name:'Existing account'}]});
+          case 'authenticate':
+            authenticated = params.methodId === 'stored' && !!process.env.TEST_AGENT_ACCOUNT;
+            return reply(id, {});
+          case 'session/new':
+            if (!authenticated) throw Error('missing authentication');
+            return reply(id, {sessionId:'tracked'});
+          case 'session/prompt':
+            if (line.includes(process.env.TEST_AGENT_ACCOUNT)) throw Error('credential in prompt');
+            active=id;
+            break;
+          case 'session/cancel':
+            if (params.sessionId !== 'tracked' || active === undefined) throw Error('wrong session');
+            return reply(active, {stopReason:'cancelled'});
+        }
+      });`;
+      const requests: string[] = [];
+      const runtime = yield* AcpSessionRuntime.make({
+        spawn: {
+          command: process.execPath,
+          args: ["--input-type=commonjs", "-e", endpoint],
+          env: { TEST_AGENT_ACCOUNT: "fixture-account" },
+        },
+        cwd: process.cwd(),
+        clientInfo: { name: "contract", version: "1.1" },
+        authenticateEagerly: true,
+        authMethodId: "stored",
+        cancelBehavior: "wait-for-prompt",
+        requestLogger: (request) =>
+          Effect.sync(() => {
+            requests.push(JSON.stringify(request));
+          }),
+      });
+      const { initializeResult, sessionId } = yield* runtime.start();
+      assert.equal(initializeResult.agentInfo?.version, "2.1.3");
+      assert.equal(initializeResult.agentCapabilities?.loadSession, false);
+      assert.equal(initializeResult.agentCapabilities?.promptCapabilities?.image, true);
+      assert.equal(initializeResult.agentCapabilities?.promptCapabilities?.audio, false);
+      assert.equal(sessionId, "tracked");
+      yield* runtime.getEvents().pipe(
+        Stream.runForEach((event) =>
+          event._tag === "EventStreamBarrier"
+            ? Deferred.succeed(event.acknowledge, undefined)
+            : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      const dispatched = yield* Deferred.make<void>();
+      const response = yield* runtime
+        .prompt({ prompt: [{ type: "text", text: "read" }] }, { dispatched })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(dispatched);
+      yield* runtime.cancel;
+      assert.equal((yield* Fiber.join(response)).stopReason, "cancelled");
+      assert.ok(requests.some((entry) => entry.includes("authenticate")));
+      assert.ok(requests.every((entry) => !entry.includes("fixture-account")));
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.live.each([
   { effort: "thought_level", drift: "legacy", dispatch: "prompt", missing: "model" },
   { effort: "thought_level", drift: "model", dispatch: "/compact", missing: "model" },
