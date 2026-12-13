@@ -6,6 +6,7 @@ import {
   parseLoopSlashCommand,
   type LoopState,
 } from "./loopMode.logic";
+import { applyLoopSlashCommand, useLoopModeStore } from "./loopModeStore";
 
 const loop = (overrides: Partial<LoopState> = {}): LoopState => ({
   prompt: { text: "check the build", context: undefined },
@@ -113,6 +114,28 @@ describe("parseLoopSlashCommand", () => {
     expect(parseLoopSlashCommand("/loop every 5m check the build")).toBeNull();
     expect(parseLoopSlashCommand("/looping")).toBeNull();
   });
+});
+
+it("changes the runs left via /loop without replaying the last completion", () => {
+  const key = "loop-command";
+  const store = useLoopModeStore.getState();
+  const prompt = { text: "repeat this", context: { version: 1, records: [] } } as const;
+  try {
+    applyLoopSlashCommand(key, { kind: "runs", runs: 5 });
+    store.capture(key, prompt, null);
+    store.advance(key, completed.id);
+    applyLoopSlashCommand(key, { kind: "runs", runs: 1 });
+    const current = useLoopModeStore.getState().loops[key]!;
+    expect(loopTitle(current)).toBe("Loop · run 2 of 3");
+    expect(current.prompt).toEqual(prompt);
+    expect(
+      decideLoopAction({ loop: current, latestRun: completed, hasPendingRequest: false }),
+    ).toEqual({ type: "wait" });
+    applyLoopSlashCommand(key, { kind: "runs", runs: 0 });
+    expect(useLoopModeStore.getState().loops[key]).toBeUndefined();
+  } finally {
+    store.disarm(key);
+  }
 });
 
 describe("loop labels", () => {

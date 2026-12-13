@@ -48,7 +48,7 @@ export type LoopSlashCommand =
   | { readonly kind: "toggle" }
   | { readonly kind: "runs"; runs: number };
 
-/** `/loop` toggles the loop; `/loop 5` repeats five runs in all, and `/loop 0` turns it off. */
+/** `/loop` toggles, `/loop N` sets the runs still to start, and `/loop 0` turns it off. */
 export function parseLoopSlashCommand(text: string): LoopSlashCommand | null {
   const match = /^\/loop(?:\s+(\d{1,3}))?\s*$/i.exec(text.trim());
   if (!match) return null;

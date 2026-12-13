@@ -4,8 +4,8 @@ import type { LoopPrompt, LoopSlashCommand, LoopState } from "./loopMode.logic";
 /** Loops live on the client that armed them and are keyed by `scopedThreadKey`. */
 interface LoopModeStore {
   readonly loops: Readonly<Record<string, LoopState>>;
-  /** `runs` counts every run, including the one the next message starts; null repeats until stopped. */
-  readonly arm: (threadKey: string, runs: number | null) => void;
+  /** Runs still to start, including the first if no prompt has been captured yet. */
+  readonly setRuns: (threadKey: string, runs: number | null) => void;
   /** Takes the next message sent from the thread as the loop's prompt, once. */
   readonly capture: (
     threadKey: string,
@@ -28,13 +28,15 @@ function withLoop(
 
 export const useLoopModeStore = create<LoopModeStore>((set, get) => ({
   loops: {},
-  arm: (threadKey, runs) =>
-    set((state) => ({
-      loops: {
-        ...state.loops,
-        [threadKey]: { prompt: null, remaining: runs, iteration: 0, lastHandledRunId: null },
-      },
-    })),
+  setRuns: (threadKey, runs) =>
+    set((state) => {
+      const current = state.loops[threadKey];
+      if (current?.remaining === runs) return state;
+      const loop = current
+        ? { ...current, remaining: runs }
+        : { prompt: null, remaining: runs, iteration: 0, lastHandledRunId: null };
+      return { loops: { ...state.loops, [threadKey]: loop } };
+    }),
   capture: (threadKey, prompt, baselineRunId) => {
     if (get().loops[threadKey]?.prompt !== null) return false;
     set((state) => ({
@@ -65,12 +67,12 @@ export const useLoopModeStore = create<LoopModeStore>((set, get) => ({
 }));
 
 export function applyLoopSlashCommand(threadKey: string, command: LoopSlashCommand) {
-  const { loops, arm, disarm } = useLoopModeStore.getState();
+  const { loops, setRuns, disarm } = useLoopModeStore.getState();
   if (command.kind === "runs") {
     if (command.runs === 0) disarm(threadKey);
-    else arm(threadKey, command.runs);
+    else setRuns(threadKey, command.runs);
     return;
   }
-  if (loops[threadKey] === undefined) arm(threadKey, null);
+  if (loops[threadKey] === undefined) setRuns(threadKey, null);
   else disarm(threadKey);
 }

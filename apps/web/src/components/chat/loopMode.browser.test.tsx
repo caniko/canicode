@@ -87,7 +87,11 @@ const sendFirstMessage = () =>
   act(async () => {
     useLoopModeStore
       .getState()
-      .capture(threadKey, { text: "check the build\nthen report", context: undefined }, "run-0");
+      .capture(
+        threadKey,
+        { text: "check the build\nthen report", context: { version: 1, records: [] } },
+        "run-0",
+      );
   });
 
 it("repeats the prompt after each completed run, then finishes", async () => {
@@ -121,6 +125,62 @@ it("repeats the prompt after each completed run, then finishes", async () => {
   await expect.element(page.getByText(/Loop · run 3 of 3/)).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Loop" })).toBeVisible();
   expect(state.startTurn).toHaveBeenCalledTimes(2);
+});
+
+it("changes future runs without replacing the prompt or interrupting the current run", async () => {
+  setup();
+  // The harness has no routes or links.
+  await using screen = await render(<Harness run={null} />, { router: false });
+  await page.getByRole("button", { name: "Loop" }).click();
+  await page.getByRole("menuitemradio", { name: "3 times" }).click();
+  await sendFirstMessage();
+  await screen.rerender(<Harness run={{ runId: "run-1", status: "completed" }} />);
+  await vi.waitFor(() => expect(state.startTurn).toHaveBeenCalledTimes(1));
+  await screen.rerender(<Harness run={{ runId: "run-2", status: "running" }} />);
+  await page.getByRole("button", { name: "Loop ×3" }).click();
+  await page.getByRole("menuitemradio", { name: "5 more runs" }).click();
+  await expect.element(page.getByText(/Loop · run 2 of 7/)).toBeVisible();
+  await page.getByRole("button", { name: "Loop ×7" }).click();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "5 more runs" }))
+    .toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitemradio", { name: "Until stopped" }).click();
+  await expect.element(page.getByRole("button", { name: "Loop ∞" })).toBeVisible();
+
+  const edit = page.getByRole("button", { name: "Edit loop" });
+  const field = page.getByRole("textbox", { name: /Runs after this one/ });
+  const save = page.getByRole("button", { name: "Save" });
+  await edit.click();
+  await field.fill("1");
+  await save.click();
+  await expect.element(page.getByText(/Loop · run 2 of 3/)).toBeVisible();
+  expect(state.startTurn).toHaveBeenCalledTimes(1);
+
+  await screen.rerender(<Harness run={{ runId: "run-2", status: "completed" }} />);
+  await vi.waitFor(() => expect(state.startTurn).toHaveBeenCalledTimes(2));
+  expect(state.startTurn.mock.calls[1]?.[0].input.message).toMatchObject({
+    text: "check the build\nthen report",
+    context: { version: 1, records: [] },
+  });
+  await screen.rerender(<Harness run={{ runId: "run-3", status: "running" }} />);
+  await edit.click();
+  await expect.element(field).toHaveValue("0");
+  await field.fill("2");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText(/Loop · run 3 of 5/)).toBeVisible();
+
+  await edit.click();
+  await field.fill("0");
+  await screen.rerender(<Harness run={{ runId: "run-3", status: "completed" }} />);
+  await vi.waitFor(() => expect(state.startTurn).toHaveBeenCalledTimes(3));
+  await save.click();
+  await expect.element(page.getByText(/Loop · run 4 of 4/)).toBeVisible();
+  await edit.click();
+  await expect.element(field).toHaveValue("0");
+  await screen.rerender(<Harness run={{ runId: "run-4", status: "completed" }} />);
+  await expect.element(edit).not.toBeInTheDocument();
+  await expect.element(field).not.toBeInTheDocument();
+  expect(state.startTurn).toHaveBeenCalledTimes(3);
 });
 
 it("stops repeating when the loop is stopped", async () => {

@@ -279,7 +279,7 @@ export function useComposerMenuItems({
           type: "slash-command",
           command: "loop",
           label: "/loop",
-          description: gt`Repeat the next message after each turn`,
+          description: gt`Toggle looping or use /loop N to set runs remaining`,
         },
         ...(sideChatAvailable
           ? ([

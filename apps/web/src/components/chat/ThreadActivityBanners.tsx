@@ -15,7 +15,7 @@ import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
-import { msg, T, Var } from "gt-react";
+import { msg, T, useGT, Var } from "gt-react";
 import {
   CircleDashedIcon,
   CircleStopIcon,
@@ -27,14 +27,16 @@ import {
   TerminalIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import { Button, InlineButton } from "../ui/button";
+import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { loopTitle, type LoopState } from "./loopMode.logic";
+import { useLoopModeStore } from "./loopModeStore";
 import type { ThreadNowItem } from "./ThreadNow";
 import { truncate } from "@t3tools/shared/String";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -153,6 +155,70 @@ export function goalNowItem(
   };
 }
 
+function LoopRemainingEditor({ threadKey, loop }: { threadKey: string; loop: LoopState }) {
+  const gt = useGT();
+  const inputId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? String(loop.remaining ?? "");
+  const valid = /^\d{1,3}$/.test(value);
+  const label = gt`Runs after this one (0–999)`;
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setDraft(null);
+        setOpen(next);
+      }}
+    >
+      <PopoverTrigger render={<InlineButton />}>
+        <T>Edit loop</T>
+      </PopoverTrigger>
+      <PopoverPopup
+        side="top"
+        width="sm"
+        padding="compact"
+        aria-label={label}
+        initialFocus={inputRef}
+        touchBackdrop
+      >
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!valid) return;
+            const store = useLoopModeStore.getState();
+            if (store.loops[threadKey]?.prompt === loop.prompt) {
+              store.setRuns(threadKey, Number(value));
+            }
+            setOpen(false);
+          }}
+        >
+          <label htmlFor={inputId} className="block text-sm font-medium">
+            {label}
+          </label>
+          <div className="flex items-center gap-2">
+            <Input
+              ref={inputRef}
+              id={inputId}
+              size="sm"
+              inputMode="numeric"
+              value={value}
+              placeholder={loop.remaining === null ? gt`Until stopped` : undefined}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            <Button type="submit" size="sm" disabled={!valid}>
+              <T>Save</T>
+            </Button>
+          </div>
+        </form>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 /** A loop that has its prompt, for the end of the timeline. */
 export function loopNowItem(
   input: {
@@ -170,9 +236,13 @@ export function loopNowItem(
     title: loopTitle(loop, resolve),
     description: truncate(loop.prompt.text.trim().split("\n")[0] ?? "", 80),
     actions: (
-      <InlineButton tone="muted" onClick={input.onStop}>
-        <T>Stop loop</T>
-      </InlineButton>
+      <>
+        <LoopRemainingEditor threadKey={input.threadKey} loop={loop} />
+        <span aria-hidden>·</span>
+        <InlineButton tone="muted" onClick={input.onStop}>
+          <T>Stop loop</T>
+        </InlineButton>
+      </>
     ),
   };
 }
