@@ -16,6 +16,7 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { browserGpuArgs } from "./PreviewBrowserHost.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { SessionControl } from "./SessionControl.ts";
 
@@ -389,7 +390,7 @@ describe("server browser snapshot screenshot", () => {
     // ServerBrowserContexts launches with these, and the capture scale depends on them.
     browser = await chromium.launch({
       headless: true,
-      args: ["--disable-gpu", "--force-device-scale-factor=2"],
+      args: [...browserGpuArgs(process.platform), "--force-device-scale-factor=2"],
     });
   });
   afterAll(async () => {

@@ -14,6 +14,10 @@ const ROOT_SANDBOX_SIGNATURE = "Running as root without --no-sandbox";
 export const sandboxDisabled = (env: Readonly<Record<string, string | undefined>>) =>
   env.T3CODE_SERVER_BROWSER_SANDBOX === "0";
 
+// Headless Chrome defaults to software. Without a display, ANGLE needs surfaceless EGL.
+export const browserGpuArgs = (platform: NodeJS.Platform) =>
+  platform === "linux" ? ["--enable-gpu", "--use-angle=gl-egl"] : ["--enable-gpu"];
+
 /** Set on Ubuntu 23.10+: unprivileged user namespaces need an AppArmor profile. */
 const USERNS_RESTRICTION = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 export const APPARMOR_PROFILE_PATH = "/etc/apparmor.d/t3-chrome-headless-shell";
