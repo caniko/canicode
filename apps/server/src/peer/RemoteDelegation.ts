@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   CommandId,
   type EnvironmentId,
@@ -304,6 +305,10 @@ const make = Effect.gen(function* () {
     );
     return { fleetix, link, targetHost, fleetixProject };
   });
+
+  yield* ServerActivity.register(
+    projections.getOpenRemoteDelegatedTasks.pipe(Effect.map((tasks) => tasks.length > 0)),
+  );
 
   const forkManagedFollower = (
     parentThreadId: ThreadId,
@@ -1032,6 +1037,7 @@ const make = Effect.gen(function* () {
             }).pipe(
               Effect.interruptible,
               Effect.onExit(close),
+              ServerActivity.track,
               Effect.forkIn(followers, { startImmediately: true }),
               Effect.asVoid,
             );
@@ -1715,6 +1721,7 @@ const make = Effect.gen(function* () {
               return false;
             },
           }),
+          ServerActivity.track,
         );
       }).pipe(Effect.scoped);
       return run.pipe(

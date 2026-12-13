@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import type {
   ProjectCloneSnapshot,
@@ -261,7 +262,10 @@ export const make = Effect.gen(function* () {
     const current = yield* Ref.get(clones);
     const tracked = current.get(projectId);
     if (!tracked) return;
-    const fiber = yield* runClone(projectId, tracked).pipe(Effect.forkIn(cloneScope));
+    const fiber = yield* runClone(projectId, tracked).pipe(
+      ServerActivity.track,
+      Effect.forkIn(cloneScope),
+    );
     yield* Ref.update(clones, (map) => {
       const existing = map.get(projectId);
       if (!existing) return map;

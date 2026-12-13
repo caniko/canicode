@@ -8,6 +8,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 
 import * as HttpResponseErrorGuard from "./httpResponseErrorGuard.ts";
+import { holdConnections, takeSystemdSocket } from "./systemdSocket.ts";
 
 const { guardHttpResponseWriteErrors } = HttpResponseErrorGuard;
 
@@ -31,17 +32,19 @@ function fetchResponse(
   path: string,
   upgrade = false,
   accept?: string,
+  payload?: string,
 ): Promise<{
   statusCode: number | undefined;
   headers: NodeHttp.IncomingHttpHeaders;
   body: string;
 }> {
   return new Promise((resolve, reject) => {
-    const request = NodeHttp.get(
+    const request = NodeHttp.request(
       {
         host: "127.0.0.1",
         port,
         path,
+        method: payload === undefined ? "GET" : "POST",
         agent: false,
         headers: {
           ...(accept ? { accept } : {}),
@@ -73,6 +76,7 @@ function fetchResponse(
       socket.destroy();
       resolve({ statusCode: response.statusCode, headers: response.headers, body: "" });
     });
+    request.end(payload);
   });
 }
 
@@ -172,6 +176,66 @@ describe("keepIdleConnections", () => {
     // Left alone, the kept-alive connection holds the server open for the keep-alive time.
     await closed.promise;
     agent.destroy();
+  });
+});
+
+describe("systemd activation", () => {
+  it("only accepts this process's named listener and consumes the activation environment", () => {
+    const env = {
+      CANICODE_SYSTEMD_SOCKET: "1",
+      LISTEN_PID: "123",
+      LISTEN_FDS: "1",
+      LISTEN_FDNAMES: "canicode",
+    };
+    for (const invalid of [
+      { LISTEN_PID: "456" },
+      { LISTEN_FDS: "2" },
+      { LISTEN_FDNAMES: "other" },
+    ]) {
+      expect(takeSystemdSocket({ ...env, ...invalid }, 123, "linux", "serve")).toMatchObject({
+        _tag: "SystemdSocketError",
+      });
+    }
+    expect(takeSystemdSocket(env, 123, "linux", "serve")).toBe(3);
+    expect(env).toEqual({});
+  });
+
+  it("holds the waking POST and upgrade until the real handlers can receive them once", async () => {
+    const server = HttpResponseErrorGuard.rejectRequestsUntilServing(NodeHttp.createServer());
+    const connected = Promise.withResolvers<void>();
+    let active = 0;
+    const gate = holdConnections(server, () => {
+      if (++active === 2) connected.resolve();
+      return () => active--;
+    });
+    const port = await listen(server);
+    expect(gate.validate(port)).toBe(false);
+    const body = "unsent until ready";
+    const post = fetchResponse(port, "/hook", false, undefined, body);
+    const upgrade = fetchResponse(port, "/rpc", true);
+    await connected.promise;
+    const requests: string[] = [];
+    server.on("request", (req, res) => {
+      let payload = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => {
+        payload += chunk;
+      });
+      req.on("end", () => {
+        requests.push(payload);
+        res.writeHead(204).end();
+      });
+    });
+    server.on("upgrade", (_req, socket) => {
+      requests.push("upgrade");
+      socket.end(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+      );
+    });
+    gate.resume();
+    expect((await post).statusCode).toBe(204);
+    expect((await upgrade).statusCode).toBe(101);
+    expect(requests.toSorted()).toEqual([body, "upgrade"]);
   });
 });
 

@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   type CheckpointId,
   CommandId,
@@ -384,7 +385,7 @@ const layerBase: Layer.Layer<
               Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
             ),
           );
-      });
+      }).pipe(ServerActivity.track);
 
     // A user can answer after terminal normalization reads the pending request.
     // Recheck inside the write transaction so stale cleanup cannot erase answers.

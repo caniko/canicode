@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   type AuthSessionId,
   type ThreadId,
@@ -289,6 +290,7 @@ export const make = Effect.gen(function* () {
       case "Hold":
         yield* Effect.sleep(decision.delayMs).pipe(
           Effect.andThen(Effect.suspend(() => enqueue(threadId))),
+          ServerActivity.track,
           Effect.forkIn(scope),
         );
         return;
@@ -329,6 +331,7 @@ export const make = Effect.gen(function* () {
 
   const processThread = (threadId: ThreadId) =>
     processThreadUnsafe(threadId).pipe(
+      ServerActivity.track,
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void

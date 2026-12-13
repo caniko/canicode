@@ -26,6 +26,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -276,6 +277,13 @@ import {
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
+import * as ServerActivity from "./background/ServerActivity.ts";
+import {
+  holdConnections,
+  type ListenerGate,
+  SystemdSocket,
+  SystemdSocketError,
+} from "./systemdSocket.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -419,7 +427,12 @@ const layerRelayClient = Layer.unwrap(
 const layerSpawner = SpawnWorker.layerServer.pipe(Layer.provide(NodeServices.layer));
 const layerFileSystem = AsarSafeFileSystem.layer.pipe(Layer.provide(NodeServices.layer));
 
-const layerHttpServer = Layer.unwrap(
+class ActivatedListener extends Context.Reference<ListenerGate | undefined>(
+  "canicode/ActivatedListener",
+  { defaultValue: () => undefined },
+) {}
+
+const layerHttpServer = Layer.effectContext(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const edge = runtimeOptions(config).edge;
@@ -440,8 +453,14 @@ const layerHttpServer = Layer.unwrap(
       privateNetworkOnly: !edge && config.privateNetworkOnly,
     });
     yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: localPort });
+    const fd = yield* SystemdSocket;
+    const activity = yield* ServerActivity.ServerActivity;
+    if (fd !== undefined && (bindHost !== "0.0.0.0" || !config.privateNetworkOnly || !activity)) {
+      return yield* new SystemdSocketError({});
+    }
+    let listener: ListenerGate | undefined;
     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-    return NodeHttpServer.layer(
+    const http = NodeHttpServer.layer(
       () => {
         const server = rejectRequestsUntilServing(
           keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
@@ -450,11 +469,11 @@ const layerHttpServer = Layer.unwrap(
         if (!edge && config.privateNetworkOnly) {
           runSync(closeNonPrivateNetworkConnections(server));
         }
+        if (activity) listener = holdConnections(server, activity.acquire);
         return server;
       },
       {
-        host: bindHost,
-        port: localPort,
+        ...(fd === undefined ? { host: bindHost, port: localPort } : { fd }),
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
         // Context takeover stays enabled (ws default) so the compression
         // window is shared across frames — that also makes small frames cheap
@@ -463,6 +482,15 @@ const layerHttpServer = Layer.unwrap(
         websocket: { perMessageDeflate: true },
       },
     ).pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
+    const context = yield* Layer.build(http).pipe(
+      Effect.mapError((cause) => (fd === undefined ? cause : new SystemdSocketError({ cause }))),
+    );
+    if (fd === undefined) return context;
+    const gate = listener;
+    if (!gate) return yield* new SystemdSocketError({});
+    yield* Effect.addFinalizer(() => Effect.sync(gate.close));
+    if (!gate.validate(localPort)) return yield* new SystemdSocketError({});
+    return Context.add(context, ActivatedListener, gate);
   }),
 ).pipe(
   Layer.provide(ManagedPolicy.layer),
@@ -808,6 +836,7 @@ const layerNativeSqliteMaintenance = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  ServerActivity.layerDurableWork,
   hasCloudPublicConfig
     ? AgentAwarenessRelay.layer.pipe(Layer.provide(EnvironmentKeys.layer))
     : AgentAwarenessRelay.layerNoop,
@@ -983,7 +1012,11 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
 const layerCommandReadiness = HttpRouter.middleware(
   (httpEffect) =>
     Effect.flatMap(ServerRuntimeStartup.ServerRuntimeStartup, (startup) =>
-      startup.awaitCommandReady.pipe(Effect.orDie, Effect.andThen(httpEffect)),
+      startup.awaitCommandReady.pipe(
+        Effect.orDie,
+        Effect.andThen(httpEffect),
+        ServerActivity.track,
+      ),
     ),
   { global: true },
 );
@@ -1189,6 +1222,11 @@ const layerMakeServer = (edgeFailed: Deferred.Deferred<never, CanicodeEdgeSuperv
             serviceManaged: launcher.managed,
             managedPolicy: yield* ManagedPolicy.loadedPolicy(yield* ManagedPolicy.ManagedPolicy),
           });
+          if (yield* ActivatedListener) {
+            yield* ownership.publish(state);
+            yield* (yield* ServerRuntimeStartup.ServerRuntimeStartup).awaitCommandReady;
+            return;
+          }
           yield* ownership
             .publish(state)
             .pipe(
@@ -1624,11 +1662,20 @@ const layerMakeServer = (edgeFailed: Deferred.Deferred<never, CanicodeEdgeSuperv
 
 export const runServer = Effect.gen(function* () {
   const edgeFailed = yield* Deferred.make<never, CanicodeEdgeSupervisor.EdgeError>();
-  const server = Layer.launch(
-    // For the layers above whose spawner requirement is not met by one of them.
-    layerMakeServer(edgeFailed).pipe(
-      Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
-    ),
+  const layer = layerMakeServer(edgeFailed).pipe(
+    Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
   );
-  return yield* Effect.raceFirst(server, Deferred.await(edgeFailed));
+  if ((yield* SystemdSocket) === undefined) {
+    return yield* Effect.raceFirst(Layer.launch(layer), Deferred.await(edgeFailed));
+  }
+  const activity = yield* ServerActivity.make;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(layer);
+      const listener = Context.get(context, ActivatedListener);
+      if (!listener) return yield* new SystemdSocketError({});
+      listener.resume();
+      yield* activity.awaitIdle(listener.close);
+    }),
+  ).pipe(Effect.provideService(ServerActivity.ServerActivity, activity));
 });

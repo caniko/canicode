@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- POSIX ownership checks, private atomic writes, and detached Unix desktop launch.
 import {
   CommandId,
@@ -269,6 +270,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       fallback?: { record: DecidedRecord; limit: DispatchModeLimitValue | undefined };
     }
   >();
+  yield* ServerActivity.register(Effect.sync(() => waiters.size > 0));
   const locks = yield* KeyedLock.make<string>();
   const creationLock = yield* Semaphore.make(1);
   const io = <A>(action: () => Promise<A>) =>
@@ -452,6 +454,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         }),
       ),
       Effect.interruptible,
+      ServerActivity.track,
       Effect.forkIn(serviceScope, { startImmediately: true }),
     );
   });
@@ -996,6 +999,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
                               }),
                             ),
                             Effect.interruptible,
+                            ServerActivity.track,
                             Effect.forkIn(serviceScope),
                           ),
                       ),

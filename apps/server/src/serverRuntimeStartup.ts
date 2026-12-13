@@ -1,3 +1,4 @@
+import * as ServerActivity from "./background/ServerActivity.ts";
 import {
   CommandId,
   DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
@@ -584,11 +585,21 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+    yield* ServerActivity.register(
+      Effect.gen(function* () {
+        const settings = yield* serverSettings.getSettings;
+        if (settings.workflowsEnabled) return true;
+        return (yield* projectStore.listShells()).some(
+          (project) => resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
+        );
+      }),
+    );
     const autoPullEnabledProjects = Effect.gen(function* () {
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
       yield* autoPullProjects(projects, settings);
     }).pipe(
+      ServerActivity.maintenance,
       Effect.catch((cause) =>
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),
       ),
@@ -609,6 +620,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     );
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
+      ServerActivity.track,
       Effect.tap((summary) =>
         summary.importedThreadCount === 0
           ? Effect.void

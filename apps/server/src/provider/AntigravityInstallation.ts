@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest or free-space query.
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -1358,7 +1359,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             }),
           ),
         );
-        const fiber = yield* Effect.forkIn(Effect.interruptible(work), serviceScope);
+        const fiber = yield* Effect.forkIn(
+          ServerActivity.track(Effect.interruptible(work)),
+          serviceScope,
+        );
         running = { operationId, fiber };
         return next;
       }).pipe(Effect.uninterruptible),

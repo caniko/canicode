@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto digest is effectful; a sync hash keeps historyPath a plain function.
 import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- an aborted executable probe must not wait for the child to exit a stalled mount.
@@ -3864,6 +3865,17 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
     return { snapshotSucceeded, queryElapsedMs };
   });
+
+  yield* ServerActivity.register(
+    readManagerState.pipe(
+      Effect.map((state) => {
+        for (const session of state.sessions.values()) {
+          if (session.status === "starting" || session.status === "running") return true;
+        }
+        return false;
+      }),
+    ),
+  );
 
   const hasRunningSessions = readManagerState.pipe(
     Effect.map((state) =>

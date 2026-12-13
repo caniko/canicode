@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
+import * as ServerActivity from "../background/ServerActivity.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeWithOptions } from "./Manager.ts";
 
@@ -39,6 +40,35 @@ function fakePtyProcess(): PtyProcess {
 }
 
 it.layer(services, { excludeTestServices: true })("terminal startup deadlines", (it) => {
+  it.effect("keeps a disconnected shell alive until the user closes it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-terminal-idle-" });
+      const activity = yield* ServerActivity.make;
+      const manager = yield* makeWithOptions({
+        logsDir: (yield* Path.Path).join(cwd, "logs"),
+        env: { PATH: "/usr/bin" },
+        shellResolver: () => "local-shell",
+        subprocessPollIntervalMs: 900_000,
+        ptyAdapter: { spawn: () => Effect.sync(fakePtyProcess) },
+      }).pipe(
+        Effect.provideService(ServerActivity.ServerActivity, activity),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(SpawnExecutableResolution, (command) => command),
+      );
+      const input = { cwd, threadId: "thread", terminalId: DEFAULT_TERMINAL_ID };
+      expect((yield* manager.open(input)).status).toBe("running");
+      let stops = 0;
+      const idle = yield* activity.awaitIdle(() => stops++).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("5 minutes");
+      expect(stops).toBe(0);
+      yield* manager.close(input);
+      yield* TestClock.adjust("5 minutes");
+      yield* Fiber.join(idle);
+      expect(stops).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect.each([
     { name: "reports a timeout when no shell resolves", stalled: "lookup", fallback: false },
     { name: "starts a fallback shell after a lookup stalls", stalled: "lookup", fallback: true },

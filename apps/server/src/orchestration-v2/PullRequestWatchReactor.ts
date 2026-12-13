@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
@@ -1001,6 +1002,7 @@ export const make = Effect.gen(function* () {
     yield* forkParked(
       sweep.pipe(
         Effect.andThen(follow),
+        ServerActivity.maintenance,
         Effect.repeat(Schedule.spaced(`${SWEEP_MINUTES} minutes`)),
         Effect.asVoid,
       ),

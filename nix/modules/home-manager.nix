@@ -18,6 +18,11 @@
     else "${config.home.homeDirectory}/.canicode-v2";
   tlsEnabled = cfg.tls.certFile != null && cfg.tls.keyFile != null;
   edgeEnabled = cfg.wireguard.edgePort != null;
+  inherit (cfg.service) socketActivation;
+  bindFlags =
+    if socketActivation
+    then "--lan --host 0.0.0.0"
+    else "--host 127.0.0.1";
   scheme =
     if tlsEnabled
     then "https"
@@ -114,10 +119,11 @@ in {
       };
     };
     service.enable = lib.mkEnableOption "the Canicode systemd user service (Linux only)";
+    service.socketActivation = lib.mkEnableOption "systemd socket activation for private IPv4 LAN serving";
     port = lib.mkOption {
       type = lib.types.port;
       default = 3773;
-      description = "Port bound on loopback by the Canicode server.";
+      description = "Server port on loopback, or on all IPv4 interfaces with private LAN socket activation.";
     };
     wireguard = {
       interface = lib.mkOption {
@@ -178,6 +184,10 @@ in {
     {
       assertions = [
         {
+          assertion = !socketActivation || (cfg.service.enable && isLinux && cfg.port > 0 && !edgeEnabled && !tlsEnabled && cfg.wireguard.interface == null && cfg.edge.url == null);
+          message = "Canicode socket activation requires a Linux user service, a nonzero port and direct LAN serving without an edge, WireGuard interface or TLS.";
+        }
+        {
           assertion = !cfg.service.enable || isLinux;
           message = "programs.canicode.service.enable requires Linux with a systemd user manager.";
         }
@@ -227,13 +237,42 @@ in {
         "${desktopItem}/share/applications/canicode-desktop.desktop";
     })
     (lib.mkIf (cfg.service.enable && isLinux) {
+      xdg.configFile."canicode/activation.json" = lib.mkIf socketActivation {
+        text = builtins.toJSON {
+          baseDir = serviceHome;
+          inherit (cfg) port;
+        };
+      };
+      systemd.user.sockets.canicode = lib.mkIf socketActivation {
+        Unit.Description = "Canicode private LAN listener";
+        Socket = {
+          ListenStream = "0.0.0.0:${toString cfg.port}";
+          FileDescriptorName = "canicode";
+          Accept = false;
+          FlushPending = false;
+        };
+        Install.WantedBy = ["sockets.target"];
+      };
+      systemd.user.timers.canicode-maintenance = lib.mkIf socketActivation {
+        Unit.Description = "Wake idle Canicode for hourly storage maintenance";
+        Timer = {
+          Unit = "canicode.service";
+          OnCalendar = "hourly";
+        };
+        Install.WantedBy = ["timers.target"];
+      };
       systemd.user.services.canicode = {
-        Unit = {Description = "Canicode server";};
+        Unit = {
+          Description = "Canicode server";
+          Requires = lib.mkIf socketActivation ["canicode.socket"];
+          After = lib.mkIf socketActivation ["canicode.socket"];
+        };
         Service = {
-          ExecStart = "${lib.getExe cfg.package} serve --host 127.0.0.1 --no-startup-pairing --port ${toString cfg.port}";
+          ExecStart = "${lib.getExe cfg.package} serve ${bindFlags} --no-startup-pairing --port ${toString cfg.port}";
           Environment = systemdEnvironment (
             privacyEnvironment
             // {CANICODE_HOME = serviceHome;}
+            // lib.optionalAttrs socketActivation {CANICODE_SYSTEMD_SOCKET = "1";}
             // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) workspaceEnvironment
             // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) placementEnvironment
             // wireguardEnvironment

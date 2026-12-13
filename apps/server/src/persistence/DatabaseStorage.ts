@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import { DatabaseReclaimError, type DatabaseStorageStatus } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -177,6 +178,7 @@ const make = Effect.gen(function* () {
       Effect.andThen(
         compact.pipe(
           Effect.andThen(publishStatus),
+          ServerActivity.maintenance,
           Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
         ),
       ),
@@ -186,7 +188,11 @@ const make = Effect.gen(function* () {
     publishStatus.pipe(
       Effect.andThen(Effect.sleep("1 minute")),
       Effect.andThen(
-        reclaim.pipe(Effect.andThen(publishStatus), Effect.repeat(Schedule.spaced("1 minute"))),
+        reclaim.pipe(
+          Effect.andThen(publishStatus),
+          ServerActivity.maintenance,
+          Effect.repeat(Schedule.spaced("1 minute")),
+        ),
       ),
     ),
   );

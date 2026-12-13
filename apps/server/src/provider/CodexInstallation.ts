@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest.
 import {
   ProviderDriverKind,
@@ -910,7 +911,10 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
             }),
           ),
         );
-        const fiber = yield* Effect.forkIn(Effect.interruptible(work), serviceScope);
+        const fiber = yield* Effect.forkIn(
+          ServerActivity.track(Effect.interruptible(work)),
+          serviceScope,
+        );
         running = { operationId, fiber };
         return next;
       }).pipe(Effect.uninterruptible),

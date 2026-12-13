@@ -10,6 +10,9 @@ import * as CliError from "effect/cli/CliError";
 
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import { runtimeOptions } from "../native/NativeRuntimeConfig.ts";
+import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
+import { SystemdSocket, SystemdSocketError } from "../systemdSocket.ts";
 import { stopOnLauncherLoss } from "../launcherWatch.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
@@ -37,6 +40,18 @@ const runServerCommand = Effect.fnUntraced(function* (
     readonly suppressStartupPairing?: boolean;
   },
 ) {
+  const socket = yield* SystemdSocket;
+  if (
+    socket !== undefined &&
+    (!options?.suppressStartupPairing ||
+      Option.isNone(flags.port) ||
+      flags.port.value <= 0 ||
+      Option.getOrUndefined(flags.host) !== "0.0.0.0" ||
+      !Option.getOrUndefined(flags.lan) ||
+      Option.isSome(flags.bootstrapFd) ||
+      hasCloudPublicConfig)
+  )
+    return yield* new SystemdSocketError({});
   let baseDir = flags.baseDir;
   if (
     options?.rejectRunningServer &&
@@ -78,6 +93,21 @@ const runServerCommand = Effect.fnUntraced(function* (
     ...options,
     selectAutomaticPort,
   });
+  if (socket !== undefined) {
+    const native = runtimeOptions(config);
+    if (
+      config.mode === "desktop" ||
+      config.devUrl ||
+      !config.privateNetworkOnly ||
+      config.tailscaleServeEnabled ||
+      native.edge ||
+      native.tls ||
+      native.peerMesh ||
+      native.cloudflareAccess ||
+      native.wgInterface
+    )
+      return yield* new SystemdSocketError({});
+  }
   const run = Effect.raceFirst(
     runServer.pipe(
       Effect.provideService(ServerConfig.ServerConfig, config),

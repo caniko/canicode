@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -364,6 +365,33 @@ export const make = Effect.gen(function* () {
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
+
+  yield* ServerActivity.register(
+    Effect.gen(function* () {
+      const settings = yield* settingsService.getSettings;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const candidates = yield* projections.getSettlementCandidates();
+      if (candidates.length === 0) return false;
+      const scripted = new Set(
+        (yield* projectStore.listShells())
+          .filter((project) => {
+            const effective = resolveProjectSettings(settings, project.id).settings;
+            return (
+              (effective.sidebarAutoSettleOnMerge ||
+                effective.sidebarAutoSettleAfterDays !== null) &&
+              settleProjectScript(resolveProjectScripts(settings, project))
+            );
+          })
+          .map((project) => project.id),
+      );
+      return candidates.some(
+        (thread) =>
+          isAutoSettlementCandidate(thread, now) &&
+          (isDelegatedAppThread(thread) ||
+            (thread.worktreePath !== null && scripted.has(thread.projectId))),
+      );
+    }),
+  );
 
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
@@ -746,6 +774,7 @@ export const make = Effect.gen(function* () {
     threadId?: ThreadId,
   ) =>
     sweep(mergedPullRequest, threadId).pipe(
+      ServerActivity.maintenance,
       Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),
@@ -875,7 +904,7 @@ export const make = Effect.gen(function* () {
       if (run.status === "started" && run.completion) {
         // Interrupting the completion closes the script's terminal, so only the wait is bounded:
         // a script that never finishes keeps running but stops holding back later settlements.
-        const completion = yield* run.completion.pipe(Effect.forkDetach);
+        const completion = yield* run.completion.pipe(ServerActivity.track, Effect.forkDetach);
         const finished = yield* Fiber.await(completion).pipe(
           Effect.timeoutOption(SETTLE_SCRIPT_SLOT_TIMEOUT),
         );

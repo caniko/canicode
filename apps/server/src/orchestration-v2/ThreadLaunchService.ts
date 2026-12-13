@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { delegatedSetup } from "./DelegatedSetup.ts";
 import { resolveProjectScripts, setupProjectScript } from "@t3tools/shared/projectScripts";
@@ -364,6 +365,9 @@ const make = Effect.gen(function* () {
       : Effect.succeed(strategy.branch ?? null);
   const preparationScope = yield* Scope.make("sequential");
   const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
+  yield* ServerActivity.register(
+    Ref.get(scheduledLaunches).pipe(Effect.map((jobs) => jobs.size > 0)),
+  );
   yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
 
   const mapError =

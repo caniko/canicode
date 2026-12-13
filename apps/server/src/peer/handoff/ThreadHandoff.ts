@@ -1,3 +1,4 @@
+import * as ServerActivity from "../../background/ServerActivity.ts";
 import {
   CommandId,
   type EnvironmentId,
@@ -848,7 +849,7 @@ const make = Effect.gen(function* () {
           yield* closeOpenRequests(input.threadId).pipe(Effect.ignoreCause({ log: true }));
         }
         return (yield* depart(input.threadId)) ?? moving;
-      }).pipe(Effect.forkIn(handoffs), Effect.flatMap(Fiber.join));
+      }).pipe(ServerActivity.track, Effect.forkIn(handoffs), Effect.flatMap(Fiber.join));
     },
   );
 

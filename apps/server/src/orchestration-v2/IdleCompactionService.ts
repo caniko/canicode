@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   CommandId,
   IDLE_COMPACTION_TEXT,
@@ -137,7 +138,11 @@ export const make = Effect.gen(function* () {
     yield* forkParked(
       Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
         event.type === "run.updated" && event.payload.status === "completed"
-          ? FiberMap.run(timers, event.threadId, compactWhenDue(event.threadId, event.payload.id))
+          ? FiberMap.run(
+              timers,
+              event.threadId,
+              ServerActivity.track(compactWhenDue(event.threadId, event.payload.id)),
+            )
           : Effect.void,
       ),
     );

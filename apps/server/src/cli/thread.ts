@@ -50,6 +50,8 @@ import {
 } from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
+import { FetchHttpClient } from "effect/http";
+import { wakeManagedServer } from "./managedSocket.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 
@@ -379,8 +381,13 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
+  const managed = config.devUrl
+    ? undefined
+    : yield* wakeManagedServer(config.baseDir).pipe(Effect.provide(FetchHttpClient.layer));
   return yield* Effect.gen(function* () {
-    const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+    const runtimeState = managed
+      ? Option.some(managed.state)
+      : yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
     if (Option.isNone(runtimeState)) {
       return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
     }

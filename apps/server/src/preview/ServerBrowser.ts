@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Playwright callbacks run outside the Effect runtime.
 // Screencasts ignore emulated device scale; real 2x keeps captures sharp.
 import {
@@ -766,6 +767,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
   >();
+  yield* ServerActivity.register(Effect.sync(() => tabs.size > 0 || pendingTabs.size > 0));
 
   const closedPendingTabs = new Set<string>();
   const adoptedPages = new Map<string, { readonly page: Page; readonly openerTabId: string }>();

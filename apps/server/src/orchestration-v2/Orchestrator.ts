@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -19144,7 +19145,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.andThen(effectOutbox.get(captureId)),
       Effect.flatMap((capture) =>
         Option.exists(capture, (effect) => effect.status === "failed")
-          ? threadReactions.run(threadId, handleRunUpdate(stored, true))
+          ? threadReactions.run(threadId, ServerActivity.track(handleRunUpdate(stored, true)))
           : Effect.void,
       ),
       Effect.catchCause((cause) =>
@@ -19154,6 +19155,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause,
         }),
       ),
+      ServerActivity.track,
       FiberMap.run(failedCaptureWaits, run.id, { onlyIfMissing: true }),
       Effect.asVoid,
     );
@@ -19183,7 +19185,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             stored.event.payload.status === "rolled_back"),
       ),
       Stream.runForEach((stored) =>
-        threadReactions.run(stored.event.threadId, handleRunUpdate(stored)),
+        threadReactions.run(stored.event.threadId, ServerActivity.track(handleRunUpdate(stored))),
       ),
       withoutParentSpan,
       Effect.forkScoped,
@@ -19243,7 +19245,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to deliver deferred steering", { cause }),
           ),
-          (effect, stored) => threadReactions.run(stored.event.threadId, effect),
+          (effect, stored) =>
+            threadReactions.run(stored.event.threadId, ServerActivity.track(effect)),
         ),
       ),
       withoutParentSpan,
@@ -19278,7 +19281,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ).pipe(
     Stream.filter(settlesChildWork),
     Stream.runForEach((stored) =>
-      threadReactions.run(stored.event.threadId, updateDelegatedParentTask(stored.event.threadId)),
+      threadReactions.run(
+        stored.event.threadId,
+        ServerActivity.track(updateDelegatedParentTask(stored.event.threadId)),
+      ),
     ),
     withoutParentSpan,
     Effect.forkScoped,

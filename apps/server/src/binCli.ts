@@ -10,6 +10,7 @@ import { Argument, CliOutput, Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { normalizeOptionalFlagValue } from "@t3tools/shared/cliArgs";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import packageJson from "../package.json" with { type: "json" };
 import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
@@ -19,6 +20,7 @@ import { appCommand } from "./cli/app.ts";
 import { browserCommand } from "./cli/browser.ts";
 import { migrateHomeCommand } from "./cli/migrateHome.ts";
 import { pairCommand } from "./cli/pair.ts";
+import { SystemdSocket, takeSystemdSocket } from "./systemdSocket.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
@@ -146,6 +148,13 @@ export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
   const args = process.argv.slice(2);
+  const socket = takeSystemdSocket(
+    process.env,
+    process.pid,
+    Effect.runSync(HostProcess.Platform),
+    args[0],
+  );
+  if (socket !== undefined && socket !== 3) return NodeRuntime.runMain(Effect.fail(socket));
   offerCliInstall({
     args,
     // A child started over IPC (a service launcher) has no one to answer.
@@ -166,6 +175,7 @@ export function runCli() {
     ),
     Effect.scoped,
     Effect.provideService(CliOutput.Presenter, cliPresenter),
+    Effect.provideService(SystemdSocket, socket),
     Effect.provide(layerCliRuntime),
     NodeRuntime.runMain,
   );

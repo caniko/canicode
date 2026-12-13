@@ -1,3 +1,4 @@
+import * as ServerActivity from "./background/ServerActivity.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFSP from "node:fs/promises";
 import {
@@ -2576,6 +2577,7 @@ const make = Effect.gen(function* () {
               )
             : Deferred.done(completion, exit).pipe(Effect.asVoid),
         ),
+        ServerActivity.maintenance,
       ),
   );
   const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(

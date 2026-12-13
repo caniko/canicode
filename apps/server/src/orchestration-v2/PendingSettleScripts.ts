@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import { ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -53,6 +54,7 @@ const make = Effect.gen(function* () {
     unstarted.map((script) => [script.threadId, DateTime.formatIso(script.settledAt)]),
   );
   const counts = new Map<ThreadId, number>();
+  yield* ServerActivity.register(Effect.sync(() => queued.size > 0 || counts.size > 0));
   return PendingSettleScripts.of({
     has: (threadId) => counts.has(threadId) || queued.has(threadId),
     track: (threadId) => (effect) =>

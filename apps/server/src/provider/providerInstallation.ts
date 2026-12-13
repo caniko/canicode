@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   AntigravitySettings,
   CodexSettings,
@@ -156,7 +157,9 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   yield* antigravityInstallation.changes.pipe(
     Stream.filter((state) => state.operationId !== null && state.phase === "succeeded"),
     Stream.changesWith((previous, next) => previous.operationId === next.operationId),
-    Stream.runForEach(() => checkManagedRuntimeInstances().pipe(Effect.ignore({ log: true }))),
+    Stream.runForEach(() =>
+      checkManagedRuntimeInstances().pipe(ServerActivity.track, Effect.ignore({ log: true })),
+    ),
     Effect.forkIn(scope),
   );
 
@@ -183,7 +186,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
           settings.getSettings.pipe(
             Effect.flatMap((current) =>
               current.enableProviderUpdateChecks
-                ? Effect.forkDetach(installation.checkForUpdate)
+                ? Effect.forkDetach(ServerActivity.track(installation.checkForUpdate))
                 : Effect.void,
             ),
             Effect.ignore,

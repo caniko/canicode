@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
@@ -791,6 +792,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             );
           }).pipe(Effect.ignore),
         ),
+        ServerActivity.track,
         Effect.forkIn(serviceScope),
       );
     return yield* Fiber.join(updateFiber).pipe(

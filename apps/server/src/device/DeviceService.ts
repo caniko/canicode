@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import {
   type DeviceActionInput,
   type DeviceCloseInput,
@@ -350,6 +351,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       revision: 0,
     },
   });
+  yield* ServerActivity.register(
+    SynchronizedRef.get(stateRef).pipe(Effect.map(({ state }) => state.sessions.length > 0)),
+  );
 
   const launcherLock = yield* Semaphore.make(1);
   /** Launchers bound since startup, by agent-device session. */

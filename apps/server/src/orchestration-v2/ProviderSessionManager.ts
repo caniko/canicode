@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Hash the internal MCP comparison key without retaining workspace environment values in it.
 import * as NodeCrypto from "node:crypto";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -2289,6 +2290,33 @@ export const layerWithOptions = (
         Effect.orElseSucceed(() => true),
       );
 
+      const needsRuntime = Effect.fn("ProviderSessionManager.needsRuntime")(
+        function* (entry: LiveSessionEntry) {
+          const latest = (yield* Ref.get(sessions)).get(
+            sessionKey(entry.runtime.providerSessionId),
+          );
+          return (
+            latest?.idleGeneration !== entry.idleGeneration ||
+            latest.idleFiber === null ||
+            latest.busyTurns.size > 0 ||
+            !canResume(latest.runtime) ||
+            (yield* latest.runtime.hasPendingBackgroundWork ?? Effect.succeed(false)) ||
+            (yield* hasUnfinishedRecords(latest, true))
+          );
+        },
+        Effect.catchCause(() => Effect.succeed(true)),
+      );
+
+      yield* ServerActivity.register(
+        Effect.gen(function* () {
+          if (openingSessions.size > 0) return true;
+          for (const entry of (yield* Ref.get(sessions)).values()) {
+            if (yield* needsRuntime(entry)) return true;
+          }
+          return false;
+        }),
+      );
+
       const enforceIdleBudget = Effect.fn("ProviderSessionManager.enforceIdleBudget")(function* () {
         if (shutdownSignal.received) return;
         const candidates = [...(yield* Ref.get(sessions)).values()].filter(
@@ -2304,21 +2332,7 @@ export const layerWithOptions = (
         const eligible = [];
         for (const entry of candidates) {
           const providerSessionId = entry.runtime.providerSessionId;
-          const key = sessionKey(providerSessionId);
-          const hasWork =
-            entry.runtime.hasPendingBackgroundWork?.pipe(
-              Effect.catchCause(() => Effect.succeed(true)),
-            ) ?? Effect.succeed(false);
-          const keepIf = Effect.gen(function* () {
-            const latest = (yield* Ref.get(sessions)).get(key);
-            return (
-              latest?.idleGeneration !== entry.idleGeneration ||
-              latest.idleFiber === null ||
-              latest.busyTurns.size > 0 ||
-              (yield* hasWork) ||
-              (yield* hasUnfinishedRecords(latest, true))
-            );
-          });
+          const keepIf = needsRuntime(entry);
           if (!(yield* keepIf)) eligible.push({ entry, providerSessionId, keepIf });
         }
         let excess = eligible.length - cap;

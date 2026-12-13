@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import { CommandId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -1137,6 +1138,7 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
                 Effect.as("failed" as const),
               ),
             ),
+            ServerActivity.maintenance,
             Effect.forkIn(scope),
           );
           const outcome = yield* Fiber.join(attempt).pipe(

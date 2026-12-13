@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -95,6 +96,19 @@ const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const due = DueHint.make();
+  yield* ServerActivity.register(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      if ((yield* projections.getLimitRecoveryWakeAt(now)) !== null) return true;
+      const { autoResumeLimitedThreads: autoResume, snoozeLimitedThreads: snooze } =
+        yield* settings.getSettings;
+      const candidates = yield* projections.getLimitRecoveryCandidates({ now, autoResume, snooze });
+      return candidates.some(
+        (thread) =>
+          limitRecoveryCommand(thread, autoResume, DateTime.toEpochMillis(now), snooze) !== null,
+      );
+    }),
+  );
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,

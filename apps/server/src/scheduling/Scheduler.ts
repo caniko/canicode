@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -28,6 +29,7 @@ const make = Effect.gen(function* () {
     const context = yield* Effect.context<R>();
     const permit = yield* Semaphore.make(1);
     const run = runDueWork.pipe(
+      ServerActivity.maintenance,
       withoutParentSpan,
       Effect.provideContext(context),
       Effect.catchCause((cause) =>

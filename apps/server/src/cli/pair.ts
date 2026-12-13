@@ -1,7 +1,7 @@
 import {
   type AuthEnvironmentScope,
   AuthStandardClientScopes,
-  ExecutionEnvironmentDescriptor,
+  type ExecutionEnvironmentDescriptor,
   ORCHESTRATION_PROTOCOL_VERSION,
   PortSchema,
 } from "@t3tools/contracts";
@@ -29,7 +29,7 @@ import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import { Command, Flag, GlobalFlag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { FetchHttpClient } from "effect/http";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -56,9 +56,12 @@ import {
 import { authScopesFlag } from "./authScopes.ts";
 import { baseDirFlag, DurationFromString, legacyHomeConfig, wgFlag } from "./config.ts";
 import { hostShellWord, resolveHostCliCommand } from "./invocation.ts";
+import {
+  type EnvironmentProbeResult,
+  probeEnvironmentDescriptor,
+  wakeManagedServer,
+} from "./managedSocket.ts";
 
-const WELL_KNOWN_ENVIRONMENT_PATH = "/.well-known/t3/environment";
-const PAIR_PROBE_TIMEOUT = Duration.millis(2_500);
 // Tailscale's first HTTPS request may take seconds to provision a certificate.
 const TAILSCALE_PROBE_ATTEMPTS = 5;
 const TAILSCALE_PROBE_RETRY_DELAY = Duration.seconds(1);
@@ -309,37 +312,6 @@ const formatPairOutput = (input: {
     "",
   ].join("\n");
 
-type EnvironmentProbeResult =
-  | { readonly _tag: "descriptor"; readonly descriptor: ExecutionEnvironmentDescriptor }
-  | { readonly _tag: "unreachable" }
-  | { readonly _tag: "not-a-t3-server" };
-
-const probeEnvironmentDescriptor: (
-  baseUrl: string,
-) => Effect.Effect<EnvironmentProbeResult, never, HttpClient.HttpClient> = Effect.fn(
-  "pair.probeEnvironmentDescriptor",
-)(
-  function* (baseUrl: string) {
-    const client = yield* HttpClient.HttpClient;
-    const request = HttpClientRequest.get(new URL(WELL_KNOWN_ENVIRONMENT_PATH, baseUrl).toString());
-    const response = yield* client.execute(request).pipe(
-      Effect.timeout(PAIR_PROBE_TIMEOUT),
-      Effect.mapError(() => ({ _tag: "unreachable" }) as const),
-    );
-    // Gateway errors identify stale proxy mappings that pairing may repair.
-    if (response.status === 502 || response.status === 503 || response.status === 504) {
-      return { _tag: "unreachable" } as const;
-    }
-    const descriptor = yield* HttpClientResponse.filterStatusOk(response).pipe(
-      Effect.flatMap(HttpClientResponse.schemaBodyJson(ExecutionEnvironmentDescriptor)),
-      Effect.timeout(PAIR_PROBE_TIMEOUT),
-      Effect.mapError(() => ({ _tag: "not-a-t3-server" }) as const),
-    );
-    return { _tag: "descriptor", descriptor } as const;
-  },
-  Effect.catch((outcome) => Effect.succeed(outcome)),
-);
-
 interface DiscoveredPairTarget {
   readonly baseDir: string;
   readonly variant: PairStateVariant;
@@ -371,6 +343,10 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
   const checkedStatePaths: Array<string> = [];
   for (const baseDir of new Set(bases)) {
     for (const variant of ["userdata", "dev"] as const) {
+      if (variant === "userdata" && !inLinkedWorktree) {
+        const managed = yield* wakeManagedServer(baseDir);
+        if (managed) return { baseDir, variant, ...managed } satisfies DiscoveredPairTarget;
+      }
       const derivedPaths = yield* ServerConfig.deriveServerPaths(
         baseDir,
         variant === "dev" ? DEV_VARIANT_PLACEHOLDER_URL : undefined,
