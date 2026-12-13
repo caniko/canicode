@@ -13,6 +13,7 @@
 
 - Headless previews and HTML rendering now request GPU acceleration.
 - The chat minimap highlights all visible turns. Streaming replies reuse unchanged rows, and typing in a plain draft skips attachment processing.
+- Android releases now require the configured production signing certificate. A missing key stops publication instead of shipping a debug-signed APK.
 
 ### Fixed
 

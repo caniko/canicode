@@ -37,7 +37,13 @@ Labeling a same-repo PR `relay:preview` deploys stage `pr-<number>` (cleaned up 
 ## Mobile releases
 
 - **iOS TestFlight / App Store:** Merges to `main` publish compatible OTAs and build TestFlight prereleases (`testflight` profile at `3.0.0`). To cut an App Store build, dispatch **Mobile EAS Production** (`mode=build`, `profile=production`, `platform=ios`, explicit version). Before shipping `3.0.0` to the App Store, advance `build.testflight.env.T3CODE_MOBILE_VERSION` in `apps/mobile/eas.json` to the next unreleased major.
-- **Android APK mirror:** `.github/workflows/mobile-android-apk.yml` polls Google Play Alpha hourly and mirrors new Play-signed universal APKs to `android-beta-<build-number>` prereleases (`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`). Nightlies attach the latest internal-testing APK when available.
+- **Canicode Android (Expo):** A change to `.github/workflows/mobile-android-apk.yml` on `main` builds and checks the APK without signing or publishing. Dispatch **Mobile Android APK** on `main` to publish an `android-<commit>` prerelease. A `v*` tag push attaches the APK and its SHA-256 checksum to the tag’s release, creating a draft if needed. This workflow does not release Nitro.
+
+### Android signing
+
+Before the first release, restrict the `android-release` GitHub environment to the `main` branch and `v*` tags. Preserve the existing signing identity for `dev.canicode.mobile`. Use Canix Secret Manager to sync `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and, if different from the store password, `ANDROID_KEY_PASSWORD` to that environment. Set `ANDROID_SIGNING_CERT_SHA256` there as a variable containing the release certificate’s 64 hexadecimal digits without colons.
+
+The signing job rejects missing credentials, debug certificates and fingerprints that don’t match. Verify the downloaded APK with `apksigner verify --print-certs` and compare the signer’s SHA-256 digest with the production certificate.
 
 ## Windows desktop and CLI
 
