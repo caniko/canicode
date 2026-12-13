@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "CheckpointRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "absolute_authorization_expiry_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "capability_snapshot_ref": {
+          "type": "string"
+        },
+        "checkpoint_id": {
+          "type": "string"
+        },
+        "created_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gate_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grant_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "operation_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "persistent_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_version": {
+          "type": "string"
+        },
+        "remaining_budget_usd_micros": {
+          "anyOf": [
+            {
+              "$ref": "usage.schema.json#/$defs/UsdMicros"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_cycle_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "semantic": {
+          "$ref": "#/$defs/SemanticCheckpoint"
+        },
+        "session_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "work_item_id": {
+          "type": "string"
+        },
+        "workspace_manifest_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "checkpoint_id",
+        "objective_id",
+        "work_item_id",
+        "task_id",
+        "session_id",
+        "session_generation",
+        "created_at_unix_ms",
+        "semantic",
+        "workspace_manifest_ref",
+        "revision_id",
+        "operation_refs",
+        "gate_refs",
+        "grant_refs",
+        "policy_version",
+        "capability_snapshot_ref"
+      ],
+      "title": "CheckpointRecord",
+      "type": "object"
+    },
+    "SemanticCheckpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "completed_check_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next_action": {
+          "type": "string"
+        },
+        "open_questions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decisions",
+        "constraints",
+        "artifact_refs",
+        "completed_check_refs",
+        "next_action",
+        "open_questions"
+      ],
+      "title": "SemanticCheckpoint",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/checkpoint.schema.json",
+  "$ref": "#/$defs/CheckpointRecord",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

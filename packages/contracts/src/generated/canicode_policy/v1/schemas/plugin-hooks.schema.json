@@ -1,0 +1,721 @@
+{
+  "$defs": {
+    "BeforeDelegateParams": {
+      "additionalProperties": false,
+      "properties": {
+        "ctx": {
+          "$ref": "#/$defs/HookContext"
+        },
+        "req": {
+          "$ref": "delegation.schema.json#/$defs/DelegateRequest"
+        }
+      },
+      "required": [
+        "ctx",
+        "req"
+      ],
+      "title": "BeforeDelegateParams",
+      "type": "object"
+    },
+    "DelegateHookDecision": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "allow",
+              "type": "string"
+            },
+            "decision_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "decision_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "rewrite",
+              "type": "string"
+            },
+            "decision_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "request": {
+              "$ref": "delegation.schema.json#/$defs/DelegateRequest"
+            }
+          },
+          "required": [
+            "action",
+            "decision_id",
+            "request",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "deny",
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "decision_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "decision_id",
+            "code",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "HookDecision"
+    },
+    "FollowUpAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action_key": {
+              "type": "string"
+            },
+            "evidence": {
+              "$ref": "common.schema.json#/$defs/NonEmptyEvidenceRefs"
+            },
+            "failed_task_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "replace_task",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "delegation.schema.json#/$defs/TargetRequest"
+            }
+          },
+          "required": [
+            "kind",
+            "action_key",
+            "failed_task_id",
+            "target",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action_key": {
+              "type": "string"
+            },
+            "change_set_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "request_review",
+              "type": "string"
+            },
+            "revision_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "action_key",
+            "change_set_id",
+            "revision_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action_key": {
+              "type": "string"
+            },
+            "iteration": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "continue_optimization",
+              "type": "string"
+            },
+            "objective_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "action_key",
+            "objective_id",
+            "iteration"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action_key": {
+              "type": "string"
+            },
+            "gate": {
+              "$ref": "capability.schema.json#/$defs/PendingGate"
+            },
+            "kind": {
+              "const": "add_gate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "action_key",
+            "gate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action_key": {
+              "type": "string"
+            },
+            "evidence_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "record_only",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "action_key",
+            "evidence_refs"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "FollowUpAction"
+    },
+    "HookContext": {
+      "additionalProperties": false,
+      "properties": {
+        "caller_role": {
+          "$ref": "common.schema.json#/$defs/Role"
+        },
+        "caller_task_id": {
+          "type": "string"
+        },
+        "capability_snapshot_ref": {
+          "type": "string"
+        },
+        "deadline_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "hook_call_id": {
+          "type": "string"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "permission_snapshot_ref": {
+          "type": "string"
+        },
+        "policy_version": {
+          "type": "string"
+        },
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "state_snapshot_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "hook_call_id",
+        "event_id",
+        "objective_id",
+        "caller_task_id",
+        "caller_role",
+        "policy_version",
+        "capability_snapshot_ref",
+        "permission_snapshot_ref",
+        "state_snapshot_ref",
+        "deadline_unix_ms"
+      ],
+      "title": "HookContext",
+      "type": "object"
+    },
+    "HookError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "HookError",
+      "type": "object"
+    },
+    "HookMethod": {
+      "enum": [
+        "before_delegate_task",
+        "on_turn_completed",
+        "on_verification_result",
+        "before_thread_settle"
+      ],
+      "title": "HookMethod",
+      "type": "string"
+    },
+    "HookRpcRequest": {
+      "description": "A concrete registration table makes method/params mismatches undecodable.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/RpcVersion"
+            },
+            "method": {
+              "const": "before_delegate_task",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/BeforeDelegateParams"
+            }
+          },
+          "required": [
+            "method",
+            "jsonrpc",
+            "id",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/RpcVersion"
+            },
+            "method": {
+              "const": "on_turn_completed",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/TurnCompletedParams"
+            }
+          },
+          "required": [
+            "method",
+            "jsonrpc",
+            "id",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/RpcVersion"
+            },
+            "method": {
+              "const": "on_verification_result",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/VerificationParams"
+            }
+          },
+          "required": [
+            "method",
+            "jsonrpc",
+            "id",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/RpcVersion"
+            },
+            "method": {
+              "const": "before_thread_settle",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/SettleParams"
+            }
+          },
+          "required": [
+            "method",
+            "jsonrpc",
+            "id",
+            "params"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "HookRpcRequest"
+    },
+    "HookRpcSuccess": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RpcSuccess"
+        },
+        {
+          "$ref": "#/$defs/RpcSuccess2"
+        },
+        {
+          "$ref": "#/$defs/RpcSuccess3"
+        },
+        {
+          "$ref": "#/$defs/RpcSuccess4"
+        }
+      ],
+      "title": "HookRpcSuccess"
+    },
+    "RpcErrorBody": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "RpcErrorBody",
+      "type": "object"
+    },
+    "RpcErrorId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "RpcErrorId"
+    },
+    "RpcFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/RpcErrorBody"
+        },
+        "id": {
+          "$ref": "#/$defs/RpcErrorId"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/RpcVersion"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ],
+      "title": "RpcFailure",
+      "type": "object"
+    },
+    "RpcSuccess": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/RpcVersion"
+        },
+        "result": {
+          "$ref": "#/$defs/DelegateHookDecision"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "RpcSuccess2": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/RpcVersion"
+        },
+        "result": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "RpcSuccess3": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/RpcVersion"
+        },
+        "result": {
+          "items": {
+            "$ref": "#/$defs/FollowUpAction"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "RpcSuccess4": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/RpcVersion"
+        },
+        "result": {
+          "$ref": "#/$defs/SettleDecision"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "RpcVersion": {
+      "enum": [
+        "2.0"
+      ],
+      "title": "RpcVersion",
+      "type": "string"
+    },
+    "SettleDecision": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "decision": {
+              "const": "allow",
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "decision": {
+              "const": "block",
+              "type": "string"
+            },
+            "pending_gate_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision",
+            "pending_gate_refs",
+            "code",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "SettleDecision"
+    },
+    "SettleParams": {
+      "additionalProperties": false,
+      "properties": {
+        "ctx": {
+          "$ref": "#/$defs/HookContext"
+        },
+        "thread": {
+          "$ref": "#/$defs/ThreadSnapshot"
+        }
+      },
+      "required": [
+        "ctx",
+        "thread"
+      ],
+      "title": "SettleParams",
+      "type": "object"
+    },
+    "ThreadSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "active_work_item_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "pending_gates": {
+          "items": {
+            "$ref": "capability.schema.json#/$defs/PendingGate"
+          },
+          "type": "array"
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "uncertain_operation_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "thread_id",
+        "objective_id",
+        "revision_id",
+        "pending_gates",
+        "uncertain_operation_refs",
+        "active_work_item_refs"
+      ],
+      "title": "ThreadSnapshot",
+      "type": "object"
+    },
+    "TurnCompletedParams": {
+      "additionalProperties": false,
+      "properties": {
+        "ctx": {
+          "$ref": "#/$defs/HookContext"
+        },
+        "turn": {
+          "$ref": "checks.schema.json#/$defs/WorkerResult"
+        }
+      },
+      "required": [
+        "ctx",
+        "turn"
+      ],
+      "title": "TurnCompletedParams",
+      "type": "object"
+    },
+    "VerificationParams": {
+      "additionalProperties": false,
+      "properties": {
+        "ctx": {
+          "$ref": "#/$defs/HookContext"
+        },
+        "verification": {
+          "$ref": "checks.schema.json#/$defs/VerificationResult"
+        }
+      },
+      "required": [
+        "ctx",
+        "verification"
+      ],
+      "title": "VerificationParams",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/plugin-hooks.schema.json",
+  "$ref": "#/$defs/HookRpcRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

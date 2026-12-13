@@ -1,0 +1,25 @@
+# Illustrative overlay: validate with the pinned OMP release before merging.
+# This is not sufficient enforcement; C1/C5/H1 must be implemented first.
+modelRoles:
+  default: openai/gpt-6.3-astra:medium
+  slow: openai/gpt-6.3-astra:high
+  plan: openai/gpt-6.3-astra:high
+  deep: openai/gpt-6.3-astra:xhigh
+  smol: openai/gpt-6.2-sol:low
+  smol-edit: openai/gpt-6.2-sol:medium
+defaultThinkingLevel: medium
+tier:
+  openai: default
+  subagent: default
+advisor:
+  enabled: false
+retry:
+  enabled: false
+  modelFallback: false
+  fallbackChains:
+    default: []
+    slow: []
+    plan: []
+    deep: []
+    smol: []
+    smol-edit: []

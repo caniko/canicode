@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "CapabilityProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_efforts": {
+          "items": {
+            "$ref": "common.schema.json#/$defs/EffortLevel"
+          },
+          "type": "array"
+        },
+        "allowed_roles": {
+          "items": {
+            "$ref": "common.schema.json#/$defs/Role"
+          },
+          "type": "array"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "capability_id": {
+          "type": "string"
+        },
+        "max_review_passes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requires_grant": {
+          "type": "boolean"
+        },
+        "route_id": {
+          "type": "string"
+        },
+        "tier_class": {
+          "$ref": "common.schema.json#/$defs/TierClass"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability_id",
+        "route_id",
+        "allowed_roles",
+        "allowed_efforts",
+        "tier_class",
+        "requires_grant",
+        "max_review_passes",
+        "available",
+        "version"
+      ],
+      "title": "CapabilityProfile",
+      "type": "object"
+    },
+    "EffortAuthorizationGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "active_phase_limit_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "approved_by": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grant_id": {
+          "type": "string"
+        },
+        "issued_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "permitted_effort": {
+          "$ref": "common.schema.json#/$defs/EffortLevel"
+        },
+        "persistent_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revoked_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "route_id": {
+          "type": "string"
+        },
+        "spend_ceiling_usd_micros": {
+          "$ref": "usage.schema.json#/$defs/UsdMicros"
+        },
+        "thread_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "grant_id",
+        "objective_id",
+        "route_id",
+        "permitted_effort",
+        "issued_at_unix_ms",
+        "expires_at_unix_ms",
+        "spend_ceiling_usd_micros",
+        "approved_by"
+      ],
+      "title": "EffortAuthorizationGrant",
+      "type": "object"
+    },
+    "GateKind": {
+      "enum": [
+        "human_approval",
+        "external_review",
+        "required_check",
+        "uncertain_operation"
+      ],
+      "title": "GateKind",
+      "type": "string"
+    },
+    "GateStatus": {
+      "enum": [
+        "pending",
+        "satisfied",
+        "rejected",
+        "expired",
+        "stale"
+      ],
+      "title": "GateStatus",
+      "type": "string"
+    },
+    "PendingGate": {
+      "additionalProperties": false,
+      "properties": {
+        "authority_ref": {
+          "type": "string"
+        },
+        "gate_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/GateKind"
+        },
+        "objective_id": {
+          "type": "string"
+        },
+        "resolution_evidence": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/NonEmptyEvidenceRefs"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GateStatus"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "gate_id",
+        "objective_id",
+        "revision_id",
+        "kind",
+        "authority_ref",
+        "status",
+        "version"
+      ],
+      "title": "PendingGate",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/capability.schema.json",
+  "$ref": "#/$defs/CapabilityProfile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

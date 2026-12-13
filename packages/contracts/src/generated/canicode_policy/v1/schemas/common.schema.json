@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "ArtifactReference": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "producer_task_id": {
+          "type": "string"
+        },
+        "relative_path": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "relative_path",
+        "sha256",
+        "size_bytes",
+        "complete",
+        "producer_task_id"
+      ],
+      "title": "ArtifactReference",
+      "type": "object"
+    },
+    "Blocker": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "summary",
+        "evidence_refs"
+      ],
+      "title": "Blocker",
+      "type": "object"
+    },
+    "CommandSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "environment_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "executable",
+        "argv",
+        "cwd",
+        "environment_refs",
+        "timeout_seconds"
+      ],
+      "title": "CommandSpec",
+      "type": "object"
+    },
+    "EffortLevel": {
+      "description": "A provider-neutral requested capability. Persistent is not a wire effort string.",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "persistent"
+      ],
+      "title": "EffortLevel",
+      "type": "string"
+    },
+    "EvidenceRef": {
+      "description": "A checked scalar, so Passed cannot deserialize blank first/rest references.",
+      "pattern": "\\S",
+      "title": "EvidenceRef",
+      "type": "string"
+    },
+    "NonEmptyEvidenceRefs": {
+      "additionalProperties": false,
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/EvidenceRef"
+        },
+        "rest": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "first"
+      ],
+      "title": "NonEmptyEvidenceRefs",
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "main",
+        "coordinator",
+        "leaf",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "SchemaVersion": {
+      "enum": [
+        "1.1"
+      ],
+      "title": "SchemaVersion",
+      "type": "string"
+    },
+    "TierClass": {
+      "enum": [
+        "standard",
+        "deferred",
+        "accelerated"
+      ],
+      "title": "TierClass",
+      "type": "string"
+    },
+    "WorkerStatus": {
+      "enum": [
+        "completed",
+        "blocked",
+        "failed",
+        "cancelled",
+        "checkpointed"
+      ],
+      "title": "WorkerStatus",
+      "type": "string"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/common.schema.json",
+  "$ref": "#/$defs/NonEmptyEvidenceRefs",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

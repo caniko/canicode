@@ -1,0 +1,235 @@
+{
+  "$defs": {
+    "CheckStatus": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "$ref": "common.schema.json#/$defs/NonEmptyEvidenceRefs"
+            },
+            "status": {
+              "const": "passed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "$ref": "common.schema.json#/$defs/NonEmptyEvidenceRefs"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "unrun",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "blocked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "CheckStatus"
+    },
+    "ReviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline_check_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "change_set_id": {
+          "type": "string"
+        },
+        "diff_artifact_ref": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "review_cycle_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "risk_classes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "review_cycle_id",
+        "change_set_id",
+        "revision_id",
+        "diff_artifact_ref",
+        "risk_classes",
+        "baseline_check_refs",
+        "rationale"
+      ],
+      "title": "ReviewRequest",
+      "type": "object"
+    },
+    "VerificationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "check_version": {
+          "type": "string"
+        },
+        "environment_ref": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckStatus"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id",
+        "revision_id",
+        "check_version",
+        "environment_ref",
+        "outcome"
+      ],
+      "title": "VerificationResult",
+      "type": "object"
+    },
+    "WorkerResult": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "blockers": {
+          "items": {
+            "$ref": "common.schema.json#/$defs/Blocker"
+          },
+          "type": "array"
+        },
+        "changed_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/VerificationResult"
+          },
+          "type": "array"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next_action": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "status": {
+          "$ref": "common.schema.json#/$defs/WorkerStatus"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "work_item_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "task_id",
+        "work_item_id",
+        "status",
+        "summary",
+        "changed_paths",
+        "artifact_refs",
+        "evidence_refs",
+        "checks",
+        "blockers"
+      ],
+      "title": "WorkerResult",
+      "type": "object"
+    }
+  },
+  "$id": "https://canicode.invalid/contracts/v1.1/checks.schema.json",
+  "$ref": "#/$defs/VerificationResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

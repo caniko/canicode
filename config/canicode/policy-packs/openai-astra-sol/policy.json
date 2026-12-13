@@ -1,0 +1,138 @@
+{
+  "schema_version": "1.1",
+  "rules": [
+    {
+      "id": "deny-accelerated",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "eq",
+        "path": "/context/resolved_tier_class",
+        "value": "accelerated"
+      },
+      "effect": {
+        "action": "deny",
+        "code": "TIER_DENIED",
+        "reason": "Only Standard delivery is commissioned by this policy."
+      }
+    },
+    {
+      "id": "reviewer-requires-primary-high",
+      "hook": "before_delegate_task",
+      "when": {
+        "op": "all",
+        "conditions": [
+          {
+            "op": "eq",
+            "path": "/input/role",
+            "value": "reviewer"
+          },
+          {
+            "op": "not",
+            "condition": {
+              "op": "all",
+              "conditions": [
+                {
+                  "op": "eq",
+                  "path": "/input/target/route_id",
+                  "value": "primary"
+                },
+                {
+                  "op": "eq",
+                  "path": "/input/target/effort",
+                  "value": "high"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "effect": {
+        "action": "deny",
+        "code": "REVIEW_ROUTE_DENIED",
+        "reason": "This policy uses one isolated primary-route high-effort second pass."
+      }
+    },
+    {
+      "id": "record-same-model-review",
+      "hook": "on_verification_result",
+      "when": {
+        "op": "eq",
+        "path": "/context/review_requested",
+        "value": true
+      },
+      "effect": {
+        "action": "record",
+        "code": "SAME_MODEL_SECOND_PASS",
+        "reason": "An automated review cannot satisfy a required external or human gate."
+      }
+    }
+  ],
+  "settings": {
+    "enabled": false,
+    "commissioning_required": true,
+    "default_route": "primary",
+    "default_effort": "medium",
+    "allowed_tier_classes": ["standard"],
+    "allowed_execution_modes": ["standard"],
+    "premium_efforts_requiring_grant": [],
+    "context": {
+      "input_soft_tokens": 210000,
+      "input_hard_tokens": 272000,
+      "output_reserve_tokens": 16384,
+      "checkpoint_reserve_tokens": 8192,
+      "counting_mode": "exact_or_block"
+    },
+    "phase": {
+      "soft_turns": 25,
+      "hard_turns": 35,
+      "soft_active_seconds": 2700,
+      "hard_active_seconds": 3600,
+      "exclude_queue_and_approval_wait": true
+    },
+    "delegation": {
+      "max_coordinator_layers": 1,
+      "max_active_leaves": 4,
+      "scheduler_owner": "canicode",
+      "unregistered_spawns_allowed": false
+    },
+    "recovery": {
+      "max_transient_retries_per_operation": 1,
+      "authority": "canonical_ledger",
+      "model_idempotency_boolean_authorizes": false
+    },
+    "routing": {
+      "mode": "observation_only",
+      "minimum_savings_fraction": 0.2,
+      "unknown_economics_route": "primary",
+      "explicit_ineligible_action": "deny",
+      "capability_failure_action": "deny",
+      "budget_repair_passes": 0
+    },
+    "review": {
+      "route": "primary",
+      "effort": "high",
+      "max_review_passes": 1,
+      "same_model_second_pass": true,
+      "external_gate_substitutable": false
+    },
+    "optimization": {
+      "max_iterations": 6,
+      "plateau_patience": 2,
+      "default_effort": "high",
+      "plateau_effort": "high"
+    },
+    "output": {
+      "spill_bytes": 8192,
+      "spill_lines": 120,
+      "summary_bytes": 1024,
+      "raw_artifact_max_bytes": 67108864,
+      "result_summary_max_words": 300
+    },
+    "visual_hints": {
+      "enabled_by_default": false,
+      "max_interventions_per_phase": 1
+    },
+    "auxiliary_inference": "disabled_unless_registered",
+    "objective_budget_usd_micros": null
+  }
+}

@@ -1,9 +1,13 @@
+pub mod contracts;
 #[cfg(target_os = "macos")]
 mod darwin_process;
 mod hard_delete_thread;
 pub mod ipc;
+pub mod orchestration;
 pub mod pairing;
 pub mod peer_mesh;
+pub mod policy;
+pub mod provider;
 pub mod process_monitor;
 pub mod pty;
 #[cfg(unix)]
