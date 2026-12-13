@@ -66,17 +66,12 @@ impl Pack {
         ensure!(s.commissioning_required && s.default_route=="primary" && s.default_effort==EffortLevel::Medium && !s.allowed_tier_classes.contains(&TierClass::Accelerated) && s.delegation.max_coordinator_layers<=1 && (1..=4).contains(&s.delegation.max_active_leaves) && !s.delegation.unregistered_spawns_allowed && s.recovery.max_transient_retries_per_operation<=1 && !s.recovery.model_idempotency_boolean_authorizes,"unsafe policy");
         let limits=&s.context;
         ensure!(limits.input_hard_tokens<=272000 && limits.input_soft_tokens>0 && limits.output_reserve_tokens>0 && limits.checkpoint_reserve_tokens>0 && limits.input_soft_tokens.saturating_add(limits.output_reserve_tokens).saturating_add(limits.checkpoint_reserve_tokens)<=limits.input_hard_tokens,"unsafe headroom");
-        let phase=&s.phase;
-        ensure!(phase.soft_turns>0 && phase.soft_turns<phase.hard_turns && phase.hard_turns<=35 && phase.soft_active_seconds>0 && phase.soft_active_seconds<phase.hard_active_seconds && phase.hard_active_seconds<=3600 && phase.exclude_queue_and_approval_wait,"unsafe phase");
-        ensure!(s.review.route=="primary" && s.review.effort==EffortLevel::High && s.review.same_model_second_pass && !s.review.external_gate_substitutable && s.review.max_review_passes==1 && s.routing.budget_repair_passes==0 && s.routing.unknown_economics_route=="primary" && s.routing.explicit_ineligible_action=="deny" && s.routing.capability_failure_action=="deny","unsafe routing");
-        ensure!(s.optimization.default_effort == EffortLevel::High && s.optimization.plateau_effort == EffortLevel::High
-            && s.premium_efforts_requiring_grant.is_empty() && matches!(s.allowed_execution_modes.as_slice(), [ExecutionModeBinding::Standard])
-            && s.allowed_tier_classes == [TierClass::Standard], "unsupported effort or mode");
-        let b = self.binding("primary")?;
-        ensure!(c.routes.len() == 1 && b.provider == "openai-codex" && b.provider_model_id == "gpt-6.3-astra"
-            && b.display_model_id == "openai-codex/gpt-6.3-astra" && b.allowed_tier_classes == [TierClass::Standard]
-            && b.allowed_efforts == [EffortLevel::Medium, EffortLevel::High] && b.requires_grant.is_empty()
-            && !b.persistent_verified && !b.batch_verified && b.discounted_background_windows.is_empty(), "invalid route");
+        ensure!(s.phase.valid(),"unsafe phase");
+        ensure!(s.review.route=="primary" && s.review.effort==EffortLevel::High && s.review.same_model_second_pass && !s.review.external_gate_substitutable && s.review.max_review_passes==1 && s.routing.budget_repair_passes==0 && s.routing.unknown_economics_route=="primary" && s.routing.explicit_ineligible_action=="deny" && s.routing.capability_failure_action=="replace_with_primary" && (0.0..=1.0).contains(&s.routing.minimum_savings_fraction),"unsafe routing");
+        ensure!(c.routes.len()==2 && self.binding("primary")?.provider_model_id!=self.binding("budget")?.provider_model_id,"ambiguous routes");
+        for b in &c.routes {
+            ensure!(b.provider=="openai" && !b.provider_model_id.trim().is_empty() && b.display_model_id==format!("{}/{}",b.provider,b.provider_model_id) && !b.allowed_tier_classes.contains(&TierClass::Accelerated),"invalid route");
+        }
         ensure!(r.currency=="USD" && r.unit=="USD per 1000000 tokens" && !r.rate_card_id.trim().is_empty(),"invalid rate unit");
         for entry in &r.entries {
             self.binding(&entry.route_id)?;
@@ -95,47 +90,45 @@ impl Pack {
     }
 
     pub fn supports(&self,b:&RouteBinding,mode:&ExecutionModeBinding)->bool {
-        self.document.settings.enabled && b.route_id == "primary" && matches!(mode, ExecutionModeBinding::Standard)
-            && matches!(b.account_available, ObservationStatus::Supported)
-            && matches!(b.exact_input_count, ObservationStatus::Supported)
+        use ExecutionModeBinding::*;
+        let s=&self.document.settings;
+        let tier=if matches!(mode,Standard){TierClass::Standard}else{TierClass::Deferred};
+        s.enabled && matches!(b.account_available,ObservationStatus::Supported) && matches!(b.exact_input_count,ObservationStatus::Supported) && s.allowed_tier_classes.contains(&tier) && b.allowed_tier_classes.contains(&tier) && s.allowed_execution_modes.iter().any(|m|std::mem::discriminant(m)==std::mem::discriminant(mode)) && match mode {
+            Standard=>true, Batch=>b.batch_verified,
+            Background2h=>b.discounted_background_windows.iter().any(|w|matches!(w,BackgroundWindow::TwoHours)),
+            Background8h=>b.discounted_background_windows.iter().any(|w|matches!(w,BackgroundWindow::EightHours)),
+        }
     }
 
     pub fn route(&self,req:&RouteRequest)->Result<Plan,&'static str> {
-        let binding = self.binding("primary").map_err(|_| "INVALID_PACK")?;
-        if req.model.as_ref().is_some_and(|m| m != &binding.display_model_id && m != &binding.provider_model_id) {
-            return Err("UNKNOWN_MODEL");
-        }
-        if req.grant || !self.supports(binding, &req.mode) || !binding.allowed_roles.contains(&req.role)
-            || !binding.allowed_efforts.contains(&req.effort) {
-            return Err("CAPABILITY_UNSUPPORTED");
-        }
-        if req.role == Role::Reviewer && (req.effort != EffortLevel::High || !req.isolated_read_only) {
-            return Err("INVALID_REVIEWER");
-        }
-        if req.effort == EffortLevel::High {
-            let evidence = req.justification.as_ref().ok_or("TASK_EVIDENCE_REQUIRED")?;
-            if !review::assess(evidence).is_ok_and(|material| material) {
-                return Err("TASK_EVIDENCE_REQUIRED");
-            }
-        }
-        Ok(Plan { driver:"ohmypi", route:binding.route_id.clone(), model:binding.display_model_id.clone(), inspection:false, prediction:None })
+        let s=&self.document.settings;
+        let budget=self.binding("budget").map_err(|_|"INVALID_PACK")?;
+        let primary=self.binding("primary").map_err(|_|"INVALID_PACK")?;
+        let economics=req.forecast.as_ref().and_then(|f| f.compare(&self.rates,&req.mode));
+        let eligible=matches!(s.routing.mode,RoutingMode::Enabled) && req.role==Role::Leaf && self.supports(budget,&req.mode) && self.supports(primary,&ExecutionModeBinding::Standard) && req.forecast.as_ref().is_some_and(|f|f.eligible(&req.effort)) && economics.as_ref().is_some_and(|cost| cost.worthwhile(s.routing.minimum_savings_fraction,s.objective_budget_usd_micros.as_ref().map_or(0,UsdMicros::value)));
+        let binding=match req.model.as_deref(){
+            None=>if eligible{budget}else{primary},
+            Some(m) if m==budget.display_model_id || m==budget.provider_model_id => if eligible{budget}else{return Err("BUDGET_ROUTE_INELIGIBLE")},
+            Some(m) if m==primary.display_model_id || m==primary.provider_model_id => primary,
+            _=>return Err("UNKNOWN_MODEL"),
+        };
+        if !self.supports(binding,&req.mode) || !binding.allowed_roles.contains(&req.role) || !binding.allowed_efforts.contains(&req.effort) || (req.effort==EffortLevel::Persistent && !binding.persistent_verified) || (req.role==Role::Reviewer && (req.effort!=EffortLevel::High || !req.isolated_read_only)){return Err("CAPABILITY_UNSUPPORTED")}
+        if (binding.requires_grant.contains(&req.effort) || matches!(req.effort,EffortLevel::Max|EffortLevel::Persistent)) && !req.grant {return Err("AUTHORIZATION_REQUIRED")}
+        Ok(Plan{driver:"ohmypi",route:binding.route_id.clone(),model:binding.display_model_id.clone(),inspection:binding.route_id=="budget",prediction:economics})
     }
 
     pub fn classify(&self,state:&Value,input:&Value)->Result<&'static str,&'static str>{
         let nonempty=|v:&Value|v.as_str().is_some_and(|s|!s.trim().is_empty());
         if !["active_task_id","work_item_id","logical_operation_id"].iter().all(|k|nonempty(&state[*k])) {return Err("STALE_OWNER")}
-        let primary = self.binding("primary").map_err(|_| "INVALID_PACK")?;
-        if state["model"] != primary.display_model_id && state["model"] != primary.provider_model_id {
-            return Err("MODEL_NOT_ADMITTED");
-        }
         if input["failure_class"]=="infra_transient" {
             if state["transient_retries_used"]!=0 {return Err("RETRY_EXHAUSTED")}
             let proof=&state["replay_evidence"];
-            return if nonempty(&proof["adapter_id"]) && nonempty(&proof["evidence_ref"]) && proof["kind"]=="verified_no_effect" && state["mutation_uncertain"]==false {Ok("TRANSIENT_RETRY")} else {Err("RECONCILIATION_REQUIRED")};
+            return if nonempty(&proof["adapter_id"]) && nonempty(&proof["evidence_ref"]) && ((proof["kind"]=="verified_no_effect" && state["mutation_uncertain"]==false) || proof["kind"]=="provider_idempotency") {Ok("TRANSIENT_RETRY")} else {Err("RECONCILIATION_REQUIRED")};
         }
         if state["mutation_uncertain"]==true {return Err("RECONCILIATION_REQUIRED")}
-        if input["requested_replacement_model"] != primary.display_model_id || !state["prior_replacement_task_id"].is_null() || input["replaces"]!=state["active_task_id"] {return Err("REPLACEMENT_DENIED")}
-        if matches!(input["failure_class"].as_str(),Some("logic_failure"|"new_verification_failure")) && input["baseline_passed"]==true && input["candidate_failed"]==true && nonempty(&input["diff_ref"]) && nonempty(&input["log_ref"]) {Ok("REPLACE_WITH_PRIMARY")}else{Err("INSUFFICIENT_EVIDENCE")}
+        let matches=|id:&str,v:&Value|self.binding(id).is_ok_and(|b|v==&b.display_model_id || v==&b.provider_model_id);
+        if !matches("budget",&state["model"]) || !matches("primary",&input["requested_replacement_model"]) || !state["prior_replacement_task_id"].is_null() || input["replaces"]!=state["active_task_id"] {return Err("REPLACEMENT_DENIED")}
+        if matches!(input["failure_class"].as_str(),Some("capability_failure"|"logic_failure"|"new_verification_failure")) && input["baseline_passed"]==true && input["candidate_failed"]==true && nonempty(&input["diff_ref"]) && nonempty(&input["log_ref"]) {Ok("REPLACE_WITH_PRIMARY")}else{Err("INSUFFICIENT_EVIDENCE")}
     }
 }
 
@@ -144,7 +137,6 @@ impl Pack {
 pub struct RouteRequest {
     pub model:Option<String>,pub role:Role,pub effort:EffortLevel,pub mode:ExecutionModeBinding,
     pub grant:bool,pub isolated_read_only:bool,pub forecast:Option<Forecast>,
-    pub justification: Option<review::Review>,
 }
 #[derive(Serialize,Debug)]
 pub struct Plan {pub driver:&'static str,pub route:String,pub model:String,pub inspection:bool,pub prediction:Option<economics::Comparison>}
@@ -168,7 +160,8 @@ pub fn evaluate(request:Value)->Result<Value>{
         Some("route")=>{
             let req:RouteRequest=serde_json::from_value(input.clone())?;
             match pack.route(&req){
-                Ok(plan)=>json!({"plan":plan,"prompt":pack.prompts.get(json!(req.role).as_str().context("role")?)}),
+                Ok(plan)=>json!({"plan":plan,"prompt":pack.prompts.get(json!(req.role).as_str().context("role")?),
+                    "maxActiveLeaves":pack.document.settings.delegation.max_active_leaves}),
                 Err(code)=>json!({"deny":code}),
             }
         },
@@ -203,6 +196,7 @@ pub(super) fn hook(call:&HookRpcRequest,snapshots:&BTreeMap<String,Value>)->Resu
             let TargetRequest::Explicit{route_id,effort,grant_ref}=&child.target else {bail!("unresolved route")};
             let receipt=&proof[&child.child_key];
             ensure!(receipt["snapshot"]==pack.snapshot,"stale policy");
+            ensure!(receipt["maxActiveLeaves"]==pack.document.settings.delegation.max_active_leaves,"stale delegation limit");
             let req:RouteRequest=serde_json::from_value(receipt["input"].clone())?;
             let plan=pack.route(&req).map_err(anyhow::Error::msg)?;
             ensure!(plan.route==*route_id && req.effort==*effort && req.role==child.role && req.grant==grant_ref.is_some(),"admission mismatch");

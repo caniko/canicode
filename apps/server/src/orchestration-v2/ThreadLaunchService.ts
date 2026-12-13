@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { delegatedSetup } from "./DelegatedSetup.ts";
 import { resolveProjectScripts, setupProjectScript } from "@t3tools/shared/projectScripts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -57,7 +58,6 @@ import {
   isTemporaryWorktreeBranch,
 } from "@t3tools/shared/git";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -667,6 +667,9 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
   ) {
+    yield* (yield* eventSink.core)
+      .checkDelegatedRuntime(threadId)
+      .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
       Effect.flatMap(
@@ -1218,7 +1221,7 @@ const make = Effect.gen(function* () {
                   project,
                 ),
               )?.command,
-              hostEnvironment.CANICODE_SETUP_APPROVALS,
+              (yield* HostProcess.Environment).CANICODE_SETUP_APPROVALS,
               threads.getThreadShell(threadId).pipe(
                 Effect.map(
                   (live) =>

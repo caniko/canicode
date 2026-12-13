@@ -76,30 +76,10 @@ describe("check:changed", () => {
       }),
   );
 
-  it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
-    const packages = readWorkspace();
-    const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
-    for (const file of [
-      "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
-      "apps/server/src/persistence/Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts",
-      "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
-      "apps/desktop/src/backend/DesktopBackendManager.ts",
-      "apps/desktop/src/electron/ElectronProtocol.ts",
-      "packages/contracts/src/settings.ts",
-      "scripts/fixtures/desktop-launch/statev2.sqlite",
-    ]) {
-      assert.isTrue(launches(file), file);
-    }
-    for (const file of [
-      "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
-      "apps/web/src/components/chat/ChatView.tsx",
-      "apps/desktop/src/updates/DesktopRemoteUpdates.ts",
-      "packages/contracts/src/orchestration.ts",
-    ]) {
-      assert.isFalse(launches(file), file);
-    }
-    // A script-only change still builds the app it opens.
-    assert.isTrue(decide(["scripts/smoke-desktop-app.ts"], packages, false).outputs.build);
+  it("includes the Tauri desktop build for changes to its native source", () => {
+    const result = decide(["apps/desktop/src-tauri/src/main.rs"], readWorkspace(), false);
+    assert.isTrue(result.outputs.build);
+    assert.include(result.affected, "@canicode/desktop");
   });
 });
 

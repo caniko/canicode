@@ -328,11 +328,6 @@ export type SettingsRoutes = {
     readonly environmentId: EnvironmentId;
     readonly kind: SourceControlProviderKind;
   };
-  IssueTracker: {
-    readonly environmentId: EnvironmentId;
-    readonly tracker: string;
-    readonly accountId?: string;
-  };
   ScheduledTasks: undefined;
   ScheduledTask: { readonly environmentId: EnvironmentId; readonly taskId: string | null };
   ScheduledTaskBranch: undefined;

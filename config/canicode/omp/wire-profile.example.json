@@ -2,7 +2,7 @@
   "binary": "/run/current-system/sw/bin/omp",
   "version": "19.4.0",
   "runtimeMode": "approval-required",
-  "approvals": {"read": "ask", "task": "deny"},
+  "approvals": { "read": "ask", "task": "deny" },
   "tools": ["read"],
   "model": "gpt-6.3-astra",
   "effort": "medium",

@@ -37,7 +37,7 @@ export interface AcpWireSession {
   readonly token: string;
   readonly version: string;
   readonly config: string;
-  readonly turn: (action: "begin" | "finish" | "cancel") => Effect.Effect<
+  readonly turn: (action: "begin" | "finish" | "finish_cancelled" | "cancel") => Effect.Effect<
     {
       readonly failure: string | null;
       readonly effectiveEffort: string | null;
@@ -59,9 +59,11 @@ export class ProviderHost extends Context.Service<
   {
     readonly paths: ProviderHostPaths;
     readonly openAcpWire?: (input: {
+      instanceId: string;
       binary: string;
       runtimeMode: RuntimeMode;
-      threadId?: string;
+      threadId: string;
+      effort?: string;
       model?: string;
     }) => Effect.Effect<AcpWireSession, Error, Scope.Scope>;
     readonly settings: {

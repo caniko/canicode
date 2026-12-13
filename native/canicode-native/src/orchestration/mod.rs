@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 pub fn validate_batch<'a>(caller: &Role, depth: u32, children: impl IntoIterator<Item = (&'a str, &'a Role, &'a WriteScope)>) -> Result<(), &'static str> {
     if !matches!((caller, depth), (Role::Main, 0) | (Role::Coordinator, 1)) { return Err("DELEGATION_DENIED"); }
     let mut keys = HashSet::new();
-    let mut paths: Vec<(String, &str)> = vec![];
+    let mut shared_paths: Vec<(String, &str)> = vec![];
     let mut coordinator = false;
     for (key, role, scope) in children {
         if key.trim().is_empty() || !keys.insert(key) || keys.len() > 32 { return Err("INVALID_CHILD"); }
@@ -22,11 +22,14 @@ pub fn validate_batch<'a>(caller: &Role, depth: u32, children: impl IntoIterator
             if path != "." && (path.len() > 4096 || path.contains(['\\', ':', '\0', '*', '?', '[']) || path.split('/').any(|p| matches!(p, "" | "." | "..") || p.trim() != p)) {
                 return Err("INVALID_WRITE_SCOPE");
             }
+            if scope.isolation != Isolation::SharedWorkspace {
+                continue;
+            }
             let canonical = if path == "." { String::new() } else { format!("{}/", path.to_lowercase()) };
-            if paths.iter().any(|(other, owner)| *owner != key && (canonical.starts_with(other) || other.starts_with(&canonical))) {
+            if shared_paths.iter().any(|(other, owner)| *owner != key && (canonical.starts_with(other) || other.starts_with(&canonical))) {
                 return Err("WRITE_SCOPE_CONFLICT");
             }
-            paths.push((canonical, key));
+            shared_paths.push((canonical, key));
         }
     }
     if keys.is_empty() { return Err("INVALID_CHILD"); }
@@ -70,12 +73,9 @@ fn check_batch(ctx: &HookContext, req: &DelegateRequest, snapshots: &BTreeMap<St
     for child in &req.children {
         let TargetRequest::Explicit { route_id, effort, grant_ref } = &child.target else { return Err("TARGET_REQUIRED"); };
         let profile: CapabilityProfile = serde_json::from_value(profiles[&child.child_key].clone()).map_err(|_| "CAPABILITY_UNSUPPORTED")?;
-        if !matches!(effort, EffortLevel::Medium | EffortLevel::High) || profile.tier_class != TierClass::Standard {
-            return Err("CAPABILITY_UNSUPPORTED");
-        }
         if !profile.available || profile.route_id != *route_id || !profile.allowed_efforts.contains(effort) { return Err("CAPABILITY_UNSUPPORTED"); }
         if !profile.allowed_roles.contains(&child.role) { return Err("ROLE_DENIED"); }
-        if profile.requires_grant && grant_ref.as_ref().is_none_or(|id| id.trim().is_empty()) {
+        if (profile.requires_grant || matches!(effort, EffortLevel::Max | EffortLevel::Persistent)) && grant_ref.as_ref().is_none_or(|id| id.trim().is_empty()) {
             return Err("AUTHORIZATION_REQUIRED");
         }
     }
@@ -115,12 +115,6 @@ pub async fn invoke(input: Invocation) -> anyhow::Result<Value> {
                 HookDecision::Allow { .. } => (&params.req, "allow"),
             };
             if let Err(code) = check_batch(&params.ctx, req, &snapshots) { return Ok(denied(code)); }
-            // Only the native pack evaluates task evidence. A plugin cannot
-            // supply it or rewrite a previously validated target into high.
-            if (!configured || decision == "rewrite") && req.children.iter().any(|child|
-                matches!(child.target, TargetRequest::Explicit { effort: EffortLevel::High, .. })) {
-                return Ok(denied("TASK_EVIDENCE_REQUIRED"));
-            }
             decision
         }
         HookRpcRequest::BeforeThreadSettle { .. } => if result["decision"] == "allow" { "allow" } else { "block" },
@@ -128,4 +122,49 @@ pub async fn invoke(input: Invocation) -> anyhow::Result<Value> {
         HookRpcRequest::OnVerificationResult { .. } => "follow_up",
     };
     Ok(json!({"decision":decision,"code":result["code"].as_str().unwrap_or(decision),"result":result,"implementation":implementation}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_paths_are_allowed_in_separate_checkouts() {
+        let shared = WriteScope {
+            isolation: Isolation::SharedWorkspace,
+            paths: vec!["src".into()],
+        };
+        let worktree_root = WriteScope {
+            isolation: Isolation::Worktree,
+            paths: vec![".".into()],
+        };
+        let worktree_nested = WriteScope {
+            isolation: Isolation::Worktree,
+            paths: vec!["src/file.rs".into()],
+        };
+        assert_eq!(
+            validate_batch(
+                &Role::Main,
+                0,
+                [
+                    ("shared", &Role::Leaf, &shared),
+                    ("root", &Role::Leaf, &worktree_root),
+                    ("nested", &Role::Leaf, &worktree_nested),
+                ],
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn worktree_paths_must_still_be_valid() {
+        let worktree = WriteScope {
+            isolation: Isolation::Worktree,
+            paths: vec!["../src".into()],
+        };
+        assert_eq!(
+            validate_batch(&Role::Main, 0, [("child", &Role::Leaf, &worktree)]),
+            Err("INVALID_WRITE_SCOPE")
+        );
+    }
 }

@@ -4357,13 +4357,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
-  it.effect("reads a TanStack Source pull request URL with Source in a GitHub checkout", () =>
+  it.effect("reads a Forgejo pull request URL in a GitHub checkout", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
-      const url = "https://source.tanstack.com/@pingdotgg/t3code/pull/49038";
+      const url = "https://codeberg.org/pingdotgg/t3code/pulls/49038";
       const source = createFakeSourceControlProvider({
-        kind: "tanstack-source",
+        kind: "forgejo",
         pullRequest: {
           number: 49038,
           title: "Private fix",
@@ -4374,7 +4374,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         },
       });
       const { manager, providerCalls } = yield* makeManager({
-        providersByKind: { "tanstack-source": source.service },
+        providersByKind: { forgejo: source.service },
       });
       const { pullRequest } = yield* manager.resolvePullRequest({ cwd: repoDir, reference: url });
       expect(pullRequest.url).toBe(url);
@@ -4384,14 +4384,14 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   );
 
   it.effect(
-    "finds a branch's TanStack Source PR when it tracks a Source remote in a GitHub checkout",
+    "finds a branch's Forgejo PR when it tracks a Forgejo remote in a GitHub checkout",
     () =>
       Effect.gen(function* () {
         const repoDir = yield* makeTempDir("t3code-git-manager-");
         yield* initRepo(repoDir);
         const originDir = yield* createBareRemote();
         const companionDir = yield* createBareRemote();
-        const companionUrl = "https://source.tanstack.com/@pingdotgg/t3code.private.git";
+        const companionUrl = "https://codeberg.org/pingdotgg/t3code.private.git";
         yield* configureVisibleRemoteUrlWithLocalRewrite(
           repoDir,
           "origin",
@@ -4415,9 +4415,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* runGit(repoDir, ["add", "private.txt"]);
         yield* runGit(repoDir, ["commit", "-m", "Private fix"]);
         yield* runGit(repoDir, ["push", "-u", "pingdotgg", "t3/private-fix"]);
-        const url = "https://source.tanstack.com/@pingdotgg/t3code/pull/42";
+        const url = "https://codeberg.org/pingdotgg/t3code/pulls/42";
         const source = createFakeSourceControlProvider({
-          kind: "tanstack-source",
+          kind: "forgejo",
           prListOtherwise: [
             {
               number: 42,
@@ -4434,9 +4434,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         });
         const { manager, providerCalls } = yield* makeManager({
           providersByKind: {
-            "tanstack-source": {
+            forgejo: {
               ...source.service,
-              // Source spells the owner `@owner` in its URLs; its provider reads past that.
               repositoryNameFromRemoteUrl: (remoteUrl) =>
                 remoteUrl === companionUrl ? "pingdotgg/t3code.private" : null,
             },
@@ -4448,9 +4447,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
-  // regression: a Source PR synced from a fork names its head only by Source's pull ref, and the
-  // same number on a GitHub checkout's origin is an unrelated pull request
-  it.effect("fetches a Source pull ref head from Source in a GitHub checkout's worktree", () =>
+  // A fork's pull ref must not resolve to a different PR with the same number on origin.
+  it.effect("fetches a Forgejo pull ref head in a GitHub checkout's worktree", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -4474,15 +4472,15 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["add", "source.txt"]);
       yield* runGit(repoDir, ["commit", "-m", "Source PR head"]);
       const expectedHead = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
-      const sourceUrl = "https://source.tanstack.com/@acme/web.git";
+      const sourceUrl = "https://codeberg.org/acme/web.git";
       yield* runGit(repoDir, ["config", `url.${sourceDir}.insteadOf`, sourceUrl]);
       yield* runGit(repoDir, ["push", sourceUrl, "HEAD:refs/pull/42/head"]);
       yield* runGit(repoDir, ["checkout", "main"]);
       yield* runGit(repoDir, ["branch", "-D", "github-pr-42", "source-pr-42"]);
 
-      const url = "https://source.tanstack.com/@acme/web/pull/42";
+      const url = "https://codeberg.org/acme/web/pulls/42";
       const source = createFakeSourceControlProvider({
-        kind: "tanstack-source",
+        kind: "forgejo",
         pullRequest: {
           number: 42,
           title: "Synced fork PR",
@@ -4495,12 +4493,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           headRepositoryOwnerLogin: "fork",
         },
         repositoryCloneUrls: {
-          "source.tanstack.com/acme/web": { url: sourceUrl, sshUrl: sourceUrl },
-          "source.tanstack.com/fork/web": { url: sourceUrl, sshUrl: sourceUrl },
+          "codeberg.org/acme/web": { url: sourceUrl, sshUrl: sourceUrl },
+          "codeberg.org/fork/web": { url: sourceUrl, sshUrl: sourceUrl },
         },
       });
       const { manager } = yield* makeManager({
-        providersByKind: { "tanstack-source": source.service },
+        providersByKind: { forgejo: source.service },
       });
       const result = yield* preparePullRequestThread(manager, {
         cwd: repoDir,

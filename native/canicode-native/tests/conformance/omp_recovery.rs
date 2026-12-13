@@ -14,7 +14,7 @@ pub fn observe(dir: &Path, scenario: &str) -> TestResult<ScenarioObservation> {
     let committed = evidence["observed_and_reserved_usd_micros"].as_str().unwrap().parse::<u128>()?;
     let store = Store(grant, Some(committed));
     let now = evidence["evaluation_time_unix_ms"].as_u64().unwrap();
-    let auth = Authority { capability: &capability, store: &store, grant_ref: &store.0.grant_id,
+    let mut auth = Authority { capability: &capability, store: &store, grant_ref: &store.0.grant_id,
         context: AuthorityContext { role: &Role::Main, objective_id: &store.0.objective_id,
             thread_id: store.0.thread_id.as_deref().unwrap(), route_id: &store.0.route_id,
             persistent_run_id: store.0.persistent_run_id.as_deref(), now_unix_ms: now } };
@@ -40,7 +40,7 @@ pub fn observe(dir: &Path, scenario: &str) -> TestResult<ScenarioObservation> {
     persistent.checkpoint.grant_refs.push(store.0.grant_id.clone());
     let original_remaining = persistent.remaining_ms(now)?;
     let worker = ordinary.replace(8, "replacement".into(), now, None)?;
-    let denied = persistent.replace(8, "fresh".into(), now, Some(&auth)).err();
+    let resumed = persistent.replace(8, "fresh".into(), now, Some(&auth))?;
     let id = scenario.to_ascii_uppercase().replace('_', "-");
     let mut result = ScenarioObservation { executed: true, assertions: Default::default() };
     let mut record = |index: usize, passed, details| {
@@ -67,9 +67,9 @@ pub fn observe(dir: &Path, scenario: &str) -> TestResult<ScenarioObservation> {
             let mut expiring = Job::new(Mode::Persistent, "persistent", Some(original_remaining))?;
             let expired = expiring.observe(&mut Phase::default(), "persistent", "queued", original_remaining);
             record(3, expired == Err("ABSOLUTE_DEADLINE"), format!("{expired:?}"));
-            let remaining = worker.remaining_ms(now + 4_000_000)?;
-            record(4, remaining == 96_000_000 && worker.spent_micros == 1_000_000,
-                format!("remaining_ms={remaining} spent={}", worker.spent_micros));
+            let remaining = resumed.remaining_ms(now + 4_000_000)?;
+            record(4, remaining == original_remaining - 4_000_000 && resumed.spent_micros == 1_000_000,
+                format!("remaining_ms={remaining} spent={}", resumed.spent_micros));
         }
         "h3_07" => {
             let first = worker.admit_operation("op1");
@@ -77,23 +77,26 @@ pub fn observe(dir: &Path, scenario: &str) -> TestResult<ScenarioObservation> {
             record(1, first == Err("ALREADY_COMPLETED") && unknown == Err("RECONCILIATION_REQUIRED")
                 && worker.checkpoint.gate_refs == ["gate"] && worker.retry_refs == ["attempt-1"]
                 && worker.checkpoint.semantic.constraints == ["no mutation"], format!("{first:?}/{unknown:?}"));
-            record(2, denied == Some("UNQUALIFIED_CONTINUATION"), format!("{denied:?}"));
+            auth.context.now_unix_ms += 1;
+            let next: Continuation = serde_json::from_slice(&serde_json::to_vec(&resumed)?)?;
+            let steered = next.replace(9, "steered".into(), now + 1, Some(&auth))?;
+            record(2, steered.checkpoint.persistent_run_id == store.0.persistent_run_id && steered.remaining_ms(now+1)? == original_remaining-1
+                && steered.spent_micros == resumed.spent_micros && steered.checkpoint.remaining_budget_usd_micros.as_ref().unwrap().value() == 7_000_000,
+                format!("generation={} remaining_ms={}", steered.checkpoint.session_generation, steered.remaining_ms(now+1)?));
             let mut body: Value = read_json(&dir.join("wire-persistent.example.json"))?;
             let mut config = profile();
             config["cacheKey"] = body["prompt_cache_key"].clone();
             let profile = serde_json::from_value(config)?;
             let history = History::default();
-            let rejected = history.compile(&profile, body.clone(), Some(&auth)).err();
+            let admitted = history.compile(&profile, body.clone(), Some(&auth))?.mode;
             body["maxDurationSeconds"] = json!(3600);
             let injected = history.compile(&profile, body, Some(&auth)).err();
-            record(3, rejected.is_some() && injected.is_some(), format!("{rejected:?}/{injected:?}"));
-            let mut denied_efforts = Vec::new();
-            for effort in ["low", "high", "xhigh", "max", "persistent"] {
-                let mut next: Continuation = serde_json::from_slice(&serde_json::to_vec(&worker)?)?;
-                next.effective_effort = serde_json::from_value(json!(effort))?;
-                denied_efforts.push(next.replace(9, "steered".into(), now+1, None).err());
-            }
-            record(4, denied_efforts == [Some("UNQUALIFIED_CONTINUATION"); 5], format!("{denied_efforts:?}"));
+            record(3, admitted == Mode::Persistent && injected == Some("UNAPPROVED_FIELD"), format!("{admitted:?}/{injected:?}"));
+            let exhausted = Store(store.0.clone(), Some(u128::from(store.0.spend_ceiling_usd_micros.value())+1));
+            auth.store = &exhausted;
+            let spend = resumed.replace(9, "over".into(), now+1, Some(&auth)).err();
+            let expired = steered.replace(10, "expired".into(), store.0.expires_at_unix_ms, Some(&auth)).err();
+            record(4, spend == Some("BUDGET_EXHAUSTED") && expired == Some("ABSOLUTE_DEADLINE"), format!("{spend:?}/{expired:?}"));
         }
         _ => return Err("unregistered checkpoint scenario".into()),
     }

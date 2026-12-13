@@ -22,17 +22,9 @@ const retiredWorkflow =
   /(?:^|[^\w-])(?:release(?:-desktop)?|web-preview|ci|mobile-eas-(?:preview|production)(?:-build|-fork)?|mobile-dev-client|mobile-nitro-cd)\.ya?ml\b/m;
 const isCheckout = (step) => /^actions\/checkout@/i.test(step.uses ?? "");
 const allowedWriteScopes = {
-  "issue-labels.yml:sync": ["issues"],
-  "issue-vouch.yml:label": ["issues"],
   "mobile-android-apk.yml:publish": ["contents"],
   "mobile-fingerprint-label.yml:label": ["pull-requests"],
-  "pr-limits.yml:open-limit": ["pull-requests"],
-  "pr-limits.yml:sweep": ["pull-requests"],
-  "pr-size.yml:sync-label-definitions": ["issues"],
-  "pr-size.yml:label": ["pull-requests"],
-  "pr-vouch.yml:label": ["pull-requests"],
   "release-cli.yml:publish": ["contents"],
-  "stale-needs-more-info.yml:stale": ["actions", "issues"],
 };
 const allowedJobSecrets = {
   "mobile-android-apk.yml:build": [
@@ -41,7 +33,6 @@ const allowedJobSecrets = {
     "ANDROID_KEY_ALIAS",
     "ANDROID_KEY_PASSWORD",
   ],
-  "pr-vouch.yml:label": ["GITHUB_TOKEN"],
   "release-cli.yml:desktop": [
     "APPLE_CERTIFICATE",
     "APPLE_CERTIFICATE_PASSWORD",

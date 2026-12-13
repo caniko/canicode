@@ -6,17 +6,8 @@ export function materializeReplayTranscriptRuntimeInstructions(
   transcript: ProviderReplayTranscript,
   runtime: { readonly driver: ProviderDriverKind; readonly model: string },
 ): ProviderReplayTranscript {
-  const harness =
-    runtime.driver === "cursor"
-      ? "Cursor"
-      : runtime.driver === "kiro"
-        ? "Kiro"
-        : runtime.driver === "acpRegistry"
-          ? "acpRegistry"
-          : runtime.driver === "fx"
-            ? "fx"
-            : undefined;
-  if (harness === undefined) return transcript;
+  if (runtime.driver !== "acpRegistry") return transcript;
+  const harness = "acpRegistry";
   const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
   // The notes name the model, so each prompt expects the ones for its session's current model.
   const sessionModels = new Map<unknown, string>();
@@ -50,72 +41,12 @@ export function materializeReplayTranscriptRuntimeInstructions(
         readonly compactionsAtSend: number;
       }
     | undefined;
-  let pendingKiroCompact: { readonly sessionId: unknown } | undefined;
-  const cursorSessionKey = "cursor";
-  let cursorAgentId: string | undefined;
-  let interruptedCursorNotes:
-    | {
-        readonly agentId: string | undefined;
-        readonly notes: string;
-      }
-    | undefined;
-  let pendingCursorRun:
-    | {
-        readonly notes: string | undefined;
-        readonly compact: boolean;
-        compacted: boolean;
-      }
-    | undefined;
 
   return {
     ...transcript,
     entries: transcript.entries.map((entry) => {
       if (entry.type === "emit_inbound") {
         const frame = asFrame(entry.frame);
-        if (runtime.driver === "cursor") {
-          if (
-            (frame?.type === "agent.opened" || frame?.type === "run.started") &&
-            typeof frame.agentId === "string"
-          ) {
-            cursorAgentId = frame.agentId;
-          }
-          const cursorUpdate =
-            frame?.type === "interaction.update" && isRecord(frame.update)
-              ? frame.update
-              : undefined;
-          if (cursorUpdate?.type === "summary-completed" && cursorUpdate.failed !== true) {
-            deliveredNotes.delete(cursorSessionKey);
-            if (interruptedCursorNotes?.agentId === cursorAgentId) {
-              interruptedCursorNotes = undefined;
-            }
-            if (pendingCursorRun !== undefined) pendingCursorRun.compacted = true;
-          }
-          if (frame?.type === "run.completed" && pendingCursorRun !== undefined) {
-            const status = isRecord(frame.result) ? frame.result.status : undefined;
-            if (pendingCursorRun.compact) {
-              deliveredNotes.delete(cursorSessionKey);
-            } else if (
-              status === "finished" &&
-              !pendingCursorRun.compacted &&
-              pendingCursorRun.notes !== undefined
-            ) {
-              deliveredNotes.set(cursorSessionKey, pendingCursorRun.notes);
-              interruptedCursorNotes = undefined;
-            } else if (status !== "finished") {
-              if (pendingCursorRun.notes !== undefined) {
-                deliveredNotes.delete(cursorSessionKey);
-              }
-              interruptedCursorNotes =
-                status === "cancelled" &&
-                !pendingCursorRun.compacted &&
-                pendingCursorRun.notes !== undefined
-                  ? { agentId: cursorAgentId, notes: pendingCursorRun.notes }
-                  : undefined;
-            }
-            pendingCursorRun = undefined;
-          }
-          return entry;
-        }
         if (frame?.kind === "response" && frame.method === "session/prompt" && pendingPrompt) {
           const stopReason = isRecord(frame.result) ? frame.result.stopReason : undefined;
           const delivered =
@@ -136,17 +67,6 @@ export function materializeReplayTranscriptRuntimeInstructions(
             deliveredNotes.set(pendingPrompt.sessionId, pendingPrompt.notes);
           }
           pendingPrompt = undefined;
-        }
-        if (
-          frame?.kind === "response" &&
-          frame.method === "_kiro/session/compact" &&
-          pendingKiroCompact
-        ) {
-          // Kiro's adapter accepts only `{ success: true }`.
-          if (isRecord(frame.result) && frame.result.success === true) {
-            markCompacted(pendingKiroCompact.sessionId);
-          }
-          pendingKiroCompact = undefined;
         }
         const update =
           frame?.method === "session/update" && isRecord(frame.params)
@@ -171,66 +91,6 @@ export function materializeReplayTranscriptRuntimeInstructions(
       if (entry.type !== "expect_outbound") return entry;
       const frame = entry.frame;
       if (typeof frame !== "object" || frame === null) return entry;
-      if (runtime.driver === "cursor" && "type" in frame) {
-        if (frame.type === "agent.close") {
-          deliveredNotes.clear();
-          cursorAgentId = undefined;
-          interruptedCursorNotes = undefined;
-          pendingCursorRun = undefined;
-          return entry;
-        }
-        if (frame.type === "run.resume") {
-          pendingCursorRun = {
-            notes:
-              interruptedCursorNotes !== undefined &&
-              interruptedCursorNotes.agentId === cursorAgentId
-                ? interruptedCursorNotes.notes
-                : undefined,
-            compact: false,
-            compacted: false,
-          };
-          return entry;
-        }
-        if (frame.type === "run.start") {
-          if (
-            ("summarize" in frame && frame.summarize === true) ||
-            ("message" in frame &&
-              typeof frame.message === "string" &&
-              frame.message.trim() === "/compress")
-          ) {
-            deliveredNotes.delete(cursorSessionKey);
-            pendingCursorRun = { notes: undefined, compact: true, compacted: false };
-            return entry;
-          }
-          if ("message" in frame && typeof frame.message === "string") {
-            const options =
-              "options" in frame && isRecord(frame.options) ? frame.options : undefined;
-            const model =
-              isRecord(options?.model) && typeof options.model.id === "string"
-                ? options.model.id
-                : runtime.model;
-            const expected =
-              model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
-            const recorded = frame.message.endsWith(expected);
-            const resend = !recorded && deliveredNotes.get(cursorSessionKey) !== expected;
-            interruptedCursorNotes = undefined;
-            pendingCursorRun = {
-              notes: recorded || resend ? expected : undefined,
-              compact: false,
-              compacted: false,
-            };
-            if (!resend) return entry;
-            return {
-              ...entry,
-              frame: {
-                ...frame,
-                message: frame.message.length === 0 ? expected : `${frame.message}\n\n${expected}`,
-              },
-            };
-          }
-        }
-        return entry;
-      }
       if (
         "method" in frame &&
         (frame.method === "session/close" || frame.method === "initialize")
@@ -240,7 +100,6 @@ export function materializeReplayTranscriptRuntimeInstructions(
         completedCompactionIds.clear();
         openCompactions.clear();
         pendingPrompt = undefined;
-        pendingKiroCompact = undefined;
         return entry;
       }
       const params = "params" in frame && isRecord(frame.params) ? frame.params : undefined;
@@ -254,18 +113,6 @@ export function materializeReplayTranscriptRuntimeInstructions(
             : undefined;
       if (typeof selectedModel === "string") {
         sessionModels.set(params?.sessionId, selectedModel);
-        return entry;
-      }
-      if (
-        "method" in frame &&
-        frame.method === "_kiro/session/compact" &&
-        "params" in frame &&
-        typeof frame.params === "object" &&
-        frame.params !== null &&
-        "sessionId" in frame.params
-      ) {
-        // Once it succeeds, Kiro's native compaction makes the next prompt resend them.
-        pendingKiroCompact = { sessionId: frame.params.sessionId };
         return entry;
       }
       if (
@@ -332,11 +179,8 @@ function promptPartText(part: unknown): string | undefined {
 
 type ReplayFrame = {
   readonly kind?: unknown;
-  readonly type?: unknown;
-  readonly agentId?: unknown;
   readonly method?: unknown;
   readonly params?: unknown;
-  readonly update?: unknown;
   readonly result?: unknown;
   readonly error?: unknown;
 };

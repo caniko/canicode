@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - stable content identities shared with the native host.
-import { createHash } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 import type { Admission } from "./PolicySink.ts";
-import route from "../../../../native/canicode-native/src/paperclip-routes.json" with { type: "json" };
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
@@ -14,7 +13,7 @@ class CoreDenied extends Schema.TaggedError<CoreDenied>()("CoreDenied", {
 import type * as SqlClient from "effect/sql/SqlClient";
 
 export const digest = (value: unknown) =>
-  createHash("sha256")
+  NodeCrypto.createHash("sha256")
     .update(
       JSON.stringify(value, (_, v: unknown) =>
         v && typeof v === "object" && !Array.isArray(v)
@@ -35,6 +34,15 @@ export type Scope = {
   readonly isolation: "read_only" | "shared_workspace" | "worktree";
   readonly paths: readonly string[];
 };
+
+// No provider binds all writes to a delegated path list. A worktree changes
+// the checkout, and plan mode changes interaction, not filesystem access.
+export function isUnrestrictedWriteScope(scope: Scope): boolean {
+  if (scope.isolation === "read_only") return false;
+  if (scope.paths.length === 0) return scope.isolation === "worktree";
+  return scope.paths.length === 1 && scope.paths[0] === ".";
+}
+
 export type Role = "main" | "coordinator" | "leaf" | "reviewer";
 export interface Child {
   id: string;
@@ -131,9 +139,6 @@ export function ledger(sql: SqlClient.SqlClient) {
       permission_snapshot_ref: string;
       capability_snapshot_ref: string;
       model_route: string;
-      parent_task_id: string | null;
-      effort_level: string;
-      tier_class: string;
       state: string;
       persistent_run_id: string | null;
       authorization_expiry: string | null;
@@ -177,14 +182,25 @@ export function ledger(sql: SqlClient.SqlClient) {
       (time) =>
         sql`UPDATE core_grant SET revoked_at=${time} WHERE grant_id=${id} AND approved_by=${issuer} AND revoked_at IS NULL RETURNING grant_id`,
     );
-  // Only a native plan may select a non-default profile. Historical grants
-  // remain auditable but cannot create or revive an autonomous entitlement.
-  const authorize = (child: Child) =>
-    child.grant === null &&
-    (child.effort === route.effort ||
-      (child.effort === route.justifiedEffort && child.admission?.plan.route === child.route))
-      ? Effect.void
-      : denied("CAPABILITY_UNSUPPORTED");
+  const authorize = Effect.fn("Core.authorize")(function* (
+    owner: string,
+    parent: string,
+    child: Child,
+  ) {
+    if (child.effort !== "max" && child.effort !== "persistent") return null;
+    const time = yield* now;
+    const [grant] = yield* sql<{
+      expires_at: string;
+      persistent_run_id: string | null;
+    }>`SELECT expires_at,persistent_run_id FROM core_grant g JOIN core_objective o USING(objective_id)
+      WHERE grant_id=${child.grant} AND grant_kind='effort' AND objective_id=${owner} AND scope_id=${parent} AND model_route=${child.route}
+      AND capability_snapshot_ref=${child.capability} AND binding_digest=${child.permissions} AND effort_level=${child.effort}
+      AND revoked_at IS NULL AND approved_at<=${time} AND expires_at>${time}
+      AND (effort_level!='persistent' OR persistent_run_id IS NOT NULL)
+      AND o.observed_usd_micros IS NOT NULL AND o.observed_usd_micros+o.reserved_usd_micros<g.spend_ceiling_usd_micros`;
+    if (!grant) return yield* denied("AUTHORIZATION_REQUIRED");
+    return grant;
+  });
   const addGate = (g: Gate) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -210,9 +226,73 @@ export function ledger(sql: SqlClient.SqlClient) {
     }>`SELECT logical_operation_id FROM core_operation WHERE objective_id=${owner} AND effect_state IN ('in_flight','uncertain')`;
     const work = yield* sql<{
       work_item_id: string;
-    }>`SELECT work_item_id FROM core_work_item WHERE objective_id=${owner} AND group_id IS NOT NULL AND state NOT IN ('completed','cancelled')`;
+    }>`SELECT work_item_id FROM core_work_item WHERE objective_id=${owner} AND group_id IS NOT NULL AND state NOT IN ('completed','cancelled','failed')`;
     return { gates, operations, work };
   });
+  const rejectLaunch = (
+    parent: string,
+    commandId: string,
+    childId: string,
+    refusal: "provider_disabled" | "runtime_mode_refused" | null,
+  ) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const [launch] = yield* sql<{ group_id: string; objective_id: string }>`
+          SELECT w.group_id,w.objective_id
+          FROM core_task t JOIN core_work_item w ON w.active_task_id=t.task_id
+          JOIN core_group g ON g.group_id=w.group_id
+          JOIN core_outbox o ON o.action_key='launch:' || t.task_id AND o.event_id=w.group_id
+          LEFT JOIN orchestration_command_receipts r ON r.command_id=${commandId}
+          WHERE t.task_id=${childId} AND t.parent_task_id=${parent}
+            AND t.state='launching' AND o.action_kind='delegate' AND o.delivery_attempts=1
+            AND ((w.state='reserved' AND o.state='in_flight' AND w.lease_epoch=t.lease_epoch)
+              OR (g.state='blocked' AND w.state='blocked' AND o.state='uncertain'
+                AND w.lease_epoch=t.lease_epoch+1))
+            AND (r.command_id IS NULL AND ${refusal} IS NOT NULL
+              OR r.status='rejected' AND r.aggregate_kind='thread' AND r.aggregate_id=${parent}
+                AND r.command_type='delegated_task.request')
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=t.task_id)`;
+        if (!launch) return;
+        const { group_id: group, objective_id: owner } = launch;
+        const affected = yield* sql<{ task_id: string }>`
+          SELECT t.task_id FROM core_task t
+          JOIN core_work_item w ON w.active_task_id=t.task_id
+          JOIN core_outbox o ON o.action_key='launch:' || t.task_id AND o.event_id=w.group_id
+          WHERE w.group_id=${group} AND t.parent_task_id=${parent}
+            AND o.action_kind='delegate' AND (t.task_id=${childId}
+              OR (w.state='reserved' AND w.lease_epoch=t.lease_epoch
+                AND t.state='reserved' AND o.state='pending' AND o.delivery_attempts=0))
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=t.task_id)
+          ORDER BY t.task_id`;
+        const evidence = `launch-rejected:${childId}`;
+        yield* event(owner, evidence, "delegation.launch_rejected", {
+          childId,
+          commandId,
+          refusal,
+          unlaunched: affected.flatMap(({ task_id }) => (task_id === childId ? [] : [task_id])),
+        });
+        for (const { task_id: id } of affected) {
+          const state = id === childId ? "failed" : "cancelled";
+          yield* sql`UPDATE core_work_item SET state=${state},lease_epoch=lease_epoch+(state='reserved') WHERE active_task_id=${id}`;
+          yield* sql`UPDATE core_task SET state=${state} WHERE task_id=${id}`;
+          yield* sql`UPDATE core_outbox SET state='dead',receipt_ref=${evidence} WHERE action_key=${`launch:${id}`}`;
+          yield* sql`DELETE FROM core_gate WHERE gate_id=${`inspection:${id}`} AND objective_id=${owner}
+            AND kind='required_check' AND authority_ref='primary' AND status IN ('pending','stale')`;
+          const [cycle] = yield* sql<{ review_cycle_id: string }>`
+            DELETE FROM core_review_cycle WHERE reviewer_task_id=${id} AND objective_id=${owner}
+              AND state='reserved' AND finding_report_ref IS NULL RETURNING review_cycle_id`;
+          // Material risk still requires review, but this launch used no review pass.
+          if (cycle)
+            yield* sql`UPDATE core_outbox SET state='pending',receipt_ref=NULL
+              WHERE action_key=${cycle.review_cycle_id} AND action_kind='policy.review'
+                AND state='acknowledged' AND receipt_ref=${id}`;
+        }
+        yield* sql`UPDATE core_group SET state='failed' WHERE group_id=${group}
+          AND state IN ('reserved','running')
+          AND NOT EXISTS (SELECT 1 FROM core_work_item WHERE group_id=${group}
+            AND state NOT IN ('completed','cancelled','failed'))`;
+      }),
+    );
   const start = (taskId: string, epoch: number, kind: string, request: unknown) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -226,9 +306,7 @@ export function ledger(sql: SqlClient.SqlClient) {
           ordinal: number;
         }>`UPDATE core_operation SET transient_retries_used=transient_retries_used+(effect_state!='not_started'),effect_state='in_flight',version=version+1
       WHERE logical_operation_id=${key} AND request_sha256=${hash} AND (effect_state='not_started' OR (transient_retries_used<retry_limit AND
-      effect_state='failed_no_effect' AND replay_evidence_kind='verified_no_effect'
-      AND EXISTS (SELECT 1 FROM core_event WHERE event_id=${`transient:${key}`} AND event_type='operation.transient' AND actor_type='core'
-      AND objective_id=${current.objective_id}))) RETURNING transient_retries_used AS ordinal`;
+      ((effect_state='failed_no_effect' AND replay_evidence_kind='verified_no_effect') OR (effect_state='uncertain' AND replay_evidence_kind='provider_idempotency')))) RETURNING transient_retries_used AS ordinal`;
         if (!claim) return yield* denied("REPLAY_DENIED");
         yield* sql`INSERT INTO core_attempt(attempt_id,logical_operation_id,task_id,attempt_ordinal,state) VALUES(${`${key}:${claim.ordinal}`},${key},${taskId},${claim.ordinal},'sent')`;
         return { key, hash, ordinal: claim.ordinal, taskId, epoch };
@@ -240,15 +318,12 @@ export function ledger(sql: SqlClient.SqlClient) {
       adapter: string;
       ref: string;
       kind: "verified_no_effect" | "provider_idempotency" | "confirmed_receipt";
-      transient?: true;
     } | null,
   ) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        const owner = yield* task(attempt.taskId);
         if (
-          !owner ||
-          owner.lease_epoch !== attempt.epoch ||
+          (yield* task(attempt.taskId))?.lease_epoch !== attempt.epoch ||
           (proof && (!proof.adapter.trim() || !proof.ref.trim()))
         )
           return yield* denied("INVALID_RECEIPT");
@@ -262,13 +337,6 @@ export function ledger(sql: SqlClient.SqlClient) {
           yield* sql`UPDATE core_operation SET effect_state=${state},replay_evidence_kind=${proof?.kind ?? null},replay_evidence_ref=${proof?.ref ?? null},evidence_adapter_id=${proof?.adapter ?? null},version=version+1
       WHERE logical_operation_id=${attempt.key} AND request_sha256=${attempt.hash} AND transient_retries_used=${attempt.ordinal} AND effect_state='in_flight' RETURNING logical_operation_id`;
         if (!updated.length) return yield* denied("STALE_ATTEMPT");
-        if (attempt.ordinal === 0 && proof?.kind === "verified_no_effect" && proof.transient)
-          yield* event(
-            owner.objective_id,
-            `transient:${attempt.key}`,
-            "operation.transient",
-            proof,
-          );
         yield* sql`UPDATE core_attempt SET state=${state === "failed_no_effect" ? "failed" : state},receipt_ref=${proof?.ref ?? null} WHERE attempt_id=${`${attempt.key}:${attempt.ordinal}`}`;
       }),
     );
@@ -302,13 +370,7 @@ export function ledger(sql: SqlClient.SqlClient) {
         }>`SELECT parent_task_id FROM core_task WHERE task_id=${oldId} AND parent_task_id IS NOT NULL AND NOT EXISTS
       (SELECT 1 FROM core_operation WHERE work_item_id=${old.work_item_id} AND effect_state IN ('in_flight','uncertain'))`;
         if (!row) return yield* denied("RECONCILIATION_REQUIRED");
-        if (
-          old.tier_class !== "standard" ||
-          old.model_route !== child.route ||
-          child.effort !== route.effort
-        )
-          return yield* denied("CAPABILITY_UNSUPPORTED");
-        yield* authorize(child);
+        const grant = yield* authorize(old.objective_id, row.parent_task_id, child);
         const key = `replace:${oldId}`;
         yield* event(old.objective_id, key, "task.replaced", {
           oldId,
@@ -320,8 +382,8 @@ export function ledger(sql: SqlClient.SqlClient) {
       WHERE work_item_id=${old.work_item_id} AND state IN ('running','replacing','verifying','reserved') AND write_scope_json=${encode(child.scope)} RETURNING work_item_id`;
         if (!claim.length) return yield* denied("STALE_OWNER");
         yield* sql`UPDATE core_task SET state='replaced' WHERE task_id=${oldId}`;
-        yield* sql`INSERT INTO core_task(task_id,work_item_id,parent_task_id,replaces_task_id,role,model_route,effort_level,tier_class,execution_profile_ref,state,lease_epoch,policy_pack_id,policy_version,capability_snapshot_ref,permission_snapshot_ref)
-      SELECT ${child.id},work_item_id,parent_task_id,task_id,role,${child.route},${child.effort},tier_class,${child.node},'reserved',lease_epoch+1,policy_pack_id,policy_version,${child.capability},permission_snapshot_ref FROM core_task WHERE task_id=${oldId}`;
+        yield* sql`INSERT INTO core_task(task_id,work_item_id,parent_task_id,replaces_task_id,role,model_route,effort_level,effort_grant_id,persistent_run_id,authorization_expiry,tier_class,execution_profile_ref,state,lease_epoch,policy_pack_id,policy_version,capability_snapshot_ref,permission_snapshot_ref)
+      SELECT ${child.id},work_item_id,parent_task_id,task_id,role,${child.route},${child.effort},${grant ? child.grant : null},${grant?.persistent_run_id ?? null},${grant?.expires_at ?? null},tier_class,${child.node},'reserved',lease_epoch+1,policy_pack_id,policy_version,${child.capability},permission_snapshot_ref FROM core_task WHERE task_id=${oldId}`;
         yield* intent(key, `launch:${child.id}`, "delegate", child);
       }),
     );
@@ -336,6 +398,7 @@ export function ledger(sql: SqlClient.SqlClient) {
     addGate,
     resolve,
     blockers,
+    rejectLaunch,
     start,
     finish,
     advance,

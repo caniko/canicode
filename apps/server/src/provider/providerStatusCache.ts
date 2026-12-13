@@ -31,11 +31,8 @@ const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = [
   "codex",
   "claudeAgent",
   "ohmypi",
-  "cursor",
   "opencode",
   "antigravity",
-  "fx",
-  "kiro",
 ];
 
 const driverRank = (driver: string): number => {

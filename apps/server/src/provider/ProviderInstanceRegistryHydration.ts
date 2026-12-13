@@ -1,6 +1,7 @@
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
+  isRetiredProviderDriver,
   ProviderInstanceId,
   providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
@@ -72,7 +73,12 @@ export const deriveProviderInstanceConfigMap = (
       if (projectOverride.enabled !== true) continue;
       const instanceId = rawInstanceId as ProviderInstanceId;
       const existing = merged[instanceId];
-      if (existing === undefined || resolveProviderInstanceEnabled(existing)) continue;
+      if (
+        existing === undefined ||
+        isRetiredProviderDriver(existing.driver) ||
+        resolveProviderInstanceEnabled(existing)
+      )
+        continue;
       merged[instanceId] = {
         ...existing,
         enabled: true,

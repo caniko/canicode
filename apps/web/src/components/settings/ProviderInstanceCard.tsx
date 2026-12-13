@@ -20,6 +20,7 @@ import { Fragment, useState, type ReactElement, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   isProviderDriverKind,
+  isRetiredProviderDriver,
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -855,6 +856,7 @@ export function ProviderInstanceCard({
 }: ProviderInstanceCardProps) {
   const gt = useGT();
   const m = useMessages();
+  const retired = isRetiredProviderDriver(instance.driver);
   const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
@@ -1287,11 +1289,7 @@ export function ProviderInstanceCard({
           <ManagedControl reason={enabled ? undefined : managedDriverReason}>
             <Switch
               checked={enabled}
-              disabled={
-                instance.driver === "grok" ||
-                readOnly ||
-                (projectOverride !== undefined && !canWriteSettings)
-              }
+              disabled={retired || readOnly || (projectOverride !== undefined && !canWriteSettings)}
               onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
               aria-label={gt`Enable ${{ provider: displayName }}`}
             />
@@ -1402,7 +1400,7 @@ export function ProviderInstanceCard({
     <SettingsRow
       title={gt`Driver`}
       description={
-        (instance.driver === "grok" ? liveProvider?.unavailableReason : undefined) ?? (
+        (retired ? liveProvider?.unavailableReason : undefined) ?? (
           <span>
             <T>
               This instance uses{" "}

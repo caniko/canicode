@@ -54,7 +54,7 @@ import {
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
-import { baseDirFlag, DurationFromString, wgFlag } from "./config.ts";
+import { baseDirFlag, DurationFromString, legacyHomeConfig, wgFlag } from "./config.ts";
 import { hostShellWord, resolveHostCliCommand } from "./invocation.ts";
 
 const WELL_KNOWN_ENVIRONMENT_PATH = "/.well-known/t3/environment";
@@ -363,7 +363,7 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
       bases.push(yield* resolveBaseDir(worktreeHome));
       inLinkedWorktree = true;
     } else {
-      const envHome = yield* Config.String("CANICODE_HOME").pipe(Config.option);
+      const envHome = yield* legacyHomeConfig;
       bases.push(yield* resolveBaseDir(Option.getOrUndefined(envHome)));
     }
   }

@@ -629,6 +629,7 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
         "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
     }),
   ),
+  untilScopedStopSettled: Schema.optionalKey(Schema.Literal(true)),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -648,6 +649,7 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
+  scopedStopSettled: Schema.optionalKey(Schema.Literal(true)),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
 });
@@ -676,6 +678,8 @@ export const OrchestratorMcpThreadInterruptResult = Schema.Struct({
     Schema.Literal("no_active_run"),
     Schema.Literals(["completed", "failed", "cancelled", "interrupted", "rolled_back"]),
   ]),
+  queuedCancelled: Schema.optionalKey(Schema.Literal(true)),
+  scopedStopSettled: Schema.optionalKey(Schema.Literal(true)),
 });
 export type OrchestratorMcpThreadInterruptResult = typeof OrchestratorMcpThreadInterruptResult.Type;
 
@@ -812,6 +816,14 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
+export const OrchestratorMcpEnvironmentPlacement = Schema.Struct({
+  host: Schema.Literals(["atlas", "nomad"]),
+  state: Schema.String,
+  remainingHeadroomBytes: Schema.NullOr(Schema.Number),
+  recommended: Schema.Boolean,
+});
+export type OrchestratorMcpEnvironmentPlacement = typeof OrchestratorMcpEnvironmentPlacement.Type;
+
 export const OrchestratorMcpThreadMoveInput = Schema.Struct({
   threadId: ThreadId,
   projectId: Schema.optional(ProjectId),
@@ -836,12 +848,16 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
+  /** Advisory Fleetix compute status when CANICODE_FLEETIX_PLACEMENT is enabled. */
+  placement: Schema.optional(OrchestratorMcpEnvironmentPlacement),
 });
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
+  /** Advisory Fleetix recommendation among reachable links; never a granted claim. */
+  recommendedEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,
 });

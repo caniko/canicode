@@ -36,7 +36,7 @@ import { runtimeOptions } from "../native/NativeRuntimeConfig.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveServerConfig } from "./config.ts";
+import { resolveCliAuthConfig, resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -72,6 +72,39 @@ const liveProcess = Effect.acquireRelease(
       child.kill();
       await exited;
     }),
+);
+
+it.live("honors T3CODE_HOME through the executable without inheriting other T3CODE settings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-bin-home-" });
+    const home = NodePath.join(root, "legacy-home");
+    const workspaceRoot = NodePath.join(root, "project");
+    yield* fs.makeDirectory(workspaceRoot);
+    const inherited = yield* HostProcess.Environment;
+    const env = {
+      PATH: inherited.PATH,
+      SystemRoot: inherited.SystemRoot,
+      HOME: root,
+      USERPROFILE: root,
+      DO_NOT_TRACK: "1",
+      T3CODE_HOME: home,
+      T3CODE_MODE: "invalid-inherited-mode",
+    };
+    const result = NodeChildProcess.execFileSync(
+      process.execPath,
+      [NodePath.resolve(import.meta.dirname, "../bin.ts"), "project", "import", "--file", "-"],
+      {
+        cwd: root,
+        env,
+        input: JSON.stringify([{ title: "fixture", workspaceRoot }]),
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    expect(JSON.parse(result)).toMatchObject({ created: 1 });
+    expect((yield* fs.stat(NodePath.join(home, "userdata"))).type).toBe("Directory");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
@@ -357,6 +390,133 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
       });
+    }),
+  );
+
+  it.effect("selects compatible state homes in order without changing the state layout", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-cli-home-" });
+      const flag = join(root, "flag");
+      const canicode = join(root, "canicode");
+      const m3 = join(root, "m3");
+      const t3 = join(root, "t3");
+      const worktreesDirectory = join(root, "projects", "worktrees");
+      const rows = [
+        {
+          baseDir: flag,
+          CANICODE_HOME: canicode,
+          M3CODE_BASE_DIR: m3,
+          T3CODE_HOME: t3,
+          expected: flag,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: canicode,
+          M3CODE_BASE_DIR: m3,
+          T3CODE_HOME: t3,
+          expected: canicode,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: "",
+          M3CODE_BASE_DIR: m3,
+          T3CODE_HOME: t3,
+          expected: m3,
+        },
+        {
+          baseDir: undefined,
+          T3CODE_HOME: t3,
+          expected: t3,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: canicode,
+          live: true,
+          expected: canicode,
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: join(root, "checkout", ".canicode-dev"),
+          live: true,
+          expected: join(root, "checkout", ".canicode-dev"),
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: join(root, "dev-home-alias"),
+          live: true,
+          expected: join(root, "dev-home-alias"),
+        },
+        {
+          baseDir: undefined,
+          CANICODE_HOME: join(root, "linked-worktree", ".canicode-dev"),
+          live: true,
+          expected: join(root, "linked-worktree", ".canicode-dev"),
+        },
+      ];
+      yield* fs.makeDirectory(join(root, "checkout", ".canicode-dev"), { recursive: true });
+      yield* fs.symlink(join(root, "checkout", ".canicode-dev"), join(root, "dev-home-alias"));
+      yield* fs.makeDirectory(join(root, "volume-dev-home"), { recursive: true });
+      yield* fs.makeDirectory(join(root, "linked-worktree"), { recursive: true });
+      yield* fs.symlink(
+        join(root, "volume-dev-home"),
+        join(root, "linked-worktree", ".canicode-dev"),
+      );
+      for (const { baseDir, expected, live, ...stateEnv } of rows) {
+        const resolved = yield* resolveCliAuthConfig(
+          {
+            baseDir: Option.fromUndefinedOr(baseDir),
+            devUrl: live ? Option.none() : Option.some(new URL("http://localhost:5173")),
+          },
+          Option.none(),
+          { prepareDirectories: false },
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NetService.layer,
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    ...stateEnv,
+                    CANICODE_WORKTREES_DIRECTORY: worktreesDirectory,
+                    T3CODE_PORT: "3773",
+                  },
+                }),
+              ),
+            ),
+          ),
+        );
+        expect(resolved.baseDir).toBe(expected);
+        expect(resolved.stateDir).toBe(join(expected, "userdata"));
+        expect(resolved.worktreesDir).toBe(
+          live && expected === canicode ? worktreesDirectory : join(expected, "worktrees"),
+        );
+      }
+    }),
+  );
+
+  it.effect("refuses an unmarked populated M3 home without modifying it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "foreign-cli-home-" });
+      const state = join(home, "userdata", "settings.json");
+      yield* fs.makeDirectory(join(home, "userdata"));
+      yield* fs.writeFileString(state, "{}\n");
+      const error = yield* resolveCliAuthConfig({ baseDir: Option.none() }, Option.none()).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NetService.layer,
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { M3CODE_BASE_DIR: home } })),
+          ),
+        ),
+        Effect.flip,
+      );
+      expect(String(error)).toContain("at an initialized Canicode base");
+      expect(String(error)).toContain("migrate the existing data explicitly");
+      expect(yield* fs.readDirectory(home)).toEqual(["userdata"]);
+      expect(yield* fs.readFileString(state)).toBe("{}\n");
     }),
   );
 

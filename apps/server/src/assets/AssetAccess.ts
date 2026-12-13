@@ -50,7 +50,7 @@ import * as Stream from "effect/Stream";
 
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { makeIsServerInternalPath, RUN_EVIDENCE_DIRECTORY } from "../auth/serverInternalPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { findThemeBackground } from "../environmentTheme.ts";
@@ -153,6 +153,18 @@ const AssetClaimsSchema = Schema.Union([
     kind: Schema.Literal("media-file-exact"),
     filePath: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
+    device: Schema.String,
+    inode: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("run-evidence"),
+    threadKey: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    runId: Schema.String.check(Schema.isPattern(/^\d{13}-[0-9a-f-]{36}$/)),
+    index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    fileName: Schema.String,
+    mimeType: Schema.String,
     device: Schema.String,
     inode: Schema.String,
     expiresAt: Schema.Number,
@@ -1033,6 +1045,26 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   };
 });
 
+export const issueRunEvidenceAssetUrl = Effect.fn("AssetAccess.issueRunEvidenceAssetUrl")(
+  function* (input: {
+    readonly threadKey: string;
+    readonly runId: string;
+    readonly index: number;
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly device: string;
+    readonly inode: string;
+  }) {
+    const expiresAt = (yield* Clock.currentTimeMillis) + ASSET_TOKEN_TTL_MS;
+    const payload = base64UrlEncode(
+      encodeAssetClaims({ version: 1, kind: "run-evidence", ...input, expiresAt }),
+    );
+    const signer = yield* AssetSigner.AssetSigner;
+    const signature = yield* signer.sign(payload);
+    return `${ASSET_ROUTE_PREFIX}/${payload}.${signature}/${encodeURIComponent(input.fileName)}`;
+  },
+);
+
 export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   token: string,
   relativePath: string,
@@ -1049,6 +1081,32 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
 
   const claims = decodeClaims(encodedPayload);
   if (!claims || claims.expiresAt <= (yield* Clock.currentTimeMillis)) return null;
+  if (claims.kind === "run-evidence") {
+    if (decodeRelativePath(relativePath) !== claims.fileName) return null;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const stateDir = yield* fs.realPath(config.stateDir).pipe(Effect.orElseSucceed(() => null));
+    if (stateDir === null) return null;
+    const filePath = path.join(
+      stateDir,
+      RUN_EVIDENCE_DIRECTORY,
+      claims.threadKey,
+      claims.runId,
+      String(claims.index),
+    );
+    const file = yield* openMediaFile(filePath, claims).pipe(Effect.orElseSucceed(() => null));
+    return file
+      ? ({
+          kind: "file",
+          path: filePath,
+          file,
+          fileName: claims.fileName,
+          mimeType: claims.mimeType,
+          download: claims.mimeType !== "image/png",
+        } satisfies ResolvedAsset)
+      : null;
+  }
 
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;

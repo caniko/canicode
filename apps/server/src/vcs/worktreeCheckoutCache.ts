@@ -12,10 +12,145 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
+import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
+
+const CanixPortalPlanEnvelope = Schema.fromJsonString(
+  Schema.Struct({
+    ok: Schema.optional(Schema.Boolean),
+    data: Schema.optional(
+      Schema.Struct({
+        entries: Schema.Array(
+          Schema.Struct({
+            portal: Schema.String,
+            conflict: Schema.optional(Schema.NullOr(Schema.String)),
+          }),
+        ),
+      }),
+    ),
+  }),
+);
+
+const decodeCanixPortalPlan = Schema.decodeUnknownOption(CanixPortalPlanEnvelope);
+
+export const verifyCanixWorktreePortal = Effect.fn("verifyCanixWorktreePortal")(
+  function* (worktreePath: string) {
+    const path = yield* Path.Path;
+    const parts = path.resolve(worktreePath).split(path.sep);
+    const managedIndex = parts.findLastIndex(
+      (part, index) =>
+        part === "projects" && parts[index + 1] === "worktrees" && index + 3 < parts.length,
+    );
+    if (managedIndex === -1) return;
+    const repo = parts[managedIndex + 2];
+
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const env = unsetInheritedRepositoryEnv(
+      yield* HostProcess.Environment,
+      yield* HostProcess.Platform,
+    );
+    const planOutput = yield* spawner
+      .string(
+        ChildProcess.make(
+          "canix",
+          ["--output", "json", "workspace", "portal", "--path", worktreePath],
+          {
+            cwd: worktreePath,
+            env,
+            extendEnv: true,
+            stdin: "ignore",
+            forceKillAfter: "1 second",
+            stderr: "ignore",
+          },
+        ),
+      )
+      .pipe(
+        Effect.timeout("15 seconds"),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+      );
+    if (planOutput === null) return;
+    const parsedPlan = decodeCanixPortalPlan(planOutput.trim());
+    const entry = Option.isSome(parsedPlan) ? parsedPlan.value.data?.entries[0] : undefined;
+    if (!entry) {
+      yield* Effect.logWarning(
+        "Canix worktree portal lookup returned no entry; no verified .work portal.",
+        { worktreePath, repo },
+      );
+      return;
+    }
+
+    const fs = yield* FileSystem.FileSystem;
+    const portal = path.join(worktreePath, ".work");
+    const portalState = Effect.gen(function* () {
+      const link = yield* fs.readLink(portal).pipe(Effect.option);
+      if (Option.isNone(link)) return (yield* fs.exists(portal)) ? "conflict" : "missing";
+      const target = yield* fs
+        .realPath(portal)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      if (target === null) return "dangling";
+      const expected = yield* fs
+        .realPath(entry.portal)
+        .pipe(
+          Effect.catchReason("PlatformError", "NotFound", () =>
+            Effect.succeed(path.resolve(entry.portal)),
+          ),
+        );
+      return target === expected && (yield* fs.stat(target)).type === "Directory"
+        ? "ready"
+        : "conflict";
+    });
+    const before = yield* portalState;
+    if (before === "ready" && !entry.conflict) return;
+    if (before === "conflict" || entry.conflict) {
+      yield* Effect.logWarning(
+        "Conflicting .work entry; expected a Canix project portal. Left untouched.",
+        {
+          worktreePath,
+          repo,
+          expectedPortal: entry.portal,
+          conflict: entry.conflict ?? undefined,
+        },
+      );
+      return;
+    }
+    const code = yield* spawner
+      .exitCode(
+        ChildProcess.make("canix", ["workspace", "portal", "--path", worktreePath, "--apply"], {
+          cwd: worktreePath,
+          env,
+          extendEnv: true,
+          stdin: "ignore",
+          forceKillAfter: "1 second",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      )
+      .pipe(
+        Effect.timeout("15 seconds"),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+      );
+    const after = yield* portalState;
+    if (code !== 0 || after !== "ready") {
+      yield* Effect.logWarning("Canix worktree portal repair failed; no verified .work portal.", {
+        worktreePath,
+        repo,
+        expectedPortal: entry.portal,
+        code,
+        portalState: after,
+      });
+    }
+  },
+  (effect, worktreePath) =>
+    effect.pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not verify the Canix worktree portal.", { worktreePath, cause }),
+      ),
+    ),
+);
 
 const KEEP_PER_REPOSITORY = 3;
 // Moving a cached checkout costs about 0.1 ms per changed file when a worktree is created, while

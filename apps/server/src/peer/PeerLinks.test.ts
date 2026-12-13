@@ -116,14 +116,13 @@ const serveApart = (descriptor: ExecutionEnvironmentDescriptor) =>
     Effect.flatMap((server) => serveB(descriptor).pipe(Effect.provideContext(server))),
   );
 
-it.effect("probes only explicitly requested mesh peers and preserves their admission result", () =>
+it.effect("reports native mesh status when available", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const a = yield* makeA(laptop);
-      const input = { peerId: "unlisted", address: "/ip4/192.0.2.1/udp/3774/quic-v1" };
       expect(yield* a.links.meshStatus()).toEqual(Option.none());
-      expect(yield* a.links.probeMeshPeer(input)).toEqual(Option.none());
       const mesh = Layer.mock(CanicodeNativeClient)({
+        hasTransport: true,
         allowedCidrs: undefined,
         peerMeshStatus: () =>
           Effect.succeed({
@@ -131,8 +130,6 @@ it.effect("probes only explicitly requested mesh peers and preserves their admis
             listenAddrs: ["/ip4/192.0.2.2/udp/3774/quic-v1"],
             allowlist: ["listed"],
           }),
-        peerMeshPing: ({ peerId }) =>
-          Effect.succeed({ ok: false, peerId, error: "peer is not allowlisted" }),
       });
       expect(yield* a.links.meshStatus().pipe(Effect.provide(mesh))).toEqual(
         Option.some({
@@ -140,9 +137,6 @@ it.effect("probes only explicitly requested mesh peers and preserves their admis
           listenAddrs: ["/ip4/192.0.2.2/udp/3774/quic-v1"],
           allowlist: ["listed"],
         }),
-      );
-      expect(yield* a.links.probeMeshPeer(input).pipe(Effect.provide(mesh))).toEqual(
-        Option.some({ ok: false, peerId: "unlisted", error: "peer is not allowlisted" }),
       );
     }),
   ),

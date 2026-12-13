@@ -13,9 +13,7 @@
         "role": "leaf",
         "write_scope": {
           "isolation": "shared_workspace",
-          "paths": [
-            "src/a/"
-          ]
+          "paths": ["src/a/"]
         }
       },
       {
@@ -23,9 +21,7 @@
         "role": "leaf",
         "write_scope": {
           "isolation": "shared_workspace",
-          "paths": [
-            "src/b/"
-          ]
+          "paths": ["src/b/"]
         }
       }
     ]

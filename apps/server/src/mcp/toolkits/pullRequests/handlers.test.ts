@@ -779,7 +779,7 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("reads an Azure DevOps PR by number at its organization and project", () =>
+  it.effect("requires an explicit PR URL for a retired Azure DevOps remote", () =>
     Effect.gen(function* () {
       const asked: Array<PullRequestRef> = [];
       const harness = yield* makeHarness({
@@ -800,16 +800,9 @@ describe("source control tools", () => {
           activity: () => Effect.succeed(activity),
         },
       });
-      const result = yield* harness.call("pull_request_read", { number: 123 });
-      expect(result).toMatchObject({
-        host: "dev.azure.com",
-        repository: "contoso/project/_git/repo",
-        number: 123,
-        url: "https://dev.azure.com/contoso/project/_git/repo/pullrequest/123",
-      });
-      expect(asked).toMatchObject([
-        { host: "dev.azure.com", repository: "contoso/project/_git/repo", number: 123 },
-      ]);
+      const error = yield* harness.call("pull_request_read", { number: 123 }).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PullRequestUrlUnavailableError" });
+      expect(asked).toEqual([]);
     }),
   );
 

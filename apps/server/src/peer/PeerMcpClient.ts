@@ -34,6 +34,11 @@ export interface PeerCallLimits {
   readonly interactionMode: ProviderInteractionMode;
 }
 
+// Keep provenance off the wire: a local failure can have the same code and message.
+const peerToolFailures = new WeakSet<OrchestratorMcpFailure>();
+
+export const isPeerToolFailure = (failure: OrchestratorMcpFailure) => peerToolFailures.has(failure);
+
 /**
  * Calls a linked environment's T3 MCP tools as this environment's outside
  * agent. Each call carries the calling agent's limits in `T3-Mode-Limit`, so
@@ -342,16 +347,16 @@ const make = Effect.gen(function* () {
       if (body.result.isError === true) {
         // A refusal keeps the peer's own code, so the agent sees why it was refused.
         const refused = decodeFailure(text);
+        if (Option.isSome(refused)) {
+          const failure = new OrchestratorMcpFailure(refused.value);
+          peerToolFailures.add(failure);
+          return Result.fail(failure);
+        }
         return Result.fail(
-          refused._tag === "Some"
-            ? new OrchestratorMcpFailure({
-                code: refused.value.code,
-                message: refused.value.message,
-              })
-            : new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: text || "The linked environment refused the call.",
-              }),
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: text || "The linked environment refused the call.",
+          }),
         );
       }
       const success = Schema.fromJsonString(input.success);

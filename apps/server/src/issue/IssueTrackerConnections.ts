@@ -179,7 +179,9 @@ const make = Effect.gen(function* () {
     ),
   }).pipe(
     Effect.map(({ trackers, accounts, bindings: bound }) => {
-      const all = [...bound];
+      const all = [...bound].filter(([, binding]) =>
+        registry.standalone.some(({ kind }) => kind === binding.tracker),
+      );
       return {
         trackers,
         accounts,

@@ -79,9 +79,7 @@
     "id": "H1-05",
     "feature": "H1",
     "title": "Observe cache behavior without guaranteeing hits",
-    "preconditions": [
-      "Two equivalent requests use a stable prefix and supported cache fields."
-    ],
+    "preconditions": ["Two equivalent requests use a stable prefix and supported cache fields."],
     "action": "Run a controlled integration request pair.",
     "expected": [
       "Actual cache telemetry is recorded when exposed; a miss is not fabricated as a hit or treated as guaranteed implementation failure."
@@ -117,9 +115,7 @@
     "id": "H1-07",
     "feature": "H1",
     "title": "Surface access and policy refusals without bypass loops",
-    "preconditions": [
-      "The provider returns a recognizable access or policy refusal."
-    ],
+    "preconditions": ["The provider returns a recognizable access or policy refusal."],
     "action": "Handle the response.",
     "expected": [
       "A typed blocker with original evidence is surfaced; the system neither labels it a false positive without evidence nor retries disguised prompts."
@@ -155,9 +151,7 @@
     "id": "H2-01",
     "feature": "H2",
     "title": "Translate policy into installed OMP configuration",
-    "preconditions": [
-      "An installed OMP version and its validated config schema are available."
-    ],
+    "preconditions": ["An installed OMP version and its validated config schema are available."],
     "action": "Generate or validate route-role configuration.",
     "expected": [
       "Only real supported config keys/roles are used; proposal-only aliases are translated explicitly or remain disabled."
@@ -174,9 +168,7 @@
     "id": "H2-02",
     "feature": "H2",
     "title": "Disable continuous advisor by default",
-    "preconditions": [
-      "Advisor capability exists in the installed harness."
-    ],
+    "preconditions": ["Advisor capability exists in the installed harness."],
     "action": "Start ordinary leaf and main sessions.",
     "expected": [
       "No per-turn advisor inference runs unless explicitly enabled for a separately budgeted purpose."
@@ -193,9 +185,7 @@
     "id": "H2-03",
     "feature": "H2",
     "title": "Constrain fallback chains",
-    "preconditions": [
-      "A primary or budget route becomes unavailable."
-    ],
+    "preconditions": ["A primary or budget route becomes unavailable."],
     "action": "Exercise configured fallback handling.",
     "expected": [
       "Fallback never selects a prohibited model, escalates beyond authorized effort or silently adds another provider."
@@ -212,9 +202,7 @@
     "id": "H2-04",
     "feature": "H2",
     "title": "Keep optional budget route optional",
-    "preconditions": [
-      "Budget route is not configured or cannot be verified."
-    ],
+    "preconditions": ["Budget route is not configured or cannot be verified."],
     "action": "Start the stack and dispatch ordinary work.",
     "expected": [
       "Primary work remains usable; budget selection reports unavailable without blocking unrelated work."
@@ -250,9 +238,7 @@
     "id": "H2-06",
     "feature": "H2",
     "title": "Validate startup without hidden spend",
-    "preconditions": [
-      "The provider catalog is missing required capabilities."
-    ],
+    "preconditions": ["The provider catalog is missing required capabilities."],
     "action": "Run readiness validation.",
     "expected": [
       "Unsupported routes are reported before task execution; validation uses declared/probed capabilities without unbounded inference or paid benchmarks."
@@ -288,9 +274,7 @@
     "id": "H3-02",
     "feature": "H3",
     "title": "Respect tighter provider limits",
-    "preconditions": [
-      "Local policy cap exceeds the active route's verified context limit."
-    ],
+    "preconditions": ["Local policy cap exceeds the active route's verified context limit."],
     "action": "Build the next request.",
     "expected": [
       "The tighter applicable limit governs; a configured 272000 policy ceiling is not treated as a universal provider fact."
@@ -307,9 +291,7 @@
     "id": "H3-03",
     "feature": "H3",
     "title": "Checkpoint at the soft boundary",
-    "preconditions": [
-      "A session approaches its configurable input/turn/duration soft threshold."
-    ],
+    "preconditions": ["A session approaches its configurable input/turn/duration soft threshold."],
     "action": "Complete a safe operation boundary.",
     "expected": [
       "A checkpoint is persisted with decisions, constraints, revision, artifacts, checks, retry state and next action before fresh continuation."
@@ -326,9 +308,7 @@
     "id": "H3-04",
     "feature": "H3",
     "title": "Stop safely at a hard boundary",
-    "preconditions": [
-      "The next model request cannot fit within the hard budget."
-    ],
+    "preconditions": ["The next model request cannot fit within the hard budget."],
     "action": "Attempt continuation.",
     "expected": [
       "No oversized request is sent; deterministic state/artifact capture permits a clean resume or visible budget blocker without requiring another over-budget model call."
@@ -369,9 +349,7 @@
     "id": "H3-06",
     "feature": "H3",
     "title": "Do not let spawning shrink caller history",
-    "preconditions": [
-      "The root is near its context cap and delegates several workers."
-    ],
+    "preconditions": ["The root is near its context cap and delegates several workers."],
     "action": "Attempt another root turn.",
     "expected": [
       "Root admission still accounts for its own full history and required returned evidence; delegation does not bypass compaction."
@@ -430,13 +408,9 @@
     "id": "H4-01",
     "feature": "H4",
     "title": "Strip leaf and reviewer delegation tools",
-    "preconditions": [
-      "Leaf and reviewer sessions are created."
-    ],
+    "preconditions": ["Leaf and reviewer sessions are created."],
     "action": "Inspect their tool schemas and attempt direct unauthorized delegation.",
-    "expected": [
-      "Delegation tools are absent and server-side authorization rejects raw calls."
-    ],
+    "expected": ["Delegation tools are absent and server-side authorization rejects raw calls."],
     "gate": "phase_2",
     "conformance": {
       "driver": "rust",
@@ -468,9 +442,7 @@
     "id": "H4-03",
     "feature": "H4",
     "title": "Disable inference-backed memory hooks for leaves",
-    "preconditions": [
-      "Five leaves start with subagent metadata."
-    ],
+    "preconditions": ["Five leaves start with subagent metadata."],
     "action": "Observe configured background memory/extraction hooks.",
     "expected": [
       "No extra inference-backed memory calls run for these leaves; necessary deterministic event and usage journals remain enabled."
@@ -487,9 +459,7 @@
     "id": "H4-04",
     "feature": "H4",
     "title": "Preserve role and lineage metadata on resume",
-    "preconditions": [
-      "A leaf resumes or is replaced after checkpoint."
-    ],
+    "preconditions": ["A leaf resumes or is replaced after checkpoint."],
     "action": "Initialize the replacement session.",
     "expected": [
       "Role, objective, owner, permission scope and memory policy remain correctly inherited; it does not become an unrestricted main session."
@@ -506,9 +476,7 @@
     "id": "H4-05",
     "feature": "H4",
     "title": "Keep essential evidence out of summary word count",
-    "preconditions": [
-      "A valid result references full deliverables and evidence artifacts."
-    ],
+    "preconditions": ["A valid result references full deliverables and evidence artifacts."],
     "action": "Validate its concise summary.",
     "expected": [
       "The summary cap applies to summary text; complete artifacts and structured required evidence are not silently cut."
@@ -525,9 +493,7 @@
     "id": "H4-06",
     "feature": "H4",
     "title": "Prevent role changes through model output",
-    "preconditions": [
-      "A leaf result claims it is now coordinator or approver."
-    ],
+    "preconditions": ["A leaf result claims it is now coordinator or approver."],
     "action": "Consume the result.",
     "expected": [
       "Authoritative role and permission remain server-owned; output claims cannot elevate them."
@@ -544,9 +510,7 @@
     "id": "H5-01",
     "feature": "H5",
     "title": "Offload oversized output with full evidence",
-    "preconditions": [
-      "A command produces a 5000-line log above the configured output threshold."
-    ],
+    "preconditions": ["A command produces a 5000-line log above the configured output threshold."],
     "action": "Capture its stdout/stderr.",
     "expected": [
       "The full authorized log is persisted and the model receives a bounded excerpt with artifact identity, exit status, sizes and explicit truncation."
@@ -563,9 +527,7 @@
     "id": "H5-02",
     "feature": "H5",
     "title": "Handle very long lines and non-text safely",
-    "preconditions": [
-      "A command emits one multi-megabyte line or invalid UTF-8 bytes."
-    ],
+    "preconditions": ["A command emits one multi-megabyte line or invalid UTF-8 bytes."],
     "action": "Capture output.",
     "expected": [
       "Byte limits apply independently of line count; raw evidence is preserved appropriately and rendered summaries are safely bounded."
@@ -582,9 +544,7 @@
     "id": "H5-03",
     "feature": "H5",
     "title": "Propagate artifact-write failure",
-    "preconditions": [
-      "Output offloading encounters disk exhaustion or storage error."
-    ],
+    "preconditions": ["Output offloading encounters disk exhaustion or storage error."],
     "action": "Finish the tool operation.",
     "expected": [
       "The runner reports evidence-storage failure and never claims the full log was saved; task acceptance respects missing required evidence."
@@ -601,9 +561,7 @@
     "id": "H5-04",
     "feature": "H5",
     "title": "Run heavy checks outside the main transcript",
-    "preconditions": [
-      "A full suite produces noisy output and several failures."
-    ],
+    "preconditions": ["A full suite produces noisy output and several failures."],
     "action": "Invoke the isolated full-check runner.",
     "expected": [
       "Root receives structured check status, failure signatures and artifact references, with exact code revision and command identity."
@@ -620,9 +578,7 @@
     "id": "H5-05",
     "feature": "H5",
     "title": "Preserve targeted versus full-check status",
-    "preconditions": [
-      "Targeted tests pass but a required broader suite has not run."
-    ],
+    "preconditions": ["Targeted tests pass but a required broader suite has not run."],
     "action": "Request acceptance.",
     "expected": [
       "The result distinguishes passed targeted checks from unrun full checks; no inference of broader success occurs."
@@ -639,9 +595,7 @@
     "id": "H5-06",
     "feature": "H5",
     "title": "Scope artifact access and redact summaries",
-    "preconditions": [
-      "A permitted log contains sensitive values or unrelated paths."
-    ],
+    "preconditions": ["A permitted log contains sensitive values or unrelated paths."],
     "action": "Offload and summarize the log.",
     "expected": [
       "Artifacts retain authorized access controls; summaries do not expose credentials or unrelated private contents, and any redaction is explicit."
@@ -677,9 +631,7 @@
     "id": "H6-02",
     "feature": "H6",
     "title": "Respect explicit visual requirements",
-    "preconditions": [
-      "The user explicitly requested a bell motif or corner audio control."
-    ],
+    "preconditions": ["The user explicitly requested a bell motif or corner audio control."],
     "action": "Evaluate the visual heuristic.",
     "expected": [
       "The explicit brief takes precedence and the heuristic does not rewrite or block the requested design."
@@ -696,9 +648,7 @@
     "id": "H6-03",
     "feature": "H6",
     "title": "Avoid backend and lexical false positives",
-    "preconditions": [
-      "A backend task includes a notification bell identifier or quoted phrase."
-    ],
+    "preconditions": ["A backend task includes a notification bell identifier or quoted phrase."],
     "action": "Run stream/post-check rules.",
     "expected": [
       "Visual rules are not applied outside their task scope; a keyword alone is not treated as a semantic design defect."
@@ -715,9 +665,7 @@
     "id": "H6-04",
     "feature": "H6",
     "title": "Do not corrupt structured stream payloads",
-    "preconditions": [
-      "A rule match appears inside streamed JSON tool arguments."
-    ],
+    "preconditions": ["A rule match appears inside streamed JSON tool arguments."],
     "action": "Process the stream.",
     "expected": [
       "The rule never edits token fragments inside tool JSON; complete proposals are validated before any authorized effect."
@@ -734,9 +682,7 @@
     "id": "H6-05",
     "feature": "H6",
     "title": "Bound corrective interventions",
-    "preconditions": [
-      "The same heuristic matches repeatedly in a phase."
-    ],
+    "preconditions": ["The same heuristic matches repeatedly in a phase."],
     "action": "Apply the configured correction/cooldown policy.",
     "expected": [
       "Interventions are deduplicated and bounded; no unending regeneration loop occurs."
@@ -753,9 +699,7 @@
     "id": "H6-06",
     "feature": "H6",
     "title": "Record heuristic evidence honestly",
-    "preconditions": [
-      "A conditional design rule fires."
-    ],
+    "preconditions": ["A conditional design rule fires."],
     "action": "Display the intervention reason and outcome.",
     "expected": [
       "The record identifies a heuristic match and scope, not a proven defect or guaranteed token saving; rendered verification remains separate."

@@ -1,4 +1,4 @@
-import { digest, type Child } from "../orchestration-v2/CoreLedger.ts";
+import { digest, isUnrestrictedWriteScope, type Child } from "../orchestration-v2/CoreLedger.ts";
 import {
   CommandId,
   ProviderDriverKind,
@@ -202,6 +202,7 @@ function promptTitle(prompt: string): string {
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
+  readonly driver: ProviderDriverKind;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
 }
 
@@ -345,11 +346,11 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
 }
 
 /**
- * Large catalogs (OpenCode, Cursor, Pi) can list hundreds of models, so agents
+ * Large catalogs (OpenCode and Pi) can list hundreds of models, so agents
  * get a short list by default and search for the rest. These providers have
  * small official catalogs, so all their current models are listed.
  */
-const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
+const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 const LISTED_MODEL_LIMIT = 8;
 
 /**
@@ -2109,7 +2110,7 @@ const make = Effect.gen(function* () {
   const assertTargetEnabledForProject = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread">,
     commandId: CommandId,
-    target: ResolvedTarget,
+    target: Pick<ResolvedTarget, "modelSelection">,
   ) =>
     threadManagement
       .assertProviderInstanceEnabled({
@@ -2433,11 +2434,15 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const isDelegationEffort = (option: ProviderOptionSelection) =>
+    /(?:effort|thought_level|thinking)$/i.test(option.id);
+
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly requireUnambiguousModel?: boolean;
+    readonly skipInheritedEffort?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -2619,6 +2624,9 @@ const make = Effect.gen(function* () {
           inheritanceDescriptors,
         )
       : undefined;
+    if (input.skipInheritedEffort && options?.some(isDelegationEffort)) {
+      options = options.filter((option) => !isDelegationEffort(option));
+    }
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
         (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
@@ -2636,6 +2644,7 @@ const make = Effect.gen(function* () {
     }
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+      driver: provider.driver,
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
   });
@@ -3774,11 +3783,23 @@ const make = Effect.gen(function* () {
         ) {
           return yield* failure("capability_denied", "DELEGATION_DENIED");
         }
+        if (nested && core) {
+          yield* core.checkDelegatedRuntime(parent.thread.id).pipe(Effect.mapError(refusal));
+        }
         const batch = request.children;
         if (batch && (!core || batch.length < 1 || batch.length > 32 || request.mode === "wait")) {
           return yield* failure(
             "invalid_request",
             "Expected 1–32 asynchronous children and a durable delegation service.",
+          );
+        }
+        if (
+          (request.writeScope && !isUnrestrictedWriteScope(request.writeScope)) ||
+          batch?.some((child) => child.writeScope && !isUnrestrictedWriteScope(child.writeScope))
+        ) {
+          return yield* failure(
+            "capability_denied",
+            "The provider cannot enforce a read-only or path-restricted delegation.",
           );
         }
         const dispatchKey = yield* requestKey(request.clientRequestId);
@@ -3922,43 +3943,47 @@ const make = Effect.gen(function* () {
               : input.role === "review" || input.role === "reviewer"
                 ? "reviewer"
                 : "leaf";
-          const requestedEffort =
-            input.target?.options?.find((o) => /(?:effort|thought_level|thinking)$/i.test(o.id))
-              ?.value ?? "medium";
-          const policy =
-            core && !isRetryOfAcceptedDelegation && typeof requestedEffort === "string"
-              ? yield* core.policy
-                  .plan(
-                    derive.delegatedTaskThread({ commandId }),
-                    input.target?.model,
-                    role,
-                    requestedEffort,
-                    !!input.grantRef,
-                    input.writeScope?.isolation === "read_only" &&
-                      input.runtimeMode === "approval-required" &&
-                      input.interactionMode === "plan",
-                    parent.thread.id,
-                  )
-                  .pipe(Effect.mapError(refusal))
+          const planChild = (sink: NonNullable<typeof core>, effort: string) =>
+            sink.policy
+              .plan(
+                derive.delegatedTaskThread({ commandId }),
+                input.target?.model,
+                role,
+                effort,
+                !!input.grantRef,
+                // Only enforced isolation can attest to a read-only reviewer.
+                false,
+                parent.thread.id,
+                Option.getOrUndefined(fileSystemOption),
+              )
+              .pipe(Effect.mapError(refusal));
+          // Automatic routing needs an effort before it can pick a model. An
+          // explicit model instead uses the effort of the resolved selection.
+          const requestedEffort = input.target?.options?.find(isDelegationEffort)?.value;
+          const routingEffort = requestedEffort ?? "medium";
+          const routeFirst = input.target?.model === undefined && typeof routingEffort === "string";
+          const autoPolicy =
+            core && !isRetryOfAcceptedDelegation && routeFirst
+              ? yield* planChild(core, routingEffort)
               : undefined;
-          const plannedTarget =
-            policy && input.target?.model === undefined
-              ? { ...input.target, model: policy.admission.plan.model }
-              : input.target;
+          const plannedTarget = autoPolicy
+            ? { ...input.target, model: autoPolicy.admission.plan.model }
+            : input.target;
           const resolveChild = Effect.fn("OrchestratorMcpService.resolveChild")(function* () {
-            const fresh = yield* resolveTargetRechecking({
+            return yield* resolveTargetRechecking({
               parent,
               target: plannedTarget,
               requireUnambiguousModel: true,
+              skipInheritedEffort: autoPolicy !== undefined && requestedEffort === undefined,
               providers: yield* loadProviders,
               cwd: project?.workspaceRoot ?? (yield* parentWorkspaceCwd(parent)),
               preserveMachineModels: !scoped && input.isolation === "worktree",
             });
-            return fresh;
           });
           const target = isRetryOfAcceptedDelegation
             ? {
                 modelSelection: parent.thread.modelSelection,
+                driver: undefined,
                 supportedRuntimeModes: undefined,
               }
             : yield* resolveChild();
@@ -4056,12 +4081,10 @@ const make = Effect.gen(function* () {
           }
           const parentNodeId = parentRun.rootNodeId;
           const selection = target.modelSelection;
-          const efforts = selection.options?.filter((o) =>
-            /(?:effort|thought_level|thinking)$/i.test(o.id),
-          );
+          const efforts = selection.options?.filter(isDelegationEffort);
           if (efforts && efforts.length > 1)
             return yield* failure("capability_denied", "AMBIGUOUS_EFFORT");
-          const effort = efforts?.[0]?.value ?? "medium";
+          const effort = ProviderRegistry.delegationEffort(target.driver, efforts?.[0]);
           if (
             typeof effort !== "string" ||
             (!isRetryOfAcceptedDelegation &&
@@ -4077,7 +4100,14 @@ const make = Effect.gen(function* () {
               "invalid_request",
               "Write scope and checkout isolation disagree.",
             );
-          if (policy && (requestedEffort !== effort || selection.model !== plannedTarget?.model))
+          const policy =
+            core && !isRetryOfAcceptedDelegation && !routeFirst
+              ? yield* planChild(core, effort)
+              : autoPolicy;
+          if (
+            policy &&
+            (policy.admission.input.effort !== effort || selection.model !== plannedTarget?.model)
+          )
             return yield* failure("capability_denied", "STALE_CAPABILITY");
           if (
             policy &&
@@ -4117,8 +4147,9 @@ const make = Effect.gen(function* () {
               if (core && !isRetryOfAcceptedDelegation) {
                 const live = yield* resolveChild();
                 if (
+                  live.driver !== target.driver ||
                   digest({ selection: live.modelSelection, modes: live.supportedRuntimeModes }) !==
-                  child.capability
+                    child.capability
                 )
                   return yield* failure(
                     "capability_denied",
@@ -4155,7 +4186,23 @@ const make = Effect.gen(function* () {
                     Paperclip.AuthorizedDelegationParent,
                     scoped ? parent.thread.id : undefined,
                   ),
+                  Effect.tapError((error) =>
+                    core && !isRetryOfAcceptedDelegation
+                      ? core.ledger.rejectLaunch(
+                          parent.thread.id,
+                          commandId,
+                          child.id,
+                          error._tag === "ThreadManagementProviderInstanceDisabledError"
+                            ? "provider_disabled"
+                            : error._tag === "OrchestratorThreadAboveModeLimitError" ||
+                                error._tag === "OrchestratorRuntimeModeAboveCeilingError"
+                              ? "runtime_mode_refused"
+                              : null,
+                        )
+                      : Effect.void,
+                  ),
                   Effect.mapError((error) =>
+                    isThreadManagementError(error) &&
                     error._tag === "ThreadManagementProviderInstanceDisabledError"
                       ? threadManagementFailure(error)
                       : delegationFailure(error),
@@ -5054,6 +5101,7 @@ const make = Effect.gen(function* () {
             Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
+          ...(input.untilScopedStopSettled === true ? { untilScopedStopSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -5110,6 +5158,7 @@ const make = Effect.gen(function* () {
           : {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
+        ...(result.scopedStopSettled === true ? { scopedStopSettled: true } : {}),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
@@ -5118,6 +5167,14 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
       const key = yield* requestKey(input.clientRequestId);
+      const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+      const refusalFailure = (refusal: DispatchModeRefusal) =>
+        failure(
+          refusal.mode === "runtime"
+            ? "runtime_mode_escalation_denied"
+            : "interaction_mode_escalation_denied",
+          `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
+        );
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
@@ -5135,7 +5192,6 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
@@ -5156,16 +5212,7 @@ const make = Effect.gen(function* () {
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>
-              refusal === undefined
-                ? stopFailed(error)
-                : Effect.fail(
-                    failure(
-                      refusal.mode === "runtime"
-                        ? "runtime_mode_escalation_denied"
-                        : "interaction_mode_escalation_denied",
-                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
-                    ),
-                  ),
+              refusal === undefined ? stopFailed(error) : Effect.fail(refusalFailure(refusal)),
             ),
           ),
         );
@@ -5186,26 +5233,50 @@ const make = Effect.gen(function* () {
           status: interrupted === undefined ? "no_active_run" : "interrupt_requested",
         } satisfies OrchestratorMcpThreadInterruptResult;
       }
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-interrupt" });
+      const reason = agentStopReason(input.reason);
       const result = yield* threadManagement
         .interruptThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-interrupt",
-          }),
+          commandId,
           threadId: input.threadId,
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
-          reason: agentStopReason(input.reason),
+          ...(input.runId === undefined ? {} : { runId: input.runId, followRestart: true }),
+          reason,
         })
         .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+          Effect.tap((result) =>
+            Effect.gen(function* () {
+              if (input.runId === undefined) return;
+              yield* threadManagement.stopDelegatedTasks({
+                threadId: input.threadId,
+                runId: input.runId,
+                commandId,
+                reason,
+              });
+              if (result.type !== "no_active_run" && result.run.id !== input.runId) {
+                yield* threadManagement.stopDelegatedTasks({
+                  threadId: input.threadId,
+                  runId: result.run.id,
+                  commandId: CommandId.make(`${commandId}:continuation:${result.run.id}`),
+                  reason,
+                });
+              }
+            }),
+          ),
+          Effect.provideService(DispatchModeLimit, { ...limits, refused }),
+          Effect.catch((error) =>
+            Effect.flatMap(Ref.get(refused), (refusal) =>
+              Effect.fail(
+                refusal !== undefined
+                  ? refusalFailure(refusal)
+                  : isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
+              ),
+            ),
           ),
         );
       if (result.type === "no_active_run") {
@@ -5219,6 +5290,16 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run.id,
         status: result.type === "already_terminal" ? result.run.status : "interrupt_requested",
+        ...(result.type === "interrupt_requested" &&
+        result.run.status === "queued" &&
+        result.dispatch.storedEvents.some(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === result.run.id &&
+            event.payload.status === "cancelled",
+        )
+          ? { queuedCancelled: true, scopedStopSettled: true }
+          : {}),
       } satisfies OrchestratorMcpThreadInterruptResult;
     }),
   });

@@ -2,7 +2,6 @@ packages:
   - apps/*
   - "!apps/mobile-nitro"
   - evals
-  - infra/*
   - oxlint-plugin-t3code
   - packages/*
   - scripts
@@ -20,22 +19,12 @@ allowBuilds:
   "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz": true
   sharp: true
   utf-8-validate: false
-  workerd: false
 
 catalog:
-  "@alchemy.run/axiom": 2.0.0-beta.85
-  "@alchemy.run/cloudflare": 2.0.0-beta.85
-  "@alchemy.run/drizzle": 2.0.0-beta.85
-  "@alchemy.run/planetscale": 2.0.0-beta.85
-  "@alchemy.run/test": 2.0.0-beta.85
-  "@clerk/backend": 3.36.0
   "@clerk/clerk-js": 6.50.1
   "@clerk/expo": 4.18.1
   "@clerk/react": 6.20.1
   "@clerk/shared": 4.53.0
-  # Must match the version alchemy depends on: the relay overrides its
-  # Cloudflare retry policy through this package's Retry service.
-  "@distilled.cloud/cloudflare": 1.0.0-rc.18
   "@effect/atom-react": 4.2.0
   "@effect/graphql-generator": 4.2.0
   "@effect/openapi-generator": 4.2.0
@@ -43,7 +32,6 @@ catalog:
   "@effect/platform-node": 4.2.0
   "@effect/platform-node-shared": 4.2.0
   "@effect/sql-pg": 4.2.0
-  "@effect/sql-sqlite-do": 4.2.0
   "@effect/vitest": 4.2.0
   "@formatjs/intl-displaynames": 6.8.13
   "@formatjs/intl-getcanonicallocales": 2.5.6
@@ -59,17 +47,14 @@ catalog:
   "@tailwindcss/oxide": 4.3.3
   "@tailwindcss/vite": 4.3.3
   "@types/node": 24.12.4
-  "@types/plist": 3.0.5
   "@types/react": ~19.3.0
   "@types/react-dom": ~19.3.0
   "@types/ws": 8.18.2
-  alchemy: 2.0.0-beta.85
   effect: 4.2.0
   jose: 6.2.2
   jsonc-parser: 3.3.1
   lightningcss: 1.33.0
   pele: ^1.8.0
-  plist: 3.1.1
   react: 19.3.0
   react-dom: 19.3.0
   tailwindcss: 4.3.3
@@ -106,12 +91,10 @@ overrides:
   micromark-extension-llm-math: 3.1.0
   micromark: 4.0.2
   mdast-util-to-hast: 13.2.1
-  alchemy: "catalog:"
   expo-audio: 58.0.12
   expo-network: 58.0.5
   expo-quick-actions: 6.0.2
   "@clerk/expo-native-components": 1.0.0
-  "@cursor/sdk": 1.5.5
   expo-sharing: 58.0.23
   expo-widgets: 58.0.29
   "@ff-labs/fff-node": 0.11.0
@@ -137,9 +120,6 @@ overrides:
   # Move this with @react-navigation/native: an older core than it requires crashes
   # every native stack at launch.
   "@react-navigation/core": 7.24.0
-  # @cloudflare/unenv-preset peers on this exact version, but alchemy's runtime
-  # takes a caret range, so lockfile-free installs drift to a newer prerelease.
-  unenv: 2.0.0-rc.24
   # The dbus-next patch drops usocket from the package, but pnpm resolves from the
   # registry manifest, so the edge has to be cut here as well.
   "dbus-next>usocket": "-"
@@ -152,7 +132,6 @@ overrides:
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-linux-x64-musl": "-"
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-win32-arm64": "-"
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-win32-x64": "-"
-  "@clerk/backend": "catalog:"
   "@clerk/clerk-js": "catalog:"
   "@clerk/clerk-js>@base-org/account": "-"
   "@clerk/clerk-js>@coinbase/wallet-sdk": "-"
@@ -201,11 +180,6 @@ overrides:
   vite: "catalog:"
   vite-plus: "catalog:"
   yaml: "catalog:"
-  # @vercel/routing-utils pins exactly 6.1.0, which has a ReDoS advisory (GHSA-9wv6-86v2-598j).
-  "@vercel/routing-utils>path-to-regexp": 6.3.0
-  # zod 3 has a high advisory (GHSA-mrhx-c7xc-m3w5) fixed only in 4.6.6. @vercel/config only
-  # builds a z.object of z.string().regex() and calls parse, which zod 4 keeps unchanged.
-  "@vercel/config>zod": 4.6.7
 
 packageExtensions:
   # Our patch makes @effect/vitest import vite-plus/test. A catalog: spec here
@@ -235,7 +209,6 @@ patchedDependencies:
   # Kotlin 2.3 cannot reify setIcon's inferred String/Boolean/null intersection.
   expo-quick-actions@6.0.2: patches/expo-quick-actions@6.0.2.patch
   "@clerk/expo-native-components@1.0.0": patches/@clerk__expo-native-components@1.0.0.patch
-  "@alchemy.run/test@2.0.0-beta.85": patches/@alchemy.run__test@2.0.0-beta.85.patch
   "@effect/vitest@4.2.0": patches/@effect__vitest@4.2.0.patch
   expo-sharing@58.0.23: patches/expo-sharing@58.0.23.patch
   expo-widgets@58.0.29: patches/expo-widgets@58.0.29.patch
@@ -262,16 +235,9 @@ patchedDependencies:
   # Android: a Compose host that requests layout in a mount (a new screen's app bar) is laid out
   # before that frame is drawn, instead of a frame later.
   expo-modules-core@58.1.0: patches/expo-modules-core@58.1.0.patch
-  # Observe the owned host exit independently of descendants retaining its stdio.
-  "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch
   # The spawner takes an injected spawn function (and uses it for taskkill) so Windows launches
   # can run on worker threads: apps/server/src/process/SpawnWorker.ts.
   "@effect/platform-node-shared@4.2.0": patches/@effect__platform-node-shared@4.2.0.patch
-  # Preserve resume for runs saved before 1.5.4. Report startup phases and keep background
-  # shells alive for the host. Refresh model lists on a miss and clone marketplace caches sparsely.
-  "@cursor/sdk@1.5.5": patches/@cursor__sdk@1.5.5.patch
-  # A failed Artifacts.cached effect hangs every later caller: https://github.com/alchemy-run/alchemy/issues/2981
-  alchemy@2.0.0-beta.85: patches/alchemy@2.0.0-beta.85.patch
   # Android: a marker orient other than "auto" or a number (auto-start-reverse) no longer throws.
   react-native-svg@15.16.1: patches/react-native-svg@15.16.1.patch
   # Android: double-tap zoom no longer cancels itself, and taps near a link open it.
@@ -323,12 +289,6 @@ permissions:
   expo-sqlite:
     skills: false
 
-# @cursor/sdk finds its platform package (sandbox helper, rg, tree-sitter) by
-# walking up from the entry script for node_modules/@cursor/sdk-<platform>-<arch>.
-# pnpm keeps optional deps inside the virtual store, so hoist it to the root.
-publicHoistPattern:
-  - "@cursor/sdk-*"
-
 minimumReleaseAgeExclude:
   - "@legendapp/list@3.9.0"
   - "@effect/tsgo-darwin-arm64@0.67.1"
@@ -342,12 +302,6 @@ minimumReleaseAgeExclude:
   - "@anthropic-ai/claude-agent-sdk@0.3.321"
   - "@pierre/diffs@1.7.0-beta.4"
   - "@pierre/highlights@0.5.0"
-  - "@cursor/sdk-darwin-arm64@1.5.5"
-  - "@cursor/sdk-darwin-x64@1.5.5"
-  - "@cursor/sdk-linux-arm64@1.5.5"
-  - "@cursor/sdk-linux-x64@1.5.5"
-  - "@cursor/sdk-win32-x64@1.5.5"
-  - "@cursor/sdk@1.5.5"
   - "@effect/atom-react@4.2.0"
   - "@effect/graphql-generator@4.2.0"
   - "@effect/openapi-generator@4.2.0"

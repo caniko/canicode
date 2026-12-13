@@ -1,8 +1,4 @@
-import type {
-  EnvironmentId,
-  IssueTrackerConnectionList,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { resolveIssueLinkTarget } from "@t3tools/client-runtime/issue-links";
 import { useNavigate } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
@@ -28,12 +24,11 @@ export function useOpenIssueLink(
     Partial<Pick<MouseEvent<HTMLElement>, "shiftKey" | "altKey">>,
   targetUrl: string,
   targetEnvironmentId?: EnvironmentId,
-  trackers?: IssueTrackerConnectionList,
 ) => boolean {
   const allProjects = useProjects();
   const serverConfigs = useServerConfigs();
   const navigate = useNavigate();
-  return (event, targetUrl, targetEnvironmentId, trackers) => {
+  return (event, targetUrl, targetEnvironmentId) => {
     // Shift and Alt keep their browser meaning (new window, download), as on commit links.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
     const resolvedPanelRef = panelRef ?? threadRef;
@@ -44,7 +39,6 @@ export function useOpenIssueLink(
     const target = resolveIssueLinkTarget({
       url: targetUrl,
       projects: allProjects.filter((project) => project.environmentId === environmentId),
-      trackers,
     });
     if (target === null) return false;
     event.preventDefault();

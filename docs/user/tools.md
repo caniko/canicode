@@ -7,8 +7,8 @@ never into settings.json. You can also edit the environment's `<t3-home>/userdat
 (`~/.t3/userdata/settings.json` by default) yourself. T3 Code reads the file as soon as it's saved.
 Agent sessions get the change when they next start.
 
-**Found in your agents** in Settings → Tools lists the servers Claude, Codex, Grok Build, Kiro,
-Antigravity and fx load from their own config files on that environment. **Add to T3 Code** copies one
+**Found in your agents** in Settings → Tools lists the servers Claude, Codex, and Antigravity
+load from their own config files. **Add to T3 Code** copies one
 into T3 Code's list, so every agent gets it. `${NAME}` references come along; keys and other values
 written into the agent's config don't, so the form asks for them again. T3 Code never changes those
 files. A server that signs in with OAuth needs signing in again in T3 Code.
@@ -74,11 +74,10 @@ Set `"enabled": false` on a server to switch it off without removing it. The nam
 `t3-code-direct` are taken by T3 Code's own servers.
 
 These servers come on top of the ones each agent loads from its own config, which T3 Code never
-edits. Claude, Codex, Grok Build, OpenCode and the ACP agents (such as Kiro and Antigravity) get
-them. An ACP agent that doesn't support URL servers gets only the command ones, plus the servers
-T3 Code signed in to through the MCP gateway. OpenCode 1.x gets
-them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
-supported yet.
+edits. Claude, Codex, OpenCode, and ACP agents (including Antigravity) get them. An ACP agent
+that doesn't support URL servers gets only the command ones and servers connected through the
+MCP gateway. OpenCode 1.x only gets them when T3 Code starts the server, not when you set a URL.
+Pi doesn't support them.
 
 ## Skills
 

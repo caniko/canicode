@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-02T21:00:00Z",
+  "updatedAt": "2026-12-07T16:05:50Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -30,16 +30,6 @@
         { "range": ">=2.1.280", "status": "supported" },
         { "range": ">=2.1.111 <2.1.280", "status": "graceful" },
         { "range": "<2.1.111", "status": "unsupported" }
-      ]
-    },
-    {
-      "driver": "cursor",
-      "t3CodeRange": ">=0.0.42",
-      "versionPattern": "^(\\d{4}\\.\\d{2}\\.\\d{2})-[a-f0-9]+$",
-      "recommendedRange": ">=2026.05.09",
-      "ranges": [
-        { "range": ">=2026.05.09", "status": "supported" },
-        { "range": "<2026.05.09", "status": "unknown" }
       ]
     },
     {
@@ -88,37 +78,12 @@
       ]
     },
     {
-      "driver": "kiro",
-      "t3CodeRange": ">=0.0.46",
-      "recommendedRange": ">=2.27.0",
-      "ranges": [{ "range": ">=2.27.0", "status": "supported" }]
-    },
-    {
       "driver": "pi",
       "t3CodeRange": ">=0.0.46",
       "recommendedRange": ">=1.0.0",
       "ranges": [
         { "range": ">=0.84.3", "status": "supported" },
         { "range": "<0.84.3", "status": "broken" }
-      ]
-    },
-    {
-      "driver": "muse",
-      "t3CodeRange": ">=0.0.46",
-      "versionPattern": "^(\\d+\\.\\d+\\.\\d+)-R\\d+(?:\\.\\d+)?$",
-      "recommendedRange": ">=1.4.2",
-      "ranges": [
-        { "range": ">=1.4.2", "status": "supported" },
-        { "range": "<1.4.2", "status": "unknown" }
-      ]
-    },
-    {
-      "driver": "fx",
-      "t3CodeRange": ">=0.0.46",
-      "recommendedRange": ">=0.0.13",
-      "ranges": [
-        { "range": ">=0.0.13", "status": "supported" },
-        { "range": "<0.0.13", "status": "unsupported" }
       ]
     }
   ],

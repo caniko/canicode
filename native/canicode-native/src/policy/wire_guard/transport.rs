@@ -22,8 +22,35 @@ const HOST: &str = "api.openai.com";
 pub(crate) struct Open {
     binary: String,
     runtime_mode: String,
+    effort: Option<String>,
     model: Option<String>,
     admission: Option<String>,
+}
+
+impl Open {
+    fn bind_profile(&self, mut profile: Profile, governed: bool) -> Result<Profile> {
+        #[cfg(feature="policy-openai")]
+        if governed {
+            return bind(
+                crate::policy::openai::active()?,
+                profile,
+                self.model.as_deref().context("missing model")?,
+                self.effort.as_deref(),
+                self.admission.as_deref(),
+            );
+        }
+        ensure!(!governed && self.model.is_none() && self.admission.is_none(), "policy host mismatch");
+        if let Some(effort) = self.effort.as_deref() {
+            select_effort(&mut profile, effort)?;
+        }
+        Ok(profile)
+    }
+}
+
+fn select_effort(profile: &mut Profile, effort: &str) -> Result<()> {
+    ensure!(profile.allowed_efforts.iter().any(|e| e == effort), "UNAUTHORIZED_EFFORT");
+    profile.effort.replace_range(.., effort);
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -49,6 +76,8 @@ struct State {
     pending_tool: bool,
     failure: Option<&'static str>,
     usage: Option<Usage>,
+    requests: Vec<Value>,
+    seen_requests: BTreeSet<String>,
     effective: Option<String>,
     hint: Option<&'static str>,
     cancel: CancellationToken,
@@ -58,11 +87,15 @@ impl State {
     fn transition(&mut self, action: &str) -> Result<Value> {
         match action {
             "begin" if !self.active && !self.in_flight && self.failure.is_none() => {
+                if self.cancel.is_cancelled() { self.cancel = CancellationToken::new(); }
                 self.active = true;
+                self.pending_tool = false;
                 self.usage = None;
                 self.hint = None;
             }
-            "cancel" => {
+            "cancel" if !self.active => {}
+            "cancel" | "finish_cancelled" if self.active => {
+                if action == "finish_cancelled" { self.active = false; }
                 self.failure.get_or_insert("CANCELLED");
                 self.cancel.cancel();
             }
@@ -76,7 +109,13 @@ impl State {
             "close" => self.cancel.cancel(),
             _ => anyhow::bail!("invalid or retired wire turn"),
         }
-        Ok(json!({"failure":self.failure, "usage":self.usage, "effectiveEffort":self.effective, "visualHeuristic": self.hint}))
+        let mut reply = json!({"failure":self.failure, "usage":self.usage, "effectiveEffort":self.effective, "visualHeuristic": self.hint});
+        reply["requests"] = Value::Array(std::mem::take(&mut self.requests));
+        // Only a terminal ACP cancellation releases the fence, never a masked end_turn.
+        if action == "finish_cancelled" && self.failure == Some("CANCELLED") {
+            self.failure = None;
+        }
+        Ok(reply)
     }
 }
 
@@ -92,15 +131,7 @@ impl Sessions {
         ensure!(self.0.len() < 64, "wire session limit");
         let (profile, upstream) = tokio::task::spawn_blocking(move || {
             let profile: Profile = serde_json::from_slice(&std::fs::read(std::env::var_os("CANICODE_OMP_WIRE_PROFILE").context("wire profile unavailable")?)?)?;
-            #[cfg(feature="policy-openai")]
-            let profile = if std::env::var_os("CANICODE_POLICY_PACK").is_some() {
-                bind(profile, input.model.as_deref().context("missing model")?, input.admission.as_deref())?
-            } else {
-                ensure!(input.model.is_none() && input.admission.is_none(), "policy host mismatch");
-                profile
-            };
-            #[cfg(not(feature="policy-openai"))]
-            ensure!(input.model.is_none() && input.admission.is_none() && std::env::var_os("CANICODE_POLICY_PACK").is_none(), "pack unavailable");
+            let profile = input.bind_profile(profile, std::env::var_os("CANICODE_POLICY_PACK").is_some())?;
             profile.verify(&input.binary, &input.runtime_mode).map_err(anyhow::Error::msg)?;
             Ok::<_, anyhow::Error>((profile, Provider::load()?))
         }).await??;
@@ -202,6 +233,15 @@ fn error(status: u16, code: &'static str) -> Response<Full<Bytes>> {
         .body(Full::new(Bytes::from(json!({"error":{"code":code,"message":code}}).to_string()))).unwrap()
 }
 
+// Hyper can drop the handler when the agent disconnects during cancellation.
+struct InFlight<'a>(&'a Mutex<State>);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() { state.in_flight = false; }
+    }
+}
+
 impl<U: Upstream> Guard<U> {
     async fn handle(&self, req: HttpRequest<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
         if req.headers().get_all("authorization").iter().count() != 1 || !req.headers().get("authorization")
@@ -218,24 +258,20 @@ impl<U: Upstream> Guard<U> {
             state.in_flight = true;
             state.cancel.clone()
         };
+        let _in_flight = InFlight(&self.state);
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err("CANCELLED"),
             result = self.exchange(req) => result,
         };
         let Ok(mut state) = self.state.lock() else { return Ok(error(503, "WIRE_UNAVAILABLE")); };
-        state.in_flight = false;
         if state.cancel.is_cancelled() { return Ok(error(409, "CANCELLED")); }
         match result {
-            Ok((response, usage, effective)) => {
-                if let Some(total) = &mut state.usage { total.add(usage); } else { state.usage = Some(usage); }
-                state.effective = effective;
-                Ok(response)
-            }
+            Ok(response) => Ok(response),
             Err(code) => { state.failure = Some(code); Ok(error(400, code)) }
         }
     }
 
-    async fn exchange(&self, req: HttpRequest<Incoming>) -> Check<(Response<Full<Bytes>>, Usage, Option<String>)> {
+    async fn exchange(&self, req: HttpRequest<Incoming>) -> Check<Response<Full<Bytes>>> {
         if req.method() != "POST" || req.uri() != "/v1/responses" || req.uri().authority().is_some()
             || req.headers().get("host").is_none_or(|h| h != self.host.as_str()) || req.headers().contains_key("content-encoding") {
             return Err("UNVERIFIED_ROUTE");
@@ -259,40 +295,73 @@ impl<U: Upstream> Guard<U> {
             }
         }
         if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
-            tools.retain(|t| t["name"].as_str().is_none_or(|name|
-                !forbidden(name) && self.profile.tools.iter().any(|allowed| name == allowed)));
+            tools.retain(|t| t["name"].as_str().is_none_or(|name| self.profile.permits_tool(name)));
         }
         let mut session = self.history.lock().await;
         let (history, phase, hints) = &mut *session;
         let request = history.compile(&self.profile, body, None)?;
         let body = &request.body;
         self.profile.admit_count(*phase, 0)?;
+        let remaining = Duration::from_millis(self.profile.phase_budget.remaining_active_ms(*phase));
+        let count_limit = Duration::from_secs(30);
+        let count_timeout = if remaining <= count_limit { "HARD_CHECKPOINT_REQUIRED" } else { "COUNT_UNAVAILABLE" };
         let start = Instant::now();
-        let counted = timeout(Duration::from_secs(30), self.upstream.request("/v1/responses/input_tokens", Some(&request.count_input()))).await.map_err(|_| "COUNT_UNAVAILABLE")??;
+        let counted = timeout(remaining.min(count_limit), self.upstream.request("/v1/responses/input_tokens", Some(&request.count_input()))).await.map_err(|_| count_timeout)??;
         let tokens = serde_json::from_slice::<Value>(&counted).ok().and_then(|v| v["input_tokens"].as_u64()).filter(|n| *n > 0).ok_or("COUNT_UNAVAILABLE")?;
         phase.active_ms += start.elapsed().as_millis() as u64;
         self.profile.admit_count(*phase, tokens)?;
         let start = Instant::now();
         phase.turns += 1;
-        let mut bytes = timeout(Duration::from_millis(3_600_000 - phase.active_ms), self.upstream.request("/v1/responses", Some(body))).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??;
-        phase.active_ms += start.elapsed().as_millis() as u64;
+        let remaining = Duration::from_millis(self.profile.phase_budget.remaining_active_ms(*phase));
+        let mut bytes = timeout(remaining, self.upstream.request("/v1/responses", Some(body))).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??;
+        let submission_ms = start.elapsed().as_millis() as u64;
+        phase.active_ms += submission_ms;
         let stream = body["stream"] == true;
-        let mut response: Value = if stream { terminal(&bytes)? } else { serde_json::from_slice(&bytes).map_err(|_| "TRUNCATED_TRANSPORT")? };
+        let mut response: Value = if stream {
+            match terminal(&bytes) {
+                Ok(response) => response,
+                Err(code) => {
+                    if let Some(response) = failed_stream_receipt(&bytes) {
+                        if let Ok(id) = response_identity(&response, body) {
+                            self.record_receipt(&request, &response, id)?;
+                        }
+                    }
+                    return Err(code);
+                }
+            }
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| "TRUNCATED_TRANSPORT")?
+        };
         if matches!(request.mode, Mode::Background2h | Mode::Background8h) {
             let id = response["id"].as_str().ok_or("INVALID_PROVIDER_ID")?.to_owned();
-            let mut job = Job::new(request.mode, &id, None)?;
+            let mut job = Job::new(request.mode, &id, None)?
+                .with_phase_budget(self.profile.phase_budget, submission_ms);
             let path = format!("/v1/responses/{id}");
             while let Some(status @ ("queued" | "in_progress")) = response["status"].as_str() {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
-                bytes = timeout(Duration::from_secs(30), self.upstream.request(&path, None)).await.map_err(|_| "JOB_RECONCILIATION_REQUIRED")??;
-                job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
+                let remaining = self.profile.phase_budget.remaining_active_ms(*phase);
+                let poll = async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
+                    let bytes = timeout(Duration::from_secs(30), self.upstream.request(&path, None)).await.map_err(|_| "JOB_RECONCILIATION_REQUIRED")??;
+                    job.observe(phase, &id, status, start.elapsed().as_millis() as u64)?;
+                    Ok::<_, &'static str>(bytes)
+                };
+                bytes = if status == "in_progress" {
+                    timeout(Duration::from_millis(remaining), poll).await.map_err(|_| "HARD_CHECKPOINT_REQUIRED")??
+                } else {
+                    poll.await?
+                };
                 response = serde_json::from_slice(&bytes).map_err(|_| "TRUNCATED_TRANSPORT")?;
                 if response["id"] != id { return Err("UNVERIFIED_JOB"); }
             }
         }
+        let accounting = response_identity(&response, body).and_then(|id| {
+            self.record_receipt(&request, &response, id)?;
+            Ok(id)
+        });
         let hint = self.profile.inspect_output(hints, &response)?;
-        let usage = history.commit(&request, &response)?;
+        completed(&response, body)?;
+        history.accept(&request, &response, accounting?);
         {
             let mut state = self.state.lock().map_err(|_| "WIRE_UNAVAILABLE")?;
             state.pending_tool = response["output"].as_array().is_some_and(|items|
@@ -300,9 +369,40 @@ impl<U: Upstream> Guard<U> {
             if hint.is_some() { state.hint = hint; }
         }
         let content_type = if stream { "text/event-stream" } else { "application/json" };
-        let result = Response::builder().header("content-type", content_type).body(Full::new(bytes)).map_err(|_| "INVALID_RESPONSE")?;
-        Ok((result, usage, request.effective_effort))
+        Response::builder().header("content-type", content_type).body(Full::new(bytes)).map_err(|_| "INVALID_RESPONSE")
     }
+
+    fn record_receipt(&self, request: &Request, response: &Value, id: &str) -> Check<()> {
+        let usage = response_usage(response);
+        let mut state = self.state.lock().map_err(|_| "WIRE_UNAVAILABLE")?;
+        if !state.seen_requests.insert(id.to_owned()) {
+            return Err("UNVERIFIED_RESPONSE");
+        }
+        state.requests.push(json!({"requestId":id, "usage":usage}));
+        if let Some(total) = &mut state.usage { total.add(usage); } else { state.usage = Some(usage); }
+        state.effective.clone_from(&request.effective_effort);
+        Ok(())
+    }
+}
+
+// Output validation can stop before the terminal event (e.g. on a refusal delta).
+// Recover accounting only from an unambiguous terminal envelope, never from deltas.
+fn failed_stream_receipt(bytes: &[u8]) -> Option<Value> {
+    let mut response = None;
+    for data in std::str::from_utf8(bytes).ok()?.lines().filter_map(|line| line.strip_prefix("data:").map(str::trim)) {
+        if data == "[DONE]" && response.is_some() { continue; }
+        if response.is_some() { return None; }
+        let mut event: Value = serde_json::from_str(data).ok()?;
+        let status = match event["type"].as_str() {
+            Some("response.completed") => "completed",
+            Some("response.incomplete") => "incomplete",
+            Some("response.failed") => "failed",
+            _ => continue,
+        };
+        if event["response"]["status"] != status { return None; }
+        response = Some(event["response"].take());
+    }
+    response
 }
 
 // No token, patch, or tool delta crosses the boundary before the terminal event.
@@ -360,38 +460,67 @@ pub fn terminal(bytes: &[u8]) -> Check<Value> {
 }
 
 #[cfg(feature="policy-openai")]
-fn bind(mut profile: Profile, model: &str, admission: Option<&str>) -> Result<Profile> {
-    use crate::policy::{openai::{active, RouteRequest}, pack_settings::{ExecutionModeBinding, ObservationStatus}};
-    let pack = active()?;
-    let (route, role) = if let Some(raw) = admission {
-        let receipt: Value = serde_json::from_str(raw)?;
+fn bind(
+    pack: &crate::policy::openai::Pack,
+    mut profile: Profile,
+    model: &str,
+    effort: Option<&str>,
+    admission: Option<&str>,
+) -> Result<Profile> {
+    use crate::policy::{openai::RouteRequest, pack_settings::{ExecutionModeBinding, ObservationStatus}};
+    let receipt: Option<Value> = admission.map(serde_json::from_str).transpose()?;
+    let req: RouteRequest = if let Some(receipt) = &receipt {
         ensure!(receipt["snapshot"] == pack.snapshot, "stale policy");
-        let req: RouteRequest = serde_json::from_value(receipt["input"].clone())?;
-        let plan = pack.route(&req).map_err(anyhow::Error::msg)?;
-        ensure!(receipt["plan"] == json!(plan), "stale admission");
-        profile.effort = serde_json::from_value(json!(req.effort))?;
-        let role: String = serde_json::from_value(json!(req.role))?;
-        if role == "reviewer" {
-            ensure!(profile.runtime_mode == "approval-required", "review requires isolation");
-            profile.tools.retain(|t| t == "read");
-            profile.approvals.retain(|tool, _| tool == "read");
-        }
-        (plan.route, role)
+        serde_json::from_value(receipt["input"].clone())?
     } else {
-        ("primary".to_owned(), "main".to_owned())
+        let selected = effort.unwrap_or(&profile.effort);
+        RouteRequest {
+            model: Some(model.to_owned()),
+            role: Role::Main,
+            effort: serde_json::from_value(json!(selected)).map_err(|_| anyhow::anyhow!("UNAUTHORIZED_EFFORT"))?,
+            mode: ExecutionModeBinding::Standard,
+            grant: false,
+            isolated_read_only: false,
+            forecast: None,
+        }
     };
-    let binding = pack.binding(&route)?;
-    // This transport uses the direct API key, not the Codex account.
-    ensure!(binding.provider == "openai", "wire provider/auth scope does not match admission");
-    profile.justified = admission.is_some() && profile.effort == "high";
+    let plan = pack.route(&req).map_err(anyhow::Error::msg)?;
+    let selected: String = serde_json::from_value(json!(req.effort))?;
+    if let Some(receipt) = receipt {
+        ensure!(receipt["plan"] == json!(plan), "stale admission");
+        ensure!(effort.is_none_or(|e| e == selected), "UNAUTHORIZED_EFFORT");
+    }
+    let role = req.role;
+    if role == Role::Reviewer {
+        ensure!(profile.runtime_mode == "approval-required", "review requires isolation");
+        profile.tools.retain(|t| t == "read");
+        profile.approvals.retain(|tool, _| tool == "read");
+    } else if role == Role::Leaf {
+        profile.tools.retain(|t| t != T3_DELEGATE);
+        profile.approvals.remove(T3_DELEGATE);
+    }
+    let prompt_role: String = serde_json::from_value(json!(role))?;
+    profile.role = Some(role);
+    let binding = pack.binding(&plan.route)?;
     ensure!(pack.supports(binding, &ExecutionModeBinding::Standard)
         && (model == binding.provider_model_id || model == binding.display_model_id), "unverified model");
     profile.model.clone_from(&binding.provider_model_id);
     profile.allowed_efforts.retain(|e| binding.allowed_efforts.iter().any(|a| json!(a) == *e));
+    select_effort(&mut profile, &selected)?;
     profile.configuration_update &= matches!(binding.configuration_update, ObservationStatus::Supported);
     profile.batch &= binding.batch_verified;
     profile.windows.retain(|w| binding.discounted_background_windows.iter().any(|v| json!(v) == *w));
-    profile.developer.clone_from(pack.prompts.get(&role).context("unbound prompt")?);
-    profile.cache_key.push_str(&format!(":{}:{role}", pack.snapshot));
+    profile.phase_budget = pack.document.settings.phase.budget().context("unsafe phase")?;
+    let context = &pack.document.settings.context;
+    profile.input_budget = InputBudget {
+        hard_tokens: ABSOLUTE_HARD_INPUT_TOKENS.min(context.input_hard_tokens),
+        soft_tokens: ABSOLUTE_SOFT_INPUT_TOKENS.min(context.input_soft_tokens),
+        output_reserve: profile.reserved_output.max(context.output_reserve_tokens),
+        checkpoint_reserve: context.checkpoint_reserve_tokens,
+    };
+    // Keep a stricter request cap without giving up either side's context headroom.
+    profile.reserved_output = profile.reserved_output.min(context.output_reserve_tokens);
+    profile.developer.clone_from(pack.prompts.get(&prompt_role).context("unbound prompt")?);
+    profile.cache_key.push_str(&format!(":{}:{prompt_role}", pack.snapshot));
     Ok(profile)
 }

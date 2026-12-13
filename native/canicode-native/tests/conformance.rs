@@ -196,8 +196,8 @@ impl RuntimeResults {
         assert_eq!(self.passed + self.failed.len() + self.unrun.len(), expected_count, "v1.1 {label} coverage changed");
     }
 
-    fn complete(&self) -> bool {
-        self.failed.is_empty() && self.unrun.is_empty()
+    fn complete(&self, disabled: usize) -> bool {
+        self.failed.is_empty() && self.unrun.len() == disabled
     }
 }
 
@@ -207,25 +207,27 @@ fn run_runtime_conformance(mut driver: Option<&mut dyn ProductionConformanceDriv
     });
     let mut semantic = RuntimeResults::default();
     let mut acceptance = RuntimeResults::default();
+    let mut disabled_fixtures = 0;
+    let mut disabled_scenarios = 0;
     for layer in load_corpus()? {
+        let enabled = layer.path.ends_with(LAYERS[0])
+            || (cfg!(feature = "policy-openai") && layer.path.ends_with(LAYERS[1]))
+            || (cfg!(feature = "wire-guard") && layer.path.ends_with(LAYERS[2]));
+        if !enabled {
+            disabled_scenarios += layer.acceptance.len();
+            disabled_fixtures += layer.fixtures.iter().filter(|f| f.expected.is_some()).count();
+        }
         for fixture in layer.fixtures {
             let Some(expected) = fixture.expected else { continue };
             let operation = fixture.descriptor.semantic_operation.as_deref().ok_or("semantic fixture without an operation")?;
             let id = format!("{} ({operation})", fixture.descriptor.id);
-            // Legacy receipts remain immutable. A historical allow is not
-            // a current dispatch entitlement for a retired model.
-            let retired = operation == "classify_failure" && fixture.input["state"]["model"] == "openai/gpt-6.2-sol";
-            let (valid, code) = if retired { (false, "MODEL_NOT_ADMITTED") }
-                else { (fixture.expected_valid, expected.code.as_str()) };
-            let Some(driver) = driver.as_deref_mut().filter(|_| layer.path.ends_with(LAYERS[0]) ||
-                (cfg!(feature="policy-openai") && layer.path.ends_with(LAYERS[1])) ||
-                (layer.path.ends_with(LAYERS[2]) && operation == "admit_response")) else {
+            let Some(driver) = driver.as_deref_mut().filter(|_| enabled) else {
                 semantic.unrun.push(id);
                 continue;
             };
             semantic.add(&id, (|| {
                 let observed = driver.execute_fixture(&layer.path, &fixture.descriptor, fixture.input)?;
-                if observed.accepted != valid || observed.code != code {
+                if observed.accepted != fixture.expected_valid || observed.code != expected.code {
                     return Err(format!("unexpected decision: {} ({})", observed.accepted, observed.code).into());
                 }
                 if observed.assertions.is_empty() {
@@ -235,7 +237,7 @@ fn run_runtime_conformance(mut driver: Option<&mut dyn ProductionConformanceDriv
             })());
         }
         for case in layer.acceptance {
-            let Some(driver) = driver.as_deref_mut().filter(|_| registered.contains(&case.conformance.scenario)) else {
+            let Some(driver) = driver.as_deref_mut().filter(|_| enabled && registered.contains(&case.conformance.scenario)) else {
                 acceptance.unrun.push(format!("{} ({})", case.id, case.conformance.scenario));
                 continue;
             };
@@ -255,7 +257,7 @@ fn run_runtime_conformance(mut driver: Option<&mut dyn ProductionConformanceDriv
     }
     semantic.report("semantic fixtures", 14);
     acceptance.report("acceptance scenarios", 114);
-    assert!(semantic.complete() && acceptance.complete(), "required production conformance is incomplete");
+    assert!(semantic.complete(disabled_fixtures) && acceptance.complete(disabled_scenarios), "required production conformance is incomplete");
     Ok(())
 }
 

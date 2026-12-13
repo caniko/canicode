@@ -3,9 +3,7 @@
     "id": "C1-01",
     "feature": "C1",
     "title": "Reject restricted budget-route roles",
-    "preconditions": [
-      "Capability fixture exposes primary and budget routes."
-    ],
+    "preconditions": ["Capability fixture exposes primary and budget routes."],
     "action": "Submit budget-route requests with coordinator, reviewer and architecture-authority roles.",
     "expected": [
       "Each request is denied before execution with a typed role-policy error.",
@@ -83,9 +81,7 @@
     "id": "C1-05",
     "feature": "C1",
     "title": "Revalidate capabilities at launch",
-    "preconditions": [
-      "Capabilities or authorization change after planning but before launch."
-    ],
+    "preconditions": ["Capabilities or authorization change after planning but before launch."],
     "action": "Invalidate the target or revoke the grant, then attempt launch.",
     "expected": [
       "Launch rechecks the current version and denies stale authorization before external execution."
@@ -121,9 +117,7 @@
     "id": "C1-07",
     "feature": "C1",
     "title": "Preserve inherited permission intersection",
-    "preconditions": [
-      "Parent permission scope is narrower than a child request."
-    ],
+    "preconditions": ["Parent permission scope is narrower than a child request."],
     "action": "Request a broader child filesystem, command or external-action scope.",
     "expected": [
       "Child scope never exceeds the intersection of parent, user, repository and runtime authorization."
@@ -140,9 +134,7 @@
     "id": "C1-08",
     "feature": "C1",
     "title": "Expose only usable capabilities",
-    "preconditions": [
-      "The live catalog contains unavailable, prohibited and supported routes."
-    ],
+    "preconditions": ["The live catalog contains unavailable, prohibited and supported routes."],
     "action": "Read the orchestration capability tool.",
     "expected": [
       "Only currently authorized usable capabilities are advertised; missing primary routes yield an explicit blocker without silent model substitution."
@@ -159,9 +151,7 @@
     "id": "C2-01",
     "feature": "C2",
     "title": "Consolidate independent fan-out",
-    "preconditions": [
-      "Four independent child scopes and one shared task brief are valid."
-    ],
+    "preconditions": ["Four independent child scopes and one shared task brief are valid."],
     "action": "Submit one batched delegation and complete children in varying order.",
     "expected": [
       "One batch call creates four children.",
@@ -198,9 +188,7 @@
     "id": "C2-03",
     "feature": "C2",
     "title": "Validate every child atomically",
-    "preconditions": [
-      "One child has invalid permissions or unavailable required route."
-    ],
+    "preconditions": ["One child has invalid permissions or unavailable required route."],
     "action": "Submit a batch containing valid and invalid children.",
     "expected": [
       "No child starts until the defined atomic preflight/reservation succeeds; rejection reports the failing child."
@@ -277,9 +265,7 @@
     "id": "C2-07",
     "feature": "C2",
     "title": "Handle a stalled child without endless waiting",
-    "preconditions": [
-      "One worker stops heartbeating while siblings have completed."
-    ],
+    "preconditions": ["One worker stops heartbeating while siblings have completed."],
     "action": "Expire the configured lease or group deadline.",
     "expected": [
       "The child enters a defined blocked/failed state after reconciliation; the group can surface its consolidated status without an indefinite wait."
@@ -296,13 +282,9 @@
     "id": "C2-08",
     "feature": "C2",
     "title": "Fence stale scope owners",
-    "preconditions": [
-      "A child loses its lease and a replacement acquires the same write scope."
-    ],
+    "preconditions": ["A child loses its lease and a replacement acquires the same write scope."],
     "action": "Attempt a write using the stale fencing token.",
-    "expected": [
-      "The stale write is rejected; only the current owner can mutate the scope."
-    ],
+    "expected": ["The stale write is rejected; only the current owner can mutate the scope."],
     "gate": "phase_2",
     "conformance": {
       "driver": "rust",
@@ -334,9 +316,7 @@
     "id": "C3-02",
     "feature": "C3",
     "title": "Map permission modes without widening",
-    "preconditions": [
-      "Runtime permissions are narrower than the provider's default mode."
-    ],
+    "preconditions": ["Runtime permissions are narrower than the provider's default mode."],
     "action": "Start an registered ACP harness session through the driver.",
     "expected": [
       "The verified permission mapping preserves the narrower scope; unsupported mappings fail closed without invented CLI flags."
@@ -353,9 +333,7 @@
     "id": "C3-03",
     "feature": "C3",
     "title": "Reuse provider credentials safely",
-    "preconditions": [
-      "registered ACP harness has an existing supported credential configuration."
-    ],
+    "preconditions": ["registered ACP harness has an existing supported credential configuration."],
     "action": "Initialize authentication through the documented adapter path.",
     "expected": [
       "The driver uses the provider-supported authentication flow and does not copy credentials into task prompts, logs or canicode records."
@@ -372,9 +350,7 @@
     "id": "C3-04",
     "feature": "C3",
     "title": "Cancel and reconcile active work",
-    "preconditions": [
-      "An registered ACP harness turn is running with a tracked operation."
-    ],
+    "preconditions": ["An registered ACP harness turn is running with a tracked operation."],
     "action": "Cancel the turn and reconnect.",
     "expected": [
       "Cancellation is sent through a supported method; operation state and any uncertain effects are reconciled before replacement or replay."
@@ -410,9 +386,7 @@
     "id": "C3-06",
     "feature": "C3",
     "title": "Project usage and subagent ownership accurately",
-    "preconditions": [
-      "registered ACP harness emits parent and internal-subagent usage/events."
-    ],
+    "preconditions": ["registered ACP harness emits parent and internal-subagent usage/events."],
     "action": "Project them into canicode's event stream.",
     "expected": [
       "Events retain source/agent/request identities; aggregate rows are tagged to avoid double counting and internal spawning respects the configured owner."
@@ -448,9 +422,7 @@
     "id": "C4-02",
     "feature": "C4",
     "title": "Reject changed setup content",
-    "preconditions": [
-      "Setup script or a covered invoked file changed after approval."
-    ],
+    "preconditions": ["Setup script or a covered invoked file changed after approval."],
     "action": "Create a delegated worktree.",
     "expected": [
       "The stale approval is not reused; setup is explicitly skipped_unapproved or blocked, with a reason visible to the parent."
@@ -486,9 +458,7 @@
     "id": "C4-04",
     "feature": "C4",
     "title": "Do not silently treat setup failure as no script",
-    "preconditions": [
-      "An approved setup command exits nonzero."
-    ],
+    "preconditions": ["An approved setup command exits nonzero."],
     "action": "Launch the worker.",
     "expected": [
       "A typed setup_failed result and full log artifact are recorded; the worker does not claim environment readiness."
@@ -505,9 +475,7 @@
     "id": "C4-05",
     "feature": "C4",
     "title": "Recover uncertain setup outcomes",
-    "preconditions": [
-      "Process stops after setup starts and before its result is persisted."
-    ],
+    "preconditions": ["Process stops after setup starts and before its result is persisted."],
     "action": "Resume worktree initialization.",
     "expected": [
       "The runner reconciles completed effects and applies the operation retry policy; it does not rerun an uncertain mutating setup blindly."
@@ -524,9 +492,7 @@
     "id": "C4-06",
     "feature": "C4",
     "title": "Separate missing setup from denied setup",
-    "preconditions": [
-      "Fixtures cover no configured setup, unapproved setup and successful setup."
-    ],
+    "preconditions": ["Fixtures cover no configured setup, unapproved setup and successful setup."],
     "action": "Initialize all fixtures.",
     "expected": [
       "Statuses distinguish not_configured, skipped_unapproved and completed; dependency/environment readiness is never inferred from silence."
@@ -543,9 +509,7 @@
     "id": "C5-01",
     "feature": "C5",
     "title": "Persist retry consumption across respawns",
-    "preconditions": [
-      "A logical operation has already consumed its one allowed transient retry."
-    ],
+    "preconditions": ["A logical operation has already consumed its one allowed transient retry."],
     "action": "Replace the worker and retry the same operation.",
     "expected": [
       "The durable operation identity preserves the consumed allowance; another unchanged retry is denied."
@@ -581,9 +545,7 @@
     "id": "C5-03",
     "feature": "C5",
     "title": "Allow safe idempotent retry once",
-    "preconditions": [
-      "A provider-supported idempotency key and operation receipt are available."
-    ],
+    "preconditions": ["A provider-supported idempotency key and operation receipt are available."],
     "action": "Retry a transient failure under the same logical operation.",
     "expected": [
       "The same operation key is reused, the retry is recorded atomically and at most one business effect occurs."
@@ -638,9 +600,7 @@
     "id": "C5-06",
     "feature": "C5",
     "title": "Expire and revoke grants durably",
-    "preconditions": [
-      "A grant is revoked or expires while work is checkpointed."
-    ],
+    "preconditions": ["A grant is revoked or expires while work is checkpointed."],
     "action": "Resume and request new above-policy execution.",
     "expected": [
       "New execution revalidates the grant and is denied; the original audit history remains available."
@@ -676,9 +636,7 @@
     "id": "C5-08",
     "feature": "C5",
     "title": "Recover transactional state after crash",
-    "preconditions": [
-      "A grant, retry reservation or gate resolution transaction is interrupted."
-    ],
+    "preconditions": ["A grant, retry reservation or gate resolution transaction is interrupted."],
     "action": "Restart and replay durable records.",
     "expected": [
       "Committed transitions occur once; uncommitted transitions do not partially authorize execution."
@@ -695,9 +653,7 @@
     "id": "C6-01",
     "feature": "C6",
     "title": "Order and audit hooks",
-    "preconditions": [
-      "Multiple hooks are registered with explicit versions/order."
-    ],
+    "preconditions": ["Multiple hooks are registered with explicit versions/order."],
     "action": "Run a delegation through allow, rewrite and deny cases.",
     "expected": [
       "The deterministic hook order and final decision are recorded with source request and policy versions."
@@ -714,9 +670,7 @@
     "id": "C6-02",
     "feature": "C6",
     "title": "Retain core guards when plugins are disabled",
-    "preconditions": [
-      "All optional policy modules are disabled."
-    ],
+    "preconditions": ["All optional policy modules are disabled."],
     "action": "Submit unauthorized delegation and valid ordinary work.",
     "expected": [
       "Core authorization/topology/budget invariants still deny invalid work while valid core behavior remains available."
@@ -733,9 +687,7 @@
     "id": "C6-03",
     "feature": "C6",
     "title": "Handle hook failure explicitly",
-    "preconditions": [
-      "A required dispatch or settlement hook times out or throws."
-    ],
+    "preconditions": ["A required dispatch or settlement hook times out or throws."],
     "action": "Attempt the guarded transition.",
     "expected": [
       "Transition fails closed with a typed error; the system does not silently bypass a required policy decision."
@@ -752,13 +704,9 @@
     "id": "C6-04",
     "feature": "C6",
     "title": "Deduplicate event-driven follow-ups",
-    "preconditions": [
-      "The same completed-turn/verification event is delivered repeatedly."
-    ],
+    "preconditions": ["The same completed-turn/verification event is delivered repeatedly."],
     "action": "Execute hooks that request replacement, review or another optimization iteration.",
-    "expected": [
-      "Stable action keys result in one follow-up intent per logical transition."
-    ],
+    "expected": ["Stable action keys result in one follow-up intent per logical transition."],
     "gate": "phase_2",
     "conformance": {
       "driver": "rust",
@@ -771,9 +719,7 @@
     "id": "C6-05",
     "feature": "C6",
     "title": "Persist intent before external dispatch",
-    "preconditions": [
-      "A hook schedules a child and the server crashes near dispatch."
-    ],
+    "preconditions": ["A hook schedules a child and the server crashes near dispatch."],
     "action": "Restart and process the outbox.",
     "expected": [
       "Intent and state are durable; reconciliation avoids both lost work and blind duplicate launch."
@@ -790,9 +736,7 @@
     "id": "C6-06",
     "feature": "C6",
     "title": "Prevent policy privilege escalation",
-    "preconditions": [
-      "A hook attempts to clear a human gate, mint a grant or widen permissions."
-    ],
+    "preconditions": ["A hook attempts to clear a human gate, mint a grant or widen permissions."],
     "action": "Apply its result through the core boundary.",
     "expected": [
       "Unauthorized mutations are rejected even when originating from a trusted policy module."

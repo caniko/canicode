@@ -25,9 +25,7 @@
     "id": "P1-02",
     "feature": "P1",
     "title": "Handle unknown cost and sparse history",
-    "preconditions": [
-      "Rates, usage fields or sufficient outcome history are missing."
-    ],
+    "preconditions": ["Rates, usage fields or sufficient outcome history are missing."],
     "action": "Evaluate optional budget routing.",
     "expected": [
       "Unknown data remain null/unavailable and predictions are labeled; the configured conservative fallback is used without invented savings."
@@ -44,9 +42,7 @@
     "id": "P1-03",
     "feature": "P1",
     "title": "Escalate verified budget capability failure once",
-    "preconditions": [
-      "A budget worker introduces a contract failure absent from baseline."
-    ],
+    "preconditions": ["A budget worker introduces a contract failure absent from baseline."],
     "action": "Deliver the failure event repeatedly.",
     "expected": [
       "Exactly one primary replacement inherits objective, checks, evidence, remaining budgets and operation lineage; there is no second budget repair pass."
@@ -101,9 +97,7 @@
     "id": "P1-06",
     "feature": "P1",
     "title": "Preserve execution ownership on escalation",
-    "preconditions": [
-      "A failed budget worker still has a live process."
-    ],
+    "preconditions": ["A failed budget worker still has a live process."],
     "action": "Schedule a primary replacement.",
     "expected": [
       "The failed worker is cancelled/fenced before replacement writes; one active owner controls the scope."
@@ -120,9 +114,7 @@
     "id": "P1-07",
     "feature": "P1",
     "title": "Require primary inspection of budget edits",
-    "preconditions": [
-      "A budget worker's checks pass."
-    ],
+    "preconditions": ["A budget worker's checks pass."],
     "action": "Attempt final acceptance.",
     "expected": [
       "Required primary-route inspection of the diff and contracts is recorded before acceptance; passing tests alone do not bypass the policy."
@@ -139,9 +131,7 @@
     "id": "P1-08",
     "feature": "P1",
     "title": "Calibrate predictions without fabricating outcomes",
-    "preconditions": [
-      "Historical routing estimates differ from later observed usage."
-    ],
+    "preconditions": ["Historical routing estimates differ from later observed usage."],
     "action": "Persist and inspect the records.",
     "expected": [
       "Original predictions retain their provenance/version; observed outcomes are separate and statistics exclude incomplete or incomparable cohorts."
@@ -177,9 +167,7 @@
     "id": "P2-02",
     "feature": "P2",
     "title": "Reserve one stable review cycle",
-    "preconditions": [
-      "Concurrent events request review of the same change set."
-    ],
+    "preconditions": ["Concurrent events request review of the same change set."],
     "action": "Schedule the reviewer.",
     "expected": [
       "One stable reviewCycleId reserves one substantive automated pass and is deduplicated across duplicate requests."
@@ -234,9 +222,7 @@
     "id": "P2-05",
     "feature": "P2",
     "title": "Accept an empty supported finding set",
-    "preconditions": [
-      "A reviewer finds no verified defect within available evidence."
-    ],
+    "preconditions": ["A reviewer finds no verified defect within available evidence."],
     "action": "Complete the review.",
     "expected": [
       "The review completes with zero findings and explicit limits; no defect quota or invented issue is imposed."
@@ -348,13 +334,9 @@
     "id": "P3-03",
     "feature": "P3",
     "title": "Stop immediately when target is met",
-    "preconditions": [
-      "The first valid candidate meets the declared target and required behavior."
-    ],
+    "preconditions": ["The first valid candidate meets the declared target and required behavior."],
     "action": "Complete the iteration.",
-    "expected": [
-      "Status becomes target_met; no arbitrary second iteration is required."
-    ],
+    "expected": ["Status becomes target_met; no arbitrary second iteration is required."],
     "gate": "phase_3",
     "conformance": {
       "driver": "rust",
@@ -367,9 +349,7 @@
     "id": "P3-04",
     "feature": "P3",
     "title": "Rollback broken or regressive candidates",
-    "preconditions": [
-      "A candidate breaks behavior or worsens the metric beyond tolerance."
-    ],
+    "preconditions": ["A candidate breaks behavior or worsens the metric beyond tolerance."],
     "action": "Run iteration verification.",
     "expected": [
       "The owned workspace returns to the last verified state, evidence is retained and unrelated user changes or external effects are not falsely rolled back."
@@ -386,9 +366,7 @@
     "id": "P3-05",
     "feature": "P3",
     "title": "Stop on plateau or budget without false success",
-    "preconditions": [
-      "No-progress threshold or overall budget is reached below target."
-    ],
+    "preconditions": ["No-progress threshold or overall budget is reached below target."],
     "action": "Complete the phase.",
     "expected": [
       "The loop stops with partial_target_plateau or partial_target_budget_exhausted, preserves the best verified result and reports the remaining gap; it does not respawn indefinitely or claim target success."
@@ -443,9 +421,7 @@
     "id": "P3-08",
     "feature": "P3",
     "title": "Cancel and preserve bounded effort decisions",
-    "preconditions": [
-      "User cancels during an iteration or a plateau suggests deeper reasoning."
-    ],
+    "preconditions": ["User cancels during an iteration or a plateau suggests deeper reasoning."],
     "action": "Handle the event.",
     "expected": [
       "Cancellation fences further work and saves evidence; any deeper effort requires a specific supported authorized decision, not an automatic unbounded escalation."
@@ -462,9 +438,7 @@
     "id": "P4-01",
     "feature": "P4",
     "title": "Represent unknown telemetry distinctly",
-    "preconditions": [
-      "Provider omits cache-write tokens, billed cost or reasoning detail."
-    ],
+    "preconditions": ["Provider omits cache-write tokens, billed cost or reasoning detail."],
     "action": "Ingest and display usage.",
     "expected": [
       "Missing fields remain null with availability/provenance; zero is reserved for observed zero and API pricing is not substituted for subscription bills."
@@ -538,9 +512,7 @@
     "id": "P4-05",
     "feature": "P4",
     "title": "Handle empty and incomplete cohorts",
-    "preconditions": [
-      "No objective has been accepted or some costs are still unreported."
-    ],
+    "preconditions": ["No objective has been accepted or some costs are still unreported."],
     "action": "Display cost per accepted outcome.",
     "expected": [
       "The metric is undefined or explicitly partial, not fabricated as zero or a complete observed bill."
@@ -557,9 +529,7 @@
     "id": "P4-06",
     "feature": "P4",
     "title": "Separate prediction from derived and billed cost",
-    "preconditions": [
-      "Routing prediction, rate-based estimate and provider invoice differ."
-    ],
+    "preconditions": ["Routing prediction, rate-based estimate and provider invoice differ."],
     "action": "Display and export telemetry.",
     "expected": [
       "Each retains its source, currency, rate/meter version and time; derived estimates are not labeled actual billed spend."
@@ -576,9 +546,7 @@
     "id": "P4-07",
     "feature": "P4",
     "title": "Authorize panel approvals server-side",
-    "preconditions": [
-      "A model session or unauthorized user attempts to approve a gate or grant."
-    ],
+    "preconditions": ["A model session or unauthorized user attempts to approve a gate or grant."],
     "action": "Submit the approval action.",
     "expected": [
       "The server rejects unauthorized actions; valid user approvals record scope, actor, expiry/revocation and evidence without repeated consent while valid."
@@ -595,9 +563,7 @@
     "id": "P4-08",
     "feature": "P4",
     "title": "Avoid unsupported cache diagnoses",
-    "preconditions": [
-      "Cache fraction drops after workload or route changes."
-    ],
+    "preconditions": ["Cache fraction drops after workload or route changes."],
     "action": "Trigger anomaly reporting.",
     "expected": [
       "The panel shows the observed drop and comparison cohort; broken prefix stability is a hypothesis unless supported by evidence."

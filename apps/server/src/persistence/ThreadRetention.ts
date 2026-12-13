@@ -6,6 +6,17 @@ export const readJson = (sql: SqlClient.SqlClient, column: string, key: string) 
   return sql`CASE WHEN json_valid(${json}) THEN json_extract(${json}, ${key}) END`;
 };
 
+// v133 deleted the journal only after Hub acknowledged, but before clearing the task.
+export const restoreTaskOnlyFleetixClaims = (sql: SqlClient.SqlClient) => sql`
+  INSERT INTO fleetix_claim_journal (claim_id, parent_thread_id, host, holder, hub_acknowledged, release_attempted)
+  SELECT ${readJson(sql, "payload_json", "$.remoteChild.fleetixClaim.id")}, thread_id,
+    ${readJson(sql, "payload_json", "$.remoteChild.fleetixClaim.host")},
+    ${readJson(sql, "payload_json", "$.remoteChild.fleetixClaim.holder")}, 1, 1
+  FROM orchestration_v2_projection_subagents
+  WHERE ${readJson(sql, "payload_json", "$.remoteChild.fleetixClaim.id")} IS NOT NULL
+  ON CONFLICT(claim_id) DO NOTHING
+`;
+
 export const deletionClosure = (sql: SqlClient.SqlClient, threadId: string) => sql`
   deletion_edges(parent_id, child_id) AS MATERIALIZED (
     SELECT thread_id, child_thread_id FROM orchestration_v2_projection_subagents
@@ -63,9 +74,13 @@ export const openRemoteTask = (sql: SqlClient.SqlClient) => sql`
     json_type(task.payload_json, '$.remoteChild') = 'object'
     AND (
       json_type(task.payload_json, '$.result') = 'null'
-      OR (task.status IN ('cancelled', 'interrupted')
-        AND json_type(task.payload_json, '$.remoteChild.stoppedThere') IS NOT 'true')
-      OR json_type(task.payload_json, '$.remoteChild.stoppedThere') = 'false'
+      OR json_type(task.payload_json, '$.remoteChild.fleetixClaim') = 'object'
+      OR (json_type(task.payload_json, '$.remoteChild.stopUnavailable') IS NOT 'true'
+        AND (
+          (task.status IN ('cancelled', 'interrupted')
+            AND json_type(task.payload_json, '$.remoteChild.stoppedThere') IS NOT 'true')
+          OR json_type(task.payload_json, '$.remoteChild.stoppedThere') = 'false'
+        ))
     )
   END
 `;

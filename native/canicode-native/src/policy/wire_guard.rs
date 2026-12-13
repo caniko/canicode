@@ -5,8 +5,9 @@ mod transport;
 pub(crate) use transport::{Open, Sessions, Turn};
 pub use transport::terminal;
 
+use crate::contracts::canicode_policy::{EffortLevel, Role, authorize_effort};
 use crate::provider::acp::recovery::Authority;
-use crate::provider::acp::{OmpAcpSupport, Phase};
+use crate::provider::acp::{OmpAcpSupport, Phase, PhaseBudget};
 use crate::provider::acp::output::{Hints, VisualPreferences, Worker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +15,27 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Check<T> = Result<T, &'static str>;
+
+const ABSOLUTE_HARD_INPUT_TOKENS: u64 = 272_000;
+const ABSOLUTE_SOFT_INPUT_TOKENS: u64 = 210_000;
+
+struct InputBudget {
+    hard_tokens: u64,
+    soft_tokens: u64,
+    output_reserve: u64,
+    checkpoint_reserve: u64,
+}
+
+impl Default for InputBudget {
+    fn default() -> Self {
+        Self {
+            hard_tokens: ABSOLUTE_HARD_INPUT_TOKENS,
+            soft_tokens: ABSOLUTE_SOFT_INPUT_TOKENS,
+            output_reserve: 0,
+            checkpoint_reserve: 8192,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,22 +58,25 @@ pub struct Profile {
     tools: Vec<String>,
     worker: Option<Worker>,
     visual_preferences: Option<VisualPreferences>,
-    // Not deserializable: only a native task decision can grant high.
     #[serde(skip)]
-    justified: bool,
+    role: Option<Role>,
+    #[serde(skip)]
+    phase_budget: PhaseBudget,
+    #[serde(skip)]
+    input_budget: InputBudget,
 }
 
 impl Profile {
     pub fn verify(&self, binary: &str, mode: &str) -> Check<()> {
         OmpAcpSupport::check_mode(mode, &self.runtime_mode)?;
         if !std::path::Path::new(binary).is_absolute() || binary != self.binary || self.version.trim().is_empty()
-            || self.model != "gpt-6.3-astra" || self.developer.trim().is_empty() || self.cache_key.trim().is_empty()
+            || self.model.is_empty() || self.developer.trim().is_empty() || self.cache_key.trim().is_empty()
             || self.reserved_output == 0 || self.context_window <= self.reserved_output || self.route_max_input == 0
-            || !self.allowed_efforts.contains(&self.effort) || self.allowed_efforts.iter().any(|e| !matches!(e.as_str(), "medium" | "high"))
-            || (self.effort != "medium" && !self.justified) || self.configuration_update || !self.windows.is_empty() || self.batch
+            || !self.allowed_efforts.contains(&self.effort) || self.allowed_efforts.iter().any(|e| !matches!(e.as_str(), "low" | "medium" | "high" | "xhigh"))
+            || self.windows.iter().any(|w| !matches!(w.as_str(), "2h" | "8h"))
             || self.approvals.is_empty() || self.approvals.values().any(|v| !matches!(v.as_str(), "allow" | "ask" | "deny"))
             || (mode == "approval-required" && self.approvals.values().any(|v| v == "allow"))
-            || self.tools.iter().any(|t| forbidden(t) || !self.approvals.contains_key(t)) {
+            || self.tools.iter().any(|t| self.tool_forbidden(t) || !self.approvals.contains_key(t)) {
             return Err("UNVERIFIED_ROUTE");
         }
         Ok(())
@@ -71,6 +96,20 @@ impl Profile {
         }))
     }
 
+    fn tool_forbidden(&self, name: &str) -> bool {
+        if name == T3_DELEGATE {
+            return self.worker.is_some()
+                || !matches!(self.role, Some(Role::Main | Role::Coordinator))
+                || !self.approvals.get(name).is_some_and(|approval| matches!(approval.as_str(), "ask" | "allow"));
+        }
+        forbidden(name)
+    }
+
+    fn permits_tool(&self, name: &str) -> bool {
+        !self.tool_forbidden(name) && self.tools.iter().any(|t| t == name)
+            && self.approvals.get(name).is_some_and(|approval| matches!(approval.as_str(), "ask" | "allow"))
+    }
+
     pub fn admit_call(&self, active: bool, already_answered: bool, pending_tool: bool) -> Check<()> {
         if !active || (already_answered && !pending_tool) {
             return Err("UNREGISTERED_INFERENCE");
@@ -79,7 +118,12 @@ impl Profile {
     }
 
     pub fn admit_count(&self, phase: Phase, tokens: u64) -> Check<()> {
-        phase.admit(tokens, self.route_max_input, self.context_window, self.reserved_output)
+        let budget = &self.input_budget;
+        // Route and policy caps already count input only; only the total window needs an output deduction.
+        let output_reserve = self.reserved_output.max(budget.output_reserve);
+        let hard = budget.hard_tokens.min(self.route_max_input).min(self.context_window.saturating_sub(output_reserve));
+        let soft = budget.soft_tokens.min(hard.saturating_sub(budget.checkpoint_reserve));
+        self.phase_budget.admit(phase, tokens, hard, soft)
     }
 
     pub fn inspect_output(&self, hints: &mut Hints, response: &Value) -> Check<Option<&'static str>> {
@@ -104,6 +148,9 @@ impl Profile {
         Ok(hints.inspect(self.visual_preferences.as_ref(), &text))
     }
 }
+
+// OMP 19.4 mints mcp__<sanitized server>_<tool> for the host-injected t3-code server.
+const T3_DELEGATE: &str = "mcp__t3_code_delegate_task";
 
 fn forbidden(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -155,7 +202,7 @@ fn hash(value: &Value) -> [u8; 32] {
 }
 
 impl History {
-    pub fn compile(&self, profile: &Profile, body: Value, _authority: Option<&Authority<'_>>) -> Check<Request> {
+    pub fn compile(&self, profile: &Profile, body: Value, authority: Option<&Authority<'_>>) -> Check<Request> {
         fields(&body, &["model", "input", "reasoning", "service_tier", "background", "background_options", "stream", "store",
             "prompt_cache_key", "previous_response_id", "truncation", "tools", "tool_choice", "parallel_tool_calls", "max_output_tokens", "include", "instructions", "text", "stream_options"])?;
         if body.get("stream_options").is_some_and(|options| body["stream"] != true || options != &json!({"include_obfuscation":false}))
@@ -169,26 +216,35 @@ impl History {
         if body.get("truncation").is_some_and(|v| v != "disabled") || body.get("max_output_tokens").is_some_and(|v| !v.as_u64().is_some_and(|n| n > 0 && n <= profile.reserved_output)) {
             return Err("UNSAFE_LIMIT");
         }
-        if body["reasoning"].get("experimental").is_some() { return Err("UNVERIFIED_MODE"); }
-        if profile.model != "gpt-6.3-astra" || !profile.allowed_efforts.contains(&profile.effort)
-            || !(profile.effort == "medium" || (profile.effort == "high" && profile.justified))
-            || self.effective_effort.as_ref().is_some_and(|e| e != &profile.effort) {
-            return Err("UNAUTHORIZED_EFFORT");
-        }
-        let mode = {
+        let persistent = body["reasoning"].get("experimental").is_some();
+        let mode = if persistent {
+            if body["reasoning"] != json!({"experimental":{"persistent":{"deadline":"24h"}}}) || body["tools"] != json!([{"type":"clock"}])
+                || body["background"] != true || body["stream"] != false || body.get("background_options").is_some() {
+                return Err("INVALID_PERSISTENT_MODE");
+            }
+            let auth = authority.ok_or("AUTHORIZATION_REQUIRED")?;
+            authorize_effort(EffortLevel::Persistent, auth.capability, Some(auth.grant_ref), &auth.context, auth.store)?;
+            Mode::Persistent
+        } else {
             fields(&body["reasoning"], &["effort", "summary"])?;
             if body["reasoning"]["effort"] != profile.effort { return Err("UNAUTHORIZED_EFFORT"); }
             if let Some(tools) = body.get("tools") {
                 for tool in tools.as_array().ok_or("INVALID_TOOLS")? {
                     fields(tool, &["type", "name", "description", "parameters", "strict"])?;
                     let name = tool["name"].as_str().ok_or("INVALID_TOOLS")?;
-                    if tool["type"] != "function" || forbidden(name) || !profile.tools.iter().any(|t| t == name) || profile.approvals.get(name).is_none_or(|v| v == "deny") {
+                    if tool["type"] != "function" || !profile.permits_tool(name) {
                         return Err("TOOL_DENIED");
                     }
                 }
             }
             match body.get("background") {
                 None | Some(Value::Bool(false)) if body.get("background_options").is_none() => Mode::Standard,
+                Some(Value::Bool(true)) if body["stream"] == false => {
+                    fields(&body["background_options"], &["completion_window"])?;
+                    let window = body["background_options"]["completion_window"].as_str().ok_or("UNVERIFIED_WINDOW")?;
+                    if !profile.windows.iter().any(|w| w == window) { return Err("UNVERIFIED_WINDOW"); }
+                    match window { "2h" => Mode::Background2h, "8h" => Mode::Background8h, _ => return Err("UNVERIFIED_WINDOW") }
+                }
                 _ => return Err("UNVERIFIED_MODE"),
             }
         };
@@ -208,10 +264,19 @@ impl History {
         };
         if self.tools.is_some_and(|digest| digest != hash(&body["tools"])) { return Err("TOOLS_CHANGED"); }
         if input.len() <= offset { return Err("MISSING_INPUT"); }
-        let effective = Some(profile.effort.clone());
-        for item in input.iter().skip(offset) {
+        let mut effective = self.effective_effort.clone().or_else(|| (!persistent).then(|| profile.effort.clone()));
+        for (index, item) in input.iter().enumerate().skip(offset) {
             match item["type"].as_str() {
-                Some("configuration_update") => return Err("INVALID_UPDATE"),
+                Some("configuration_update") => {
+                    let effort = item["reasoning"]["effort"].as_str().ok_or("INVALID_UPDATE")?;
+                    if !profile.configuration_update || persistent || self.prefix.is_empty() || body["truncation"] != "disabled"
+                        || item != &json!({"type":"configuration_update", "reasoning":{"effort":effort}})
+                        || !input.get(index+1).is_some_and(|next| next["role"] == "user")
+                        || !profile.allowed_efforts.iter().any(|e| e == effort) || effective.as_deref() == Some(effort) {
+                        return Err("INVALID_UPDATE");
+                    }
+                    effective = Some(effort.to_owned());
+                }
                 Some("function_call_output") => (),
                 Some("message") | None if matches!(item["role"].as_str(), Some("user" | "assistant")) => (),
                 _ => return Err("UNVERIFIED_INPUT_ITEM"),
@@ -221,15 +286,19 @@ impl History {
     }
 
     pub fn commit(&mut self, request: &Request, response: &Value) -> Check<Usage> {
-        let usage = completed(response, &request.body)?;
-        let id = response["id"].as_str().filter(|s| !s.is_empty()).ok_or("UNVERIFIED_RESPONSE")?;
+        completed(response, &request.body)?;
+        let id = response_identity(response, &request.body)?;
+        self.accept(request, response, id);
+        Ok(response_usage(response))
+    }
+
+    fn accept(&mut self, request: &Request, response: &Value, id: &str) {
         self.response_id = (request.body["store"] == true).then(|| id.to_owned());
         self.tools = Some(hash(&request.body["tools"]));
         self.effective_effort.clone_from(&request.effective_effort);
         if request.body.get("previous_response_id").is_none() { self.prefix.clear(); }
         self.prefix.extend(request.body["input"].as_array().unwrap().iter().map(hash));
         self.prefix.extend(response["output"].as_array().unwrap().iter().map(hash));
-        Ok(usage)
     }
 }
 
@@ -241,7 +310,6 @@ pub struct BatchUpload<'a> {
 }
 
 pub fn validate_batch(profile: &Profile, submission: &Value, rows: &str, upload: BatchUpload<'_>) -> Check<Mode> {
-    profile.verify(&profile.binary, &profile.runtime_mode)?;
     if !profile.batch || upload.file_id.is_empty() || upload.digest != <[u8; 32]>::from(Sha256::digest(rows.as_bytes()))
         || submission != &json!({"input_file_id":upload.file_id,"endpoint":"/v1/responses","completion_window":"24h"}) {
         return Err("UNVERIFIED_BATCH");
@@ -286,11 +354,15 @@ impl Usage {
     }
 }
 
-fn completed(response: &Value, body: &Value) -> Check<Usage> {
-    OmpAcpSupport::require_complete(response["status"].as_str().unwrap_or_default(), !response["incomplete_details"].is_null() || !response["error"].is_null(), true)?;
+fn response_identity<'a>(response: &'a Value, body: &Value) -> Check<&'a str> {
     if response.get("service_tier").is_some_and(|v| v != "default") || response.get("model").is_some_and(|v| v != &body["model"]) {
         return Err("ROUTE_MISMATCH");
     }
+    response["id"].as_str().filter(|s| !s.trim().is_empty()).ok_or("UNVERIFIED_RESPONSE")
+}
+
+fn completed(response: &Value, body: &Value) -> Check<()> {
+    OmpAcpSupport::require_complete(response["status"].as_str().unwrap_or_default(), !response["incomplete_details"].is_null() || !response["error"].is_null(), true)?;
     let output = response["output"].as_array().ok_or("INCOMPLETE_OUTPUT")?;
     let mut deliverable = false;
     for item in output {
@@ -308,7 +380,8 @@ fn completed(response: &Value, body: &Value) -> Check<Usage> {
                 let args: Value = serde_json::from_str(item["arguments"].as_str().ok_or("INCOMPLETE_OUTPUT")?).map_err(|_| "INCOMPLETE_OUTPUT")?;
                 let tool = body["tools"].as_array().and_then(|tools| tools.iter().find(|t| t["name"] == item["name"]))
                     .ok_or("TOOL_DENIED")?;
-                if !args.is_object() || !item["name"].as_str().is_some_and(|n| !forbidden(n))
+                // Every request tool was already checked against the trusted profile.
+                if !args.is_object()
                     || tool["parameters"]["required"].as_array().is_some_and(|names| names.iter().any(|name|
                         name.as_str().is_none_or(|key| args.get(key).is_none_or(Value::is_null)))) {
                     return Err("TOOL_DENIED");
@@ -319,11 +392,15 @@ fn completed(response: &Value, body: &Value) -> Check<Usage> {
         }
     }
     if !deliverable { return Err("INCOMPLETE_OUTPUT"); }
+    Ok(())
+}
+
+fn response_usage(response: &Value) -> Usage {
     let usage = &response["usage"];
-    Ok(Usage {
+    Usage {
         input_tokens: usage["input_tokens"].as_u64(), output_tokens: usage["output_tokens"].as_u64(),
         cached_read_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
         cached_write_tokens: usage["input_tokens_details"]["cache_write_tokens"].as_u64(),
         thought_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
-    })
+    }
 }

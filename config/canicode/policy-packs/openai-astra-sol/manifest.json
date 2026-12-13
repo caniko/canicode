@@ -16,10 +16,10 @@
     "visual": "prompts/visual.md"
   },
   "fileDigests": {
-    "policy.json": "3bb5a07d8b0411a0de1876c92d1603b77b0e8d105298570ff065dd30664afda8",
-    "capabilities.json": "8944b4c9e3bf96cd81786eaf44c0dec016973556148e1bb995c29c509a9fc0bb",
-    "rates.json": "6d5800a23faaa893edf6a57afc0b38188c4ef417afbf241259343e402c6f380a",
-    "prompts/main.md": "d1d01b807416432af8bd9c2c448f341c28d83c5cc14d8dd6fba92ed0d480ce1e",
+    "policy.json": "3a20dfb1d04757de19be379dcd4dd9f94090e0b9df74343f3dc50ccf96a5aeb9",
+    "capabilities.json": "e4bbecffdbb5f4e57cd197505cbd30dcdee847e7c9019e7243680eb4abb393f3",
+    "rates.json": "25523255eebedf93749502ac60d73bff843b941169e52da888a0b0a9a9820629",
+    "prompts/main.md": "c4fe6cbb63f909ccefafe87de27cfcec40a91612f6d9f2b22787f3cb71e6664d",
     "prompts/coordinator.md": "24817b6387cb3364c88db70d82ef6211272d37fe8eb0864e863aa0c2e2299e1a",
     "prompts/leaf.md": "a90ef0f0d1e3e2afefadad6cbc4d2dc5ebb52702086d9a0654b4ba1d8175cf88",
     "prompts/reviewer.md": "ce465c040341c3262db58aaf0145427092f21b4e6e9e5918d18259a50a982cfc",

@@ -1,8 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - read-only Git tree and content check before the terminal accepts input.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { readFile, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeUtil from "node:util";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
@@ -23,18 +23,21 @@ const approvals = Schema.fromJsonString(
     }),
   ),
 );
-const git = promisify(execFile);
+const git = NodeUtil.promisify(NodeChildProcess.execFile);
 const inspect = (cwd: string) =>
   Effect.tryPromise({
     try: async () => {
-      const path = join(cwd, "t3.json");
-      const contents = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      });
+      const path = NodePath.join(cwd, "t3.json");
+      const contents = await NodeFSP.readFile(path, "utf8").catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        },
+      );
       if (contents === null) return null;
       const project = parseT3ProjectFile(contents);
-      if (!project || (await realpath(path)) !== path) throw new Error("Invalid setup definition");
+      if (!project || (await NodeFSP.realpath(path)) !== path)
+        throw new Error("Invalid setup definition");
       const scripts = project.scripts?.filter((s) => s.runOnWorktreeCreate) ?? [];
       const script = scripts[0];
       if (!script) return null;

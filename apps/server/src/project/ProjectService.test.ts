@@ -21,7 +21,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
-import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
@@ -238,7 +237,6 @@ it.layer(layerTest)("ProjectService", (it) => {
         instanceId: ProviderInstanceId.make("codex_custom"),
         model: "gpt-5.1-codex",
       } as const;
-      yield* TestClock.setTime(Date.parse("2026-06-20T10:00:00.000Z"));
 
       const created = yield* service.create({
         commandId: CommandId.make("command:project:create"),
@@ -442,7 +440,6 @@ it.layer(layerTest)("ProjectService", (it) => {
   it.effect("auto-bootstraps a workspace exactly once", () =>
     Effect.gen(function* () {
       const service = yield* ProjectService.ProjectService;
-      yield* TestClock.setTime(Date.parse("2026-06-20T10:00:00.000Z"));
       const input = {
         commandId: CommandId.make("command:bootstrap:first"),
         projectId: ProjectId.make("project:bootstrap"),

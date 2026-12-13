@@ -13,9 +13,7 @@
         "role": "leaf",
         "write_scope": {
           "isolation": "shared_workspace",
-          "paths": [
-            "src/settings/"
-          ]
+          "paths": ["src/settings/"]
         }
       },
       {
@@ -23,9 +21,7 @@
         "role": "leaf",
         "write_scope": {
           "isolation": "shared_workspace",
-          "paths": [
-            "src/settings/panel.rs"
-          ]
+          "paths": ["src/settings/panel.rs"]
         }
       }
     ]

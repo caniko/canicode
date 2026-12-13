@@ -955,7 +955,11 @@ it.live("admits provider and OAuth client credentials and points only clients at
         projectId: "test-project",
         projectUpdatedAt: "test-revision",
         workspaceRoot: "/checkout",
-        primary: { providerInstanceId: "ohmypi", model: "openai-codex/gpt-6.2-sol", options: [] },
+        primary: {
+          providerInstanceId: "ohmypi",
+          model: "openai-codex/gpt-6.3-astra",
+          options: [{ id: "thinking", value: "medium" }],
+        },
         requestId: "test-launch",
         expiresAt: Math.floor((yield* Clock.currentTimeMillis) / 1000) + 60,
       };

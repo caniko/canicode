@@ -16,25 +16,28 @@ describe("Canicode installation identity", () => {
     );
   });
 
-  it("discard inherited legacy variables and never synthesize an upstream home", () => {
+  it("preserves only the legacy home and does not replace it with the Canicode home", () => {
     const env = {
       T3CODE_HOME: "/upstream",
       T3CODE_MODE: "desktop",
       t3code_host: "0.0.0.0",
       T3CODE_PORT: "8982",
+      M3CODE_BASE_DIR: "/m3",
       CANICODE_HOME: "/owned",
       CANICODE_PORT: "8983",
       PATH: "/usr/bin",
     };
     applyProductEnvironment(env);
     expect(env).toEqual({
+      T3CODE_HOME: "/upstream",
+      M3CODE_BASE_DIR: "/m3",
       CANICODE_HOME: "/owned",
       CANICODE_PORT: "8983",
       T3CODE_PORT: "8983",
       PATH: "/usr/bin",
     });
     applyProductEnvironment(env);
-    expect(env).not.toHaveProperty("T3CODE_HOME");
+    expect(env.T3CODE_HOME).toBe("/upstream");
     expect(env.T3CODE_PORT).toBe("8983");
   });
 

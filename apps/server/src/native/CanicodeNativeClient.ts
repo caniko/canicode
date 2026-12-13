@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeNet from "node:net";
 import type * as NodeStream from "node:stream";
+import type { AcpWireSession } from "@t3tools/provider-core/server/ProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -48,7 +49,6 @@ type Resume = (effect: Effect.Effect<unknown, NativeError>) => void;
 
 const decodeEnvelope = Schema.decodeUnknownResult(Schema.fromJsonString(Protocol.envelope));
 const decodePeerProxy = Schema.decodeUnknownEffect(Protocol.wgPeerProxy);
-const decodeMeshPingInput = Schema.decodeUnknownEffect(Protocol.peerMeshPingInput);
 const decodeVerifyOutput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Protocol.verifyPeerUrl),
 );
@@ -364,6 +364,7 @@ function makeClient(
     Protocol.processSnapshot,
   );
   return {
+    hasTransport: binary !== undefined || socketPath !== undefined,
     invokeCore: operation()("invokeCore", "core.invoke", Protocol.coreDecision),
     evaluatePolicy: operation()(
       "evaluatePolicy",
@@ -378,12 +379,13 @@ function makeClient(
     openWire: operation<{
       binary: string;
       runtimeMode: string;
+      effort?: string;
       model?: string;
       admission?: string;
     }>()("openWire", "acp.openWire", Protocol.wireEndpoint),
     wireTurn: operation<{
       sessionId: string;
-      action: "begin" | "finish" | "cancel" | "close";
+      action: Parameters<AcpWireSession["turn"]>[0] | "close";
     }>()("wireTurn", "acp.wireTurn", Protocol.wireTurn),
     health: () => health({}),
     verifyPeerUrl: Effect.fn("CanicodeNativeClient.verifyPeerUrl")(function* (input: VerifyInput) {
@@ -500,13 +502,7 @@ function makeClient(
       Schema.Null,
     ),
     peerMeshStatus: () => mesh({}),
-    peerMeshPing: (input: typeof Protocol.peerMeshPingInput.Type) =>
-      decodeMeshPingInput(input).pipe(
-        Effect.mapError(
-          (cause) => new NativeError({ op: "peerMesh.ping", reason: "protocol", cause }),
-        ),
-        Effect.flatMap(ping),
-      ),
+    peerMeshPing: ping,
   };
 }
 

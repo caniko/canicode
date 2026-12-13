@@ -101,11 +101,11 @@ it.effect("lists a server several agents share once, with each file", () =>
       path.join(home, ".claude.json"),
       JSON.stringify({ mcpServers: { notes, old: { type: "sse", url: "https://old.example" } } }),
     );
-    yield* fs.makeDirectory(path.join(home, ".cursor"));
-    // Cursor allows comments.
+    const antigravity = path.join(home, ".gemini", "antigravity");
+    yield* fs.makeDirectory(antigravity, { recursive: true });
     yield* fs.writeFileString(
-      path.join(home, ".cursor", "mcp.json"),
-      `{ // mine\n "mcpServers": ${JSON.stringify({ notes })} }`,
+      path.join(antigravity, "mcp_config.json"),
+      JSON.stringify({ mcpServers: { notes } }),
     );
     const agentServers = yield* AgentMcpServers.AgentMcpServers;
     const { servers } = yield* agentServers.list.pipe(
@@ -125,9 +125,9 @@ it.effect("lists a server several agents share once, with each file", () =>
               file: "~/.claude.json",
             },
             {
-              agent: "Grok Build",
-              driver: ProviderDriverKind.make("cursor"),
-              file: "~/.cursor/mcp.json",
+              agent: "Antigravity",
+              driver: ProviderDriverKind.make("antigravity"),
+              file: "~/.gemini/antigravity/mcp_config.json",
             },
           ],
         },

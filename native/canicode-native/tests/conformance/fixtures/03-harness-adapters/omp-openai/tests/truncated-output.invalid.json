@@ -2,9 +2,7 @@
   "schemaVersion": "1.1",
   "operation": "admit_response",
   "state": {
-    "earlier_completed_effect_refs": [
-      "receipt-earlier-1"
-    ],
+    "earlier_completed_effect_refs": ["receipt-earlier-1"],
     "pending_local_mutation": true
   },
   "input": {

@@ -19,7 +19,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -85,7 +84,7 @@ it.effect(
           const baseline = yield* Effect.result(
             checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 }),
           );
-          const checkpoint = yield* checkpoints.capture({
+          const { checkpoint } = yield* checkpoints.capture({
             scope,
             ordinalWithinScope: 1,
             runId: scope.runId!,
@@ -177,7 +176,7 @@ it.effect(
           .captureBaseline({ scope, ordinalWithinScope: 1 })
           .pipe(Effect.result, Effect.forkChild);
         yield* TestClock.adjust("10 seconds");
-        assert.strictEqual((yield* Fiber.join(postTurn)).status, "ready");
+        assert.strictEqual((yield* Fiber.join(postTurn)).checkpoint.status, "ready");
         assert.strictEqual((yield* Fiber.join(waitingBaseline))._tag, "Success");
 
         for (const ordinalWithinScope of [2, 3]) {
@@ -383,7 +382,10 @@ it.effect(
         yield* Ref.set(slow, false);
 
         // A turn that changes nothing writes nothing and records nothing.
-        assert.isTrue((yield* captureAll(1)).every(Option.isNone));
+        assert.deepEqual(
+          yield* captureAll(1),
+          repositories.map((cwd) => (cwd === slowRepository ? "unverified" : "unchanged")),
+        );
         assert.isFalse((yield* Ref.get(calls)).some((call) => call.startsWith("snapshot")));
 
         // The next turn starts from what each repository's last run ended with, so only the
@@ -402,7 +404,7 @@ it.effect(
           ]),
         );
         yield* Ref.set(calls, []);
-        const recorded = (yield* captureAll(2)).flatMap(Option.toArray);
+        const recorded = (yield* captureAll(2)).filter((capture) => typeof capture !== "string");
         assert.deepEqual(
           recorded.map(({ baseline, checkpoint }) => ({
             cwd: scopes.find((repository) => repository.id === checkpoint.scopeId)?.cwd,
@@ -484,7 +486,7 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
           excludePaths: ["nested"],
         });
 
-      assert.isTrue(Option.isNone(yield* captureTurn(1)));
+      assert.strictEqual(yield* captureTurn(1), "unchanged");
       assert.deepEqual(yield* Ref.get(calls), ["copy /0 to /1 without nested"]);
 
       // Once a turn changes it, the repository is snapshotted as before.

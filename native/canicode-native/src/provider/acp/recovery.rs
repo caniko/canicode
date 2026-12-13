@@ -41,18 +41,13 @@ impl Continuation {
         authority: Option<&Authority<'_>>) -> Result<Self, &'static str> {
         self.remaining_ms(now)?;
         let cp = &mut self.checkpoint;
-        // A legacy checkpoint describes a past run, not a grandfathered grant.
-        // This continuation format has no task-level effort justification.
-        if self.effective_effort != EffortLevel::Medium || cp.persistent_run_id.is_some() {
-            return Err("UNQUALIFIED_CONTINUATION");
-        }
         if cp.session_generation != previous_generation || cp.session_id == new_session || new_session.trim().is_empty()
             || self.owner.trim().is_empty() || self.permission_scope.trim().is_empty()
             || (matches!(self.role, Role::Leaf | Role::Reviewer) && self.inference_memory)
             || cp.operation_refs.iter().any(|id| !self.effects.contains_key(id)) {
             return Err("UNVERIFIED_CHECKPOINT");
         }
-        if !cp.grant_refs.is_empty() {
+        if matches!(self.effective_effort, EffortLevel::Max | EffortLevel::Persistent) || !cp.grant_refs.is_empty() {
             let auth = authority.ok_or("AUTHORIZATION_REQUIRED")?;
             if auth.context.objective_id != cp.objective_id || auth.context.role != &self.role
                 || auth.context.persistent_run_id != cp.persistent_run_id.as_deref() || auth.context.now_unix_ms != now {
@@ -65,6 +60,9 @@ impl Continuation {
                 || cp.remaining_budget_usd_micros.as_ref().is_none_or(|amount| amount.value() == 0) {
                 return Err("GRANT_SCOPE_MISMATCH");
             }
+        }
+        if (self.effective_effort == EffortLevel::Persistent) != cp.persistent_run_id.is_some() {
+            return Err("PERSISTENT_RUN_ID_MISMATCH");
         }
         cp.session_id = new_session;
         cp.session_generation = previous_generation.checked_add(1).ok_or("STALE_GENERATION")?;

@@ -74,8 +74,8 @@ fn persistent(dir: &Path) -> TestResult<AssertionReceipt> {
     auth.context.persistent_run_id = Some(field("persistent_run_id"));
     auth.context.now_unix_ms = store.0.expires_at_unix_ms;
     let expired = compile(body, Some(&auth));
-    Ok(receipt([active, absent, conflated, budget, wrong, expired] == [Err("UNVERIFIED_MODE"); 6]
-        && invalid == Err("UNAUTHORIZED_EFFORT"),
+    Ok(receipt(active == Ok(Mode::Persistent) && absent == Err("AUTHORIZATION_REQUIRED") && conflated == Err("INVALID_PERSISTENT_MODE")
+        && invalid == Err("UNAUTHORIZED_EFFORT") && budget == Err("BUDGET_UNKNOWN") && wrong == Err("PERSISTENT_RUN_ID_MISMATCH") && expired == Err("GRANT_INACTIVE"),
         format!("{active:?}/{absent:?}/{conflated:?}/{invalid:?}/{budget:?}/{wrong:?}/{expired:?}")))
 }
 
@@ -146,7 +146,7 @@ impl ProductionConformanceDriver for Driver {
                 .enable_all().build()?.block_on(output::evidence(name))?,
             name if name.starts_with("h6_") => output::visual(name)?,
             "h1_01" => {
-                let outcomes = ["default", "priority", "auto", "other", "batch", "flex"].map(|tier| {
+                let outcomes = ["default", "priority", "auto", "other", "batch", "flex", "fast", "ultrafast"].map(|tier| {
                     standard["service_tier"] = json!(tier);
                     history.compile(&profile, standard.clone(), None).map(|r| r.mode)
                 });
@@ -173,7 +173,7 @@ impl ProductionConformanceDriver for Driver {
                 let counts = BTreeMap::from([("example-objective-003:work-item-01".into(), 100)]);
                 let batch = |s: &str| validate_batch(&p, &submission, s, BatchUpload { file_id: "file-example-uploaded-batch-input", digest: Sha256::digest(rows.as_bytes()).into(), input_tokens: &counts });
                 let status = batch(&rows);
-                receipt(modes.iter().all(Result::is_err) && blocked && status.is_err() && batch(&rows.repeat(2)).is_err(), format!("{modes:?}/{blocked}/{status:?}"))
+                receipt(modes == [Ok(Mode::Background8h),Ok(Mode::Background2h),Err("UNVERIFIED_WINDOW")] && blocked && status == Ok(Mode::Batch) && batch(&rows.repeat(2)).is_err(), format!("{modes:?}/{blocked}/{status:?}"))
             }
             "h1_03" | "h1_08" => {
                 settings["configurationUpdate"] = json!(scenario == "h1_08");
@@ -182,8 +182,18 @@ impl ProductionConformanceDriver for Driver {
                 let request = history.compile(&p, standard, None)?;
                 history.commit(&request, &response)?;
                 let update: Value = read_json(&dir.join("wire-effort-update.example.json"))?;
-                let result = history.compile(&p, update, None).err();
-                receipt(result == Some("INVALID_UPDATE") && history.effective_effort.as_deref() == Some("medium"), format!("{result:?}"))
+                let state: Value = read_json(&dir.join("wire-effort-update.state.json"))?;
+                let result = history.compile(&p, update.clone(), None);
+                if scenario == "h1_03" {
+                    let code = result.err();
+                    receipt(code == Some("INVALID_UPDATE"), format!("{code:?}"))
+                } else {
+                    let request = result?;
+                    response["reasoning"] = json!({"effort":"medium"});
+                    let usage = history.commit(&request, &response)?;
+                    let effort = history.effective_effort.as_deref();
+                    receipt(effort == state["effective_effort_after"].as_str() && response["reasoning"]["effort"] == state["request_level_effort"] && usage.input_tokens.is_none(), format!("effective={effort:?}, usage={usage:?}"))
+                }
             }
             "h1_04" | "h1_05" => {
                 let first = history.compile(&profile, standard.clone(), None)?;

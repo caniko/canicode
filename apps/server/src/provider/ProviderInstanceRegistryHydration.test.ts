@@ -5,6 +5,7 @@ import {
   isUnconfiguredDefaultInstanceEnabled,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
+  resolveProjectProviderInstanceEnabled,
   SecretProviderId,
   SecretProviderKind,
   type ServerSettings,
@@ -37,9 +38,33 @@ describe("deriveProviderInstanceConfigMap", () => {
     expect(instance).toEqual({ driver: ProviderDriverKind.make("ohmypi") });
     expect(resolveProviderInstanceEnabled(instance!)).toBe(true);
     expect(isUnconfiguredDefaultInstanceEnabled(ProviderInstanceId.make("ohmypi"))).toBe(true);
-    // Providers that need a binary the user chose stay off until added.
-    expect(resolveProviderInstanceEnabled(merged[ProviderInstanceId.make("cursor")]!)).toBe(false);
+    expect(resolveProviderInstanceEnabled(merged[ProviderInstanceId.make("opencode")]!)).toBe(
+      false,
+    );
   });
+
+  it.each(["cursor", "fx", "kiro", "muse", "grok"])(
+    "preserves the retired %s config without letting a project re-enable it",
+    (kind) => {
+      const driver = ProviderDriverKind.make(kind);
+      const retiredId = ProviderInstanceId.make(`${kind}_work`);
+      const stored = {
+        driver,
+        enabled: false,
+        config: { enabled: false, binaryPath: "/old/agent" },
+      };
+      const settings = settingsWith({
+        providerInstances: { [retiredId]: stored },
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [retiredId]: { enabled: true } } },
+        },
+      });
+      const merged = deriveProviderInstanceConfigMap(settings);
+      expect(merged[ProviderInstanceId.make(kind)]).toBeUndefined();
+      expect(merged[retiredId]).toEqual(stored);
+      expect(resolveProjectProviderInstanceEnabled(settings, projectId, retiredId)).toBe(false);
+    },
+  );
 
   it("turns a machine-disabled instance on when a project enables it", () => {
     const settings = settingsWith({

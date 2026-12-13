@@ -7,11 +7,22 @@
   "billing_route": "unknown",
   "verified": false,
   "source_urls": [
-    "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+    "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+    "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
   ],
   "entries": [
     {
       "route_id": "primary",
+      "context_bracket": "at_or_below_272000_input",
+      "execution_mode": "standard",
+      "uncached_input": null,
+      "cached_input": null,
+      "cache_write_30m": null,
+      "cache_write_12h": null,
+      "output": null
+    },
+    {
+      "route_id": "budget",
       "context_bracket": "at_or_below_272000_input",
       "execution_mode": "standard",
       "uncached_input": null,

@@ -2095,11 +2095,27 @@ describe("orphan worktree reports", () => {
   );
 
   it.live.each([
-    { home: "an installed", worktreeHome: false, customFolderOutcome: "removed" },
-    { home: "a git worktree's dev", worktreeHome: true, customFolderOutcome: "kept" },
+    {
+      home: "an installed",
+      worktreeHome: false,
+      devUrl: undefined,
+      customFolderOutcome: "removed",
+    },
+    {
+      home: "a git worktree's dev",
+      worktreeHome: true,
+      devUrl: undefined,
+      customFolderOutcome: "kept",
+    },
+    {
+      home: "a server in dev mode",
+      worktreeHome: false,
+      devUrl: new URL("http://localhost:5173"),
+      customFolderOutcome: "kept",
+    },
   ] as const)(
     "on $home home, a custom worktrees folder ends $customFolderOutcome",
-    ({ worktreeHome, customFolderOutcome }) =>
+    ({ worktreeHome, devUrl, customFolderOutcome }) =>
       runCleanupTest(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
@@ -2111,6 +2127,7 @@ describe("orphan worktree reports", () => {
             Effect.provideService(ServerConfig.ServerConfig, {
               ...config,
               baseDir,
+              devUrl,
               worktreesDir: `${baseDir}/worktrees`,
             }),
           );

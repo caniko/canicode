@@ -20,13 +20,18 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as References from "effect/References";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
+import * as TestClock from "effect/testing/TestClock";
+import * as TestConsole from "effect/testing/TestConsole";
 import { FetchHttpClient } from "effect/http";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { cli } from "../binCli.ts";
@@ -50,8 +55,16 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
-const runCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(layerCliRuntime));
+const runCli = (args: ReadonlyArray<string>, stdin?: string) => {
+  const command = Command.runWith(cli, { version: "0.0.0" })(args);
+  return (
+    stdin === undefined
+      ? command
+      : command.pipe(
+          Effect.provide(Stdio.layerTest({ stdin: Stream.encodeText(Stream.make(stdin)) })),
+        )
+  ).pipe(Effect.provide(layerCliRuntime));
+};
 
 const makeConfig = (baseDir: string) =>
   Effect.gen(function* () {
@@ -435,6 +448,377 @@ const readNativeThreadState = Effect.fn("ProjectCliTest.readNativeThreadState")(
     };
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("imports ordered results from a file and stdin without replacing moved projects", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-project-import-" });
+    const baseDir = NodePath.join(root, "state");
+    const oldRoot = NodePath.join(root, "old");
+    const movedRoot = NodePath.join(root, "moved");
+    const newRoot = NodePath.join(root, "new");
+    const laterRoot = NodePath.join(root, "later");
+    const plainFile = NodePath.join(root, "projects.json");
+    yield* fs.makeDirectory(oldRoot);
+    yield* fs.makeDirectory(newRoot);
+    yield* fs.makeDirectory(laterRoot);
+    yield* fs.writeFileString(
+      plainFile,
+      JSON.stringify([{ title: "Moved", workspaceRoot: oldRoot }]),
+    );
+    const args = ["project", "import", "--base-dir", baseDir, "--file"];
+    yield* runCli([...args, plainFile]);
+    const [original] = (yield* readProjects(baseDir)).projects;
+    assert.isDefined(original);
+
+    const threadId = ThreadId.make("project-cli-moved-thread");
+    yield* seedNativeThreads(baseDir, [{ id: threadId, projectId: original.id, archived: false }]);
+    const threadBefore = yield* readNativeThreadState(baseDir, threadId);
+    yield* fs.rename(oldRoot, movedRoot);
+
+    const failure = yield* runCli(
+      [...args, "-"],
+      JSON.stringify([
+        { title: "New", workspaceRoot: newRoot },
+        { title: "New", workspaceRoot: `${newRoot}${NodePath.sep}` },
+        { title: "Moved", workspaceRoot: movedRoot },
+        { title: "Moved", workspaceRoot: oldRoot },
+        { title: "File", workspaceRoot: plainFile },
+        { title: " ", workspaceRoot: laterRoot },
+        { title: "Later", workspaceRoot: laterRoot },
+      ]),
+    ).pipe(Effect.flip);
+    assert.equal(failure.message, "Project import failed for 1 project(s).");
+    const lines = yield* TestConsole.logLines;
+    assert.lengthOf(lines, 2);
+    assert.deepEqual(JSON.parse(String(lines[0])), {
+      created: 1,
+      existing: 0,
+      moved: 0,
+      skipped: 0,
+      failed: 0,
+      results: [{ workspaceRoot: oldRoot, status: "created" }],
+    });
+    assert.deepEqual(JSON.parse(String(lines[1])), {
+      created: 2,
+      existing: 1,
+      moved: 1,
+      skipped: 2,
+      failed: 1,
+      results: [
+        { workspaceRoot: newRoot, status: "created" },
+        { workspaceRoot: `${newRoot}${NodePath.sep}`, status: "existing" },
+        { workspaceRoot: movedRoot, status: "moved" },
+        { workspaceRoot: oldRoot, status: "skipped" },
+        { workspaceRoot: plainFile, status: "skipped" },
+        { workspaceRoot: laterRoot, status: "failed", error: "Project title cannot be empty." },
+        { workspaceRoot: laterRoot, status: "created" },
+      ],
+    });
+    const after = (yield* readProjects(baseDir)).projects;
+    assert.sameMembers(
+      after.map((project) => project.workspaceRoot),
+      [movedRoot, newRoot, laterRoot],
+    );
+    assert.equal(after.find((project) => project.workspaceRoot === movedRoot)?.id, original.id);
+    assert.deepEqual(yield* readNativeThreadState(baseDir, threadId), threadBefore);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+);
+
+it.effect(
+  "does not rebind a missing checkout when an offline import cannot recover its origin",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "canicode-offline-import-" });
+      const baseDir = NodePath.join(root, "state");
+      const previous = NodePath.join(root, "previous");
+      const incoming = NodePath.join(root, "incoming");
+      for (const [cwd, owner] of [
+        [previous, "original"],
+        [incoming, "unrelated"],
+      ] as const) {
+        yield* fs.makeDirectory(cwd);
+        for (const args of [
+          ["init", "-q"],
+          ["remote", "add", "origin", `https://github.com/${owner}/common.git`],
+        ]) {
+          assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd })), 0);
+        }
+      }
+      const args = ["project", "import", "--base-dir", baseDir, "--file", "-"];
+      yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: previous }]));
+      const original = (yield* readProjects(baseDir)).projects[0];
+      assert.isDefined(original);
+
+      yield* fs.rename(previous, `${previous}-moved`);
+      yield* runCli(args, JSON.stringify([{ title: "common", workspaceRoot: incoming }]));
+      const { projects } = yield* readProjects(baseDir);
+      assert.lengthOf(projects, 2);
+      assert.equal(projects.find(({ id }) => id === original?.id)?.workspaceRoot, previous);
+      assert.isDefined(projects.find(({ workspaceRoot }) => workspaceRoot === incoming));
+    }).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer)),
+    ),
+);
+
+it.effect.each([
+  {
+    label: "rebinds a differently titled project with the same origin",
+    checkoutOrigin: "https://github.com/canix/example.git",
+    sameOrigin: true,
+  },
+  {
+    label: "creates a separate project when the title matches but the origin differs",
+    checkoutOrigin: "https://github.com/unrelated/example.git",
+    sameOrigin: false,
+  },
+  {
+    label: "creates a separate project when only the stored origin is known",
+    checkoutOrigin: undefined,
+    sameOrigin: false,
+  },
+])("$label", ({ checkoutOrigin, sameOrigin }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+    const movedRoot = `${workspaceRoot}-moved`;
+    yield* fs.rename(workspaceRoot, movedRoot);
+    const origin = "https://github.com/canix/example.git";
+    assert.equal(
+      yield* spawner.exitCode(ChildProcess.make("git", ["init", "-q"], { cwd: movedRoot })),
+      0,
+    );
+    if (checkoutOrigin !== undefined) {
+      assert.equal(
+        yield* spawner.exitCode(
+          ChildProcess.make("git", ["remote", "add", "origin", checkoutOrigin], { cwd: movedRoot }),
+        ),
+        0,
+      );
+    }
+
+    yield* persistServerRuntimeState({
+      path: NodePath.join(baseDir, "userdata", "server.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const mutations: unknown[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      switch (new URL(request.url).pathname) {
+        case "/api/projects":
+          return Response.json({
+            updatedAt: project.updatedAt,
+            projects: [
+              {
+                ...project,
+                repositoryIdentity: {
+                  canonicalKey: "github.com/upstream/example",
+                  rootPath: workspaceRoot,
+                  locator: {
+                    source: "git-remote",
+                    remoteName: "upstream",
+                    remoteUrl: "https://github.com/upstream/example.git",
+                  },
+                  origin: { canonicalKey: "github.com/canix/example", remoteUrl: origin },
+                },
+              },
+            ],
+          });
+        case "/api/projects/mutate":
+          mutations.push(await request.json());
+          return Response.json({ ...project, workspaceRoot: movedRoot });
+        default:
+          return new Response(null, { status: 404 });
+      }
+    };
+
+    yield* runCli(
+      ["project", "import", "--base-dir", baseDir, "--file", "-"],
+      JSON.stringify([
+        { title: sameOrigin ? "Different title" : project.title, workspaceRoot: movedRoot },
+      ]),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    const [mutation] = mutations as Array<Record<string, unknown>>;
+    assert.lengthOf(mutations, 1);
+    assert.isDefined(mutation);
+    if (sameOrigin) {
+      assert.include(mutation, {
+        type: "project.update",
+        projectId: project.id,
+        expectedMissingWorkspaceRoot: workspaceRoot,
+        workspaceRoot: movedRoot,
+      });
+    } else {
+      assert.include(mutation, {
+        type: "project.create",
+        title: project.title,
+        workspaceRoot: movedRoot,
+      });
+      assert.notEqual(mutation?.projectId, project.id);
+    }
+    const lines = yield* TestConsole.logLines;
+    assert.deepEqual(JSON.parse(String(lines.at(-1))), {
+      created: sameOrigin ? 0 : 1,
+      existing: 0,
+      moved: sameOrigin ? 1 : 0,
+      skipped: 0,
+      failed: 0,
+      results: [{ workspaceRoot: movedRoot, status: sameOrigin ? "moved" : "created" }],
+    });
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+);
+
+it.effect("times out only the unanswered mutation and does not send later import rows", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+    const entries = ["first", "second", "unanswered", "not-sent"].map((title) => ({
+      title,
+      workspaceRoot: NodePath.join(workspaceRoot, title),
+    }));
+    for (const entry of entries) yield* fs.makeDirectory(entry.workspaceRoot);
+    yield* persistServerRuntimeState({
+      path: NodePath.join(baseDir, "userdata", "server.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const requests = yield* Queue.unbounded<{
+      readonly workspaceRoot: string;
+      readonly reply: () => void;
+    }>();
+    const authHeaders: Array<string | null> = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      authHeaders.push(request.headers.get("authorization"));
+      if (new URL(request.url).pathname === "/api/projects")
+        return Response.json({ updatedAt: project.updatedAt, projects: [] });
+      const { workspaceRoot, projectId, title } = (await request.json()) as {
+        workspaceRoot: string;
+        projectId: string;
+        title: string;
+      };
+      const { promise, resolve, reject } = Promise.withResolvers<Response>();
+      request.signal.addEventListener("abort", () => reject(request.signal.reason));
+      Queue.offerUnsafe(requests, {
+        workspaceRoot,
+        reply: () => resolve(Response.json({ ...project, id: projectId, title, workspaceRoot })),
+      });
+      return promise;
+    };
+    const run = yield* runCli(
+      ["project", "import", "--base-dir", baseDir, "--file", "-"],
+      JSON.stringify(entries),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip, Effect.forkChild);
+    for (const entry of entries.slice(0, 2)) {
+      const request = yield* Queue.take(requests);
+      assert.equal(request.workspaceRoot, entry.workspaceRoot);
+      yield* TestClock.adjust("20 seconds");
+      request.reply();
+    }
+    assert.equal((yield* Queue.take(requests)).workspaceRoot, entries[2]?.workspaceRoot);
+    yield* TestClock.adjust("30 seconds");
+    assert.match((yield* Fiber.join(run)).message, /failed for 2 project/);
+    assert.equal(yield* Queue.size(requests), 0);
+    const summary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+    assert.equal(summary.created, 2);
+    assert.deepEqual(
+      summary.results.map(({ status }: { status: string }) => status),
+      ["created", "created", "failed", "failed"],
+    );
+    assert.equal(authHeaders.length, 4);
+    assert.isTrue(authHeaders.every((header) => header !== null && header.startsWith("Bearer ")));
+    assert.equal(new Set(authHeaders).size, 1);
+    assert.include(summary.results[2].error, "the change may or may not have been made");
+    assert.include(summary.results[3].error, "Not attempted");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+);
+
+it.effect("treats invalid 200 mutate bodies as unconfirmed and snapshot timeouts as read-only", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+    const entries = ["bad-body", "not-sent"].map((title) => ({
+      title,
+      workspaceRoot: NodePath.join(workspaceRoot, title),
+    }));
+    for (const entry of entries) yield* fs.makeDirectory(entry.workspaceRoot);
+    yield* persistServerRuntimeState({
+      path: NodePath.join(baseDir, "userdata", "server.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+
+    let mutateCalls = 0;
+    const malformedFetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === "/api/projects")
+        return Response.json({ updatedAt: project.updatedAt, projects: [] });
+      mutateCalls++;
+      return Response.json({});
+    };
+    const malformedError = yield* runCli(
+      ["project", "import", "--base-dir", baseDir, "--file", "-"],
+      JSON.stringify(entries),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, malformedFetch), Effect.flip);
+    assert.match(malformedError.message, /failed for 2 project/);
+    assert.equal(mutateCalls, 1);
+    const malformedSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+    assert.include(malformedSummary.results[0].error, "the change may or may not have been made");
+    assert.include(malformedSummary.results[1].error, "Not attempted");
+
+    const snapshotStarted = yield* Queue.unbounded<void>();
+    const stalledSnapshotFetch: typeof globalThis.fetch = (_input, init) => {
+      Queue.offerUnsafe(snapshotStarted, undefined);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    };
+    const snapshotRun = yield* runCli(
+      ["project", "import", "--base-dir", baseDir, "--file", "-"],
+      JSON.stringify(entries),
+    ).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, stalledSnapshotFetch),
+      Effect.flip,
+      Effect.forkChild,
+    );
+    yield* Queue.take(snapshotStarted);
+    yield* TestClock.adjust("30 seconds");
+    assert.match((yield* Fiber.join(snapshotRun)).message, /failed for 2 project/);
+    const snapshotSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+    assert.include(snapshotSummary.results[0].error, "no projects were modified");
+    assert.notInclude(snapshotSummary.results[0].error, "may or may not have been made");
+
+    const spaceChildRoot = NodePath.join(workspaceRoot, "space-child-project");
+    yield* fs.makeDirectory(NodePath.join(spaceChildRoot, "   ", ".git"), { recursive: true });
+    let spaceMutateCalls = 0;
+    const spaceFetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === "/api/projects")
+        return Response.json({ updatedAt: project.updatedAt, projects: [] });
+      spaceMutateCalls++;
+      return Response.json(project);
+    };
+    const spaceError = yield* runCli([
+      "project",
+      "add",
+      "--base-dir",
+      baseDir,
+      spaceChildRoot,
+    ]).pipe(Effect.provideService(FetchHttpClient.Fetch, spaceFetch), Effect.flip);
+    assert.equal(spaceMutateCalls, 0);
+    assert.notInclude(spaceError.message, "may or may not have been made");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+);
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "project deletion with native V2 threads",

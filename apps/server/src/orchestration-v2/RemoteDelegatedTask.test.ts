@@ -279,9 +279,8 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           stoppedThere: "ran-out",
         });
       yield* complete("All 412 tests pass on the box.");
-      // A second report is refused, so the first result stands.
-      const late = yield* complete("A late, different answer.").pipe(Effect.flip);
-      assert.equal(late._tag, "OrchestratorDispatchError");
+      const late = yield* complete("A late, different answer.");
+      assert.isEmpty(late.storedEvents);
 
       const projection = yield* orchestrator.getThreadProjection(parent.threadId);
       const task = projection.subagents.find((candidate) => candidate.id === taskId);

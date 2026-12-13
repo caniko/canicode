@@ -77,7 +77,7 @@
           cargoArgs
           // {
             nativeBuildInputs = cargoArgs.nativeBuildInputs ++ [pkgs.pkg-config];
-            cargoExtraArgs = "--locked --package canicode-native --bin canicode-native";
+            cargoExtraArgs = "--locked --package canicode-native --bin canicode-native --features policy-openai,wire-guard";
             meta.mainProgram = "canicode-native";
             installPhaseCommand = ''
               targetDir="''${CARGO_TARGET_DIR:-target}/''${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"

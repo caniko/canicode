@@ -1,11 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { StaticScreenProps } from "@react-navigation/native";
 import {
-  hasIssueTrackerTeams,
-  issueTrackerBindings,
-  issueTrackerSummary,
-} from "@t3tools/client-runtime/state/issue-trackers";
-import {
   sourceControlClients,
   sourceControlProviderSummary,
 } from "@t3tools/client-runtime/source-control-clients";
@@ -22,15 +17,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useEnvironments } from "../../state/environments";
-import { issueTrackerEnvironment } from "../../state/issueTrackers";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { sourceControlEnvironment } from "../../state/sourceControl";
-import {
-  IssueTrackerCredentialForm,
-  IssueTrackerProjectRows,
-} from "./components/IssueTrackerSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import {
@@ -156,82 +146,6 @@ export function SettingsSourceControlProviderRouteScreen({
                 credentials={credentials}
                 disabled={disabled}
                 onSaved={discovery.refresh}
-              />
-            </SettingsSection>
-          ) : null}
-        </>
-      )}
-    </DetailPage>
-  );
-}
-
-export function SettingsIssueTrackerRouteScreen({
-  route,
-}: StaticScreenProps<{
-  readonly environmentId: EnvironmentId;
-  readonly tracker: string;
-  readonly accountId?: string;
-}>) {
-  const gt = useGT();
-  const messages = useMessages();
-  const { environmentId } = route.params;
-  const { environment, canWrite } = useDetailEnvironment(environmentId);
-  const query = useEnvironmentQuery(
-    issueTrackerEnvironment.connections({ environmentId, input: {} }),
-  );
-  const canEdit = useAtomValue(issueTrackerEnvironment.connect.permissionAtom(environmentId));
-  const tracker = [...(query.data?.trackers ?? []), ...(query.data?.accounts ?? [])].find(
-    (entry) => entry.tracker === route.params.tracker && entry.accountId === route.params.accountId,
-  );
-  const disabled = !canWrite || !canEdit;
-  const usable = tracker?.connected === true && tracker.account !== null;
-  const canAddAccount =
-    tracker !== undefined &&
-    route.params.accountId === undefined &&
-    (tracker.connected ||
-      (query.data?.accounts ?? []).some((account) => account.tracker === tracker.tracker)) &&
-    environment?.serverConfig.environment.capabilities.issueTrackerAccounts === true;
-  return (
-    <DetailPage title={tracker?.displayName ?? gt`Issue tracker`}>
-      {!environment || !tracker ? (
-        <Unavailable />
-      ) : (
-        <>
-          <Text selectable className="px-2 text-sm text-foreground-muted">
-            {issueTrackerSummary(tracker, issueTrackerBindings(query.data), messages)}
-          </Text>
-          <SettingsSection title={tracker.credential.label}>
-            <IssueTrackerCredentialForm
-              environmentId={environmentId}
-              tracker={tracker}
-              disabled={disabled}
-            />
-          </SettingsSection>
-          {usable && hasIssueTrackerTeams(tracker, issueTrackerBindings(query.data)) ? (
-            <SettingsSection
-              title={gt`Projects`}
-              footer={gt`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`}
-            >
-              <IssueTrackerProjectRows
-                environmentId={environmentId}
-                tracker={tracker}
-                bindings={issueTrackerBindings(query.data)}
-                refreshing={query.isPending}
-                refreshFailed={query.error !== null}
-                disabled={disabled}
-              />
-            </SettingsSection>
-          ) : null}
-          {canAddAccount ? (
-            <SettingsSection
-              title={gt`Another account`}
-              footer={gt`Connect a second ${{ tracker: tracker.displayName }} workspace or user.`}
-            >
-              <IssueTrackerCredentialForm
-                environmentId={environmentId}
-                tracker={tracker}
-                disabled={disabled}
-                addAccount
               />
             </SettingsSection>
           ) : null}

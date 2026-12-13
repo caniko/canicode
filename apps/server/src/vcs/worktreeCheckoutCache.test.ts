@@ -11,12 +11,13 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
-import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { makeWorktreeCheckoutCache, verifyCanixWorktreePortal } from "./worktreeCheckoutCache.ts";
 
 // Tests close their own scope first, so background cache builds finish before the temp folder goes.
 const layerTest = ServerConfig.layerTest(process.cwd(), {
@@ -142,6 +143,163 @@ const indexMatchesFiles = (worktreePath: string) => {
 
 // The feature is macOS-only; the fixtures need symlinks.
 describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
+  it.effect("verifies repaired portals and preserves conflicting .work entries", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "canix-portals-" });
+      const state = NodePath.join(root, "CustomState", "by-project");
+      const portalTarget = NodePath.join(state, "owned", "repo");
+      const brokenTarget = NodePath.join(state, "incubator", "repo");
+      const wrongClassTarget = NodePath.join(state, "forks", "repo");
+      const wrongTarget = NodePath.join(state, "owned", "other-repo");
+      for (const directory of [portalTarget, wrongClassTarget, wrongTarget]) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+      }
+      const managed = NodePath.join(root, "projects", "worktrees", "repo");
+      const missing = NodePath.join(managed, "missing");
+      const broken = NodePath.join(managed, "broken");
+      const ready = NodePath.join(managed, "ready");
+      const failed = NodePath.join(managed, "failed");
+      const unavailable = NodePath.join(managed, "unavailable");
+      const noOp = NodePath.join(managed, "no-op");
+      const wrongRepair = NodePath.join(managed, "wrong-repair");
+      const wrongClass = NodePath.join(managed, "wrong-class");
+      const wrongProject = NodePath.join(managed, "wrong-project");
+      const plain = NodePath.join(managed, "plain");
+      const unmanaged = NodePath.join(root, "other-projects", "worktrees", "repo", "unmanaged");
+      const worktrees = [
+        missing,
+        broken,
+        ready,
+        failed,
+        unavailable,
+        noOp,
+        wrongRepair,
+        wrongClass,
+        wrongProject,
+        plain,
+        unmanaged,
+      ];
+      for (const worktree of worktrees) {
+        yield* fs.makeDirectory(worktree, { recursive: true });
+      }
+      yield* fs.symlink(brokenTarget, NodePath.join(broken, ".work"));
+      yield* fs.symlink(portalTarget, NodePath.join(ready, ".work"));
+      yield* fs.symlink(wrongClassTarget, NodePath.join(wrongClass, ".work"));
+      yield* fs.symlink(wrongTarget, NodePath.join(wrongProject, ".work"));
+      yield* fs.makeDirectory(NodePath.join(plain, ".work"));
+      yield* fs.writeFileString(NodePath.join(plain, ".work", "keep.txt"), "keep");
+
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const spawned: string[][] = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+        const args = command.args.map(String);
+        spawned.push([String(command.command), ...args]);
+        const pathIndex = args.indexOf("--path");
+        const worktree = pathIndex === -1 ? undefined : args[pathIndex + 1];
+        const apply = args.includes("--apply");
+        if (worktree === unavailable) {
+          return delegate.spawn(ChildProcess.make(NodePath.join(root, "absent-bin"), []));
+        }
+        const expectedPortal = worktree === broken ? brokenTarget : portalTarget;
+        if (!apply) {
+          const payload = JSON.stringify({
+            ok: true,
+            data: { entries: [{ portal: expectedPortal, conflict: null }] },
+          });
+          return delegate.spawn(
+            ChildProcess.make(process.execPath, [
+              "-e",
+              "process.stdout.write(process.argv[1]);",
+              payload,
+            ]),
+          );
+        }
+        if (worktree === noOp)
+          return delegate.spawn(ChildProcess.make(process.execPath, ["-e", ""]));
+        return delegate.spawn(
+          ChildProcess.make(process.execPath, [
+            "-e",
+            "const [root, target, failed] = process.argv.slice(1); " +
+              "if (failed === 'true') process.exit(1); " +
+              "const fs = require('node:fs'); const link = require('node:path').join(root, '.work'); " +
+              "fs.mkdirSync(target, { recursive: true }); " +
+              "if (!fs.existsSync(link)) fs.symlinkSync(target, link, 'dir');",
+            worktree ?? "",
+            worktree === broken
+              ? brokenTarget
+              : worktree === wrongRepair
+                ? wrongTarget
+                : portalTarget,
+            String(worktree === failed),
+          ]),
+        );
+      });
+      const warnings: unknown[] = [];
+      const logger = Logger.layer([
+        Logger.make(({ message }) => {
+          warnings.push(message);
+        }),
+      ]);
+      for (const worktree of worktrees) {
+        yield* verifyCanixWorktreePortal(worktree).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(logger),
+        );
+      }
+      const applyCalls = spawned.filter((args) => args.includes("--apply"));
+      assert.deepEqual(
+        applyCalls,
+        [missing, broken, failed, noOp, wrongRepair].map((worktree) => [
+          "canix",
+          "workspace",
+          "portal",
+          "--path",
+          worktree,
+          "--apply",
+        ]),
+      );
+      assert.isFalse(spawned.some((args) => args.includes(unmanaged)));
+      for (const worktree of [missing, ready]) {
+        assert.equal(yield* fs.readLink(NodePath.join(worktree, ".work")), portalTarget);
+      }
+      assert.equal(
+        yield* fs.realPath(NodePath.join(broken, ".work")),
+        yield* fs.realPath(brokenTarget),
+      );
+      assert.equal(yield* fs.readLink(NodePath.join(wrongClass, ".work")), wrongClassTarget);
+      assert.include(
+        JSON.stringify(warnings),
+        JSON.stringify({
+          worktreePath: wrongClass,
+          repo: "repo",
+          expectedPortal: portalTarget,
+        }),
+      );
+      assert.equal(yield* fs.readLink(NodePath.join(wrongProject, ".work")), wrongTarget);
+      assert.equal(yield* fs.readFileString(NodePath.join(plain, ".work", "keep.txt")), "keep");
+      for (const [worktree, portalState] of [
+        [noOp, "missing"],
+        [wrongRepair, "conflict"],
+      ]) {
+        assert.include(
+          JSON.stringify(warnings),
+          JSON.stringify({
+            worktreePath: worktree,
+            repo: "repo",
+            expectedPortal: portalTarget,
+            code: 0,
+            portalState,
+          }),
+        );
+      }
+      for (const worktree of [failed, unavailable, noOp, unmanaged]) {
+        assert.notInclude(yield* fs.readDirectory(worktree), ".work");
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.each(["fast"])(
     "clones a cached checkout that matches what git worktree add writes (%s)",
     (branch) =>

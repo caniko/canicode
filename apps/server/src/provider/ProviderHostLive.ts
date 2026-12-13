@@ -22,6 +22,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import { CanicodeNativeClient, NativeError } from "../native/CanicodeNativeClient.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -46,6 +47,7 @@ export const layer = Layer.effect(
     const digest = yield* Digest.Digest;
     const fileSystem = yield* FileSystem.FileSystem;
     const native = Option.getOrUndefined(yield* Effect.serviceOption(CanicodeNativeClient));
+    const sink = Option.getOrUndefined(yield* Effect.serviceOption(EventSinkV2));
     const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
     // Optional so standalone provider layers in tests probe at once.
     const lifecycleEvents = yield* Effect.serviceOption(
@@ -60,14 +62,14 @@ export const layer = Layer.effect(
       onSome: (service) => service.current,
     });
     return ProviderHost.ProviderHost.of({
-      ...(native === undefined
+      ...(native === undefined || sink === undefined
         ? {}
         : {
             openAcpWire: (input) =>
               Effect.acquireRelease(
                 Effect.gen(function* () {
-                  const { threadId, ...wire } = input;
-                  if (!threadId) return yield* native.openWire(wire);
+                  const { threadId, instanceId: _, ...wire } = input;
+                  if (wire.model === undefined) return yield* native.openWire(wire);
                   if (!sql)
                     return yield* new NativeError({
                       op: "policy.admission",
@@ -95,8 +97,17 @@ export const layer = Layer.effect(
               ).pipe(
                 Effect.map((endpoint) => ({
                   ...endpoint,
-                  turn: (action: "begin" | "finish" | "cancel") =>
-                    native.wireTurn({ sessionId: endpoint.sessionId, action }),
+                  turn: (action: Parameters<ProviderHost.AcpWireSession["turn"]>[0]) =>
+                    native.wireTurn({ sessionId: endpoint.sessionId, action }).pipe(
+                      Effect.tap(({ requests }) => {
+                        if (!requests.length) return Effect.void;
+                        return sink.core.pipe(
+                          Effect.flatMap((core) =>
+                            core.recordUsage(input.threadId, input.instanceId, requests),
+                          ),
+                        );
+                      }),
+                    ),
                 })),
               ),
           }),

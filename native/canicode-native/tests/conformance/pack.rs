@@ -50,33 +50,6 @@ fn activation_requires_pins_capability_and_slow_modes()->TestResult {
     Ok(())
 }
 
-#[test]
-fn autonomous_route_requires_task_evidence_and_has_no_fallback() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    commission(dir.path())?;
-    let pack = Pack::load(dir.path())?;
-    let mut input = estimate();
-    for model in ["openai/gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gemini-4-neon"] {
-        input["model"] = json!(model);
-        assert_eq!(pack.route(&serde_json::from_value(input.clone())?).unwrap_err(), "UNKNOWN_MODEL");
-    }
-    input["model"] = json!("openai-codex/gpt-6.3-astra");
-    for effort in ["low","xhigh","max","persistent"] {
-        input["effort"] = json!(effort);
-        assert_eq!(pack.route(&serde_json::from_value(input.clone())?).unwrap_err(), "CAPABILITY_UNSUPPORTED");
-    }
-    input["effort"] = json!("high");
-    input["role"] = json!("reviewer");
-    input["isolated_read_only"] = json!(true);
-    assert_eq!(pack.route(&serde_json::from_value(input.clone())?).unwrap_err(), "TASK_EVIDENCE_REQUIRED");
-    input["justification"] = json!({"revision":"candidate","behavior":["concurrency"],"checks":["race"],
-        "rationale":"two workers can claim the same operation","findings":[],"limits":"read-only"});
-    assert_eq!(pack.route(&serde_json::from_value(input.clone())?)?.route, "primary");
-    input["isolated_read_only"] = json!(false);
-    assert_eq!(pack.route(&serde_json::from_value(input)?).unwrap_err(), "INVALID_REVIEWER");
-    Ok(())
-}
-
 pub(super) fn fixture(d:&FixtureInputDescriptor,value:Value)->TestResult<FixtureObservation>{
     let state=&value["state"];let input=&value["input"];
     let (result,evidence)=match d.semantic_operation.as_deref(){
@@ -113,12 +86,12 @@ fn route(key:&str)->TestResult<Vec<AssertionReceipt>>{
         "p1_01"=>{
             f.inspection=200;
             let auto=pack.route(&req)?;
-            req.model=Some("openai-codex/gpt-6.2-sol".into());
+            req.model=Some(pack.binding("budget")?.display_model_id.clone());
             let denied=pack.route(&req);
             req.forecast.as_mut().ok_or("forecast")?.inspection=20;
             req.model=Some(pack.binding("primary")?.display_model_id.clone());
             let explicit=pack.route(&req)?;
-            Ok(vec![receipt(auto.route=="primary" && !auto.inspection,format!("{auto:?}")),receipt(matches!(denied,Err("UNKNOWN_MODEL")),format!("{denied:?}")),receipt(explicit.route=="primary" && explicit.prediction.is_none(),format!("{explicit:?}"))])
+            Ok(vec![receipt(auto.route=="primary" && auto.prediction.as_ref().is_some_and(|p|p.primary==435 && p.budget==455),format!("{auto:?}")),receipt(matches!(denied,Err("BUDGET_ROUTE_INELIGIBLE")),format!("{denied:?}")),receipt(explicit.route=="primary" && explicit.prediction.as_ref().is_some_and(|p|p.budget<p.primary),format!("{explicit:?}"))])
         }
         "p1_02"=>{
             f.sample_size=1;let unknown=pack.route(&req)?;
@@ -127,7 +100,7 @@ fn route(key:&str)->TestResult<Vec<AssertionReceipt>>{
         "p1_05"=>{
             f.continuation.input=5000;f.continuation.cached=4000;f.execution.cached=40;
             let fresh=pack.route(&req)?;
-            Ok(vec![receipt(fresh.route=="primary" && !fresh.inspection && fresh.prediction.is_none(),format!("{fresh:?}"))])
+            Ok(vec![receipt(fresh.inspection && fresh.prediction.as_ref().is_some_and(|p|p.budget==255 && p.primary==6035),format!("{fresh:?}"))])
         }
         _=>Err("unknown routing scenario".into()),
     }

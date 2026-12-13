@@ -52,6 +52,7 @@ import { OrchestrationEffectRequestV2 } from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import type { Child } from "./CoreLedger.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -65,14 +66,15 @@ import { pendingStoppedDelegatedTasks } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const paperclipSelection = {
-  instanceId: ProviderInstanceId.make("antigravity"),
-  model: "gemini-4-neon",
-  options: [{ id: "thought_level", value: "high" }],
+  instanceId: ProviderInstanceId.make("ohmypi"),
+  model: "openai-codex/gpt-6.3-astra",
+  options: [{ id: "thinking", value: "medium" }],
 };
 const adapter = {
   instanceId,
@@ -115,7 +117,7 @@ const makeLayerTest = (
             {
               ...adapter,
               instanceId: paperclipSelection.instanceId,
-              driver: ProviderDriverKind.make("antigravity"),
+              driver: ProviderDriverKind.make("ohmypi"),
             },
           ]),
           {
@@ -130,7 +132,7 @@ const makeLayerTest = (
     Layer.provideMerge(
       ServerSettings.layerTest({
         providerInstances: {
-          [paperclipSelection.instanceId]: { driver: "antigravity", enabled: true },
+          [paperclipSelection.instanceId]: { driver: "ohmypi", enabled: true },
         },
       }),
     ),
@@ -392,7 +394,7 @@ const createThread = (
       projectId,
       title: threadId,
       modelSelection: paperclip ? paperclipSelection : modelSelection,
-      runtimeMode: "full-access",
+      runtimeMode: paperclip ? Paperclip.runtimeMode : "full-access",
       interactionMode: "default",
       branch: null,
       worktreePath: null,
@@ -447,13 +449,38 @@ const send = (threadId: ThreadId, text: string, type: "start_immediately" | "que
     });
   });
 
-const delegate = (parentThreadId: ThreadId, task: string) =>
+const delegate = (parentThreadId: ThreadId, task: string, role: "leaf" | "coordinator" = "leaf") =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs.at(-1)!;
+    const commandId = CommandId.make(`delegate:${task}`);
+    if (role === "coordinator") {
+      const core = yield* (yield* EventSink.EventSinkV2).core;
+      const child: Child = {
+        id: derive.delegatedTaskThread({ commandId }),
+        node: derive.delegatedTaskNode({ commandId }),
+        key: task,
+        role,
+        route: instanceId,
+        effort: "medium",
+        grant: null,
+        scope: { isolation: "shared_workspace", paths: ["."] },
+        permissions: "full-access",
+        capability: instanceId,
+        request: { task },
+      };
+      yield* core.reserve({
+        parent: parentThreadId,
+        id: commandId,
+        revision: parentThreadId,
+        grouped: false,
+        children: [child],
+      });
+      yield* core.launch(parentThreadId, child);
+    }
     yield* orchestrator.dispatch({
       type: "delegated_task.request",
-      commandId: CommandId.make(`delegate:${task}`),
+      commandId,
       parentThreadId,
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId!,
@@ -1019,7 +1046,7 @@ it.effect.each([false, true])(
       yield* threads.stopDelegatedTasks({
         threadId,
         commandId,
-        expectedRunId: request.expectedRunId,
+        runId: request.expectedRunId,
       });
       assert.deepEqual(
         (yield* threadState(expectedChild)).runs,
@@ -2936,6 +2963,60 @@ it.effect("Stop still stops the thread when a delegated child cannot be read", (
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "run-scoped Stop reaches a delegate started by the original child's completion wake",
+  () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parentThreadId = ThreadId.make("thread:stop-wake-parent");
+      yield* createWatchingThread(parentThreadId, 1);
+      yield* send(parentThreadId, "parent", "start_immediately");
+      const childThreadId = yield* delegate(parentThreadId, "original child", "coordinator");
+      yield* delegate(childThreadId, "whose completion wakes the child");
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      const child = yield* orchestrator.getThreadProjection(childThreadId);
+      const original = child.runs[0]!;
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:original-child-completed"),
+        type: "run.updated",
+        threadId: childThreadId,
+        runId: original.id,
+        occurredAt: now,
+        payload: { ...original, status: "completed", completedAt: now },
+      });
+      yield* send(childThreadId, "completion wake", "start_immediately");
+      const waking = yield* orchestrator.getThreadProjection(childThreadId);
+      const wake = waking.runs.at(-1)!;
+      const message = waking.messages.find((candidate) => candidate.id === wake.userMessageId)!;
+      yield* projections.apply({
+        id: EventId.make("event:wake-lineage"),
+        type: "message.updated",
+        threadId: childThreadId,
+        runId: wake.id,
+        occurredAt: now,
+        payload: {
+          ...message,
+          delegatedCompletion: {
+            parentRunId: original.id,
+            generation: 1,
+            taskIds: [child.subagents[0]!.id],
+          },
+        },
+      });
+      const nested = yield* delegate(childThreadId, "started by the wake");
+      yield* threads.stopDelegatedTasks({
+        threadId: parentThreadId,
+        runId: parentRun.id,
+        commandId: CommandId.make("stop:parent-wake-tree"),
+      });
+      assert.deepEqual((yield* threadState(childThreadId)).runs, ["completed", "interrupted"]);
+      assert.deepEqual((yield* threadState(nested)).runs, ["interrupted"]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["run.interrupt", "thread.stop"] as const)(
   "%s Stop ends watches, holds queues, and stops the delegated tasks under the thread",
   (type) =>
@@ -2947,7 +3028,7 @@ it.effect.each(["run.interrupt", "thread.stop"] as const)(
       const parentThreadId = ThreadId.make("thread:stop-parent");
       yield* createWatchingThread(parentThreadId, 1);
       yield* send(parentThreadId, "first", "start_immediately");
-      const childThreadId = yield* delegate(parentThreadId, "child task");
+      const childThreadId = yield* delegate(parentThreadId, "child task", "coordinator");
       assert.isTrue(Exit.isFailure(yield* Effect.exit(watch(childThreadId, 2))));
       const grandchildThreadId = yield* delegate(childThreadId, "grandchild task");
       yield* send(childThreadId, "child follow-up", "queue_after_active");
@@ -3027,6 +3108,7 @@ it.effect(
       const intermediateChildId = yield* delegate(
         parentThreadId,
         "completed child with active grandchild",
+        "coordinator",
       );
       const activeGrandchildId = yield* delegate(intermediateChildId, "running grandchild");
       const followupChildId = yield* delegate(parentThreadId, "completed child with follow-up");
