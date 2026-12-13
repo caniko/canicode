@@ -14,6 +14,7 @@
       { "label": "main", "title": "Canicode", "width": 1280, "height": 860, "create": false }
     ],
     "security": {
+      "dangerousDisableAssetCspModification": ["style-src"],
       "csp": "default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http: https: ws: wss:; img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'self' blob: data: https: http:; worker-src 'self' blob:; frame-src https: http:; form-action 'self'"
     }
   },

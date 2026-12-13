@@ -600,14 +600,16 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     return yield* new ExternalLauncherUnsupportedEditorError({ editor: input.editor });
   }
 
-  if (input.reveal === true) {
-    // Explorer answers /select of a missing path by opening its default folder, not the parent.
+  // Explorer opens its default folder for a missing selection; detached xdg-open fails silently.
+  if (input.reveal === true || command === "xdg-open") {
     const exists = yield* (yield* FileSystem.FileSystem)
       .exists(target)
       .pipe(Effect.orElseSucceed(() => true));
     if (!exists) {
       return yield* new ExternalLauncherRevealTargetMissingError({ editor: editorDef.id, target });
     }
+  }
+  if (input.reveal === true) {
     return yield* resolveFileManagerRevealLaunch(target, platform, env, command);
   }
 
@@ -934,25 +936,23 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
     extendEnv: false,
   });
 
-  if (launch.waitForExit) {
-    const exitCode = yield* spawner.exitCode(command).pipe(
-      Effect.mapError(onError),
-      Effect.catchDefect((cause) => Effect.fail(onError(cause))),
-    );
-    if (exitCode !== 0) {
-      return yield* onError(new Error(`${launch.command} exited with status ${exitCode}`));
-    }
-    return;
-  }
-
-  yield* spawner.spawn(command).pipe(
-    Effect.flatMap((handle) => handle.unref),
-    Effect.asVoid,
+  const exitCode = yield* Effect.gen(function* () {
+    if (launch.waitForExit) return yield* spawner.exitCode(command);
+    const handle = yield* spawner.spawn(command);
+    yield* Effect.asVoid(handle.unref);
+    if (launch.command !== "xdg-open") return;
+    // xdg-open can stay alive with the viewer. Report immediate failures without waiting for it.
+    const status = yield* handle.exitCode.pipe(Effect.timeoutOption("250 millis"));
+    return Option.getOrUndefined(status);
+  }).pipe(
     Effect.scoped,
     Effect.mapError(onError),
     // Node throws a missing command's ENOTDIR (PATH ending in a file) synchronously, as a defect.
     Effect.catchDefect((cause) => Effect.fail(onError(cause))),
   );
+  if (exitCode !== undefined && exitCode !== 0) {
+    return yield* onError(new Error(`${launch.command} exited with status ${exitCode}`));
+  }
 });
 
 const isSpawnNotFound = (error: ExternalLauncherError) =>

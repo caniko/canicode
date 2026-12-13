@@ -17,7 +17,7 @@ import {
 } from "@t3tools/shared/markdownLinks";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
-import { isHostPath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { isHostPath, isPosixAbsolutePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
@@ -202,7 +202,7 @@ import {
   BrowserPreviewUnavailableError,
   isBrowserSettingsReadError,
 } from "../browser/openFileInPreview";
-import { resolveLinkTarget } from "../browser/browserLinkTarget";
+import { isWebUrl, resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
@@ -751,6 +751,7 @@ function useChatMarkdownState(
     isMacOS,
     serverBrowser,
   } = useAtomValue(markdownServerConfigFieldsAtom(environmentId));
+  const isLinuxDesktop = isElectron && window.desktopBridge?.getClientPlatform?.() === "linux";
   const canPreviewFiles =
     threadRef !== undefined &&
     canOperatePreview &&
@@ -1032,12 +1033,27 @@ function useChatMarkdownState(
         findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
       });
     const isAppBundle = isMacOS && fileLinkMeta.filePath.endsWith(".app");
-    const canOpenApp =
+    const canOpenDefault =
+      isLinuxDesktop &&
+      canUseShellActions &&
+      (isPosixAbsolutePath(fileLinkMeta.filePath) || fileLinkMeta.filePath.startsWith("~/"));
+    const openWithSystem =
       environmentId !== null &&
-      isAppBundle &&
+      (isAppBundle || canOpenDefault) &&
       isClientHost &&
       canOperateHost &&
-      availableEditors.includes("file-manager");
+      availableEditors.includes("file-manager")
+        ? async () =>
+            openInEditor({
+              environmentId,
+              input: {
+                cwd: (await resolveHostPath()).absolutePath,
+                editor: "file-manager",
+                position: {},
+              },
+            })
+        : undefined;
+    const canOpenApp = isAppBundle && openWithSystem !== undefined;
     const mediaPath = mediaSource ?? fileLinkMeta.filePath;
     const canPreviewMedia =
       mediaMimeTypeFromExtension(
@@ -1073,13 +1089,10 @@ function useChatMarkdownState(
         copyMarkdown={copyMarkdown}
         theme={resolvedTheme}
         threadRef={threadRef}
+        onOpenDefault={canOpenDefault ? openWithSystem : undefined}
         onOpen={
           canOpenApp
-            ? async () =>
-                openInEditor({
-                  environmentId,
-                  input: { cwd: (await resolveHostPath()).absolutePath, editor: "file-manager" },
-                })
+            ? openWithSystem
             : canUseShellActions
               ? async () =>
                   openInPreferredEditor(
@@ -1518,11 +1531,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 canOpenInApp: canOpenInPreview,
               }) !== "app"
             ) {
-              // Open desktop Alt-clicks before Chromium downloads them so link routers can read the held key.
-              // Editor links also go over IPC: the desktop popup handler only passes web links.
-              // Localhost links too, on every client: the environment's loopback may be another machine's.
+              // Desktop IPC reports launch failures; localhost may need a forward on any client.
               if (
-                (isElectron && (event.altKey || isLocalEditorFileHref(href))) ||
+                (isElectron && (isWebUrl(href) || event.altKey || isLocalEditorFileHref(href))) ||
                 loopbackWebPort(href) !== null
               ) {
                 event.preventDefault();
@@ -1544,15 +1555,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
             });
           }}
           onAuxClick={(event) => {
-            // A middle-click raises no click event, and the desktop popup handler only passes web links.
+            if (event.button !== 1 || event.defaultPrevented || !href) return;
             if (
-              event.button !== 1 ||
-              !href ||
-              !((isElectron && isLocalEditorFileHref(href)) || loopbackWebPort(href) !== null)
-            )
-              return;
-            event.preventDefault();
-            void openExternalLink(href);
+              (isElectron && (isWebUrl(href) || isLocalEditorFileHref(href))) ||
+              loopbackWebPort(href) !== null
+            ) {
+              event.preventDefault();
+              void openExternalLink(href);
+            }
           }}
           onKeyDown={(event) => {
             if (href && faviconHost) openContextMenuFromKeyboard(event);

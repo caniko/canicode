@@ -54,6 +54,48 @@ fn same_origin(url: &Url, trusted: &Url) -> bool {
         && url.password().is_none()
 }
 
+// Wry calls on_navigation for subframes too on WebKitGTK, without a frame ID.
+// Only defer environment asset URLs to the frame-aware response check below.
+fn allow_navigation(url: &Url, origin: &Url) -> bool {
+    same_origin(url, origin)
+        || (cfg!(target_os = "linux")
+            && matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url
+                .path()
+                .strip_prefix("/api/assets/")
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(ticket, file)| !ticket.is_empty() && !file.is_empty()))
+}
+
+#[cfg(target_os = "linux")]
+fn guard_main_frame(webview: &webkit2gtk::WebView, origin: Url) {
+    use gtk::prelude::Cast;
+    use webkit2gtk::{
+        PolicyDecisionExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt,
+        WebViewExt,
+    };
+
+    webview.connect_decide_policy(move |_, decision, _| {
+        let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() else {
+            return false;
+        };
+        if !response.is_main_frame_main_resource() {
+            return false;
+        }
+        let url = response
+            .response()
+            .and_then(|response| response.uri())
+            .and_then(|uri| Url::parse(&uri).ok());
+        if url.is_some_and(|url| same_origin(&url, &origin)) {
+            return false;
+        }
+        decision.ignore();
+        true
+    });
+}
+
 #[cfg(target_os = "linux")]
 fn emit_window_state(
     window: &tauri::WebviewWindow,
@@ -101,13 +143,17 @@ fn create_window(app: &AppHandle) -> Result<()> {
     let builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(target_os = "linux")]
     let builder = builder.decorations(false);
+    #[cfg(target_os = "linux")]
+    let main_origin = origin.clone();
     let window = builder
         .initialization_script(script)
         .disable_drag_drop_handler()
-        .on_navigation(move |url| same_origin(url, &origin))
+        .on_navigation(move |url| allow_navigation(url, &origin))
         .on_new_window(move |url, _| {
-            if let Ok(url) = bridge::external_url(url.as_str()) {
-                bridge::open_url(&opener, &url);
+            if let Ok(url) = bridge::external_url(url.as_str())
+                && !bridge::open_url(&opener, &url)
+            {
+                opener.dialog().message("Unable to open link.").show(|_| {});
             }
             NewWindowResponse::Deny
         })
@@ -122,6 +168,7 @@ fn create_window(app: &AppHandle) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use gtk::{gdk::WindowState, prelude::WidgetExt};
+        window.with_webview(move |webview| guard_main_frame(&webview.inner(), main_origin))?;
         let frame = window.clone();
         window
             .gtk_window()?
@@ -246,7 +293,12 @@ fn main() -> Result<()> {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        // The plugin's click interceptor cancels _blank before our validated window handler.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| setup(app).map_err(Into::into))
         .invoke_handler(tauri::generate_handler![
@@ -289,4 +341,33 @@ fn main() -> Result<()> {
         let _ = event;
     });
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_assets_can_load_without_becoming_trusted_app_pages() -> Result<()> {
+        let app = Url::parse("tauri://localhost/")?;
+        assert!(allow_navigation(&app.join("settings")?, &app));
+        for asset in [
+            "http://127.0.0.1:3773/api/assets/ticket/inline.html#theme",
+            "https://remote.test/api/assets/ticket/Report%20A.html?fullscreen",
+        ] {
+            let url = Url::parse(asset)?;
+            assert!(allow_navigation(&url, &app));
+            assert!(!same_origin(&url, &app));
+        }
+        for other in [
+            "https://remote.test/api/assets/",
+            "https://remote.test/api/assets/ticket",
+            "https://remote.test/api/other",
+            "file:///api/assets/ticket/page.html",
+            "https://user@remote.test/api/assets/ticket/page.html",
+        ] {
+            assert!(!allow_navigation(&Url::parse(other)?, &app));
+        }
+        Ok(())
+    }
 }

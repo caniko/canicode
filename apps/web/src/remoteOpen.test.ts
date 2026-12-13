@@ -1,4 +1,5 @@
 import {
+  BearerConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionProfile,
@@ -38,6 +39,25 @@ const TAILSCALE_TARGETS = [
 ] as const;
 
 describe("resolveRemoteOpenState", () => {
+  it("only opens files locally for a saved connection matching the desktop service", () => {
+    const saved = {
+      target: new BearerConnectionTarget({
+        environmentId,
+        label: "service",
+        connectionId: "saved",
+      }),
+      routes: [],
+      isDesktopRenderer: true,
+      remoteOpenTargets: [],
+    };
+    expect(resolveRemoteOpenState({ ...saved, hostEnvironmentId: environmentId })).toEqual({
+      mode: "local-exec",
+    });
+    expect(resolveRemoteOpenState({ ...saved, hostEnvironmentId: "other" })).toEqual({
+      mode: "remote-unavailable",
+    });
+  });
+
   it("keeps exec behavior for a loopback primary target", () => {
     expect(
       resolveRemoteOpenState({

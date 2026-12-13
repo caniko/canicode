@@ -6,6 +6,7 @@
   craneLib,
   cross,
   extraTauriLibraries,
+  gstPluginPath,
   androidEnv,
   androidSdk,
   androidSdkArgs,
@@ -16,6 +17,7 @@
   inherit (harbor.lib) android rust;
   inherit (harbor.lib.javascript) node;
   inherit (pkgs.stdenv.hostPlatform) isLinux;
+  xdgWrapperArgs = lib.optionalString isLinux "--suffix PATH : ${lib.makeBinPath [pkgs.xdg-utils]}";
   root = ../.;
   exists = file: builtins.pathExists (root + "/${file}");
   readJson = file: builtins.fromJSON (builtins.readFile (root + "/${file}"));
@@ -132,7 +134,7 @@
             cp -r "$TMPDIR/runtime/." "$out/libexec/canicode/"
             makeWrapper ${lib.getExe nodejs} "$out/bin/canicode" \
               --add-flags "$out/libexec/canicode/${serverManifest.bin.canicode}" \
-              --prefix PATH : ${lib.makeBinPath [pkgs.git nodejs]} \
+              --prefix PATH : ${lib.makeBinPath [pkgs.git nodejs]} ${xdgWrapperArgs} \
               ${lib.optionalString hasNative "--set-default CANICODE_NATIVE_BIN ${lib.getExe canicode-native}"} --set-default DO_NOT_TRACK 1
             ln -s canicode "$out/bin/c2"
             runHook postInstall
@@ -170,7 +172,8 @@
           ];
           postInstall = ''
             wrapProgram "$out/bin/canicode-desktop" \
-              --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server}
+              --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server} ${xdgWrapperArgs} \
+              ${lib.optionalString isLinux "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"}
           '' + lib.optionalString isLinux ''
             for size in 32 128 256 512; do
               install -Dm644 "apps/desktop/src-tauri/icons/''${size}x$size.png" \

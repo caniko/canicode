@@ -32,6 +32,7 @@ pub(crate) struct State {
     pub(crate) control: control::Control,
     pub(crate) activation: Activation,
     home: PathBuf,
+    managed: bool,
     local: Mutex<Local>,
     links: Mutex<Links>,
     access: Option<cf_access::Access>,
@@ -94,6 +95,7 @@ impl State {
         };
         Ok(Self {
             home,
+            managed,
             control,
             activation: Activation::default(),
             local: Mutex::new(Local {
@@ -133,7 +135,6 @@ impl State {
             "windowControls": window_controls(),
             "locale": sys_locale::get_locale(), "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
             "localEnabled": local.enabled, "localBootstraps": target(&local),
-            "environmentId": local.server.as_ref().map(|(_, id)| id),
             "fullscreen": false, "zoom": zoom, "relayTelemetry": false, "primaryPaste": primary_paste(),
         }))
     }
@@ -392,8 +393,20 @@ pub(crate) fn get_local_bearer(state: tauri::State<'_, State>) -> Ipc<String> {
         .ok_or_else(|| "No local Canicode server is attached".into())
 }
 
+fn managed_environment_id(home: &Path) -> Ipc<Option<String>> {
+    match std::fs::read_to_string(home.join("userdata/environment-id")) {
+        Ok(raw) => Ok(Some(raw.trim().to_owned()).filter(|id| !id.is_empty())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(err(error)),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn get_host_environment_id(state: tauri::State<'_, State>) -> Ipc<Option<String>> {
+    // Managed desktops connect through the catalog and never attach a child server.
+    if state.managed {
+        return managed_environment_id(&state.home);
+    }
     Ok(state
         .local
         .lock()
@@ -835,6 +848,22 @@ pub(crate) fn pairing_image(info: &canicode_native::pairing::PairingInfo) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_host_identity_comes_from_the_shared_service_home() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let id = || managed_environment_id(home.path()).map_err(anyhow::Error::msg);
+        assert_eq!(id()?, None);
+        let path = home.path().join("userdata/environment-id");
+        std::fs::create_dir(home.path().join("userdata"))?;
+        std::fs::write(&path, " \n")?;
+        assert_eq!(id()?, None);
+        std::fs::write(&path, "service\n")?;
+        assert_eq!(id()?.as_deref(), Some("service"));
+        std::fs::write(&path, [0xff])?;
+        assert!(id().is_err());
+        Ok(())
+    }
 
     #[test]
     fn javascript_bridge_matches_the_typescript_contract() -> Result<()> {

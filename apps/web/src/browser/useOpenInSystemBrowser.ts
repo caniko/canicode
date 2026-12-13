@@ -5,6 +5,7 @@ import { msg } from "gt-react";
 import { isElectron } from "~/env";
 import { m } from "~/i18n/messages";
 import { readLocalApi } from "~/localApi";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironment } from "~/state/environments";
 import {
   canForwardPorts,
@@ -12,6 +13,7 @@ import {
   forwardPort,
   useForwardLocality,
 } from "~/state/portForwards";
+import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { useEnvironmentScope } from "~/state/session";
 
 import {
@@ -70,7 +72,11 @@ export function useOpenInSystemBrowser(
       await api.shell.openExternal(reachable);
       return;
     }
-    if (locality === "local" || !tunnelsEnvironmentLoopback(environment?.entry.target)) {
+    if (
+      locality === "local" ||
+      environmentId === appAtomRegistry.get(hostEnvironmentIdAtom) ||
+      !tunnelsEnvironmentLoopback(environment?.entry.target)
+    ) {
       await api.shell.openExternal(url);
       return;
     }

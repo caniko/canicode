@@ -62,6 +62,7 @@ function preload() {
         }
         if (method === "plugin:event|unlisten") listeners.delete(args.eventId);
         if (method === "local_bootstraps") return [];
+        if (method === "get_host_environment_id") return "service";
       },
     },
     __TAURI_EVENT_PLUGIN_INTERNALS__: {
@@ -158,6 +159,8 @@ test("renderer bootstraps synchronously and setting updates the corresponding ge
   await bridge.setLocalEnvironmentEnabled(false);
   assert.equal(bridge.getLocalEnvironmentEnabled(), false);
   assert.equal(bridge.getLocalEnvironmentBootstraps().length, 0);
+  assert.equal(await bridge.preview.sharesLoopback("service"), true);
+  assert.equal(await bridge.preview.sharesLoopback("other"), false);
 });
 
 test("web link readiness waits for subscription and unsubscribe is immediate and idempotent", async () => {

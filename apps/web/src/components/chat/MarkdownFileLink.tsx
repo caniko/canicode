@@ -44,6 +44,7 @@ interface MarkdownFileLinkProps {
   theme: "light" | "dark";
   threadRef?: ScopedThreadRef | undefined;
   onOpen?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
+  onOpenDefault?: MarkdownFileLinkProps["onOpen"];
   onOpenInPanel: (panelPath: string, line: number | undefined) => void;
   resolveDragPath: () => Promise<string>;
   resolveCopyPaths: () => Promise<ReturnType<typeof markdownFileCopyPaths>>;
@@ -71,6 +72,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   theme,
   threadRef,
   onOpen,
+  onOpenDefault,
   onOpenInPanel,
   openInEditorMenuLabel,
   onOpenInBrowser,
@@ -84,20 +86,18 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const gt = useGT();
   const nativeDrag = useNativeFileDrag(environmentId, resolveDragPath);
   const isDirectory = useFileMetadata(environmentId, iconPath)?.kind === "directory";
-  const handleOpenInEditor = () => {
-    if (!onOpen) {
+  const handleOpen = (open: MarkdownFileLinkProps["onOpen"]) => {
+    if (!open) {
       return;
     }
+    const operation = open === onOpenDefault ? "open-file-default" : "open-file-in-editor";
     void (async () => {
       try {
-        const result = await onOpen();
+        const result = await open();
         if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
           return;
         }
-        reportMarkdownActionFailure(
-          { operation: "open-file-in-editor", target: targetPath },
-          result.cause,
-        );
+        reportMarkdownActionFailure({ operation, target: targetPath }, result.cause);
         const error = squashAtomCommandFailure(result);
         toastManager.add(
           stackedThreadToast({
@@ -107,10 +107,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           }),
         );
       } catch (cause) {
-        reportMarkdownActionFailure(
-          { operation: "open-file-in-editor", target: targetPath },
-          cause,
-        );
+        reportMarkdownActionFailure({ operation, target: targetPath }, cause);
         toastManager.add(
           stackedThreadToast({
             type: "error",
@@ -131,7 +128,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       onOpenMedia();
       return;
     }
-    handleOpenInEditor();
+    handleOpen(onOpen);
   };
 
   const handleOpenInBrowser = () => {
@@ -261,6 +258,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       const clicked = await api.contextMenu.show(
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
+          ...(onOpenDefault && threadRef && panelPath
+            ? ([{ id: "open-file", label: gt`Open in file viewer` }] as const)
+            : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
@@ -281,8 +281,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onOpenMedia?.();
         return;
       }
+      if (clicked === "open-file") {
+        handleOpenInFilePreview();
+        return;
+      }
       if (clicked === "open") {
-        handleOpenInEditor();
+        handleOpen(onOpen);
         return;
       }
       if (clicked === "open-in-browser") {
@@ -363,7 +367,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         event.preventDefault();
         event.stopPropagation();
         if (onOpen && shouldOpenMarkdownFileLinkInEditor(event)) {
-          handleOpenInEditor();
+          handleOpen(onOpen);
+          return;
+        }
+        if (onOpenDefault && !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+          handleOpen(onOpenDefault);
           return;
         }
         if (useBrowserPrimaryAction) {
@@ -443,6 +451,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.threadRef === next.threadRef &&
     previous.isAppBundle === next.isAppBundle &&
     previous.onOpen === next.onOpen &&
+    previous.onOpenDefault === next.onOpenDefault &&
     previous.onOpenInPanel === next.onOpenInPanel &&
     previous.openInEditorMenuLabel === next.openInEditorMenuLabel &&
     previous.onOpenInBrowser === next.onOpenInBrowser &&

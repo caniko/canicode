@@ -6,6 +6,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -117,6 +118,32 @@ const layerTest = (input: {
     ConfigProvider.layer(ConfigProvider.fromEnv({ env: input.env ?? {} })),
   );
 };
+
+it.effect("reports xdg-open failures but leaves long-running viewers detached", () => {
+  const target = "https://example.org";
+  let detached = 0;
+  return Effect.gen(function* () {
+    const launcher = yield* ExternalLauncher.ExternalLauncher;
+    const failure = yield* Effect.flip(launcher.launchBrowser(target));
+    assert.instanceOf(failure, ExternalLauncher.ExternalLauncherBrowserSpawnError);
+    assert.match(String(failure.cause), /xdg-open exited with status 4/);
+
+    const viewer = yield* Effect.forkChild(launcher.launchBrowser(target));
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(viewer);
+    assert.equal(detached, 2);
+  }).pipe(
+    Effect.provide([
+      layerTest({
+        platform: "linux",
+        env: { DISPLAY: ":0" },
+        spawnResult: () => (detached === 0 ? { exitCode: 4 } : { stall: true }),
+        onUnref: () => detached++,
+      }),
+      TestClock.layer(),
+    ]),
+  );
+});
 
 it.effect.each([
   { lookup: "SYSTEMROOT", env: { SYSTEMROOT: "D:\\Windows", windir: "E:\\Windows" }, drive: "D" },
@@ -677,6 +704,13 @@ for (const wsl of [false, true]) {
         yield* Effect.gen(function* () {
           const launcher = yield* ExternalLauncher.ExternalLauncher;
           yield* launcher.launchEditor({ editor: "file-manager", cwd: target, reveal: true });
+          if (!wsl) {
+            yield* launcher.launchEditor({ editor: "file-manager", cwd: target, position: {} });
+            const missing = yield* Effect.flip(
+              launcher.launchEditor({ editor: "file-manager", cwd: path.join(binDir, "absent") }),
+            );
+            assert.instanceOf(missing, ExternalLauncher.ExternalLauncherRevealTargetMissingError);
+          }
         }).pipe(
           Effect.provide(
             layerTest({
@@ -712,9 +746,14 @@ for (const wsl of [false, true]) {
           "[\"file:///workspace/media/a%20'quoted'%20%22clip%22%20%23100%25%20%3F%20%C3%A9%5Cname.mp4\"]",
           "",
         ]);
+        const opens = spawnedCommands.filter((command) => command.command === "xdg-open");
+        assert.deepEqual(
+          opens.map((command) => command.args),
+          wsl ? [] : [[target]],
+        );
         assert.deepEqual(
           spawnedCommands.filter((command) => command.command !== "xdg-mime"),
-          [reveal],
+          [reveal, ...opens],
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

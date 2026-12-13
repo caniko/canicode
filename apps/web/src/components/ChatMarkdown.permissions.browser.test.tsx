@@ -11,11 +11,14 @@ import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../test/render";
+import { act, render, stubGlobal } from "../../test/render";
 import { useRightPanelStore } from "../rightPanelStore";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
+import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 
 const state = vi.hoisted(() => ({
   allowed: true,
+  forwardable: true,
   listeners: new Set<() => void>(),
   openEditor: vi.fn(),
   link: vi.fn(),
@@ -106,11 +109,11 @@ vi.mock(import("../hooks/useFileMetadata"), async (original) => ({
 }));
 vi.mock(import("./files/useFileDownload"), () => ({ useFileDownload: () => state.download }));
 vi.mock(import("../env"), async (original) => ({ ...(await original()), isElectron: true }));
-// Desktop can forward this environment's ports: it runs on another machine.
+// Unless identified by the desktop, this environment runs on another machine.
 vi.mock(import("../state/portForwards"), async (original) => ({
   ...(await original()),
-  canForwardPorts: () => true,
-  useForwardLocality: () => "remote" as const,
+  canForwardPorts: () => state.forwardable,
+  useForwardLocality: (id) => (id === null ? "unknown" : "remote"),
   usePortForwards: () => [],
   forwardPort: (async (environmentId: string, remotePort: number) => ({
     environmentId,
@@ -159,6 +162,7 @@ const serverConfig = {
 function setup() {
   using stack = new DisposableStack();
   state.allowed = true;
+  state.forwardable = true;
   state.listeners.clear();
   state.pullRequests = [];
   state.openEditor.mockReset().mockResolvedValue(AsyncResult.success(undefined));
@@ -184,7 +188,11 @@ function setup() {
 }
 
 async function renderMarkdown(text: string) {
-  const screen = await render(<ChatMarkdown cwd="/work" threadRef={threadRef} text={text} />);
+  const screen = await render(
+    <AppAtomRegistryProvider>
+      <ChatMarkdown cwd="/work" threadRef={threadRef} text={text} />
+    </AppAtomRegistryProvider>,
+  );
   const anchor = () => screen.container.querySelector("a")!;
   return Object.assign(screen, {
     anchor,
@@ -212,6 +220,84 @@ async function setAllowed(allowed: boolean) {
     for (const listener of state.listeners) listener();
   });
 }
+
+function setupLinuxDesktop() {
+  const stack = setup();
+  stack.use(
+    stubGlobal("desktopBridge", {
+      getClientPlatform: () => "linux",
+      getLocalEnvironmentEnabled: () => false,
+      getLocalEnvironmentBootstraps: () => [],
+      getClientSettings: async () => ({}),
+    }),
+  );
+  const previous = appAtomRegistry.get(hostEnvironmentIdAtom);
+  stack.defer(() => appAtomRegistry.set(hostEnvironmentIdAtom, previous));
+  appAtomRegistry.set(hostEnvironmentIdAtom, threadRef.environmentId);
+  return stack;
+}
+
+it.each([
+  ["movie.mp4", "/work/movie.mp4"],
+  ["file:///work/two%20words.txt", "/work/two words.txt"],
+])("opens %s with the Linux default app without starting a preview", async (href, cwd) => {
+  using _setup = setupLinuxDesktop();
+  await using screen = await renderMarkdown(`[File](${href})`);
+  await userEvent.click(screen.anchor());
+  await vi.waitFor(() =>
+    expect(state.openEditor).toHaveBeenCalledExactlyOnceWith({
+      environmentId: threadRef.environmentId,
+      input: { cwd, editor: "file-manager", position: {} },
+    }),
+  );
+  expect(state.openFile).not.toHaveBeenCalled();
+  expect(screen.container.querySelector("video")).toBeNull();
+});
+
+it("keeps line numbers for Ctrl-click and the file viewer, not for XDG", async () => {
+  using _setup = setupLinuxDesktop();
+  await using screen = await renderMarkdown("[Readme](docs/readme.md#L7)");
+  await userEvent.click(screen.anchor());
+  await userEvent.click(screen.anchor(), { modifiers: ["Control"] });
+  await vi.waitFor(() => expect(state.openEditor).toHaveBeenCalledTimes(2));
+  expect(state.openEditor.mock.calls.map(([request]) => request.input)).toEqual([
+    { editor: "file-manager", cwd: "/work/docs/readme.md", position: {} },
+    { editor: "vscode", cwd: "/work/docs/readme.md:7", projectRoot: "/work" },
+  ]);
+  state.choose.mockResolvedValue("open-file");
+  await screen.openContextMenu();
+  expect(offeredActions()).toContain("open-file");
+  expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", 7);
+  await setAllowed(false);
+  await userEvent.click(screen.anchor());
+  expect(state.openFile).toHaveBeenCalledTimes(2);
+  expect(state.openEditor).toHaveBeenCalledTimes(2);
+});
+
+it.each(["click", "auxclick"])("hands desktop %s to the system browser once", async (event) => {
+  using _setup = setup();
+  const url = "https://example.org/a?x=1&b=2#top";
+  await using screen = await renderMarkdown(`[Site](${url})`);
+  const click = new MouseEvent(event, {
+    bubbles: true,
+    cancelable: true,
+    button: event === "click" ? 0 : 1,
+  });
+  await act(async () => {
+    screen.anchor().dispatchEvent(click);
+  });
+  expect(click.defaultPrevented).toBe(true);
+  expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(url);
+});
+
+it("opens the managed desktop's localhost link even without port forwarding", async () => {
+  using _setup = setupLinuxDesktop();
+  state.forwardable = false;
+  const url = "http://localhost:3000/docs?x=1#top";
+  await using screen = await renderMarkdown(`[App](${url})`);
+  await userEvent.click(screen.anchor());
+  expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(url);
+});
 
 it("removes host actions after revocation while keeping file preview and copying", async () => {
   using _setup = setup();

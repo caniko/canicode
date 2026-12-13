@@ -180,7 +180,7 @@ When a preview asks for a file password, enter it and select **Unlock**. Canicod
 
 ## Images and videos in messages
 
-Select an image or video attachment or link to preview it.
+Select an image or video attachment to preview it. On Linux desktop, clicking a local file link opens the default app for that file type when the environment allows it. Ctrl-click to use your preferred editor, or right-click and choose **Open in file viewer** or **Preview media** to stay in Canicode.
 
 - **Web and desktop**: Right-click media to save it or copy its path/URL.
 - **Mobile**: Long-press a thumbnail and choose **Save or share**.
@@ -189,7 +189,7 @@ File links point to the file on the environment's machine, so moving or deleting
 
 ## Files outside the workspace
 
-Following an agent's file link to a file outside the workspace opens it read-only. External HTML files cannot load neighboring scripts, styles, or images.
+The file viewer opens files outside the workspace read-only. External HTML files cannot load neighboring scripts, styles, or images.
 
 ## HTML and PDF files in the file viewer
 

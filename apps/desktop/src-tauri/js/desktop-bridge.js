@@ -15,7 +15,7 @@
   const persistedLocal = window.sessionStorage?.getItem("canicode:local-enabled");
   if (persistedLocal !== null && persistedLocal !== undefined)
     state.localEnabled = persistedLocal === "true";
-  const signedIn = () => state.localEnabled && state.localBootstraps.length > 0;
+  const getHostEnvironmentId = command("get_host_environment_id");
 
   function subscribe(event, listener, registrations) {
     let active = true;
@@ -388,7 +388,7 @@
     forwardPort: previewUnavailable,
     stopPortForward: previewUnavailable,
     listPortForwards: noItems,
-    sharesLoopback: async (environmentId) => signedIn() && environmentId === state.environmentId,
+    sharesLoopback: async (environmentId) => environmentId === (await getHostEnvironmentId()),
     onPortForwards: noSubscription,
     listBrowserImportSources: noItems,
     importBrowserCookies: unavailable({ imported: 0, skipped: 0, skippedDomains: [] }),
@@ -443,7 +443,7 @@
         });
       return localUpdate;
     },
-    getHostEnvironmentId: command("get_host_environment_id"),
+    getHostEnvironmentId,
     getLocalEnvironmentBearerToken: command("get_local_bearer"),
     getClientSettings: () => readSetting("client"),
     setClientSettings: (settings) => writeSetting("client", settings),

@@ -41,6 +41,14 @@
         if isLinux
         then [pkgs.at-spi2-atk]
         else [pkgs.openssl];
+      # WebKitGTK aborts its web process without the appsink and autoaudiosink plugins.
+      gstPluginPath = lib.optionalString isLinux (lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+        gstreamer
+        gst-plugins-base
+        gst-plugins-good
+        gst-plugins-bad
+        gst-libav
+      ]));
       nativeLibraries = rust.mkTauriNativeLibraries {
         inherit pkgs;
         extraLibraries = extraTauriLibraries;
@@ -88,7 +96,7 @@
       };
     in {
       packages = import ./nix/packages.nix {
-        inherit pkgs system self harbor craneLib cross extraTauriLibraries androidEnv androidSdk androidSdkArgs nodejs pnpm;
+        inherit pkgs system self harbor craneLib cross extraTauriLibraries gstPluginPath androidEnv androidSdk androidSdkArgs nodejs pnpm;
       };
       devShells = {
         default = core.devShell.mkShell {
@@ -101,7 +109,7 @@
           mkShellArgs = {
             buildInputs = nativeLibraries;
           };
-          env = androidEnv;
+          env = androidEnv // lib.optionalAttrs isLinux {GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;};
           extraShellHook = ''
             unset NIX_CFLAGS_COMPILE NIX_CFLAGS_COMPILE_FOR_BUILD NIX_LDFLAGS NIX_LDFLAGS_FOR_BUILD
             ${preCommit.shellHook}
