@@ -1958,6 +1958,7 @@ function secretRequestAsPendingInput(
     createdAt: item.startedAt ?? item.updatedAt,
     blocking: true,
     userOnly: true,
+    ...(item.type === "operator_request" && { operatorRequestKind: item.request.kind }),
   };
 }
 

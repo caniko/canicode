@@ -419,7 +419,11 @@ function ThreadListRowView(props: ThreadRowData) {
   const statusEntry =
     (status === "working" && baseStatus !== undefined && thread.goal?.status === "active"
       ? { ...baseStatus, label: msg({ context: "thread status, working toward a goal" })`Goal` }
-      : baseStatus) ?? (isUnread ? DONE_STATUS : undefined);
+      : status === "input" &&
+          baseStatus !== undefined &&
+          thread.source.pendingRuntimeRequest?.operatorRequestKind === "ops"
+        ? { ...baseStatus, label: msg({ context: "thread status: pending ops request" })`OPs` }
+        : baseStatus) ?? (isUnread ? DONE_STATUS : undefined);
   const recede = status === "working" || status === "waiting";
   const regenerating = thread.titleRegeneration != null;
 

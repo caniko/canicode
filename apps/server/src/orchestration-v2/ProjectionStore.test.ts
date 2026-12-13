@@ -356,6 +356,7 @@ it.effect(
         (thread) => thread.id === threadId,
       );
       assert.equal(memory.pendingRuntimeRequest?.id, RuntimeRequestId.make(turnItemId));
+      assert.equal(memory.pendingRuntimeRequest?.operatorRequestKind, request.kind);
       assert.deepEqual(sql?.pendingRuntimeRequest, memory.pendingRuntimeRequest);
       yield* store.apply({
         id: EventId.make("event:operator-request:submitted"),

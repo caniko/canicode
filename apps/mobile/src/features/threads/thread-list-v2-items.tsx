@@ -227,13 +227,21 @@ function ThreadListV2Duration(props: {
 /** The status a row with `status` shows, or undefined when it shows none. */
 export function threadRowStatusLabel(
   status: ThreadListV2Status,
-  options: { readonly goalActive: boolean; readonly unread: boolean },
+  thread: EnvironmentThreadShell,
+  unread: boolean,
 ): StatusLabel | undefined {
   const label = STATUS_LABEL_BY_STATUS[status];
-  if (label && status === "working" && options.goalActive) {
+  if (
+    label &&
+    status === "input" &&
+    thread.source.pendingRuntimeRequest?.operatorRequestKind === "ops"
+  ) {
+    return { ...label, label: msg({ context: "thread status: pending ops request" })`OPs` };
+  }
+  if (label && status === "working" && thread.goal?.status === "active") {
     return { ...label, label: msg({ context: "thread status, working toward a goal" })`Goal` };
   }
-  return label ?? (options.unread ? DONE_STATUS_LABEL : undefined);
+  return label ?? (unread ? DONE_STATUS_LABEL : undefined);
 }
 
 export type ThreadRowStatusValue =
@@ -999,10 +1007,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const status = resolveThreadListV2RowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && props.wokeAt !== null;
-  const statusEntry = threadRowStatusLabel(status, {
-    goalActive: thread.goal?.status === "active",
-    unread: isUnread,
-  });
+  const statusEntry = threadRowStatusLabel(status, thread, isUnread);
   const statusLabel = statusEntry && {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),

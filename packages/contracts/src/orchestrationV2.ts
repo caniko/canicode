@@ -1,5 +1,5 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
-import { OperatorRequestRecord } from "./operatorRequest.ts";
+import { OperatorRequestKind, OperatorRequestRecord } from "./operatorRequest.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -2588,8 +2588,9 @@ export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
   createdAt: Schema.DateTimeUtc,
   /** False for async questions the run keeps working past. Absent from older servers. */
   blocking: Schema.optional(Schema.Boolean),
-  /** Secret and link cards: only the user can answer them, never a coordinating agent. */
+  /** Only the user can answer secret, link and operator cards, never a coordinating agent. */
   userOnly: Schema.optional(Schema.Boolean),
+  operatorRequestKind: Schema.optional(OperatorRequestKind),
 });
 export type OrchestrationV2PendingRuntimeRequestSummary =
   typeof OrchestrationV2PendingRuntimeRequestSummary.Type;

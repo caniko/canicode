@@ -937,7 +937,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             }
           : status === "input"
             ? {
-                label: gt({ context: "thread status: needs user input" })`Input`,
+                label:
+                  thread.source.pendingRuntimeRequest?.operatorRequestKind === "ops"
+                    ? gt({ context: "thread status: pending ops request" })`OPs`
+                    : gt({ context: "thread status: needs user input" })`Input`,
                 icon: "input" as const,
                 className: "text-indigo-600 dark:text-indigo-300",
               }
