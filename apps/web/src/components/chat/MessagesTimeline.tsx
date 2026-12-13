@@ -893,10 +893,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const refreshMinimap = useStableCallback(() => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
-    const litStrips = (litStripsRef.current ??= new Set<HTMLSpanElement>());
+    const litStrips = litStripsRef.current;
     if (!state || minimapItems.length === 0) {
-      for (const strip of litStrips) strip.dataset.inView = "false";
-      litStrips.clear();
+      if (litStrips) {
+        for (const strip of litStrips) strip.dataset.inView = "false";
+        litStrips.clear();
+      }
       return;
     }
 
@@ -942,20 +944,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
       visibleRange.start,
       visibleRange.end,
     );
-    const nextStrips = (nextStripsRef.current ??= new Set<HTMLSpanElement>());
+    const nextStrips = nextStripsRef.current ?? new Set<HTMLSpanElement>();
     for (let index = first; index < limit; index++) {
       const strip = minimapStripMap.get(minimapItems[index]!.id);
       if (strip) nextStrips.add(strip);
     }
-    for (const strip of litStrips) {
+    const previousStrips = litStrips ?? new Set<HTMLSpanElement>();
+    for (const strip of previousStrips) {
       if (!nextStrips.has(strip)) strip.dataset.inView = "false";
     }
     for (const strip of nextStrips) {
-      if (!litStrips.has(strip)) strip.dataset.inView = "true";
+      if (!previousStrips.has(strip)) strip.dataset.inView = "true";
     }
-    litStrips.clear();
+    previousStrips.clear();
     litStripsRef.current = nextStrips;
-    nextStripsRef.current = litStrips;
+    nextStripsRef.current = previousStrips;
   });
 
   const minimapRefreshFrameRef = useRef<number | null>(null);
