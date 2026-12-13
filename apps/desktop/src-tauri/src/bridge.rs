@@ -81,9 +81,9 @@ impl Links {
 }
 
 impl State {
-    pub(crate) fn new(home: PathBuf, control: control::Control) -> Result<Self> {
-        let enabled =
-            server_lifecycle::read_json::<bool>(&home.join("desktop-local-enabled.json"))?
+    pub(crate) fn new(home: PathBuf, control: control::Control, managed: bool) -> Result<Self> {
+        let enabled = !managed
+            && server_lifecycle::read_json::<bool>(&home.join("desktop-local-enabled.json"))?
                 .unwrap_or(true);
         let access = match cf_access::Access::from_env() {
             Ok(access) => Some(access),

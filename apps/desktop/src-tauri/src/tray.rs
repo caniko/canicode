@@ -12,7 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 
 pub(crate) const ID: &str = "canicode";
 
-pub(crate) fn install(app: &AppHandle, control: control::Control) -> Result<()> {
+pub(crate) fn install(app: &AppHandle, control: control::Control, managed: bool) -> Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Canicode", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide Window", true, None::<&str>)?;
     let pair = MenuItem::with_id(
@@ -32,16 +32,24 @@ pub(crate) fn install(app: &AppHandle, control: control::Control) -> Result<()> 
     let quit = MenuItem::with_id(
         app,
         "quit",
-        "Quit UI (Keep Server Running)",
+        if managed {
+            "Quit Canicode"
+        } else {
+            "Quit UI (Keep Server Running)"
+        },
         true,
         None::<&str>,
     )?;
     let stop = MenuItem::with_id(app, "stop", "Stop Server & Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
-        app,
-        &[&open, &hide, &pair, &status, &separator, &quit, &stop],
-    )?;
+    let menu = if managed {
+        Menu::with_items(app, &[&open, &hide, &separator, &quit])?
+    } else {
+        Menu::with_items(
+            app,
+            &[&open, &hide, &pair, &status, &separator, &quit, &stop],
+        )?
+    };
     let icon = Image::from_bytes(include_bytes!("../icons/tray-c2.png"))?;
     let actions = control.clone();
     TrayIconBuilder::with_id(ID)
@@ -59,7 +67,7 @@ pub(crate) fn install(app: &AppHandle, control: control::Control) -> Result<()> 
                 }
             }
             "quit" => app.exit(0),
-            "stop" => {
+            "stop" if !managed => {
                 let app = app.clone();
                 let actor = actions.clone();
                 tauri::async_runtime::spawn(async move {
@@ -74,7 +82,7 @@ pub(crate) fn install(app: &AppHandle, control: control::Control) -> Result<()> 
                     }
                 });
             }
-            "pair" => {
+            "pair" if !managed => {
                 let app = app.clone();
                 let actor = actions.clone();
                 tauri::async_runtime::spawn(async move {
@@ -89,6 +97,9 @@ pub(crate) fn install(app: &AppHandle, control: control::Control) -> Result<()> 
             _ => {}
         })
         .build(app)?;
+    if managed {
+        return Ok(());
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));

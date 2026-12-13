@@ -157,11 +157,12 @@ fn create_window(app: &AppHandle) -> Result<()> {
 
 fn setup(app: &mut tauri::App) -> Result<()> {
     let home = server_lifecycle::home()?;
+    let managed = std::env::var_os("CANICODE_DESKTOP_MANAGED").is_some_and(|v| v == "1");
     let resources = app.path().resource_dir().ok();
     let lifecycle = Arc::new(server_lifecycle::Lifecycle::new(home.clone(), resources));
     let control =
         tauri::async_runtime::block_on(async { piying_control::Controller::start(lifecycle) });
-    app.manage(bridge::State::new(home.clone(), control.clone())?);
+    app.manage(bridge::State::new(home.clone(), control.clone(), managed)?);
     let handle = app.handle().clone();
     let links = handle.clone();
     app.deep_link().on_open_url(move |event| {
@@ -185,7 +186,12 @@ fn setup(app: &mut tauri::App) -> Result<()> {
             }
         });
     }
-    tray::install(&handle, control.clone())?;
+    tray::install(&handle, control.clone(), managed)?;
+    // The service owns this home. The desktop uses its enrolled connection catalog,
+    // even while the service is offline; never launch a replacement server.
+    if managed {
+        return create_window(&handle);
+    }
     let mesh = control.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = piying_control::serve_allowed_peers(mesh).await {
