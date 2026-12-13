@@ -162,14 +162,25 @@
         preBuild = webBuild;
         extraArgs = {
           inherit (nodeArgs) APP_VERSION pnpmDeps;
+          desktopItems = lib.optionals isLinux [
+            (import ./desktop-item.nix {
+              inherit pkgs;
+              executable = "canicode-desktop";
+            })
+          ];
           postInstall = ''
             wrapProgram "$out/bin/canicode-desktop" \
               --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server}
+          '' + lib.optionalString isLinux ''
+            for size in 32 128 256 512; do
+              install -Dm644 "apps/desktop/src-tauri/icons/''${size}x$size.png" \
+                "$out/share/icons/hicolor/''${size}x$size/apps/canicode-desktop.png"
+            done
           '';
           meta.mainProgram = "canicode-desktop";
         };
       }).overrideAttrs (old: {
-        nativeBuildInputs = old.nativeBuildInputs ++ nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper];
+        nativeBuildInputs = old.nativeBuildInputs ++ nodeArgs.nativeBuildInputs ++ [pkgs.makeWrapper] ++ lib.optional isLinux pkgs.copyDesktopItems;
       });
   gradleDepsFile = root + "/nix/android-gradle-mitm-deps.json";
   canicode-android-apk =

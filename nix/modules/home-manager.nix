@@ -1,4 +1,4 @@
-{self}: {
+{self}: args @ {
   config,
   lib,
   pkgs,
@@ -7,6 +7,10 @@
   cfg = config.programs.canicode;
   inherit (pkgs.stdenv.hostPlatform) system isLinux;
   packages = self.packages.${system};
+  desktopItem = import ../desktop-item.nix {
+    inherit pkgs;
+    executable = lib.getExe' cfg.desktopPackage "canicode-desktop";
+  };
   privacyEnvironment = {DO_NOT_TRACK = "1";};
   serviceHome =
     if cfg.homeDir != null
@@ -149,6 +153,12 @@ in {
           CANICODE_PAPERCLIP_ADMISSION_PUBLIC_KEY_FILE = cfg.paperclip.admissionPublicKeyFile;
         };
     }
+    (lib.mkIf (isLinux && cfg.installDesktop) {
+      warnings = lib.optional (!(args.osConfig.hardware.graphics.enable or true))
+        "Canicode desktop: hardware.graphics.enable is disabled; WebKitGTK may use software rendering.";
+      xdg.dataFile."applications/canicode-desktop.desktop".source =
+        "${desktopItem}/share/applications/canicode-desktop.desktop";
+    })
     (lib.mkIf (cfg.service.enable && isLinux) {
       systemd.user.services.canicode = {
         Unit = {Description = "Canicode server";};
