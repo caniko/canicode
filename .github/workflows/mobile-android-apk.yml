@@ -2,6 +2,8 @@ name: Mobile Android APK
 
 on:
   push:
+    branches: [main]
+    paths: [".github/workflows/mobile-android-apk.yml"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -37,8 +39,7 @@ jobs:
 
       - name: Install mobile dependencies
         run: |
-          npm install --global corepack@latest
-          corepack enable
+          npm install --global "$(node -p 'require("./package.json").packageManager')"
           pnpm install --frozen-lockfile --filter=@t3tools/mobile...
 
       - name: Install Android SDK, NDK and CMake
@@ -55,48 +56,89 @@ jobs:
         working-directory: apps/mobile/android
         run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
 
+      - name: Verify the production package and terminal libraries
+        run: |
+          shopt -s nullglob
+          apks=(apps/mobile/android/app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -eq 1
+          badging="$("$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "${apks[0]}")"
+          grep -q "^package: name='dev.canicode.mobile'" <<< "$badging"
+          if grep -q '^application-debuggable' <<< "$badging"; then
+            echo "::error::Refusing a debuggable APK"
+            exit 1
+          fi
+          IFS=, read -ra abis <<< "${ORG_GRADLE_PROJECT_reactNativeArchitectures:?}"
+          for abi in "${abis[@]}"; do
+            unzip -p "${apks[0]}" "lib/$abi/libghostty-vt.so" > "$RUNNER_TEMP/ghostty.so"
+            test -s "$RUNNER_TEMP/ghostty.so"
+          done
+          cp "${apks[0]}" "$RUNNER_TEMP/candidate.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: &release >-
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+        with:
+          name: android-candidate
+          path: ${{ runner.temp }}/candidate.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: *release
+    environment: android-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-candidate
+
+      - name: Install Android signing tools
+        run: sdkmanager --install 'build-tools;37.0.0'
+
       - name: Sign and verify APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
-          shopt -s nullglob
-          apks=(apps/mobile/android/app/build/outputs/apk/release/*.apk)
-          test "${#apks[@]}" -eq 1
-          mkdir -p dist/android
+          : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}"
+          : "${ANDROID_SIGNING_CERT_SHA256:?}"
+          export ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          keystore="$(mktemp)"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           apksigner="$ANDROID_HOME/build-tools/37.0.0/apksigner"
-          if [[ -n "$ANDROID_KEYSTORE_BASE64$ANDROID_KEYSTORE_PASSWORD$ANDROID_KEY_ALIAS$ANDROID_KEY_PASSWORD" ]]; then
-            : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}"
-            export ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
-            keystore="$(mktemp)"
-            trap 'rm -f "$keystore"' EXIT
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-            apk=dist/android/canicode-android.apk
-            "$apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-              --out "$apk" "${apks[0]}"
-          else
-            # Expo's generated release build uses the debug key unless overridden.
-            apk=dist/android/canicode-android-debug-signed.apk
-            cp "${apks[0]}" "$apk"
+          mkdir -p dist/android
+          apk=dist/android/canicode-android.apk
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$apk" candidate.apk
+          certs="$("$apksigner" verify --print-certs "$apk")"
+          digest="$(sed -n 's/^.*Signer.* certificate SHA-256 digest: //p' <<< "$certs" | sort -u)"
+          if [[ ! "$digest" =~ ^[0-9a-f]{64}$ || "$digest" != "${ANDROID_SIGNING_CERT_SHA256,,}" ]] ||
+             grep -Eqi 'certificate DN: .*CN *= *Android Debug' <<< "$certs"; then
+            echo "::error::Unexpected Android release certificate"
+            exit 1
           fi
-          "$apksigner" verify "$apk"
-          for abi in ${ORG_GRADLE_PROJECT_reactNativeArchitectures//,/ }; do
-            unzip -p "$apk" "lib/$abi/libghostty-vt.so" > "$RUNNER_TEMP/ghostty.so"
-            test -s "$RUNNER_TEMP/ghostty.so"
-          done
-          (cd dist/android && sha256sum ./*.apk > SHA256SUMS)
+          (cd dist/android && sha256sum canicode-android.apk > canicode-android.apk.sha256)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canicode-android
-          path: dist/android/
+          path: |
+            dist/android/canicode-android.apk
+            dist/android/canicode-android.apk.sha256
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: sign
+    if: *release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -111,6 +153,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          apk=dist/android/canicode-android.apk
+          (cd dist/android && sha256sum --check canicode-android.apk.sha256)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             tag="$GITHUB_REF_NAME"
             if ! gh release view -- "$tag" >/dev/null 2>&1; then
@@ -123,6 +167,4 @@ jobs:
               gh release create --target "$GITHUB_SHA" --prerelease --title "Canicode Android ${GITHUB_SHA:0:12}" -- "$tag"
             fi
           fi
-          apk=(dist/android/*.apk)
-          mv dist/android/SHA256SUMS "${apk[0]}.sha256"
-          gh release upload "$tag" "${apk[0]}" "${apk[0]}.sha256" --clobber
+          gh release upload "$tag" "$apk" "$apk.sha256" --clobber

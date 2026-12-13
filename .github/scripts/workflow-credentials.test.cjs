@@ -27,7 +27,7 @@ const allowedWriteScopes = {
   "release-cli.yml:publish": ["contents"],
 };
 const allowedJobSecrets = {
-  "mobile-android-apk.yml:build": [
+  "mobile-android-apk.yml:sign": [
     "ANDROID_KEYSTORE_BASE64",
     "ANDROID_KEYSTORE_PASSWORD",
     "ANDROID_KEY_ALIAS",
@@ -64,7 +64,7 @@ const trustedPrRefs = new Set([
 
 function extractExpressions(text) {
   const expressions = [];
-  for (let i = 0; i < text.length; ) {
+  for (let i = 0; i < text.length;) {
     const start = text.indexOf("${{", i);
     if (start === -1) break;
     let cursor = start + 3;
@@ -129,8 +129,7 @@ function collectExpressions(value, key = "", out = []) {
   return out;
 }
 
-const hasSecrets = (value) =>
-  collectExpressions(value).some((expr) => /\bsecrets\b/i.test(expr));
+const hasSecrets = (value) => collectExpressions(value).some((expr) => /\bsecrets\b/i.test(expr));
 
 function referencedSecrets(value, where) {
   const found = new Set();
@@ -167,13 +166,17 @@ function checksOutUntrustedRef(step) {
   );
 }
 
-function releaseTriggersOnly(events) {
+const releaseRef =
+  "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || " +
+  "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))";
+
+function releaseTriggersOnly(events, job) {
   return events.every(([event, filters]) => {
     if (event === "workflow_dispatch") return true;
     return (
       event === "push" &&
       filters?.tags?.length > 0 &&
-      !Object.hasOwn(filters, "branches") &&
+      (!Object.hasOwn(filters, "branches") || job.if === releaseRef) &&
       !Object.hasOwn(filters, "branches-ignore")
     );
   });
@@ -231,7 +234,7 @@ for (const name of workflows) {
       );
       if (effectivePermissions?.contents === "write") {
         assert.ok(
-          releaseTriggersOnly(events),
+          releaseTriggersOnly(events, job),
           `${where}: contents: write requires tag pushes or dispatch`,
         );
       }
@@ -283,10 +286,7 @@ test("workflow credential allowlists reference only existing workflow jobs", () 
       existingJobs.add(`${name}:${id}`);
     }
   }
-  for (const key of [
-    ...Object.keys(allowedWriteScopes),
-    ...Object.keys(allowedJobSecrets),
-  ]) {
+  for (const key of [...Object.keys(allowedWriteScopes), ...Object.keys(allowedJobSecrets)]) {
     assert.ok(existingJobs.has(key), `stale allowlist entry: ${key}`);
   }
 });
@@ -294,36 +294,49 @@ test("workflow credential allowlists reference only existing workflow jobs", () 
 test("Android builds and verifies the APK before handing it to the release publisher", () => {
   const {
     permissions,
-    jobs: { build, publish },
+    jobs: { build, sign: signing, publish },
   } = readWorkflow("mobile-android-apk.yml");
   assert.deepEqual(build.permissions ?? permissions, { contents: "read" });
   assert.deepEqual(publish.permissions, { contents: "write" });
-  assert.equal(publish.needs, "build");
+  assert.equal(signing.needs, "build");
+  assert.equal(signing.if, releaseRef);
+  assert.equal(signing.environment, "android-release");
+  assert.deepEqual(signing.permissions, {});
+  assert.equal(publish.needs, "sign");
+  assert.equal(publish.if, releaseRef);
 
   const [checkout, dropCredentials] = build.steps;
   assert.ok(isCheckout(checkout));
   assert.equal(dropCredentials.uses, "./.github/actions/drop-checkout-credentials");
-  const sign = build.steps.find((step) => step.run?.includes('"$apksigner" sign'));
+  assert.ok(!hasSecrets(build.steps), "Gradle must not receive signing secrets");
+  assert.ok(!signing.steps.some(isCheckout), "Sign on a fresh runner without project code");
+  const candidate = build.steps.find((step) => /^actions\/upload-artifact@/.test(step.uses ?? ""));
+  assert.equal(candidate.if, releaseRef);
+  assert.equal(signing.steps[0].with.name, candidate.with.name);
+  const sign = signing.steps.find((step) => step.run?.includes('"$apksigner" sign'));
   assert.ok(sign, "missing APK signing step");
-  assert.deepEqual(build.steps.filter(hasSecrets), [sign]);
+  assert.deepEqual(signing.steps.filter(hasSecrets), [sign]);
   assert.deepEqual(Object.fromEntries(Object.entries(sign.env).filter(hasSecrets)), {
     ANDROID_KEYSTORE_BASE64: "${{ secrets.ANDROID_KEYSTORE_BASE64 }}",
     ANDROID_KEYSTORE_PASSWORD: "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}",
     ANDROID_KEY_ALIAS: "${{ secrets.ANDROID_KEY_ALIAS }}",
     ANDROID_KEY_PASSWORD: "${{ secrets.ANDROID_KEY_PASSWORD }}",
   });
-  assert.match(sign.run, /"\$apksigner" verify/);
-  assert.match(sign.run, /\bcanicode-android\.apk\b/);
-  assert.match(sign.run, /\bcanicode-android-debug-signed\.apk\b/);
-  assert.match(sign.run, /sha256sum .*SHA256SUMS/);
-  const upload = build.steps.find((step) => /^actions\/upload-artifact@/.test(step.uses ?? ""));
-  assert.ok(build.steps.indexOf(upload) > build.steps.indexOf(sign));
-  assert.equal(upload.with.path, "dist/android/");
+  assert.equal(sign.env.ANDROID_SIGNING_CERT_SHA256, "${{ vars.ANDROID_SIGNING_CERT_SHA256 }}");
+  const upload = signing.steps.find((step) => /^actions\/upload-artifact@/.test(step.uses ?? ""));
+  assert.ok(signing.steps.indexOf(upload) > signing.steps.indexOf(sign));
+  assert.deepEqual(upload.with.path.trim().split("\n"), [
+    "dist/android/canicode-android.apk",
+    "dist/android/canicode-android.apk.sha256",
+  ]);
   const [download, attach] = publish.steps;
   assert.match(download.uses, /^actions\/download-artifact@/);
   assert.equal(download.with.name, upload.with.name);
   assert.equal(download.with.path, "dist/android");
-  assert.deepEqual(publish.steps.filter((step) => step.env?.GH_TOKEN), [attach]);
+  assert.deepEqual(
+    publish.steps.filter((step) => step.env?.GH_TOKEN),
+    [attach],
+  );
   assert.equal(attach.env.GH_TOKEN, "${{ github.token }}");
   assert.ok(!hasSecrets(publish.steps), "APK publisher must not have signing secrets");
   assert.match(attach.run, /gh release upload .*\.sha256/);
