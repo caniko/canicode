@@ -170,16 +170,18 @@
               executable = "canicode-desktop";
             })
           ];
-          postInstall = ''
-            wrapProgram "$out/bin/canicode-desktop" \
-              --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server} ${xdgWrapperArgs} \
-              ${lib.optionalString isLinux "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"}
-          '' + lib.optionalString isLinux ''
-            for size in 32 128 256 512; do
-              install -Dm644 "apps/desktop/src-tauri/icons/''${size}x$size.png" \
-                "$out/share/icons/hicolor/''${size}x$size/apps/canicode-desktop.png"
-            done
-          '';
+          postInstall =
+            ''
+              wrapProgram "$out/bin/canicode-desktop" \
+                --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server} ${xdgWrapperArgs} \
+                ${lib.optionalString isLinux "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"}
+            ''
+            + lib.optionalString isLinux ''
+              for size in 32 128 256 512; do
+                install -Dm644 "apps/desktop/src-tauri/icons/''${size}x$size.png" \
+                  "$out/share/icons/hicolor/''${size}x$size/apps/canicode-desktop.png"
+              done
+            '';
           meta.mainProgram = "canicode-desktop";
         };
       }).overrideAttrs (old: {

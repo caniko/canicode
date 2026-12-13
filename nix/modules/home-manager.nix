@@ -231,10 +231,10 @@ in {
         };
     }
     (lib.mkIf (isLinux && cfg.installDesktop) {
-      warnings = lib.optional (!(args.osConfig.hardware.graphics.enable or true))
+      warnings =
+        lib.optional (!(args.osConfig.hardware.graphics.enable or true))
         "Canicode desktop: hardware.graphics.enable is disabled; WebKitGTK may use software rendering.";
-      xdg.dataFile."applications/canicode-desktop.desktop".source =
-        "${desktopItem}/share/applications/canicode-desktop.desktop";
+      xdg.dataFile."applications/canicode-desktop.desktop".source = "${desktopItem}/share/applications/canicode-desktop.desktop";
     })
     (lib.mkIf (cfg.service.enable && isLinux) {
       xdg.configFile."canicode/activation.json" = lib.mkIf socketActivation {

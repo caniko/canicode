@@ -91,7 +91,8 @@ in {
     ];
 
     hardware.graphics.enable = lib.mkIf cfg.installDesktop (lib.mkDefault true);
-    warnings = lib.optional (cfg.installDesktop && !config.hardware.graphics.enable)
+    warnings =
+      lib.optional (cfg.installDesktop && !config.hardware.graphics.enable)
       "Canicode desktop: hardware.graphics.enable is disabled; WebKitGTK may use software rendering.";
 
     environment.systemPackages =
