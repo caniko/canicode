@@ -116,52 +116,126 @@ struct Route {
 
 impl Policy {
     fn identity(&self, name: &str) -> Result<&Identity> {
-        self.identities.get(name).and_then(Option::as_ref).context("unqualified provider identity")
+        self.identities
+            .get(name)
+            .and_then(Option::as_ref)
+            .context("unqualified provider identity")
     }
 
     fn decide(&self, request: &Request) -> Result<Value> {
         let route: Route = serde_json::from_str(include_str!("paperclip-routes.json"))?;
         ensure!(!request.run_id.trim().is_empty(), "missing run identity");
-        ensure!(route.runtime_mode == "approval-required", "unqualified runtime permission ceiling");
-        ensure!(request.adapter_type == "t3code_local" && request.mode == "standard", "unsupported adapter or execution mode");
+        ensure!(
+            route.runtime_mode == "approval-required",
+            "unqualified runtime permission ceiling"
+        );
+        ensure!(
+            request.adapter_type == "t3code_local" && request.mode == "standard",
+            "unsupported adapter or execution mode"
+        );
         ensure!(request.model == route.model, "model not admitted");
-        ensure!(request.options.len() == 1 && request.options.get(&route.option) == Some(&route.effort), "effort or extra option not admitted by this profile");
-        ensure!(request.provider == route.provider || request.provider == "omp", "unknown provider");
-        let principal = self.principals.get(&request.agent_id).context("disabled or unknown principal")?;
-        ensure!(principal.company_id == request.company_id && principal.projects.contains(&request.project_id), "project not admitted");
+        let effort = request
+            .options
+            .get(&route.option)
+            .context("missing effort")?;
+        // A high roster entry is a request, never evidence. It must pass the
+        // same per-run checks as a medium binding with a high exception.
+        #[cfg(feature = "policy-openai")]
+        let task = self.tasks.get(&request.run_id);
+        #[cfg(feature = "policy-openai")]
+        let requested_high = effort == &route.justified_effort && task.is_some();
+        #[cfg(not(feature = "policy-openai"))]
+        let requested_high = false;
+        ensure!(
+            request.options.len() == 1 && (effort == &route.effort || requested_high),
+            "effort or extra option not admitted by this profile"
+        );
+        ensure!(
+            request.provider == route.provider || request.provider == "omp",
+            "unknown provider"
+        );
+        let principal = self
+            .principals
+            .get(&request.agent_id)
+            .context("disabled or unknown principal")?;
+        ensure!(
+            principal.company_id == request.company_id
+                && principal.projects.contains(&request.project_id),
+            "project not admitted"
+        );
         let identity = self.identity(&route.driver)?;
-        ensure!(self.identity(&request.provider)? == identity && self.identity("omp")? == identity,
-            "adapter, auth, permission or lifecycle identity mismatch");
-        ensure!([&identity.adapter, &identity.account, &identity.auth_scope, &identity.permission_model, &identity.lifecycle].iter().all(|v| !v.trim().is_empty()), "missing identity evidence");
-        let mut grants = self.qualifications.iter().filter(|g| g.agent_id == request.agent_id && g.project_id == request.project_id);
+        ensure!(
+            self.identity(&request.provider)? == identity && self.identity("omp")? == identity,
+            "adapter, auth, permission or lifecycle identity mismatch"
+        );
+        ensure!(
+            [
+                &identity.adapter,
+                &identity.account,
+                &identity.auth_scope,
+                &identity.permission_model,
+                &identity.lifecycle
+            ]
+            .iter()
+            .all(|v| !v.trim().is_empty()),
+            "missing identity evidence"
+        );
+        let mut grants = self
+            .qualifications
+            .iter()
+            .filter(|g| g.agent_id == request.agent_id && g.project_id == request.project_id);
         let grant = grants.next().context("project route not commissioned")?;
-        ensure!(grants.next().is_none() && !grant.receipt.trim().is_empty() && grant.identity == *identity
-            && grant.environment_id == request.environment_id && grant.command == request.command
-            && grant.permissions == principal.permissions && matches!(principal.permissions.as_str(), "read_only" | "scoped_edit"), "ambiguous or mismatched launch grant");
-        ensure!(matches!(principal.lane.as_str(), "leaf" | "coordinator" | "reviewer")
-            && (!grant.delegate || principal.lane == "coordinator")
-            && (!principal.signed_work || principal.permissions == "scoped_edit")
-            && (principal.lane != "reviewer" || principal.permissions == "read_only"), "principal authority mismatch");
+        ensure!(
+            grants.next().is_none()
+                && !grant.receipt.trim().is_empty()
+                && grant.identity == *identity
+                && grant.environment_id == request.environment_id
+                && grant.command == request.command
+                && grant.permissions == principal.permissions
+                && matches!(principal.permissions.as_str(), "read_only" | "scoped_edit"),
+            "ambiguous or mismatched launch grant"
+        );
+        ensure!(
+            matches!(principal.lane.as_str(), "leaf" | "coordinator" | "reviewer")
+                && (!grant.delegate || principal.lane == "coordinator")
+                && (!principal.signed_work || principal.permissions == "scoped_edit")
+                && (principal.lane != "reviewer" || principal.permissions == "read_only"),
+            "principal authority mismatch"
+        );
         let mut decision = json!({
             "receipt": grant.receipt, "canDelegate": grant.delegate,
             "permissions": principal.permissions, "pool": principal.pool,
             "provider": route.provider,
         });
         #[cfg(feature = "policy-openai")]
-        if let Some(task) = self.tasks.get(&request.run_id) {
+        if let Some(task) = task {
             use canicode_native::policy::openai::review;
-            ensure!(task.agent_id == request.agent_id && task.project_id == request.project_id
-                && !task.issue_id.trim().is_empty() && request.issue_id.as_ref() == Some(&task.issue_id),
-                "task grant belongs to another issue, project or principal");
-            ensure!(task.effort == route.justified_effort && principal.pool == "implementation"
-                && principal.permissions == "scoped_edit" && principal.lane != "reviewer",
-                "only implementation high is supported; isolated extraction and review are not commissioned");
-            let receipt = grant.high_receipt.as_deref().map(str::trim)
+            ensure!(
+                task.agent_id == request.agent_id
+                    && task.project_id == request.project_id
+                    && !task.issue_id.trim().is_empty()
+                    && request.issue_id.as_ref() == Some(&task.issue_id),
+                "task grant belongs to another issue, project or principal"
+            );
+            ensure!(
+                task.effort == route.justified_effort
+                    && principal.pool == "implementation"
+                    && principal.permissions == "scoped_edit"
+                    && principal.lane != "reviewer",
+                "only implementation high is supported; isolated extraction and review are not commissioned"
+            );
+            let receipt = grant
+                .high_receipt
+                .as_deref()
+                .map(str::trim)
                 .filter(|s| !s.is_empty() && *s != grant.receipt.trim())
                 .context("missing separate high qualification")?;
-            ensure!(review::assess(&task.justification)? && task.justification.findings.is_empty(),
-                "high requires task-specific material risk and checks, not a previous review");
-            decision["task"] = json!({"options": { (route.option): task.effort }, "receipt": receipt});
+            ensure!(
+                review::assess(&task.justification)? && task.justification.findings.is_empty(),
+                "high requires task-specific material risk and checks, not a previous review"
+            );
+            decision["task"] =
+                json!({"options": { (route.option): task.effort }, "receipt": receipt});
             decision["canDelegate"] = json!(false);
         }
         let ready = match &request.queue {
@@ -178,39 +252,70 @@ impl Policy {
     // Run under the environment row lock. Quarantines without a known owner
     // consume capacity too. A waiting run never displaces a running one.
     fn can_reserve(&self, queue: &Queue, request: &Request) -> Result<bool> {
-        ensure!(self.aging_seconds > 0 && self.reservations.len() == 3
-            && self.reservations.get("implementation") == Some(&2)
-            && self.reservations.get("automation") == Some(&1)
-            && self.reservations.get("review") == Some(&1), "invalid capacity policy");
+        ensure!(
+            self.aging_seconds > 0
+                && self.reservations.len() == 3
+                && self.reservations.get("implementation") == Some(&2)
+                && self.reservations.get("automation") == Some(&1)
+                && self.reservations.get("review") == Some(&1),
+            "invalid capacity policy"
+        );
         let free = 4usize.saturating_sub(queue.occupied.len());
-        if free == 0 { return Ok(false); }
+        if free == 0 {
+            return Ok(false);
+        }
         let mut remaining = self.reservations.clone();
         for id in queue.occupied.iter().flatten() {
-            if let Some(count) = self.principals.get(id).and_then(|p| remaining.get_mut(&p.pool)) {
+            if let Some(count) = self
+                .principals
+                .get(id)
+                .and_then(|p| remaining.get_mut(&p.pool))
+            {
                 *count = count.saturating_sub(1);
             }
         }
         let mut waiting = Vec::new();
         for job in &queue.ready {
             if job.run_id == queue.run_id {
-                ensure!(job.agent_id == request.agent_id && job.project_id == request.project_id, "queue binding changed");
+                ensure!(
+                    job.agent_id == request.agent_id && job.project_id == request.project_id,
+                    "queue binding changed"
+                );
             }
-            let Some(p) = self.principals.get(&job.agent_id) else { continue };
-            if p.projects.contains(&job.project_id) && self.qualifications.iter().any(|g| g.agent_id == job.agent_id
-                && g.project_id == job.project_id && g.environment_id == request.environment_id) {
+            let Some(p) = self.principals.get(&job.agent_id) else {
+                continue;
+            };
+            if p.projects.contains(&job.project_id)
+                && self.qualifications.iter().any(|g| {
+                    g.agent_id == job.agent_id
+                        && g.project_id == job.project_id
+                        && g.environment_id == request.environment_id
+                })
+            {
                 waiting.push((job, &p.pool));
             }
         }
         for _ in 0..free {
             // One reservation bonus; older borrowers eventually outrank new arrivals.
             let Some((index, _)) = waiting.iter().enumerate().max_by_key(|(_, (job, pool))| {
-                let bonus = if remaining.get(*pool).copied().unwrap_or(0) > 0 { self.aging_seconds } else { 0 };
-                (job.age_seconds.saturating_add(bonus), std::cmp::Reverse(&job.run_id))
-            }) else { break };
+                let bonus = if remaining.get(*pool).copied().unwrap_or(0) > 0 {
+                    self.aging_seconds
+                } else {
+                    0
+                };
+                (
+                    job.age_seconds.saturating_add(bonus),
+                    std::cmp::Reverse(&job.run_id),
+                )
+            }) else {
+                break;
+            };
             let (job, pool) = waiting.swap_remove(index);
             let count = remaining.get_mut(pool).context("unknown pool")?;
             *count = count.saturating_sub(1);
-            if job.run_id == queue.run_id { return Ok(true); }
+            if job.run_id == queue.run_id {
+                return Ok(true);
+            }
         }
         Ok(false)
     }
