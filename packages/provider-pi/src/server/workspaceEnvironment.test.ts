@@ -236,6 +236,7 @@ describe("Pi workspace environment wiring", () => {
                         },
                   );
                 },
+                ...unusedWorkspaceControl,
                 resolveWithVerifiedBorrow: () => Effect.die("unused"),
                 invalidate: () => Effect.void,
               }),

@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   chromium,
   type Browser,
@@ -390,7 +391,10 @@ describe("server browser snapshot screenshot", () => {
     // ServerBrowserContexts launches with these, and the capture scale depends on them.
     browser = await chromium.launch({
       headless: true,
-      args: [...browserGpuArgs(process.platform), "--force-device-scale-factor=2"],
+      args: [
+        ...browserGpuArgs(HostProcess.Platform.defaultValue()),
+        "--force-device-scale-factor=2",
+      ],
     });
   });
   afterAll(async () => {
