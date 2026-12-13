@@ -68,15 +68,14 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import {
   parseGitfileTarget,
   resolveGitDirectoryPointer,
-  resolveGitFilePointer,
+  resolveGitFilePointerDetailed,
   stripGitMetadataTrailingNewlines,
 } from "../project/worktreeContainer.ts";
+import { resolveGitMetadataCat } from "../project/gitMetadataCat.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { ChildProcessSpawner } from "effect/process";
 import {
-  anchorResolvedExecutablePath,
   readBoundedRegularFileDetailed,
-  resolveCommandPath,
   resolvePhysicalDirectoryPath,
 } from "@t3tools/shared/shell";
 import {
@@ -707,27 +706,8 @@ export const make = Effect.gen(function* () {
   const MAX_USAGE_BLOCKED_GIT_FILES = 256;
   const MAX_USAGE_LINKED_WORKTREE_ENTRIES = 64;
 
-  const posixHostHelperEnv = composeWorkspaceConsumerEnv({
-    kind: "provider",
-    baseEnv: hostEnvironment,
-    isWindows: false,
-    delta: {},
-  }).env;
   const resolvePinnedPosixCat = yield* Effect.cached(
-    Effect.gen(function* () {
-      const resolved = yield* resolveCommandPath("cat", { env: posixHostHelperEnv }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.provideService(HostProcess.Platform, "linux"),
-        Effect.orElseSucceed(() => null),
-      );
-      if (resolved !== null) {
-        return anchorResolvedExecutablePath(resolved, "linux");
-      }
-      return (yield* fileSystem.exists("/bin/cat").pipe(Effect.orElseSucceed(() => false)))
-        ? "/bin/cat"
-        : undefined;
-    }),
+    resolveGitMetadataCat(hostEnvironment, fileSystem, path),
   );
 
   const USAGE_GIT_DISCOVERY_DEADLINE_MS = 1_500;
@@ -957,10 +937,8 @@ export const make = Effect.gen(function* () {
           | { readonly kind: "failed" };
         return yield* gitMetadataProcessRunner
           .run({
-            command: pinnedCat,
+            ...pinnedCat,
             args: ["--", filePath],
-            env: posixHostHelperEnv,
-            extendEnv: false,
             timeout: `${remainingDeadlineMs} millis`,
             timeoutBehavior: "timedOutResult",
             maxOutputBytes: MAX_USAGE_GIT_FILE_BYTES,
@@ -1590,12 +1568,12 @@ export const make = Effect.gen(function* () {
                       // missing/broken intermediate as a valid live worktree, and confirm clean
                       // ENOENT before rejecting a missing path.
                       const resolvedPointer = yield* beforeDiscoveryDeadline(
-                        resolveGitFilePointer(entryDir, targetDotGit, isWindows).pipe(
+                        resolveGitFilePointerDetailed(entryDir, targetDotGit, isWindows).pipe(
                           Effect.provideService(FileSystem.FileSystem, fileSystem),
                           Effect.provideService(Path.Path, path),
                         ),
                       );
-                      if (resolvedPointer === undefined) {
+                      if (resolvedPointer === undefined || resolvedPointer.kind === "error") {
                         return { kind: "inconclusive" as const };
                       }
                       if (resolvedPointer.kind === "missing") {

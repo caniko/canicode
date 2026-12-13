@@ -617,6 +617,7 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
     settingSources.includes("local") && cwd !== null
       ? yield* claudeLocalSettingsDirectory(cwd)
       : null;
+  if (localDirectory === undefined) return undefined;
   const sources = yield* preflightClaudeSettingsSources({
     settingSources,
     cwd,
@@ -722,7 +723,8 @@ export const makeClaudeCodeModelRoutes = Effect.fn("makeClaudeCodeModelRoutes")(
       effectiveEnv: Readonly<Record<string, string | undefined>>,
       settingSourcesOverride?: ReadonlyArray<SettingSource>,
       launchSettingsOverride?: ClaudeSdkSettings,
-    ) => Effect.Effect<ClaudeWorkspaceModelProbeResult | undefined>;
+      canLaunch?: Effect.Effect<boolean>,
+    ) => Effect.Effect<ClaudeWorkspaceModelProbeResult | "launch-rejected" | undefined>;
   },
 ) {
   const isWindows = options?.isWindows === true;
@@ -815,6 +817,7 @@ export const makeClaudeCodeModelRoutes = Effect.fn("makeClaudeCodeModelRoutes")(
       launchSettings?: ClaudeSdkSettings,
       effectiveEnv?: Readonly<Record<string, string | undefined>>,
       settingSourcesOverride?: ReadonlyArray<SettingSource>,
+      canLaunch?: Effect.Effect<boolean>,
     ) {
       // Leave room for the sequential version and capability probes before falling back once;
       // an expired wait counts as settled so later calls do not wait again.
@@ -1032,12 +1035,17 @@ export const makeClaudeCodeModelRoutes = Effect.fn("makeClaudeCodeModelRoutes")(
                       probeCandidateEnv,
                       settingSourcesOverride,
                       shouldForwardLaunchSettings ? launchSettings : undefined,
+                      canLaunch,
                     ),
                   ).pipe(
                     Effect.flatMap((probeResult) =>
                       Effect.gen(function* () {
-                        // S301: Discard probes that started before an account invalidation.
-                        if (invalidationGeneration !== probeGeneration) {
+                        // A rejected owner does not tell us anything about the backend. Wake
+                        // waiters to probe with their own approval, just as on invalidation.
+                        if (
+                          probeResult === "launch-rejected" ||
+                          invalidationGeneration !== probeGeneration
+                        ) {
                           if (inFlightProbes.get(cacheKey) === deferred) {
                             inFlightProbes.delete(cacheKey);
                           }

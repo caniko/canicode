@@ -3065,6 +3065,36 @@ describe("UsageService", () => {
             await NodeFSP.mkdir(commondir);
           });
           const incomplete = yield* service.readSummary(WINDOW);
+          if (HostProcess.Platform.defaultValue() !== "win32") {
+            // Physical alias/.. hits a symlink loop; lexical folding sees a missing .git.
+            const alias = NodePath.join(root, "physical-alias");
+            const name = NodePath.basename(worktreeRoot);
+            const loop = NodePath.join(root, "physical", name);
+            const nested = NodePath.join(root, "physical", "nested");
+            yield* fs.remove(commondir);
+            yield* fs.writeFileString(commondir, "../..\n");
+            yield* fs.makeDirectory(nested, { recursive: true });
+            yield* fs.symlink(nested, alias);
+            yield* fs.symlink(loop, loop);
+            listedRoot = projectRoot;
+            const cachedService = yield* UsageService.make;
+            assert.strictEqual(totalOutputTokens(yield* cachedService.readSummary(WINDOW)), 42);
+            yield* fs.writeFileString(
+              NodePath.join(NodePath.dirname(commondir), "gitdir"),
+              `${alias}/../${name}/.git\n`,
+            );
+            yield* fs.remove(NodePath.join(worktreeRoot, ".git"));
+            const physicalError = yield* cachedService.readSummary(WINDOW);
+            assert.strictEqual(totalOutputTokens(physicalError), 42);
+            assert.isTrue(
+              physicalError.sources.some(
+                (source) => source.fingerprint.provider === "claude" && source.status === "partial",
+              ),
+            );
+            yield* fs.remove(loop);
+            const missing = yield* cachedService.readSummary(WINDOW);
+            assert.strictEqual(totalOutputTokens(missing), 23);
+          }
           return { complete, incomplete };
         }).pipe(
           Effect.scoped,

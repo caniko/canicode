@@ -14,7 +14,13 @@ import {
 import { parseGenericCliVersion } from "@t3tools/provider-core/server/snapshotProbe";
 import type { PiSettings } from "../settings.ts";
 
-import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";
+import {
+  makePiRpcConnection,
+  PiRpcError,
+  piRecordField,
+  piRecordString,
+  resolvePiModelSlug,
+} from "./rpc.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { isPiThinkingLevel } from "./modelCapabilities.ts";
@@ -37,6 +43,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   piSettings: PiSettings,
   environment: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv) = process.env,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
+  resolver?: TextGenerationOperations.WorkspaceResolver,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const resolveEnvironment = () =>
@@ -45,7 +52,9 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   const runPiJson: TextGenerationOperations.Runner = Effect.fn("PiTextGeneration.runPiJson")(
     function* (request) {
       const currentEnvironment = resolveEnvironment();
-      const { operation, cwd, prompt, modelSelection } = request;
+      const { operation, prompt, modelSelection } = request;
+      const workspace = resolver === undefined ? undefined : yield* resolver(request);
+      const cwd = workspace?.cwd ?? request.cwd;
       const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
       if (thinking !== undefined && isPiThinkingLevel(thinking)) {
         const output = yield* runPiVersionCommand(piSettings, currentEnvironment, cwd).pipe(
@@ -78,7 +87,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
       }
       const launch = buildPiRpcLaunch({
         launchArgs: resolvedLaunchArgs.args,
-        environment: currentEnvironment,
+        environment: workspace?.environment ?? currentEnvironment,
         mcpSession: undefined,
         extensionPath: undefined,
         ephemeral: true,
@@ -94,6 +103,15 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         env: launch.env,
         lookupEnv: currentEnvironment,
         untrustedCwd: true,
+        ...(workspace === undefined
+          ? {}
+          : {
+              beforeSpawn: workspace.verify.pipe(
+                Effect.mapError(
+                  (cause) => new PiRpcError({ operation: "spawn", detail: cause.detail, cause }),
+                ),
+              ),
+            }),
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
       if (modelSelection.model !== "default") {
@@ -136,6 +154,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
           .pipe(Effect.catchTags({ PiRpcError: () => Effect.void }));
       }
 
+      if (workspace !== undefined) yield* workspace.verify;
       yield* connection.request({ type: "prompt", message: prompt });
       // Provider failures (bad key, rate limit, 5xx) arrive on the assistant
       // `message_end`. Keep only the latest, since Pi can retry and still answer.

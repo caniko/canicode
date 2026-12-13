@@ -33,9 +33,7 @@ export function writeFakeCli(options: FakeCliOptions): string {
     const launcherPath = NodePath.join(options.directory, `${options.name}.cmd`);
     NodeFS.writeFileSync(
       launcherPath,
-      ["@echo off", `node "%~dp0${options.name}-stub.mjs" %*`, "exit /b %ERRORLEVEL%", ""].join(
-        "\r\n",
-      ),
+      `@echo off\r\nnode "%~dp0${options.name}-stub.mjs" %*\r\n`,
       "utf8",
     );
     return launcherPath;

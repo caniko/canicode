@@ -13,11 +13,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import {
   anchorResolvedExecutablePath,
-  readBoundedRegularFile,
   readBoundedRegularFileDetailed,
-  resolveCommandPath,
 } from "@t3tools/shared/shell";
-import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
+import { resolveGitMetadataCat } from "../../project/gitMetadataCat.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
@@ -29,9 +27,16 @@ import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetC
 import {
   parseGitfileTarget,
   resolveGitDirectoryPointer,
+  resolveGitDirectoryPointerDetailed,
   resolveGitFilePointer,
+  resolveGitFilePointerDetailed,
   stripGitMetadataTrailingNewlines,
 } from "../../project/worktreeContainer.ts";
+import {
+  type GitFileRead,
+  resolveCommonGitMainCheckout,
+  sameGitObject,
+} from "../../project/gitMainCheckout.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -229,7 +234,16 @@ const CLAUDE_BLOCKED_GIT_FILE_RETRY_MS = 60_000;
 const MAX_CLAUDE_BLOCKED_GIT_FILES = 256;
 const blockedClaudeGitFiles = new Map<string, number>();
 
-const readBoundedClaudeGitFile = Effect.fnUntraced(function* (filePath: string) {
+function deferClaudeGitFile(filePath: string, now: number) {
+  if (blockedClaudeGitFiles.size >= MAX_CLAUDE_BLOCKED_GIT_FILES) {
+    blockedClaudeGitFiles.delete(blockedClaudeGitFiles.keys().next().value!);
+  }
+  blockedClaudeGitFiles.set(filePath, now + CLAUDE_BLOCKED_GIT_FILE_RETRY_MS);
+}
+
+const readDetailedClaudeGitFileUnbounded = Effect.fnUntraced(function* (filePath: string) {
+  const failed = { kind: "failed" } as const;
+  const notFound = { kind: "notFound" } as const;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
@@ -238,61 +252,83 @@ const readBoundedClaudeGitFile = Effect.fnUntraced(function* (filePath: string) 
     const runner = Option.isSome(existingRunner) ? existingRunner.value : undefined;
     if (runner !== undefined) {
       const now = yield* Clock.currentTimeMillis;
-      if ((blockedClaudeGitFiles.get(filePath) ?? 0) > now) return undefined;
-      blockedClaudeGitFiles.delete(filePath);
-      const hostEnv = composeWorkspaceConsumerEnv({
-        kind: "provider",
-        baseEnv: yield* HostProcess.Environment,
-        isWindows: false,
-        delta: {},
-      }).env;
-      const resolvedCat = yield* resolveCommandPath("cat", { env: hostEnv }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.provideService(HostProcess.Platform, platform),
-        Effect.orElseSucceed(() => null),
+      const pinnedCat = yield* resolveGitMetadataCat(
+        yield* HostProcess.Environment,
+        fileSystem,
+        path,
       );
-      const pinnedCat =
-        resolvedCat !== null
-          ? anchorResolvedExecutablePath(resolvedCat, platform)
-          : (yield* fileSystem.exists("/bin/cat").pipe(Effect.orElseSucceed(() => false)))
-            ? "/bin/cat"
-            : undefined;
       if (pinnedCat !== undefined) {
         return yield* runner
           .run({
-            command: pinnedCat,
+            ...pinnedCat,
             args: ["--", filePath],
-            env: hostEnv,
-            extendEnv: false,
             timeout: `${CLAUDE_GIT_METADATA_DEADLINE_MS} millis`,
             timeoutBehavior: "timedOutResult",
             maxOutputBytes: MAX_CLAUDE_GIT_METADATA_BYTES,
             outputMode: "error",
           })
           .pipe(
-            Effect.map((result) => {
+            Effect.flatMap((result): Effect.Effect<GitFileRead> => {
               if (result.timedOut) {
-                if (blockedClaudeGitFiles.size >= MAX_CLAUDE_BLOCKED_GIT_FILES) {
-                  blockedClaudeGitFiles.delete(blockedClaudeGitFiles.keys().next().value!);
-                }
-                blockedClaudeGitFiles.set(filePath, now + CLAUDE_BLOCKED_GIT_FILE_RETRY_MS);
+                deferClaudeGitFile(filePath, now);
+                return Effect.succeed(failed);
               }
-              return result.code === 0 && !result.stdoutTruncated ? result.stdout : undefined;
+              if (result.code === 0 && !result.stdoutTruncated) {
+                return Effect.succeed({ kind: "ok" as const, content: result.stdout });
+              }
+              return fileSystem.stat(filePath).pipe(
+                Effect.match({
+                  onSuccess: () => failed,
+                  onFailure: (error) => (error.reason._tag === "NotFound" ? notFound : failed),
+                }),
+              );
             }),
-            Effect.orElseSucceed(() => undefined),
+            Effect.orElseSucceed(() => failed),
           );
       }
     }
   }
   // R35 + R36: Open non-blockingly (`O_RDONLY | O_NONBLOCK` on POSIX so FIFOs cannot pin a libuv
   // worker), fstat the opened handle, and read at most `MAX_CLAUDE_GIT_METADATA_BYTES + 1` bytes.
-  return yield* Effect.promise(() =>
-    readBoundedRegularFile(filePath, MAX_CLAUDE_GIT_METADATA_BYTES),
-  ).pipe(
+  const result = yield* Effect.promise(() =>
+    readBoundedRegularFileDetailed(filePath, MAX_CLAUDE_GIT_METADATA_BYTES),
+  );
+  if (result.status === "ok") return { kind: "ok" as const, content: result.content };
+  return result.status === "not-found" ? notFound : failed;
+});
+
+const readDetailedClaudeGitFile = Effect.fnUntraced(function* (filePath: string) {
+  const now = yield* Clock.currentTimeMillis;
+  if ((blockedClaudeGitFiles.get(filePath) ?? 0) > now) return { kind: "failed" } as const;
+  blockedClaudeGitFiles.delete(filePath);
+  const outcome = yield* readDetailedClaudeGitFileUnbounded(filePath).pipe(
+    Effect.timeoutOption(`${CLAUDE_GIT_METADATA_DEADLINE_MS} millis`),
+  );
+  if (Option.isSome(outcome)) return outcome.value;
+  deferClaudeGitFile(filePath, yield* Clock.currentTimeMillis);
+  return { kind: "failed" } as const;
+});
+
+const readBoundedClaudeGitFile = Effect.fnUntraced(function* (filePath: string) {
+  const result = yield* readDetailedClaudeGitFile(filePath);
+  return result.kind === "ok" ? result.content : undefined;
+});
+
+const checkLinkedGitBacklink = Effect.fnUntraced(function* (
+  admin: string,
+  common: string,
+  backlink: string,
+  gitFile: string,
+  isWindows: boolean,
+) {
+  const path = yield* Path.Path;
+  return yield* sameGitObject(path.dirname(admin), path.join(common, "worktrees"), isWindows).pipe(
+    Effect.flatMap((matches) =>
+      matches ? sameGitObject(backlink, gitFile, isWindows) : Effect.succeed(false),
+    ),
+    Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? false : undefined)),
     Effect.timeoutOption(`${CLAUDE_GIT_METADATA_DEADLINE_MS} millis`),
     Effect.map(Option.getOrUndefined),
-    Effect.orElseSucceed(() => undefined),
   );
 });
 
@@ -301,43 +337,59 @@ const readBoundedClaudeGitFile = Effect.fnUntraced(function* (filePath: string) 
 // or an unverified/stale pointer keeps its own checkout root.
 // Untraced because claudeLocalSettingsDirectory already owns the span.
 const mainCheckoutRoot = Effect.fnUntraced(function* (checkout: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isWindows = (yield* HostProcess.Platform) === "win32";
-  const pointer = yield* readBoundedClaudeGitFile(path.join(checkout, ".git"));
-  if (pointer === undefined) return checkout;
-  const gitDir = parseGitfileTarget(pointer);
+  const gitPath = path.join(checkout, ".git");
+  const pointer = yield* readDetailedClaudeGitFile(gitPath);
+  if (pointer.kind === "failed") return undefined;
+  if (pointer.kind === "notFound") return checkout;
+  const gitDir = parseGitfileTarget(pointer.content);
   if (gitDir === undefined) return checkout;
   // R67: Resolve `.git`, `commondir`, and `gitdir` physically without lexical `..` folding.
-  const worktreeGitDir = yield* resolveGitDirectoryPointer(checkout, gitDir, isWindows);
-  if (worktreeGitDir === undefined) return checkout;
-  const commonDirRaw = yield* readBoundedClaudeGitFile(path.join(worktreeGitDir, "commondir"));
-  const worktreeFileRaw = yield* readBoundedClaudeGitFile(path.join(worktreeGitDir, "gitdir"));
-  const commonDir =
-    commonDirRaw === undefined ? "" : stripGitMetadataTrailingNewlines(commonDirRaw);
-  const worktreeFile =
-    worktreeFileRaw === undefined ? "" : stripGitMetadataTrailingNewlines(worktreeFileRaw);
-  if (!commonDir || !worktreeFile) {
-    return checkout;
-  }
-  const common = yield* resolveGitDirectoryPointer(worktreeGitDir, commonDir, isWindows);
-  if (common === undefined) return checkout;
-  const resolvedBacklink = yield* resolveGitFilePointer(worktreeGitDir, worktreeFile, isWindows);
-  if (resolvedBacklink.kind !== "ok") return checkout;
-  const backlinkPath = yield* fileSystem
-    .realPath(resolvedBacklink.filePath)
-    .pipe(Effect.orElseSucceed(() => undefined));
-  const worktreeGitPath = yield* fileSystem
-    .realPath(path.join(checkout, ".git"))
-    .pipe(Effect.orElseSucceed(() => undefined));
-  if (
-    path.dirname(worktreeGitDir) !== path.join(common, "worktrees") ||
-    backlinkPath === undefined ||
-    backlinkPath !== worktreeGitPath
-  ) {
-    return checkout;
-  }
-  return path.basename(common) === ".git" ? path.dirname(common) : checkout;
+  const worktreeResult = yield* resolveGitDirectoryPointerDetailed(checkout, gitDir, isWindows);
+  if (worktreeResult.kind !== "ok") return worktreeResult.kind === "error" ? undefined : checkout;
+  const worktreeGitDir = worktreeResult.path;
+  const commonRead = yield* readDetailedClaudeGitFile(path.join(worktreeGitDir, "commondir"));
+  if (commonRead.kind === "notFound") return checkout;
+  if (commonRead.kind === "failed") return undefined;
+  const commonDir = stripGitMetadataTrailingNewlines(commonRead.content);
+  if (!commonDir) return undefined;
+  const worktreeRead = yield* readDetailedClaudeGitFile(path.join(worktreeGitDir, "gitdir"));
+  if (worktreeRead.kind !== "ok") return undefined;
+  const worktreeFile = stripGitMetadataTrailingNewlines(worktreeRead.content);
+  if (!worktreeFile) return undefined;
+  const commonResult = yield* resolveGitDirectoryPointerDetailed(
+    worktreeGitDir,
+    commonDir,
+    isWindows,
+  );
+  if (commonResult.kind !== "ok") return commonResult.kind === "error" ? undefined : checkout;
+  const common = commonResult.path;
+  const resolvedBacklink = yield* resolveGitFilePointerDetailed(
+    worktreeGitDir,
+    worktreeFile,
+    isWindows,
+  );
+  if (resolvedBacklink.kind !== "ok")
+    return resolvedBacklink.kind === "error" ? undefined : checkout;
+  const verified = yield* checkLinkedGitBacklink(
+    worktreeGitDir,
+    common,
+    resolvedBacklink.filePath,
+    gitPath,
+    isWindows,
+  );
+  if (verified === undefined) return undefined;
+  if (!verified) return checkout;
+  const config = yield* readDetailedClaudeGitFile(path.join(common, "config"));
+  if (config.kind === "failed") return undefined;
+  const resolved = yield* resolveCommonGitMainCheckout({
+    commonGitDir: common,
+    configText: config.kind === "ok" ? config.content : "",
+    isWindows,
+    readFile: readDetailedClaudeGitFile,
+  });
+  return resolved.incomplete ? undefined : (resolved.mainCheckout ?? checkout);
 });
 
 // Claude Code keeps .claude/settings.local.json at the repository root, or in cwd outside a
@@ -350,11 +402,14 @@ export const claudeLocalSettingsDirectory = Effect.fn("claudeLocalSettingsDirect
   const path = yield* Path.Path;
   if ((yield* HostProcess.Platform) === "win32") return cwd;
   for (let directory = cwd; ; directory = path.dirname(directory)) {
-    const isCheckout = yield* fileSystem
-      .exists(path.join(directory, ".git"))
-      .pipe(Effect.orElseSucceed(() => false));
-    if (isCheckout) {
-      const root = yield* mainCheckoutRoot(directory);
+    const marker = yield* fileSystem.stat(path.join(directory, ".git")).pipe(
+      Effect.map((info) => info.type),
+      Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? null : undefined)),
+    );
+    if (marker === undefined) return undefined;
+    if (marker !== null) {
+      if (marker !== "Directory" && marker !== "File") return undefined;
+      const root = marker === "Directory" ? directory : yield* mainCheckoutRoot(directory);
       return root === (yield* HostProcess.HomeDirectory) ? cwd : root;
     }
     if (path.dirname(directory) === directory) return cwd;
@@ -384,7 +439,6 @@ const findRepositoryRoot = Effect.fnUntraced(function* (
 });
 
 const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isWindows = (yield* HostProcess.Platform) === "win32";
   const root = yield* findRepositoryRoot(cwd);
@@ -406,19 +460,16 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
   if (commonDirectory === undefined) return root;
   const resolvedBacklink = yield* resolveGitFilePointer(gitDirectory, worktreeFile, isWindows);
   if (resolvedBacklink.kind !== "ok") return root;
-  const backlinkPath = yield* fileSystem
-    .realPath(resolvedBacklink.filePath)
-    .pipe(Effect.orElseSucceed(() => undefined));
-  const worktreeGitPath = yield* fileSystem
-    .realPath(path.join(root, ".git"))
-    .pipe(Effect.orElseSucceed(() => undefined));
   if (
-    path.dirname(gitDirectory) !== path.join(commonDirectory, "worktrees") ||
-    backlinkPath === undefined ||
-    backlinkPath !== worktreeGitPath
-  ) {
+    !(yield* checkLinkedGitBacklink(
+      gitDirectory,
+      commonDirectory,
+      resolvedBacklink.filePath,
+      path.join(root, ".git"),
+      isWindows,
+    ))
+  )
     return root;
-  }
   // Claude shares plugin install records across linked worktrees, using their common repository.
   return path.basename(commonDirectory) === ".git"
     ? path.dirname(commonDirectory)
@@ -1155,7 +1206,7 @@ export const readClaudeSettingsEnvWithStatus = Effect.fn("readClaudeSettingsEnvW
         ? yield* claudeLocalSettingsDirectory(projectCwd)
         : undefined;
     const settingsEnv: ClaudeSettingsEnvValues = {};
-    let complete = true;
+    let complete = localSettingsDir !== undefined || !includeLocal || projectCwd === undefined;
     const applyEnvRecord = (envRecord: Readonly<Record<string, unknown>>) => {
       for (const [rawKey, value] of Object.entries(envRecord)) {
         const key = isWindows ? rawKey.toUpperCase() : rawKey;
@@ -1317,6 +1368,12 @@ export const readClaudeComposerCatalogSettingsDigest = Effect.fn(
     cwd !== undefined && effectiveSources.includes("local")
       ? yield* claudeLocalSettingsDirectory(cwd)
       : undefined;
+  if (
+    cwd !== undefined &&
+    effectiveSources.includes("local") &&
+    mainCheckoutLocalRoot === undefined
+  )
+    return undefined;
   const allPaths = [
     ...skillPaths,
     ...(mainCheckoutLocalRoot !== undefined

@@ -84,16 +84,16 @@ function resolveClaudeSdkModuleUrl(): string | null {
 
 interface IdleWorker {
   readonly worker: NodeWorkerThreads.Worker;
-  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  cancelEviction(): void;
 }
 
 const idleWorkers: Array<IdleWorker> = [];
 let nextRequestId = 1;
 
 function acquireWorker(sdkModuleUrl: string): NodeWorkerThreads.Worker {
-  while (idleWorkers.length > 0) {
-    const entry = idleWorkers.pop()!;
-    if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer);
+  const entry = idleWorkers.pop();
+  if (entry !== undefined) {
+    entry.cancelEviction();
     return entry.worker;
   }
   const worker = new NodeWorkerThreads.Worker(workerSource, {
@@ -110,14 +110,27 @@ function releaseWorker(worker: NodeWorkerThreads.Worker): void {
     void worker.terminate();
     return;
   }
-  const entry: IdleWorker = { worker, idleTimer: undefined };
-  // @effect-diagnostics-next-line globalTimers:off -- Unref'd idle eviction timer for settings worker pool.
-  entry.idleTimer = setTimeout(() => {
+  const evict = () => {
+    entry.cancelEviction();
     const index = idleWorkers.indexOf(entry);
     if (index >= 0) idleWorkers.splice(index, 1);
+  };
+  // @effect-diagnostics-next-line globalTimers:off -- Unref'd idle eviction timer for settings worker pool.
+  const idleTimer = setTimeout(() => {
+    evict();
     void worker.terminate();
   }, WORKER_IDLE_TIMEOUT_MS);
-  entry.idleTimer.unref?.();
+  idleTimer.unref();
+  const entry: IdleWorker = {
+    worker,
+    cancelEviction() {
+      clearTimeout(idleTimer);
+      worker.off("exit", evict);
+      worker.off("error", evict);
+    },
+  };
+  worker.once("exit", evict);
+  worker.once("error", evict);
   idleWorkers.push(entry);
 }
 
@@ -210,12 +223,11 @@ export const resolveClaudeSettingsOffMainThread = (
         worker.off("error", onError);
         worker.off("exit", onExit);
       };
-      const finishFailure = (detail: string, cause?: unknown, terminate = true) => {
+      const finishFailure = (detail: string, cause?: Error) => {
         if (settled) return;
         settled = true;
         cleanupListeners();
-        if (terminate) void worker.terminate();
-        else releaseWorker(worker);
+        if (cause) void worker.terminate();
         resume(Effect.fail(new ClaudeSettingsResolveError({ detail, cause })));
       };
 
@@ -242,10 +254,10 @@ export const resolveClaudeSettingsOffMainThread = (
         }
       };
       const onError = (error: Error) => {
-        finishFailure(`Claude settings worker error: ${error.message}`, error, true);
+        finishFailure(`Claude settings worker error: ${error.message}`, error);
       };
       const onExit = (code: number) => {
-        finishFailure(`Claude settings worker exited with code ${code}.`, undefined, false);
+        finishFailure(`Claude settings worker exited with code ${code}.`);
       };
 
       worker.on("message", onMessage);

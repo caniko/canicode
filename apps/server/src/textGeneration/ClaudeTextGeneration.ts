@@ -169,7 +169,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     launchSettings?: ClaudeSdkSettings,
     effectiveEnv?: Readonly<Record<string, string | undefined>>,
     settingSourcesOverride?: ReadonlyArray<SettingSource>,
+    canLaunch?: Effect.Effect<boolean>,
   ) => Effect.Effect<ClaudeModelCatalog> = Effect.succeed,
+  workspaceResolver?: TextGenerationOperations.WorkspaceResolver,
 ) {
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -314,17 +316,25 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       );
     const isWindows = platform === "win32";
     const preflightCapMs = Math.min(requestTimeoutMs, 1_000);
+    const workspace = workspaceResolver
+      ? yield* withRemainingBudget(
+          workspaceResolver({ operation, cwd, investigate }),
+          "Timed out resolving workspace environment for Claude text generation.",
+        )
+      : undefined;
     // R48 + R64 + R67: Resolve `cwd` and (when distinct) `investigate.projectCwd` physically once
     // upfront so `--settings`, model-route discovery, and the spawned CLI all operate on the exact
     // same physical directory (preventing POSIX `symlink/..` lexical folding or mid-flight alias drift).
-    const resolvedCwd = yield* withRemainingBudget(
-      resolvePhysicalDirectoryPath(cwd, isWindows).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      ),
-      "Timed out resolving working directory for Claude text generation.",
-      preflightCapMs,
-    );
+    const resolvedCwd = workspace
+      ? workspace.cwd
+      : yield* withRemainingBudget(
+          resolvePhysicalDirectoryPath(cwd, isWindows).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+          "Timed out resolving working directory for Claude text generation.",
+          preflightCapMs,
+        );
     const physicalCwd = resolvedCwd ?? cwd;
     const rawProjectCwd = investigate?.projectCwd ?? cwd;
     const physicalProjectCwd =
@@ -367,13 +377,13 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       : operation === "generateThreadTitle"
         ? anchorClaudeProfileEnvironment({
             homePath: claudeSettings.homePath,
-            environment: claudeEnvironment,
+            environment: workspace?.environment ?? claudeEnvironment,
             cwd: physicalProjectCwd,
             fallbackHome: effectiveHomeDirectory,
             platform,
             path,
           })
-        : claudeEnvironment;
+        : (workspace?.environment ?? claudeEnvironment);
     const launchHomeDirectory = effectiveHomeDirectory;
     const launchArgSettings = yield* withRemainingBudget(
       readClaudeLaunchArgSettings({
@@ -419,6 +429,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
             baseSettings as ClaudeSdkSettings | undefined,
             effectiveEnvironment,
             investigate ? [] : undefined,
+            workspace && Effect.isSuccess(workspace.verify),
           ),
         ),
       ),
@@ -644,7 +655,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       let spawnEnvironment: NodeJS.ProcessEnv = effectiveEnvironment;
       if (isWindows) {
         const pathExtList = (
-          claudeEnvValue(effectiveEnvironment, "PATHEXT", true) ?? ".COM;.EXE;.BAT;.CMD"
+          claudeEnvValue(claudeEnvironment, "PATHEXT", true) ?? ".COM;.EXE;.BAT;.CMD"
         )
           .split(";")
           .map((ext) => ext.trim().toLowerCase())
@@ -652,7 +663,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         const hasPathExt = pathExtList.some((ext) => pinnedCommand.toLowerCase().endsWith(ext));
         if (!isBareCommand && !hasPathExt) {
           const expandedExplicit = yield* Effect.promise(async () =>
-            resolveExecutable(pinnedCommand, "win32", effectiveEnvironment),
+            resolveExecutable(pinnedCommand, "win32", claudeEnvironment),
           );
           if (expandedExplicit !== undefined) {
             pinnedCommand = anchorResolvedExecutablePath(expandedExplicit, "win32");
@@ -689,7 +700,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                   resolveNativeHostInterpreter(
                     nodeShim.nodeExecutable,
                     "win32",
-                    spawnEnvironment,
+                    claudeEnvironment,
                     resolveExecutable,
                   ),
                 ),
@@ -700,7 +711,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 resolvedNativeNode ??
                 (yield* withRemainingBudget(
                   Effect.promise(async () =>
-                    resolveExecutable(nodeShim.nodeExecutable, "win32", spawnEnvironment),
+                    resolveExecutable(nodeShim.nodeExecutable, "win32", claudeEnvironment),
                   ),
                   "Timed out resolving Windows Node interpreter.",
                   preflightCapMs,
@@ -744,55 +755,41 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           effectiveEnvironment.PATH.split(":").some(
             (entry) => entry.length === 0 || !entry.startsWith("/"),
           );
-        const inspectTarget = pinnedCommand.includes("/")
-          ? anchorResolvedExecutablePath(pinnedCommand, platform)
-          : yield* Effect.promise(async () =>
-              resolveExecutable(pinnedCommand, platform, effectiveEnvironment),
-            ).pipe(
-              Effect.map((resolved) =>
-                resolved === undefined
-                  ? undefined
-                  : anchorResolvedExecutablePath(resolved, platform),
-              ),
-            );
-        if (inspectTarget !== undefined) {
-          const shebang = yield* Effect.promise(() =>
-            inspectPosixEnvNodeShebang(inspectTarget, platform),
+        const pathDiffers = effectiveEnvironment.PATH !== claudeEnvironment.PATH;
+        // Both explicit paths and host lookup hits have already been anchored above.
+        const inspectTarget = pinnedCommand;
+        const shebang = yield* Effect.promise(() =>
+          inspectPosixEnvNodeShebang(inspectTarget, platform),
+        );
+        if (
+          shebang.kind === "unsupported-env" &&
+          (hasRelativePosixPathEntry || pathDiffers || shebang.cwdRelative === true)
+        ) {
+          return yield* new TextGenerationError({
+            operation,
+            detail: shebang.reason,
+          });
+        }
+        if ((hasRelativePosixPathEntry || pathDiffers) && shebang.kind === "node") {
+          const resolvedNode = yield* Effect.promise(() =>
+            resolveNativeHostInterpreter("node", platform, claudeEnvironment, resolveExecutable),
           );
-          if (
-            shebang.kind === "unsupported-env" &&
-            (hasRelativePosixPathEntry || shebang.cwdRelative === true)
-          ) {
+          if (resolvedNode === undefined) {
             return yield* new TextGenerationError({
               operation,
-              detail: shebang.reason,
+              detail: "Command not found in host lookup PATH: node",
             });
           }
-          if (hasRelativePosixPathEntry && shebang.kind === "node") {
-            const resolvedNode = yield* Effect.promise(() =>
-              resolveNativeHostInterpreter(
-                "node",
-                platform,
-                effectiveEnvironment,
-                resolveExecutable,
-              ),
-            );
-            if (resolvedNode === undefined) {
-              return yield* new TextGenerationError({
-                operation,
-                detail: "Command not found in host lookup PATH: node",
-              });
-            }
-            pinnedArgs = [...shebang.args, shebang.scriptPath ?? inspectTarget, ...cliArgs];
-            pinnedCommand = resolvedNode;
-          }
+          pinnedArgs = [...shebang.args, shebang.scriptPath ?? inspectTarget, ...cliArgs];
+          pinnedCommand = resolvedNode;
         }
       }
       const spawnCommand = yield* resolveSpawnCommand(pinnedCommand, pinnedArgs, {
-        env: spawnEnvironment,
+        env: claudeEnvironment,
       });
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         env: spawnEnvironment,
+        extendEnv: false,
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {
@@ -801,6 +798,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         forceKillAfter: "1 second",
       });
 
+      if (workspace) yield* workspace.verify;
       const child = yield* commandSpawner
         .spawn(command)
         .pipe(

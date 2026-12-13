@@ -15,6 +15,7 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { applyPiPinnedProfile, piUsageReader, resolvePiPinnedProfile } from "./usage.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
+import { makeWorkspaceResolver } from "@t3tools/provider-core/server/textGenerationOperations";
 import { PiAdapterV2Driver, type PiAdapterV2DriverEnv } from "./adapter.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import {
@@ -183,6 +184,25 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
       effectiveConfig,
       hostProfileEnv,
       host.compatibility,
+      makeWorkspaceResolver({
+        fileSystem,
+        path: pathService,
+        hostEnvironment,
+        isWindows,
+        service: driverWorkspaceEnvService,
+        managed: Effect.sync(() => host.settings.managedRuntimeModeCeiling !== undefined),
+        compose: (delta, baseEnv) => {
+          const env = composeWorkspaceConsumerEnv({
+            kind: "provider",
+            baseEnv,
+            isWindows,
+            delta,
+            ...(instanceEnv === undefined ? {} : { instanceEnv }),
+          }).env;
+          applyPiPinnedProfile(env, pinnedProfile, isWindows);
+          return env;
+        },
+      }),
     );
 
     const checkProvider = fileSystem

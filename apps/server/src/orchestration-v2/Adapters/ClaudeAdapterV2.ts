@@ -7600,10 +7600,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       const localDirectory =
         cwd === null || !includeLocal
           ? null
-          : yield* claudeLocalSettingsDirectory(cwd).pipe(
+          : ((yield* claudeLocalSettingsDirectory(cwd).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
-            );
+            )) ?? cwd);
       const userConfigRoot = includeUser
         ? yield* resolveLiveConfigRoot(cwd, environment)
         : undefined;
@@ -15665,6 +15665,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
           modelSelection: ModelSelection,
+          beforeFlagSettings: Effect.Effect<
+            void,
+            ProviderAdapter.ProviderAdapterProtocolError
+          > = Effect.void,
         ) {
           live.pendingSelection = undefined;
           // Preserve launcher-selected models unless the model changed or a failed update left it unknown.
@@ -15675,7 +15679,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : Effect.void
           ).pipe(
             Effect.andThen(
-              live.query.applyFlagSettings(claudeLiveSelectionFlagSettings(selection)),
+              beforeFlagSettings.pipe(
+                Effect.andThen(() =>
+                  live.query.applyFlagSettings(claudeLiveSelectionFlagSettings(selection)),
+                ),
+              ),
             ),
             Effect.tapError(() =>
               Effect.sync(() => {
@@ -16207,18 +16215,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               { concurrency: "unbounded" },
             );
             const repoRootLocalKey =
-              localRepoRoot !== null && localRepoRoot !== resolvedTurnCwd
-                ? yield* resolveClaudeModelSettingsKey(
-                    ["local"],
-                    localRepoRoot,
-                    undefined,
-                    isWindows,
-                  ).pipe(
-                    Effect.provideService(FileSystem.FileSystem, fileSystem),
-                    Effect.provideService(Path.Path, path),
-                    Effect.orElseSucceed(() => undefined),
-                  )
-                : NO_CLAUDE_MODEL_SETTINGS_KEY;
+              localRepoRoot === undefined
+                ? undefined
+                : localRepoRoot !== null && localRepoRoot !== resolvedTurnCwd
+                  ? yield* resolveClaudeModelSettingsKey(
+                      ["local"],
+                      localRepoRoot,
+                      undefined,
+                      isWindows,
+                    ).pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                      Effect.orElseSucceed(() => undefined),
+                    )
+                  : NO_CLAUDE_MODEL_SETTINGS_KEY;
             const launchSettingsKey =
               launchArgSettings === undefined
                 ? NO_CLAUDE_MODEL_SETTINGS_KEY
@@ -17480,6 +17490,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const backgroundForegroundSubagents = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
           deadline: number,
+          assertCwdStable: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>,
         ) {
           const foreground: Array<{
             readonly taskId: string;
@@ -17503,6 +17514,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           const moves: Array<Fiber.Fiber<void>> = [];
           for (const { taskId, toolUseId } of foreground) {
+            yield* assertCwdStable;
             const inFlight = backgroundMovesByToolUseId.get(toolUseId);
             if (inFlight !== undefined) {
               moves.push(inFlight);
@@ -17530,7 +17542,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   cause,
                 }),
               ),
-              Effect.forkIn(sessionScope),
+              Effect.forkIn(sessionScope, { startImmediately: true }),
             );
             backgroundMovesByToolUseId.set(toolUseId, move);
             moves.push(move);
@@ -17684,9 +17696,24 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 currentTurn.appContextOffered = appContextOffered;
               }
             };
-            yield* backgroundForegroundSubagents(existing, backgroundDeadline);
+            yield* backgroundForegroundSubagents(
+              existing,
+              backgroundDeadline,
+              assertSteerCwdStable("before backgrounding task"),
+            );
             if (liveSteerSelection !== undefined && turnInput.modelSelection !== undefined) {
-              yield* applySelectionLive(existing, liveSteerSelection, turnInput.modelSelection);
+              yield* selectionApplyLock.withPermits(1)(
+                assertSteerCwdStable("before applying steer selection").pipe(
+                  Effect.andThen(
+                    applySelectionLiveUnlocked(
+                      existing,
+                      liveSteerSelection,
+                      turnInput.modelSelection,
+                      assertSteerCwdStable("before applying steer flag settings"),
+                    ),
+                  ),
+                ),
+              );
               // S316 + S355: Resolve the steered model's auto-compaction threshold BEFORE updating
               // `effectiveModelSelection` so a concurrent usage event cannot pair the new model
               // with the old compaction window.

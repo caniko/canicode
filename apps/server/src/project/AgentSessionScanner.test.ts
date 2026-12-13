@@ -25,6 +25,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { ChildProcessSpawner } from "effect/process";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -635,6 +636,75 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
 
         expect(result.candidates).toEqual([]);
       }),
+    );
+
+    it.effect(
+      "marks failed git metadata classification incomplete without offering a plain checkout",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const checkout = yield* makeTempDir("t3code-workspace-");
+          const gitDir = yield* makeTempDir("t3code-gitdir-");
+          const gitfile = path.join(checkout, ".git");
+          const commondir = path.join(gitDir, "commondir");
+          yield* writeTranscript({
+            filePath: path.join(claudeHomePath, "projects", "-slug", "a.jsonl"),
+            contents: claudeSessionLine(checkout),
+            mtimeMs: Date.parse("2026-01-01T00:00:00.000Z"),
+          });
+          const input = { claudeHomePath, codexHomePath };
+          const plain = yield* runScan(input);
+          expect(plain.truncated).toBeUndefined();
+          expect(plain.candidates.map((candidate) => candidate.path)).toEqual([checkout]);
+
+          yield* fs.writeFileString(gitfile, `gitdir: ${gitDir}\n`);
+          const separate = yield* runScan(input);
+          expect(separate.truncated).toBeUndefined();
+          expect(separate.candidates.map((candidate) => candidate.path)).toEqual([checkout]);
+
+          const timeoutRunner = Layer.effect(
+            ProcessRunner.ProcessRunner,
+            Effect.map(ProcessRunner.ProcessRunner, (runner) => ({
+              run: (command) =>
+                command.args?.[1] === gitfile
+                  ? Effect.succeed({
+                      stdout: "",
+                      stderr: "",
+                      code: null,
+                      timedOut: true,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    })
+                  : runner.run(command),
+            })),
+          ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(NodeServices.layer));
+          if (HostProcess.Platform.defaultValue() !== "win32") {
+            const timedOut = yield* runScan({ ...input, processRunner: timeoutRunner });
+            expect(timedOut.truncated).toBe(true);
+            expect(timedOut.candidates).toEqual([]);
+          }
+
+          yield* fs.makeDirectory(commondir);
+          const unreadable = yield* runScan(input);
+          expect(unreadable.truncated).toBe(true);
+          expect(unreadable.candidates).toEqual([]);
+          yield* fs.remove(commondir);
+          for (const content of ["", "\n", "missing-directory\n"]) {
+            yield* fs.writeFileString(commondir, content);
+            const brokenCommon = yield* runScan(input);
+            expect(brokenCommon.truncated).toBe(true);
+            expect(brokenCommon.candidates).toEqual([]);
+          }
+          yield* fs.writeFileString(gitfile, `gitdir: ${path.join(gitDir, "missing")}\n`);
+          const brokenGitdir = yield* runScan(input);
+          expect(brokenGitdir.truncated).toBe(true);
+          expect(brokenGitdir.candidates).toEqual([]);
+        }),
     );
 
     it.effect("folds linked git worktrees into their checkout and reports real origins", () =>
@@ -2389,7 +2459,11 @@ describe("parseAgentSessionTranscript", () => {
               },
             },
           } satisfies ScannerTestInput;
-          const scanWithRunner = (processRunner?: ScannerTestInput["processRunner"]) =>
+          const hostPath = (yield* HostProcess.Environment).PATH!;
+          const scanWithRunner = (
+            processRunner?: ScannerTestInput["processRunner"],
+            environment: Record<string, string> = {},
+          ) =>
             Effect.flatMap(AgentSessionScanner.AgentSessionScanner, (scanner) => scanner.scan).pipe(
               Effect.provide(
                 layerScannerTest(
@@ -2400,7 +2474,9 @@ describe("parseAgentSessionTranscript", () => {
               Effect.provideService(HostProcess.HomeDirectory, cleanHome),
               Effect.provideService(HostProcess.Environment, {
                 HOME: cleanHome,
+                PATH: hostPath,
                 CLAUDE_CONFIG_DIR: ".claude-profile",
+                ...environment,
               }),
             );
           const scanS273 = scanWithRunner();
@@ -2421,25 +2497,62 @@ describe("parseAgentSessionTranscript", () => {
           yield* fs.remove(s273Config);
           yield* fs.writeFileString(s273Config, s273ConfigText);
 
-          const timeoutRunner = Layer.effect(
+          const wtConfig = path.join(s273MainRepo, ".git", "config.worktree");
+          yield* fs.writeFileString(
+            s273Config,
+            `${s273ConfigText}[extensions]\nworktreeConfig = true\n`,
+          );
+          expect((yield* scanS273).truncated).toBeUndefined();
+          yield* fs.makeDirectory(wtConfig);
+          expect((yield* scanS273).truncated).toBe(true);
+          yield* fs.remove(wtConfig);
+          yield* fs.writeFileString(wtConfig, "[core]\nbare = false\n");
+          const failedGitRead = (target: string, timedOut: boolean) =>
+            Layer.effect(
+              ProcessRunner.ProcessRunner,
+              Effect.map(ProcessRunner.ProcessRunner, (runner) => ({
+                run: (input) =>
+                  input.args?.[1] === target
+                    ? Effect.succeed({
+                        stdout: "",
+                        stderr: "unreadable",
+                        code: timedOut ? null : ChildProcessSpawner.ExitCode(1),
+                        timedOut,
+                        stdoutTruncated: false,
+                        stderrTruncated: false,
+                        stdoutInvalidUtf8: false,
+                        stderrInvalidUtf8: false,
+                      })
+                    : runner.run(input),
+              })),
+            ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(NodeServices.layer));
+          expect((yield* scanWithRunner(failedGitRead(s273Config, true))).truncated).toBe(true);
+          expect((yield* scanWithRunner(failedGitRead(wtConfig, false))).truncated).toBe(true);
+          expect((yield* scanWithRunner(failedGitRead(wtConfig, true))).truncated).toBe(true);
+          yield* fs.remove(wtConfig);
+          yield* fs.writeFileString(s273Config, s273ConfigText);
+
+          const commands: Array<ProcessRunner.ProcessRunInput> = [];
+          const recordingRunner = Layer.effect(
             ProcessRunner.ProcessRunner,
             Effect.map(ProcessRunner.ProcessRunner, (runner) => ({
-              run: (input) =>
-                input.command === "cat" && input.args?.[1] === s273Config
-                  ? Effect.succeed({
-                      stdout: "",
-                      stderr: "",
-                      code: null,
-                      timedOut: true,
-                      stdoutTruncated: false,
-                      stderrTruncated: false,
-                      stdoutInvalidUtf8: false,
-                      stderrInvalidUtf8: false,
-                    })
-                  : runner.run(input),
+              run: (input) => {
+                commands.push(input);
+                return runner.run(input);
+              },
             })),
           ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(NodeServices.layer));
-          expect((yield* scanWithRunner(timeoutRunner)).truncated).toBe(true);
+          const pollutedPath = path.join(root, "workspace-bin");
+          const diff = NodeZlib.deflateSync(
+            JSON.stringify({ p: { PATH: hostPath }, n: { PATH: pollutedPath } }),
+          ).toString("base64url");
+          yield* scanWithRunner(recordingRunner, { PATH: pollutedPath, DIRENV_DIFF: diff });
+          const readConfig = commands.find((input) => input.args?.[1] === s273Config);
+          expect(readConfig?.extendEnv).toBe(false);
+          expect(readConfig?.env?.PATH).toBe(hostPath);
+          expect(hostPath.split(":").map((dir) => path.join(dir, "cat"))).toContain(
+            readConfig?.command,
+          );
           const s273Commondir = path.join(s273MainRepo, ".git", "worktrees", "wt1", "commondir");
           yield* fs.remove(s273Commondir);
           yield* fs.makeDirectory(s273Commondir);

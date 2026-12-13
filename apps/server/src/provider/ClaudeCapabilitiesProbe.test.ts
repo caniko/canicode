@@ -8,6 +8,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { vi } from "vite-plus/test";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { assert, it } from "@effect/vitest";
@@ -37,6 +39,7 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 import {
   buildClaudeCapabilitiesProbeQueryOptions,
+  probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
 } from "./ClaudeProvider.ts";
 
@@ -61,6 +64,42 @@ it("drops strict MCP mode, and only that, next to an administrator's managed-mcp
   assert.deepEqual(options.mcpServers, {});
   assert.equal(options.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
 });
+
+it.effect(
+  "checks approval after Claude executable lookup, before starting SDK model discovery",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const settings = yield* decodeClaudeSettings({ binaryPath: "claude" });
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(() => {
+        throw new Error("Unapproved probe reached the SDK");
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+      let approved = true;
+      const failure = yield* probeClaudeCapabilities(
+        settings,
+        {},
+        cwd,
+        "models",
+        {},
+        [],
+        undefined,
+        Effect.sync(() => approved),
+      ).pipe(
+        Effect.provideService(SpawnExecutableResolution, () => {
+          approved = false;
+          return "/opt/bin/claude";
+        }),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.flip,
+      );
+      assert.strictEqual(failure._tag, "ClaudeCapabilitiesProbeSdkError");
+      if (failure._tag === "ClaudeCapabilitiesProbeSdkError") {
+        assert.include(String(failure.cause), "Workspace changed before Claude model discovery");
+      }
+      assert.strictEqual(query.mock.calls.length, 0);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("keeps the machine's slash commands while a workspace probe fails", () =>
   Effect.gen(function* () {
@@ -137,12 +176,15 @@ it.live(
 
       const resolveCount = yield* Ref.make(0);
       const blockResolveAt = yield* Ref.make<number | undefined>(undefined);
+      let onResolve: ((count: number) => Promise<void>) | undefined;
       const blockedEntered = yield* Deferred.make<void>();
       const blockedRelease = yield* Deferred.make<void>();
       const mockWorkspaceEnv = Layer.mock(WorkspaceEnvironmentService)({
         resolve: ({ cwd, baselineGeneration }) =>
           Effect.gen(function* () {
             const count = yield* Ref.updateAndGet(resolveCount, (n) => n + 1);
+            const hook = onResolve;
+            if (hook) yield* Effect.promise(() => hook(count));
             const target = yield* Ref.get(blockResolveAt);
             if (target !== undefined && count === target) {
               yield* Deferred.succeed(blockedEntered, undefined);
@@ -262,9 +304,32 @@ it.live(
       assert.isUndefined(unverifiableSnapshot.onPublish);
       assert.isTrue(yield* instance.isWorkspaceSnapshotStale!(workspace));
 
+      // Replacing the same path during either settings sample discards the whole catalog.
+      yield* fileSystem.remove(path.join(claudeHome, "settings.json"));
+      for (const sample of [1, 2]) {
+        const replacementWorkspace = path.join(workspace, `replacement-${sample}`);
+        yield* fileSystem.makeDirectory(replacementWorkspace);
+        yield* fileSystem.writeFileString(
+          path.join(replacementWorkspace, "custom-settings.json"),
+          "{}",
+        );
+        yield* Ref.set(resolveCount, 0);
+        onResolve = async (count) => {
+          if (count !== sample) return;
+          await NodeFSP.rename(replacementWorkspace, `${replacementWorkspace}-old`);
+          if (path.sep !== "/") return;
+          await NodeFSP.mkdir(replacementWorkspace);
+          await NodeFSP.writeFile(path.join(replacementWorkspace, "custom-settings.json"), "{}");
+        };
+        const replacedSnapshot = yield* instance.snapshotForCwd!(replacementWorkspace);
+        assert.isTrue(replacedSnapshot.discardStale);
+        assert.isUndefined(replacedSnapshot.workspaceProvenanceKey);
+        assert.isUndefined(replacedSnapshot.onPublish);
+        onResolve = undefined;
+      }
+
       // Case 4 (R44 Finding 1a + R46): Restore valid profile settings, then corrupt the explicit
       // `--settings` file; it must NOT probe default settings or publish default commands/models.
-      yield* fileSystem.remove(path.join(claudeHome, "settings.json"));
       yield* fileSystem.writeFileString(settingsFile, "{malformed-explicit-settings");
       const callsBeforeMalformed = queryCallCount;
       const malformedLaunchSnapshot = yield* instance.snapshotForCwd!(workspace);

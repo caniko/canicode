@@ -1,11 +1,22 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import { resolveCommonGitMainCheckout } from "../../project/gitMainCheckout.ts";
+import * as ProcessRunner from "../../processRunner.ts";
+import { resolveClaudeModelSettingsKey } from "../ClaudeCodeModelRoutes.ts";
+import {
+  claudeLocalSettingsDirectory,
+  discoverClaudeSkills as discoverSkills,
+  readClaudeComposerCatalogSettingsDigest,
+} from "./ClaudeSkills.ts";
 
 // Windows makes the managed directory fixture-controlled without reading host policy or skills.
 const discoverClaudeSkills = (
@@ -28,6 +39,173 @@ const writeSkill = Effect.fn(function* (
 });
 
 it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
+  it.effect("verifies main checkout storage by identity, falling back to real paths", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temp = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-main-identity-" }),
+      );
+      const common = path.join(temp, "common");
+      const alias = path.join(temp, "alias");
+      const main = path.join(temp, "main");
+      yield* fs.makeDirectory(common);
+      yield* fs.makeDirectory(alias);
+      yield* fs.makeDirectory(main);
+      yield* fs.writeFileString(path.join(main, ".git"), `gitdir: ${alias}\n`);
+      const original = yield* fs.stat(common);
+      const resolve = resolveCommonGitMainCheckout({
+        commonGitDir: common,
+        configText: "[core]\nbare = false\n",
+        knownNonLinkedMain: main,
+        isWindows: yield* HostProcess.isWindows,
+        readFile: (file) =>
+          fs.readFileString(file).pipe(
+            Effect.map((content) => ({ kind: "ok" as const, content })),
+            Effect.orElseSucceed(() => ({ kind: "failed" as const })),
+          ),
+      });
+      const withIdentity = (same: boolean, available: boolean) =>
+        resolve.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            stat: (target) =>
+              fs.stat(target).pipe(
+                Effect.map((info) =>
+                  target === alias || target === common
+                    ? {
+                        ...info,
+                        dev: same || target === common ? original.dev : original.dev + 1n,
+                        ino: available ? Option.some(123n) : Option.none(),
+                      }
+                    : info,
+                ),
+              ),
+          }),
+        );
+      assert.strictEqual((yield* withIdentity(true, true)).mainCheckout, main);
+      assert.isNull((yield* withIdentity(false, true)).mainCheckout);
+      assert.isNull((yield* withIdentity(true, false)).mainCheckout);
+    }),
+  );
+
+  it.effect("treats a stalled cat lookup as incomplete metadata", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cat-stall-" });
+      yield* fs.writeFileString(path.join(temp, ".git"), "gitdir: missing\n");
+      const entered = yield* Deferred.make<void>();
+      const cat = path.join(temp, "bin", "cat");
+      const fiber = yield* claudeLocalSettingsDirectory(temp).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, { PATH: path.dirname(cat) }),
+        Effect.provideService(ProcessRunner.ProcessRunner, { run: () => Effect.die("unexpected") }),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (target) =>
+            target === cat
+              ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+              : fs.stat(target),
+        }),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust("750 millis");
+      assert.isUndefined(yield* Fiber.join(fiber));
+    }),
+  );
+
+  it.effect("resolves redirected main checkout settings and rejects incomplete metadata", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temp = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-main-" }),
+      );
+      const main = path.join(temp, "main");
+      const linked = path.join(temp, "linked");
+      const common = path.join(temp, "storage", ".git");
+      const gitdir = path.join(common, "worktrees", "linked");
+      yield* fs.makeDirectory(main);
+      yield* fs.makeDirectory(linked);
+      yield* fs.makeDirectory(gitdir, { recursive: true });
+      yield* fs.writeFileString(path.join(main, ".git"), `gitdir: ${common}\n`);
+      yield* fs.writeFileString(path.join(linked, ".git"), `gitdir: ${gitdir}\n`);
+      yield* fs.writeFileString(path.join(gitdir, "commondir"), "../..\n");
+      yield* fs.writeFileString(path.join(gitdir, "gitdir"), path.join(linked, ".git"));
+      yield* fs.writeFileString(path.join(common, "config"), `[core]\nworktree = ${main}\n`);
+      const resolve = claudeLocalSettingsDirectory(linked).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+      );
+      const digest = readClaudeComposerCatalogSettingsDigest(
+        { homePath: path.join(temp, "home") },
+        linked,
+        {},
+        ["local"],
+      ).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+      assert.strictEqual(yield* resolve, main);
+      assert.isDefined(yield* digest);
+      const commondir = path.join(gitdir, "commondir");
+      for (const empty of ["", "\r\n"]) {
+        yield* fs.writeFileString(commondir, empty);
+        assert.isUndefined(yield* resolve);
+        assert.isUndefined(yield* digest);
+      }
+      yield* fs.remove(commondir);
+      assert.strictEqual(yield* resolve, linked);
+      yield* fs.writeFileString(commondir, "../..\n");
+
+      // The administrative directory and the checkout are accessed via two different mounts.
+      const mounted = path.join(temp, "mounted", "linked");
+      const originalFile = path.join(temp, "original.git");
+      yield* fs.makeDirectory(mounted, { recursive: true });
+      yield* fs.writeFileString(path.join(mounted, "commondir"), common);
+      yield* fs.writeFileString(path.join(mounted, "gitdir"), originalFile);
+      yield* fs.writeFileString(path.join(linked, ".git"), `gitdir: ${mounted}\n`);
+      yield* fs.writeFileString(originalFile, `gitdir: ${mounted}\n`);
+      const aliases = new Map([
+        [path.dirname(mounted), path.dirname(gitdir)],
+        [originalFile, path.join(linked, ".git")],
+      ]);
+      const mountedResolve = resolve.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (target) => fs.stat(aliases.get(target) ?? target),
+        }),
+      );
+      assert.strictEqual(yield* mountedResolve, main);
+      aliases.delete(originalFile);
+      assert.strictEqual(yield* mountedResolve, linked);
+      yield* fs.writeFileString(path.join(linked, ".git"), `gitdir: ${gitdir}\n`);
+      yield* fs.writeFileString(path.join(common, "config"), "[core]\nbare = true\n");
+      assert.strictEqual(yield* resolve, linked);
+      yield* fs.writeFileString(
+        path.join(common, "config"),
+        "[extensions]\nworktreeConfig = true\n",
+      );
+      const localConfig = path.join(common, "config.worktree");
+      yield* fs.writeFileString(localConfig, "[core]\nworktree = ../../main\n");
+      assert.strictEqual(yield* resolve, main);
+      yield* fs.writeFileString(path.join(main, ".git"), `gitdir: ${gitdir}\n`);
+      assert.strictEqual(yield* resolve, linked);
+      yield* fs.writeFileString(path.join(main, ".git"), `gitdir: ${common}\n`);
+      yield* fs.writeFileString(path.join(gitdir, "gitdir"), path.join(main, ".git"));
+      assert.strictEqual(yield* resolve, linked);
+      yield* fs.writeFileString(path.join(gitdir, "gitdir"), path.join(linked, ".git"));
+      yield* fs.remove(localConfig);
+      yield* fs.makeDirectory(localConfig);
+      assert.isUndefined(yield* resolve);
+      assert.isUndefined(yield* digest);
+      assert.isUndefined(yield* resolveClaudeModelSettingsKey(["local"], linked));
+      yield* fs.remove(path.join(common, "config"));
+      assert.strictEqual(yield* resolve, path.dirname(common));
+      assert.isDefined(yield* digest);
+      yield* fs.makeDirectory(path.join(common, "config"));
+      assert.isUndefined(yield* resolve);
+      assert.isUndefined(yield* digest);
+    }),
+  );
   it.effect("discovers the signed-in account's synced org skills under anthropic-skills", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

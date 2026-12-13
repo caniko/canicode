@@ -543,7 +543,10 @@ function claudeGatewayDiscoveryGraceMs(
 
 export class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilitiesProbeSdkError>()(
   "ClaudeCapabilitiesProbeSdkError",
-  { operation: Schema.Literals(["initialize", "usage", "settings"]), cause: Schema.Defect() },
+  {
+    operation: Schema.Literals(["initialize", "usage", "settings", "launchGuard"]),
+    cause: Schema.Defect(),
+  },
 ) {
   override get message(): string {
     return `Claude capability probe ${this.operation} failed.`;
@@ -612,6 +615,7 @@ const probeClaudeCapabilities = (
   executableLookupEnv?: NodeJS.ProcessEnv,
   settingSourcesOverride?: ReadonlyArray<SettingSource>,
   extraSettings?: ClaudeSdkSettings,
+  canLaunch?: Effect.Effect<boolean>,
 ) => {
   const includeUsage = includeStatus === true || includeStatus === "usageOnly";
   const includeSettings = includeStatus === true || includeStatus === "models";
@@ -764,6 +768,13 @@ const probeClaudeCapabilities = (
         : platform === "linux"
           ? LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner)
           : undefined;
+    // Executable and settings reads can outlive the requesting checkout or its approval.
+    if (canLaunch && !(yield* canLaunch)) {
+      return yield* new ClaudeCapabilitiesProbeSdkError({
+        operation: "launchGuard",
+        cause: new Error("Workspace changed before Claude model discovery."),
+      });
+    }
     return yield* Effect.tryPromise({
       try: async () => {
         const q = claudeQuery({

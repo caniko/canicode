@@ -21,6 +21,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
@@ -413,7 +414,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const modelRoutes = yield* makeClaudeCodeModelRoutes(readModelSettingsKey, stateDir, {
       probeEnv: hostProbeEnv,
       isWindows,
-      probeWorkspaceModels: (cwd, effectiveEnv, settingSourcesOverride, launchSettingsOverride) =>
+      probeWorkspaceModels: (
+        cwd,
+        effectiveEnv,
+        settingSourcesOverride,
+        launchSettingsOverride,
+        canLaunch,
+      ) =>
         probeClaudeCapabilities(
           effectiveConfig,
           effectiveEnv as NodeJS.ProcessEnv,
@@ -422,6 +429,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           processEnv,
           settingSourcesOverride,
           launchSettingsOverride,
+          canLaunch,
         ).pipe(
           Effect.map((capabilities) => ({
             models: capabilities.models ?? [],
@@ -437,7 +445,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                 }
               : {}),
           })),
-          Effect.orElseSucceed(() => undefined),
+          Effect.catch((error) =>
+            Effect.succeed(
+              error._tag === "ClaudeCapabilitiesProbeSdkError" && error.operation === "launchGuard"
+                ? ("launch-rejected" as const)
+                : undefined,
+            ),
+          ),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
@@ -484,13 +498,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           }),
       ),
     );
-    const textGeneration = yield* makeClaudeTextGeneration(
-      effectiveConfig,
-      processEnv,
-      modelCatalog,
-      modelRoutes.route,
-    ).pipe(Effect.provideService(HostProcess.HomeDirectory, effectiveHomeDirectory));
-
     // Per-instance capabilities cache: keyed on binary + resolved HOME so
     // account-specific probes never share auth metadata across instances.
     // A transient miss may reuse the last account once, but its usage windows keep their age.
@@ -1344,6 +1351,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         (callSettings ?? driverServerSettings)?.managedPolicy?.limits?.maxRuntimeMode !== undefined
       );
     });
+    const textGeneration = yield* makeClaudeTextGeneration(
+      effectiveConfig,
+      processEnv,
+      modelCatalog,
+      modelRoutes.route,
+      TextGenerationOperations.makeWorkspaceResolver({
+        fileSystem,
+        path,
+        hostEnvironment,
+        isWindows,
+        service: driverWorkspaceEnvService,
+        managed: isManagedRuntimeCeilingActive,
+        compose: buildComposerWorkspaceEnv,
+      }),
+    ).pipe(Effect.provideService(HostProcess.HomeDirectory, effectiveHomeDirectory));
     const MAX_LAST_WORKSPACE_ENV_STATES = 64;
     const lastWorkspaceSnapshotEnvState = new Map<string, string>();
     const rememberWorkspaceEnvState = (cwd: string, stateKey: string) => {
@@ -1480,6 +1502,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       }
       const postResolvedCwd = maybePostResolvedSnapshot.value?.physical ?? cwd;
       const postResolvedIdentity = maybePostResolvedSnapshot.value?.identity ?? "missing";
+      const physicalDrifted =
+        postResolvedCwd !== resolvedCwd || postResolvedIdentity !== resolvedIdentity;
       const routeGeneration = yield* modelRoutes.currentGeneration;
       const baseStateKey = `${resolvedCwd}\0id=${resolvedIdentity}\0routeGen=${routeGeneration}\0baseline=${baselineGeneration}\0${direnvStateKey}`;
       return {
@@ -1492,9 +1516,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         launchSettingsStatus: launchSettingsRead.status,
         launchSettingsKey,
         baseStateKey,
+        physicalDrifted,
         stateKey:
-          postResolvedCwd !== resolvedCwd ||
-          postResolvedIdentity !== resolvedIdentity ||
+          physicalDrifted ||
           settingsKey === undefined ||
           launchSettingsKey === undefined ||
           catalogSettingsDigest === undefined
@@ -1539,6 +1563,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         const current = yield* resolveComposerWorkspaceState(cwd, "staleCheck");
         if (current.timedOut) return "timedOut" as const;
         if ("direnvPending" in current && current.direnvPending) return true;
+        if (current.physicalDrifted) return true;
         if (current.stateKey === undefined) return true;
         return current.stateKey !== recorded;
       }),
@@ -1595,6 +1620,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               detail: "Timed out resolving workspace directory for Claude discovery.",
             });
           }
+          if (workspaceState.physicalDrifted) {
+            lastWorkspaceSnapshotEnvState.delete(cwd);
+            return { ...machineSnapshot, discardStale: true };
+          }
           // R46: Never probe Claude without `--settings` when an explicit `--settings` flag is
           // invalid/missing/unreadable; live turns reject the launch, so fail closed without
           // publishing default-configuration models or slash commands.
@@ -1625,6 +1654,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             return { ...workspaceSnapshot, discardStale: true };
           }
           const provenanceDrifted =
+            postState.physicalDrifted ||
             postState.baseStateKey !== workspaceState.baseStateKey ||
             postState.launchSettingsKey !== workspaceState.launchSettingsKey ||
             (workspaceState.stateKey !== undefined &&

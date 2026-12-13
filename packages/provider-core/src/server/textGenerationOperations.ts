@@ -1,9 +1,13 @@
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
+import { canonicalWindowsCachePath, resolvePhysicalDirectorySnapshot } from "@t3tools/shared/shell";
 
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
@@ -18,6 +22,11 @@ import {
   sanitizePrTitle,
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
+import {
+  WorkspaceEnvironmentService,
+  workspaceBaselineFingerprint,
+  type WorkspaceEnvironmentDelta,
+} from "./workspaceEnvironment.ts";
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
@@ -38,6 +47,110 @@ export interface Request<S extends Schema.Top> {
         readonly projectCwd: string;
       }
     | undefined;
+}
+
+type WorkspaceRequest = Pick<Request<Schema.Top>, "operation" | "cwd" | "investigate">;
+
+export type WorkspaceResolver = (request: WorkspaceRequest) => Effect.Effect<
+  | {
+      readonly cwd: string;
+      readonly environment: NodeJS.ProcessEnv | undefined;
+      readonly verify: Effect.Effect<void, TextGenerationError>;
+    }
+  | undefined,
+  TextGenerationError
+>;
+
+/** Resolve the live checkout, never a provider's scratch directory. Keep host lookup separate. */
+export function makeWorkspaceResolver(input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly hostEnvironment: NodeJS.ProcessEnv;
+  readonly isWindows: boolean;
+  readonly service: Pick<WorkspaceEnvironmentService["Service"], "resolve"> | undefined;
+  readonly managed: Effect.Effect<boolean>;
+  readonly compose: (
+    delta: WorkspaceEnvironmentDelta,
+    baseEnv: NodeJS.ProcessEnv,
+  ) => NodeJS.ProcessEnv;
+}): WorkspaceResolver {
+  return Effect.fnUntraced(function* ({ operation, cwd, investigate }: WorkspaceRequest) {
+    if (
+      investigate ||
+      operation === "generateTranscriptionPostProcessing" ||
+      (yield* input.managed)
+    ) {
+      return undefined;
+    }
+    const service =
+      Option.getOrUndefined(yield* Effect.serviceOption(WorkspaceEnvironmentService)) ??
+      input.service;
+    if (!service) return undefined;
+
+    const stale = () =>
+      new TextGenerationError({
+        operation,
+        detail: "Workspace directory or environment changed during text generation.",
+      });
+    const snapshot = resolvePhysicalDirectorySnapshot(cwd, input.isWindows).pipe(
+      Effect.provideService(FileSystem.FileSystem, input.fileSystem),
+      Effect.provideService(Path.Path, input.path),
+      Effect.timeoutOption("1 second"),
+      Effect.map(Option.getOrUndefined),
+    );
+    const initial = yield* snapshot;
+    if (!initial) return yield* stale();
+    const checkDirectory = snapshot.pipe(
+      Effect.flatMap((current) =>
+        current?.physical === initial.physical && current.identity === initial.identity
+          ? Effect.void
+          : Effect.fail(stale()),
+      ),
+    );
+    const baseEnv = { ...input.hostEnvironment };
+    const baselineGeneration = workspaceBaselineFingerprint(baseEnv, input.isWindows);
+    const request = { cwd: initial.physical, baselineGeneration };
+    const resolve = Effect.suspend(() => service.resolve(request)).pipe(
+      Effect.timeoutOption("160 seconds"),
+      Effect.flatMap(Option.match({ onSome: Effect.succeed, onNone: () => Effect.fail(stale()) })),
+    );
+    const resolved = yield* resolve;
+    yield* checkDirectory;
+    if (resolved.status !== "ready") {
+      return { cwd: initial.physical, environment: undefined, verify: checkDirectory };
+    }
+    if (
+      resolved.cwd !== canonicalWindowsCachePath(initial.physical) ||
+      resolved.baselineGeneration !== baselineGeneration ||
+      workspaceBaselineFingerprint(input.hostEnvironment, input.isWindows) !== baselineGeneration ||
+      (yield* input.managed)
+    ) {
+      return yield* stale();
+    }
+    // Executable inspection, model selection and retries can all outlive the approval.
+    const verify = Effect.gen(function* () {
+      yield* checkDirectory;
+      if (yield* input.managed) return yield* stale();
+      const current = yield* resolve;
+      if (
+        current.status !== "ready" ||
+        current.cwd !== resolved.cwd ||
+        current.baselineGeneration !== baselineGeneration ||
+        current.generation !== resolved.generation ||
+        workspaceBaselineFingerprint(input.hostEnvironment, input.isWindows) !==
+          baselineGeneration ||
+        (yield* input.managed)
+      ) {
+        return yield* stale();
+      }
+      yield* checkDirectory;
+    });
+    return {
+      cwd: initial.physical,
+      environment: input.compose(resolved.delta, baseEnv),
+      verify,
+    };
+  });
 }
 
 const INVESTIGATION_TIMEOUT_MS = 15 * 60_000;

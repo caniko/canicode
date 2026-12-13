@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { type ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -19,6 +20,60 @@ import {
 } from "./ClaudeModelCatalog.ts";
 
 describe("Claude Code model routes", () => {
+  it.effect("lets an approved title request retry discovery when the owner loses approval", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const routes = yield* makeClaudeCodeModelRoutes(
+        () => Effect.succeed(NO_CLAUDE_MODEL_SETTINGS_KEY),
+        "/state",
+        {
+          probeEnv: {},
+          probeWorkspaceModels: (_cwd, _env, _sources, _settings, canLaunch) =>
+            Effect.gen(function* () {
+              if (!canLaunch || !(yield* canLaunch)) return "launch-rejected" as const;
+              return { models: [{ value: "haiku", resolvedModel: "claude-haiku-4-5-20251001" }] };
+            }),
+        },
+      );
+      yield* routes.settle;
+      const title = (approval: Effect.Effect<boolean>) =>
+        routes.route(
+          BUNDLED_CLAUDE_MODEL_CATALOG,
+          "/state/claude-title",
+          undefined,
+          { ANTHROPIC_BASE_URL: "https://gateway.example" },
+          undefined,
+          approval,
+        );
+      const owner = yield* title(
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(false),
+        ),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      const waiter = yield* title(Effect.succeed(true)).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust(0);
+      yield* Deferred.succeed(release, undefined);
+      assert.isDefined((yield* Fiber.join(owner)).unroutedBackendReason);
+      const selection = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-haiku-4-5",
+      };
+      assert.strictEqual(
+        resolveClaudeCatalogApiModelId(yield* Fiber.join(waiter), selection),
+        "haiku",
+      );
+      assert.strictEqual(
+        resolveClaudeCatalogApiModelId(yield* title(Effect.succeed(true)), selection),
+        "haiku",
+      );
+    }),
+  );
+
   it.live("does not fingerprint a settings source rejected by the SDK schema", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

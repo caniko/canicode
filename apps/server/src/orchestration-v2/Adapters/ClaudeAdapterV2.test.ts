@@ -6903,6 +6903,143 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect.each(["routing", "background moves", "selection lock"] as const)(
+    "rejects a workspace replacement during steer %s before the next query mutation",
+    (phase) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = NodePath.join(yield* fs.makeTempDirectoryScoped(), "workspace");
+        yield* fs.makeDirectory(cwd);
+        const routing = yield* Deferred.make<void>();
+        const resumeRoute = yield* Deferred.make<void>();
+        const applying = yield* Deferred.make<void>();
+        const releaseLock = yield* Deferred.make<void>();
+        const backgrounded = yield* Deferred.make<void>();
+        let moveCount = 0;
+        let pauseNextRoute = false;
+        const harness = yield* makeWakeHarnessWithOptions({
+          routeModelCatalog: (catalog) => {
+            if (!pauseNextRoute) return Effect.succeed(catalog);
+            pauseNextRoute = false;
+            return Deferred.succeed(routing, undefined).pipe(
+              Effect.andThen(Deferred.await(resumeRoute)),
+              Effect.as(catalog),
+            );
+          },
+          setModel: () =>
+            Deferred.succeed(applying, undefined).pipe(Effect.andThen(Deferred.await(releaseLock))),
+          backgroundTasks: () =>
+            Effect.sync(() => {
+              moveCount++;
+              if (phase === "background moves" && moveCount === 1) {
+                NodeFS.renameSync(cwd, `${cwd}-old`);
+              }
+            }).pipe(Effect.andThen(Deferred.succeed(backgrounded, undefined))),
+        });
+        const input = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("steer-swap"),
+          text: "Check the build.",
+          attachments: [],
+          modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "claude-opus-5-5" },
+          runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd },
+        });
+        yield* harness.runtime.startTurn(input);
+        const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+          nativeTurnId: `turn:${input.attemptId}`,
+        });
+        const steer = (id: string) =>
+          harness.runtime.steerTurn({
+            threadId: harness.threadId,
+            runId: input.runId,
+            providerThread: harness.providerThread,
+            providerTurnId,
+            modelSelection: { ...input.modelSelection, model: "claude-sonnet-4-6" },
+            message: { ...input.message, messageId: MessageId.make(id), text: id },
+          });
+        pauseNextRoute = true;
+        const pending = yield* steer("pending").pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(routing);
+        // A concurrent steer acquires the lock after the pending steer passed awaitSelectionApply.
+        const holder =
+          phase === "selection lock"
+            ? yield* steer("holder").pipe(Effect.result, Effect.forkChild)
+            : undefined;
+        if (holder) yield* Deferred.await(applying);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({ ...wakeTaskStarted, task_type: "local_agent", is_backgrounded: false }),
+        );
+        if (phase === "background moves") {
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              ...wakeTaskStarted,
+              uuid: "00000000-0000-4000-8000-000000000102",
+              task_id: "second-agent",
+              tool_use_id: "second-tool",
+              task_type: "local_agent",
+              is_backgrounded: false,
+            }),
+          );
+        }
+        if (holder) {
+          yield* Deferred.succeed(resumeRoute, undefined);
+          yield* Deferred.await(backgrounded);
+          yield* TestClock.adjust(0);
+        }
+        if (phase !== "background moves") {
+          yield* fs.rename(cwd, `${cwd}-old`);
+          // Windows snapshots track the path, not the inode. Leave the old path missing there.
+          if (NodePath.sep === "/") yield* fs.makeDirectory(cwd);
+        }
+        if (holder) {
+          yield* Deferred.succeed(releaseLock, undefined);
+          const holderResult = yield* Fiber.join(holder);
+          assert.strictEqual(holderResult._tag, "Failure");
+          if (holderResult._tag === "Failure") {
+            assert.instanceOf(
+              holderResult.failure.cause,
+              ProviderAdapter.ProviderAdapterProtocolError,
+            );
+          }
+        } else {
+          yield* Deferred.succeed(resumeRoute, undefined);
+        }
+        const result = yield* Fiber.join(pending);
+        assert.strictEqual(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.instanceOf(result.failure.cause, ProviderAdapter.ProviderAdapterProtocolError);
+        }
+        assert.strictEqual(moveCount, phase === "routing" ? 0 : 1);
+        assert.deepEqual(
+          harness.liveSelectionChanges,
+          holder ? [{ model: "claude-sonnet-4-6" }] : [],
+        );
+        assert.lengthOf(harness.offeredMessages, 1);
+        if (holder) {
+          if (NodePath.sep === "/") yield* fs.remove(cwd);
+          yield* fs.rename(`${cwd}-old`, cwd);
+          yield* steer("retry");
+          assert.deepEqual(harness.liveSelectionChanges, [
+            { model: "claude-sonnet-4-6" },
+            { model: "claude-sonnet-4-6" },
+            { effortLevel: "high", fastMode: null, ultracode: null },
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // regression: #34549 a model change sent with a steer was shown but never applied to the turn.
   it.effect("applies a model change sent with a steer to the running turn", () =>
     Effect.gen(function* () {

@@ -1,8 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ClaudeSettings, ProviderInstanceId } from "@t3tools/contracts";
+import { makeWorkspaceResolver } from "@t3tools/provider-core/server/textGenerationOperations";
+import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -12,6 +15,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
@@ -136,6 +141,182 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
+  it.effect("never expands a Windows executable with the workspace PATHEXT", () =>
+    Effect.gen(function* () {
+      const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const binaryPath = "C:\\Tools\\claude";
+      const host = { PATHEXT: ".EXE", PATH: "C:\\Tools", USERPROFILE: "C:\\Users\\host" };
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand") return Effect.die("unexpected pipeline");
+        expect(command.command).toBe(binaryPath);
+        expect(command.options.shell).toBe(false);
+        expect(command.options.env?.PATHEXT).toBe(".EXE;.CMD");
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.encodeText(
+              Stream.make('{"structured_output":{"title":"Host executable"}}'),
+            ),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+      const generator = yield* makeClaudeTextGeneration(
+        decodeClaudeSettings({ binaryPath }),
+        host,
+        Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+        Effect.succeed,
+        () =>
+          Effect.succeed({
+            cwd,
+            environment: { ...host, PATHEXT: ".EXE;.CMD" },
+            verify: Effect.void,
+          }),
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      const result = yield* generator.generateThreadTitle({
+        cwd,
+        modelSelection: reviewGuideInput.modelSelection,
+        message: "title",
+      });
+      expect(result.title).toBe("Host executable");
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provideService(SpawnExecutableResolution, (command, _platform, env) =>
+        env.PATHEXT?.includes(".CMD") ? `${command}.cmd` : undefined,
+      ),
+    ),
+  );
+
+  it.effect(
+    "routes and launches titles with the live workspace but keeps reviews and managed calls isolated",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const platform = yield* HostProcess.Platform;
+        const isWindows = platform === "win32";
+        const root = yield* fs.makeTempDirectoryScoped();
+        const cwd = path.join(root, "project");
+        yield* fs.makeDirectory(cwd);
+        const physical = yield* fs.realPath(cwd);
+        const bin = path.join(root, "bin");
+        writeFakeCli({
+          directory: cwd,
+          name: "claude",
+          platform,
+          source: `throw new Error("Claude was resolved on the workspace PATH");`,
+        });
+        writeFakeCli({
+          directory: bin,
+          name: "claude",
+          platform,
+          source: `
+          import { basename } from "node:path";
+          for await (const _ of process.stdin) {}
+          const title = process.env.ANTHROPIC_BASE_URL + " " + basename(process.cwd());
+          process.stdout.write(JSON.stringify({ structured_output: { title, stops: [], transcription: title } }));
+        `,
+        });
+        const host = yield* HostProcess.Environment;
+        const environment = {
+          ...host,
+          PATH: bin + (isWindows ? ";" : ":") + (host.PATH ?? ""),
+          ANTHROPIC_BASE_URL: "host",
+        };
+        let managed = false;
+        let replace = false;
+        let generation = "first";
+        let revoke = false;
+        const probes: string[] = [];
+        const routes: Array<[string | null, string | undefined]> = [];
+        const generator = yield* makeClaudeTextGeneration(
+          decodeClaudeSettings({}),
+          environment,
+          Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+          (catalog, directory, _settings, env, _sources, canLaunch) =>
+            Effect.gen(function* () {
+              routes.push([directory, env?.ANTHROPIC_BASE_URL]);
+              if (revoke) generation = "second";
+              if (replace) {
+                yield* fs.rename(cwd, path.join(root, "previous"));
+                yield* fs.makeDirectory(cwd);
+              }
+              if (!managed && directory && path.basename(directory) === "claude-title") {
+                expect(canLaunch && (yield* canLaunch)).toBe(!revoke && !replace);
+              }
+              return catalog;
+            }).pipe(Effect.orDie),
+          makeWorkspaceResolver({
+            fileSystem: fs,
+            path,
+            isWindows,
+            hostEnvironment: environment,
+            managed: Effect.sync(() => managed),
+            compose: (delta, baseEnv) =>
+              composeWorkspaceConsumerEnv({ kind: "provider", baseEnv, delta, isWindows }).env,
+            service: {
+              resolve: (input) =>
+                Effect.sync(() => {
+                  probes.push(input.cwd);
+                  return {
+                    ...input,
+                    status: "ready" as const,
+                    source: "approved-local" as const,
+                    generation,
+                    resolvedAtMs: 0,
+                    rcPath: path.join(cwd, ".envrc"),
+                    delta: {
+                      ANTHROPIC_BASE_URL: "workspace",
+                      PATH: cwd + (isWindows ? ";" : ":") + (host.PATH ?? ""),
+                    },
+                  };
+                }),
+            },
+          }),
+        );
+        const modelSelection = reviewGuideInput.modelSelection;
+        const title = generator.generateThreadTitle({ cwd, message: "hello", modelSelection });
+        expect((yield* title).title).toBe("workspace claude-title");
+        const scratch = path.join(
+          (yield* ServerConfig.ServerConfig).providerStatusCacheDir,
+          "claude-title",
+        );
+        expect(routes.at(-1)).toEqual([scratch, "workspace"]);
+        expect(new Set(probes)).toEqual(new Set([physical]));
+        probes.length = 0;
+        managed = true;
+        expect((yield* title).title).toBe("host claude-title");
+        expect(routes.at(-1)).toEqual([scratch, "host"]);
+        managed = false;
+        yield* generator.generateReviewGuide({ ...reviewGuideInput, cwd, projectCwd: root });
+        expect(routes.at(-1)).toEqual([physical, "host"]);
+        const cleanup = yield* generator.generateTranscriptionPostProcessing({
+          cwd,
+          modelSelection,
+          prompt: "clean up",
+        });
+        expect(cleanup.transcription).toBe("host project");
+        expect(probes).toEqual([]);
+        revoke = true;
+        expect((yield* Effect.flip(title)).detail).toContain("changed during text generation");
+        if (!isWindows) {
+          revoke = false;
+          replace = true;
+          expect((yield* Effect.flip(title)).detail).toContain("changed during text generation");
+        }
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("releases the request permit before a timed-out CLI is reaped", () =>
     Effect.gen(function* () {
       const permit = yield* Semaphore.make(1);

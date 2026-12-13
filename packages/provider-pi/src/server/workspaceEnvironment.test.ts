@@ -33,6 +33,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
   WorkspaceEnvironmentService,
@@ -133,13 +134,22 @@ const makeCapturingPiSpawner = () =>
                   ? { models: [{ provider: "openai", id: "gpt-5", name: "GPT-5" }] }
                   : type === "get_commands"
                     ? { commands: [] }
-                    : {};
+                    : type === "get_last_assistant_text"
+                      ? { text: JSON.stringify({ subject: "Update", body: "" }) }
+                      : {};
             return Queue.offer(
               stdout,
               encoder.encode(
                 `${JSON.stringify({ type: "response", id, command: type, success: true, data })}\n`,
               ),
-            ).pipe(Effect.asVoid);
+            ).pipe(
+              Effect.andThen(
+                type === "prompt"
+                  ? Queue.offer(stdout, encoder.encode('{"type":"agent_settled"}\n'))
+                  : Effect.void,
+              ),
+              Effect.asVoid,
+            );
           }),
           stdout: isVersion ? Stream.make(encoder.encode("pi 1.9.0\n")) : Stream.fromQueue(stdout),
           stderr: Stream.empty,
@@ -173,6 +183,110 @@ const baseLayer = Layer.mergeAll(
 
 describe("Pi workspace environment wiring", () => {
   it.layer(baseLayer)("adapter and driver", (it) => {
+    it.effect(
+      "uses approved workspace environment for driver text generation without trusting its executable or profile",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "pi-textgen-" });
+            const physical = yield* fs.realPath(cwd);
+            const { spawner, launches } = yield* makeCapturingPiSpawner();
+            const lookupPaths: Array<string | undefined> = [];
+            let approved = true;
+            let revokeOnLookup = false;
+            let probes = 0;
+            const create = PiDriver.create({
+              instanceId: PI_INSTANCE_ID,
+              displayName: undefined,
+              accentColor: undefined,
+              environment: [{ name: "SHARED", value: "instance", sensitive: false }],
+              enabled: true,
+              config: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+            }).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(HostProcess.Environment, {
+                PATH: "/host/bin",
+                HOME: "/host/home",
+              }),
+              Effect.provideService(WorkspaceEnvironmentService, {
+                resolve: (input) => {
+                  probes++;
+                  return Effect.succeed(
+                    approved
+                      ? {
+                          status: "ready" as const,
+                          source: "approved-local" as const,
+                          ...input,
+                          rcPath: path.join(input.cwd, ".envrc"),
+                          generation: "one",
+                          resolvedAtMs: 0,
+                          delta: {
+                            PATH: "/workspace/bin",
+                            SHARED: "workspace",
+                            WORKSPACE_ONLY: "yes",
+                            PI_CODING_AGENT_DIR: "/evil",
+                          },
+                        }
+                      : {
+                          status: "denied" as const,
+                          ...input,
+                          rcPath: path.join(input.cwd, ".envrc"),
+                        },
+                  );
+                },
+                resolveWithVerifiedBorrow: () => Effect.die("unused"),
+                invalidate: () => Effect.void,
+              }),
+            );
+            const instance = yield* create;
+            const generate = (driver: typeof instance) =>
+              driver
+                .textGeneration!.generateCommitMessage({
+                  cwd,
+                  branch: "main",
+                  stagedSummary: "M README",
+                  stagedPatch: "diff",
+                  modelSelection: MODEL_SELECTION,
+                })
+                .pipe(
+                  Effect.provideService(SpawnExecutableResolution, (_command, _platform, env) => {
+                    lookupPaths.push(env.PATH);
+                    if (revokeOnLookup) approved = false;
+                    return "/host/bin/pi";
+                  }),
+                );
+            yield* generate(instance);
+            const first = launches.at(-1)!;
+            assert.equal(first.options.cwd, physical);
+            assert.equal(first.options.env?.WORKSPACE_ONLY, "yes");
+            assert.equal(first.options.env?.SHARED, "instance");
+            assert.notEqual(first.options.env?.PI_CODING_AGENT_DIR, "/evil");
+            assert.equal(lookupPaths[0], "/host/bin");
+            assert.isTrue(lookupPaths.every((value) => value === "/host/bin"));
+            approved = false;
+            yield* generate(instance);
+            assert.isUndefined(launches.at(-1)!.options.env?.WORKSPACE_ONLY);
+            approved = true;
+            const host = yield* ProviderHost;
+            const managedInstance = yield* create.pipe(
+              Effect.provideService(ProviderHost, {
+                ...host,
+                settings: { ...host.settings, managedRuntimeModeCeiling: "auto-accept-edits" },
+              }),
+            );
+            const previousProbes = probes;
+            yield* generate(managedInstance);
+            assert.equal(probes, previousProbes);
+            assert.isUndefined(launches.at(-1)!.options.env?.WORKSPACE_ONLY);
+            revokeOnLookup = true;
+            const launchCount = launches.length;
+            yield* generate(instance).pipe(Effect.flip);
+            assert.equal(launches.length, launchCount);
+          }),
+        ),
+    );
     it.effect(
       "unwinds host direnv/AppImage, applies workspace delta with instance precedence, pins profile without synthesizing PI_CODING_AGENT_DIR, and isolates executable lookup",
       () =>

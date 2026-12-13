@@ -30,12 +30,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import {
-  hasWorktreeConfigExtension,
-  isBareGitConfig,
-  parseCoreWorktreeFromGitConfig,
-  parseOriginUrlFromGitConfig,
-} from "@t3tools/shared/git";
+import { parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import {
@@ -45,6 +40,7 @@ import {
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
 
 import * as ServerConfig from "../config.ts";
+import { resolveGitMetadataCat } from "./gitMetadataCat.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
@@ -74,6 +70,7 @@ import {
   createTranscriptJsonSelector,
   TranscriptJsonLimitError,
 } from "./AgentSessionJson.ts";
+import { resolveCommonGitMainCheckout } from "./gitMainCheckout.ts";
 
 const TRANSCRIPT_PREFIX_BYTES = 32 * 1024;
 
@@ -1017,6 +1014,9 @@ export const make = Effect.gen(function* () {
   const isWindows = platform === "win32";
   const foldWorktreeCase = isWindows;
   const hostEnvironment = yield* HostProcess.Environment;
+  const resolvePinnedPosixCat = yield* Effect.cached(
+    resolveGitMetadataCat(hostEnvironment, fileSystem, path),
+  );
   const homeDir = yield* HostProcess.HomeDirectory;
   // `/private/tmp` is what macOS reports for sessions started in `/tmp`.
   const excludedProjectRoots = new Set(
@@ -1153,13 +1153,20 @@ export const make = Effect.gen(function* () {
     filePaths: ReadonlyArray<string>,
   ) {
     const unique = Array.from(new Set(filePaths));
+    const pinnedCat =
+      isWindows || unique.length === 0
+        ? undefined
+        : yield* resolvePinnedPosixCat.pipe(
+            Effect.timeoutOption(GIT_FILE_READ_DEADLINE),
+            Effect.map(Option.getOrUndefined),
+          );
     const now = yield* Clock.currentTimeMillis;
     const contents = yield* Effect.forEach(
       unique,
       (filePath): Effect.Effect<GitFileReadResult> => {
         // R36 + R66 + R67: Bound Windows git metadata reads by BOTH bytes AND deadline so a
         // stalled UNC commondir fails cleanly instead of hanging directory classification.
-        if (isWindows) {
+        if (pinnedCat === undefined) {
           if ((blockedGitFilePaths.get(filePath) ?? 0) > now) {
             return Effect.succeed<GitFileReadResult>({ kind: "failed" });
           }
@@ -1190,7 +1197,7 @@ export const make = Effect.gen(function* () {
         blockedGitFilePaths.delete(filePath);
         return processRunner
           .run({
-            command: "cat",
+            ...pinnedCat,
             args: ["--", filePath],
             timeout: GIT_FILE_READ_DEADLINE,
             timeoutBehavior: "timedOutResult",
@@ -1253,6 +1260,14 @@ export const make = Effect.gen(function* () {
       Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : undefined)),
     );
 
+  const resolveGitDirDetailedBounded = (baseDir: string, rawTarget: string) =>
+    resolveGitDirectoryPointerDetailed(baseDir, rawTarget, isWindows).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.timeoutOption("1000 millis"),
+      Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : { kind: "error" as const })),
+    );
+
   const resolveGitFileBounded = (baseDir: string, rawTarget: string) =>
     resolveGitFilePointerDetailed(baseDir, rawTarget, isWindows).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1261,127 +1276,34 @@ export const make = Effect.gen(function* () {
       Effect.map((maybe) => (Option.isSome(maybe) ? maybe.value : undefined)),
     );
 
-  /**
-   * Resolves a linked worktree's main checkout from its common Git directory, honoring
-   * `extensions.worktreeConfig` + `<commonGitDir>/config.worktree` (treating ONLY NotFound as
-   * absent), explicit `core.worktree` with verified `.git` backlink, and any known non-linked
-   * checkout sharing the same common Git directory, bounded under a single deadline (R64–R66).
-   */
-  const resolveCommonGitMainCheckout = Effect.fn(
-    "AgentSessionScanner.resolveCommonGitMainCheckout",
-  )(function* (commonGitDir: string, configText: string, knownNonLinkedMain?: string | null) {
-    const empty = { bare: false, mainCheckout: null as string | null };
-    if (configText.trim().length === 0) {
-      return empty;
-    }
-    const maybeResolved = yield* Effect.gen(function* () {
-      let effectiveConfig = configText;
-      if (hasWorktreeConfigExtension(configText)) {
-        const wtConfigPath = path.join(commonGitDir, "config.worktree");
-        const wtStatOutcome = yield* fileSystem.stat(wtConfigPath).pipe(
-          Effect.map((info) => ({ kind: "ok" as const, info })),
-          Effect.catch((error) =>
-            Effect.succeed(
-              isNotFoundError(error)
-                ? ({ kind: "notFound" as const } as const)
-                : ({ kind: "error" as const } as const),
-            ),
-          ),
-        );
-        if (wtStatOutcome.kind === "error") {
-          return empty;
-        }
-        if (wtStatOutcome.kind === "ok") {
-          if (wtStatOutcome.info.type !== "File") {
-            return empty;
-          }
-          const wtConfigText = (yield* readGitFiles([wtConfigPath])).get(wtConfigPath) ?? "";
-          if (wtConfigText.length === 0 && wtStatOutcome.info.size > 0n) {
-            return empty;
-          }
-          if (wtConfigText.trim().length > 0) {
-            effectiveConfig = `${configText}\n${wtConfigText}`;
-          }
-        }
-      }
-      if (isBareGitConfig(effectiveConfig)) {
-        return { bare: true, mainCheckout: null as string | null };
-      }
-      const commonGitDirIdentity = yield* directoryIdentity(commonGitDir);
-      const coreWorktree = parseCoreWorktreeFromGitConfig(effectiveConfig);
-      if (coreWorktree !== null) {
-        // R65 + R66 + R67: Resolve `core.worktree` physically without lexical `..` folding.
-        const candidateMain = yield* resolveGitDirectoryPointer(
+  const resolveMainCheckout = (
+    commonGitDir: string,
+    configText: string,
+    knownNonLinkedMain?: string,
+  ) =>
+    (configText.trim().length === 0
+      ? Effect.succeed({ bare: false, mainCheckout: null, incomplete: false })
+      : resolveCommonGitMainCheckout({
           commonGitDir,
-          coreWorktree,
+          configText,
           isWindows,
-        ).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        );
-        if (candidateMain === undefined) {
-          return empty;
-        }
-        const mainDotGit = path.join(candidateMain, ".git");
-        const mainDotGitStats = yield* statOption(mainDotGit);
-        if (Option.isSome(mainDotGitStats) && mainDotGitStats.value.type === "Directory") {
-          if ((yield* directoryIdentity(mainDotGit)) === commonGitDirIdentity) {
-            return { bare: false, mainCheckout: candidateMain };
-          }
-        } else if (Option.isSome(mainDotGitStats) && mainDotGitStats.value.type === "File") {
-          const mainTarget = parseGitfileTarget(
-            (yield* readGitFiles([mainDotGit])).get(mainDotGit) ?? "",
-          );
-          if (mainTarget !== undefined) {
-            const resolvedMainTarget = yield* resolveGitDirectoryPointer(
-              candidateMain,
-              mainTarget,
-              isWindows,
-            ).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            );
-            if (
-              resolvedMainTarget !== undefined &&
-              (yield* directoryIdentity(resolvedMainTarget)) === commonGitDirIdentity
-            ) {
-              return { bare: false, mainCheckout: candidateMain };
-            }
-          }
-        }
-        return empty;
-      }
-      if (knownNonLinkedMain) {
-        return { bare: false, mainCheckout: knownNonLinkedMain };
-      }
-      const canonicalCommon = yield* fileSystem
-        .realPath(commonGitDir)
-        .pipe(Effect.orElseSucceed(() => commonGitDir));
-      if (path.basename(commonGitDir) === ".git" && path.basename(canonicalCommon) === ".git") {
-        const mainCheckoutRoot = path.dirname(canonicalCommon);
-        const mainDotGit = path.join(mainCheckoutRoot, ".git");
-        const [mainStats, mainDotGitStats] = yield* Effect.all([
-          statOption(mainCheckoutRoot),
-          statOption(mainDotGit),
-        ]);
-        if (
-          Option.isSome(mainStats) &&
-          mainStats.value.type === "Directory" &&
-          Option.isSome(mainDotGitStats) &&
-          mainDotGitStats.value.type === "Directory" &&
-          (yield* directoryIdentity(mainDotGit)) === commonGitDirIdentity
-        ) {
-          return { bare: false, mainCheckout: mainCheckoutRoot };
-        }
-      }
-      return empty;
-    }).pipe(Effect.timeoutOption("1000 millis"));
-    return Option.isSome(maybeResolved) ? maybeResolved.value : empty;
-  });
+          knownNonLinkedMain,
+          readFile: (filePath) =>
+            readGitFilesDetailed([filePath]).pipe(
+              Effect.map(
+                (results): GitFileReadResult => results.get(filePath) ?? { kind: "failed" },
+              ),
+            ),
+        })
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
 
   /** Reads every directory's git identity in three phases of concurrent reads. */
   const readGitIdentities = Effect.fn("AgentSessionScanner.readGitIdentities")(function* (
     directories: ReadonlyArray<string>,
+    markIncomplete?: () => void,
   ) {
     type GitIdentity =
       | { readonly _tag: "Repository"; readonly git: AgentSessionProjectGit | null }
@@ -1403,25 +1325,32 @@ export const make = Effect.gen(function* () {
       const gitPath = path.join(directory, ".git");
       const gitStats = yield* readGitPath(fileSystem.stat(gitPath));
       if (gitStats.kind === "notFound") identities.set(directory, { _tag: "NotGit" });
+      if (gitStats.kind === "failed") markIncomplete?.();
       if (gitStats.kind !== "ok") continue;
       if (gitStats.value.type === "Directory") {
         repositories.push({ directory, gitDir: gitPath, worktreeGitDir: null });
       } else pointers.push({ directory, gitPath });
     }
 
-    const pointerTexts = yield* readGitFiles(pointers.map(({ gitPath }) => gitPath));
+    const pointerTexts = yield* readGitFilesDetailed(pointers.map(({ gitPath }) => gitPath));
     const gitfileEntries: Array<{ directory: string; gitDir: string }> = [];
     for (const { directory, gitPath } of pointers) {
-      const target = parseGitfileTarget(pointerTexts.get(gitPath) ?? "");
+      const read = pointerTexts.get(gitPath);
+      if (read?.kind !== "ok") {
+        markIncomplete?.();
+        continue;
+      }
+      const target = parseGitfileTarget(read.content);
       if (target === undefined) {
         identities.set(directory, { _tag: "NotGit" });
         continue;
       }
-      const resolvedGitDir = yield* resolveGitDirBounded(directory, target);
-      if (resolvedGitDir === undefined) {
+      const resolvedGitDir = yield* resolveGitDirDetailedBounded(directory, target);
+      if (resolvedGitDir.kind !== "ok") {
+        markIncomplete?.();
         continue;
       }
-      gitfileEntries.push({ directory, gitDir: resolvedGitDir });
+      gitfileEntries.push({ directory, gitDir: resolvedGitDir.path });
     }
 
     // R65 + R66 + R67: Classify linked worktrees vs `--separate-git-dir` repositories strictly from
@@ -1433,20 +1362,25 @@ export const make = Effect.gen(function* () {
     for (const { directory, gitDir } of gitfileEntries) {
       const outcome = commonDirResults.get(path.join(gitDir, "commondir"));
       if (outcome === undefined || outcome.kind === "failed") {
+        markIncomplete?.();
         continue;
       }
-      const commonDir =
-        outcome.kind === "notFound" ? "" : stripGitMetadataTrailingNewlines(outcome.content);
-      if (commonDir.length === 0) {
+      if (outcome.kind === "notFound") {
         repositories.push({ directory, gitDir, worktreeGitDir: null });
       } else {
-        const resolvedCommon = yield* resolveGitDirBounded(gitDir, commonDir);
-        if (resolvedCommon === undefined) {
+        const commonDir = stripGitMetadataTrailingNewlines(outcome.content);
+        if (commonDir.length === 0) {
+          markIncomplete?.();
+          continue;
+        }
+        const resolvedCommon = yield* resolveGitDirDetailedBounded(gitDir, commonDir);
+        if (resolvedCommon.kind !== "ok") {
+          markIncomplete?.();
           continue;
         }
         repositories.push({
           directory,
-          gitDir: resolvedCommon,
+          gitDir: resolvedCommon.path,
           worktreeGitDir: gitDir,
         });
       }
@@ -1466,11 +1400,16 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    const configTexts = yield* readGitFiles(
+    const configTexts = yield* readGitFilesDetailed(
       repositories.map(({ gitDir }) => path.join(gitDir, "config")),
     );
     for (const { directory, gitDir, worktreeGitDir } of repositories) {
-      const configText = configTexts.get(path.join(gitDir, "config")) ?? "";
+      const config = configTexts.get(path.join(gitDir, "config"));
+      if (worktreeGitDir !== null && config?.kind === "failed") {
+        markIncomplete?.();
+        continue;
+      }
+      const configText = config?.kind === "ok" ? config.content : "";
       const originUrl = parseOriginUrlFromGitConfig(configText);
       const git: AgentSessionProjectGit = {
         remoteKey:
@@ -1482,12 +1421,19 @@ export const make = Effect.gen(function* () {
       // honors `extensions.worktreeConfig`, explicit `core.worktree`, and known separate-git-dir mains.
       if (worktreeGitDir !== null) {
         const identity = yield* readGitDirectoryIdentity(gitDir);
-        if (identity.kind !== "ok" || identity.value === undefined) continue;
-        const resolved = yield* resolveCommonGitMainCheckout(
+        if (identity.kind !== "ok" || identity.value === undefined) {
+          markIncomplete?.();
+          continue;
+        }
+        const resolved = yield* resolveMainCheckout(
           gitDir,
           configText,
           knownNonLinkedMainByCommonId.get(identity.value),
         );
+        if (resolved.incomplete) {
+          markIncomplete?.();
+          continue;
+        }
         if (!resolved.bare) {
           identities.set(directory, {
             _tag: "Worktree",
@@ -1505,7 +1451,7 @@ export const make = Effect.gen(function* () {
 
   /** Maps each directory to the project it counts toward: a linked worktree counts toward its main checkout. */
   const resolveDirectoryProjects = Effect.fn("AgentSessionScanner.resolveDirectoryProjects")(
-    function* (resolvedDirectories: ReadonlyArray<string>) {
+    function* (resolvedDirectories: ReadonlyArray<string>, markIncomplete?: () => void) {
       // Stat every directory first so one batch reads all git identities.
       const directories = new Map<string, Option.Option<FileSystem.File.Info>>();
       for (const resolved of resolvedDirectories) {
@@ -1516,6 +1462,7 @@ export const make = Effect.gen(function* () {
         Array.from(directories).flatMap(([directory, stats]) =>
           Option.isSome(stats) ? [directory] : [],
         ),
+        markIncomplete,
       );
       const projects = new Map<
         string,
@@ -2514,10 +2461,11 @@ export const make = Effect.gen(function* () {
       if (isLinkedWorktree) {
         const configPath = path.join(commonGitDir, "config");
         const config = (yield* readGitFilesDetailed([configPath])).get(configPath);
-        if (config?.kind === "failed") {
+        if (config === undefined || config.kind === "failed") {
           truncated = true;
         } else if (config?.kind === "ok") {
-          const resolved = yield* resolveCommonGitMainCheckout(commonGitDir, config.content);
+          const resolved = yield* resolveMainCheckout(commonGitDir, config.content);
+          truncated ||= resolved.incomplete;
           if (!resolved.bare && resolved.mainCheckout !== null) {
             yield* pushRootWithRealPath(resolved.mainCheckout);
           }
@@ -2861,7 +2809,7 @@ export const make = Effect.gen(function* () {
       workspaceRelativeForScan.candidates.length === 0
         ? cachedCandidates.candidates
         : [...cachedCandidates.candidates, ...workspaceRelativeForScan.candidates];
-    const truncated = cachedCandidates.truncated || workspaceRelativeForScan.truncated;
+    let truncated = cachedCandidates.truncated || workspaceRelativeForScan.truncated;
 
     const merged = new Map<
       string,
@@ -2878,6 +2826,9 @@ export const make = Effect.gen(function* () {
         const expanded = expandHomePath(candidate.cwd.trim(), homeDir);
         return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
       }),
+      () => {
+        truncated = true;
+      },
     );
 
     for (const candidate of raw) {
