@@ -8,12 +8,15 @@
 - Delegate a batch of tasks with a choice of one completion notification for the group or one per child. Only coordinators can delegate further.
 - Configure policy packs and managed Oh My Pi sessions to check model selection, effort, and usage. Paperclip can bind an implementation run to a signed task snapshot.
 - Install a Linux desktop launcher and icons through Nix. In managed mode, the desktop leaves server startup and shutdown to the service.
+- Linux servers can now start on demand with systemd socket activation and stop after five idle minutes. Active terminals and background work keep the server running.
 
 ### Changed
 
 - Headless previews and HTML rendering now request GPU acceleration.
 - The chat minimap highlights all visible turns. Streaming replies reuse unchanged rows, and typing in a plain draft skips attachment processing.
 - Android releases now require the configured production signing certificate. A missing key stops publication instead of shipping a debug-signed APK.
+- On Linux, window controls sit in the app header. Local file links open in the default app. Ctrl-click to use your preferred editor.
+- The sidebar shows `OPs` for threads waiting on an operations request.
 
 ### Fixed
 
@@ -21,3 +24,7 @@
 - Text selection in WebKit no longer highlights the gaps between blocks.
 - Capturing a checkpoint after a failed run preserves the failure status.
 - Pasting a Canicode pairing link into the mobile app’s Address field fills in the server address and pairing code.
+- Choose a model in Settings even when connected environments have different defaults.
+- Skip optional questions in provider forms without cancelling the request.
+- Claude and Pi use approved workspace settings for text generation. Claude also rechecks the checkout before applying a pending selection.
+- Linux desktop previews can display inline HTML and play media through WebKit.
