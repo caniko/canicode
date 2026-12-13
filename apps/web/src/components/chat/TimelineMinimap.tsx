@@ -40,6 +40,7 @@ export function TimelineMinimap({
   atEnd,
   items,
   stripMap,
+  onStripsChanged,
   onWheel,
   onSelect,
 }: {
@@ -49,6 +50,7 @@ export function TimelineMinimap({
   atEnd: boolean;
   items: ReadonlyArray<TimelineMinimapItem>;
   stripMap: Map<string, HTMLSpanElement>;
+  onStripsChanged: () => void;
   onWheel: (event: WheelEvent) => void;
   onSelect: (item: TimelineMinimapItem) => void;
 }) {
@@ -250,6 +252,7 @@ export function TimelineMinimap({
                   ref={(node) => {
                     if (!node) return;
                     for (const item of markItems) stripMap.set(item.id, node);
+                    onStripsChanged();
                     return () => {
                       for (const item of markItems) {
                         if (stripMap.get(item.id) === node) stripMap.delete(item.id);

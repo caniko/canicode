@@ -28,12 +28,27 @@ import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId } from "@t3tools/contracts";
 import {
   computeStableMessagesTimelineRows,
+  resolveTimelineMinimapCurrentIndex,
+  resolveTimelineMinimapTurnRange,
   deriveMessagesTimelineRows,
   liveAnswerPreview,
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
   workEntryDisplayLabel,
 } from "./MessagesTimeline.logic";
+
+it("lights every overlapping turn but navigates from the first visible prompt", () => {
+  const rowIndices = [3, 8, 14];
+  expect(resolveTimelineMinimapTurnRange(rowIndices, null, null)).toEqual([0, 0]);
+  expect(resolveTimelineMinimapTurnRange(rowIndices, 0, 2)).toEqual([0, 0]);
+  expect(resolveTimelineMinimapTurnRange(rowIndices, 5, 7)).toEqual([0, 1]);
+  expect(resolveTimelineMinimapTurnRange(rowIndices, 5, 8)).toEqual([0, 2]);
+  expect(resolveTimelineMinimapTurnRange(rowIndices, 14, 20)).toEqual([2, 3]);
+  const current = (visibleEnd: number) =>
+    resolveTimelineMinimapCurrentIndex({ rowIndices, visibleStart: 5, visibleEnd });
+  expect(current(8)).toBe(1);
+  expect(current(7)).toBe(0);
+});
 
 describe("deriveMessagesTimelineRows", () => {
   it.each(["waiting"] as const)(
@@ -318,11 +333,7 @@ describe("deriveMessagesTimelineRows", () => {
       expect(settledRows.find((row) => row.kind === "context-compaction")).toMatchObject({
         active: false,
       });
-      const stable = computeStableMessagesTimelineRows(runningRows, {
-        result: [],
-        byId: new Map(),
-      });
-      expect(computeStableMessagesTimelineRows(settledRows, stable).result).toEqual(settledRows);
+      expect(computeStableMessagesTimelineRows(settledRows, runningRows)).toEqual(settledRows);
     },
   );
 
@@ -2071,10 +2082,10 @@ it.each([
     expanded: true,
     ...(before === undefined ? {} : { deferredWorkItemIds: before }),
   };
-  const previous = computeStableMessagesTimelineRows([row], { result: [], byId: new Map() });
+  const previous = [row];
   const nextRow = { ...row, deferredWorkItemIds: after };
   const next = computeStableMessagesTimelineRows([nextRow], previous);
-  const fold = next.result[0];
+  const fold = next[0];
   expect(fold?.kind === "turn-fold" ? (fold.deferredWorkItemIds ?? []) : null).toEqual(after);
   expect(
     computeStableMessagesTimelineRows([{ ...nextRow, deferredWorkItemIds: [...after] }], next),

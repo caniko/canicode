@@ -6,7 +6,6 @@ import {
   type MessagesTimelineRowsInput,
   sameRowsInput,
   deriveMessagesTimelineRowsWithState,
-  type StableMessagesTimelineRowsState,
   type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
@@ -70,16 +69,10 @@ export function useStableRows(
   rows: MessagesTimelineRow[],
   identity: string,
 ): MessagesTimelineRow[] {
-  const [state, setState] = useState<{
-    readonly identity: string;
-    readonly source: MessagesTimelineRow[] | null;
-    readonly stable: StableMessagesTimelineRowsState;
-  }>({ identity, source: null, stable: { byId: new Map(), result: [] } });
-  if (state.identity === identity && state.source === rows) return state.stable.result;
-  const stable = computeStableMessagesTimelineRows(
-    rows,
-    state.identity === identity ? state.stable : { byId: new Map(), result: [] },
-  );
+  const [state, setState] = useState({ identity, source: rows, stable: rows });
+  if (state.identity === identity && state.source === rows) return state.stable;
+  const stable =
+    state.identity === identity ? computeStableMessagesTimelineRows(rows, state.stable) : rows;
   setState({ identity, source: rows, stable });
-  return stable.result;
+  return stable;
 }

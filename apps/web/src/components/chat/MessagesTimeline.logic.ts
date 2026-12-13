@@ -443,19 +443,25 @@ export function resolveTimelineMinimapVisibleRange(state: {
   return { start, end };
 }
 
-/** A turn spans its user message up to the next one, so a long reply keeps its strip lit. */
-export function isTimelineMinimapTurnVisible(
-  turnStartRowIndex: number,
-  nextTurnStartRowIndex: number | undefined,
-  visibleStart: number | null | undefined,
-  visibleEnd: number | null | undefined,
-): boolean {
-  return (
-    visibleStart != null &&
-    visibleEnd != null &&
-    turnStartRowIndex <= visibleEnd &&
-    (nextTurnStartRowIndex === undefined || nextTurnStartRowIndex > visibleStart)
-  );
+function lowerBound(indices: readonly number[], target: number): number {
+  let low = 0;
+  let high = indices.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (indices[mid]! < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/** Half-open turn range, including the reply whose user message is above the viewport. */
+export function resolveTimelineMinimapTurnRange(
+  rowIndices: readonly number[],
+  start: number | null,
+  end: number | null,
+): readonly [number, number] {
+  if (start === null || end === null || end < start) return [0, 0];
+  return [Math.max(0, lowerBound(rowIndices, start + 1) - 1), lowerBound(rowIndices, end + 1)];
 }
 
 export function resolveTimelineMinimapCurrentIndex(input: {
@@ -466,15 +472,10 @@ export function resolveTimelineMinimapCurrentIndex(input: {
   if (input.visibleStart == null || input.visibleEnd == null) {
     return null;
   }
-  let precedingIndex: number | null = null;
-  for (const [index, rowIndex] of input.rowIndices.entries()) {
-    if (rowIndex >= input.visibleStart) {
-      // Prefer the first visible user message, otherwise the turn being read.
-      return rowIndex <= input.visibleEnd ? index : precedingIndex;
-    }
-    precedingIndex = index;
-  }
-  return precedingIndex;
+  const index = lowerBound(input.rowIndices, input.visibleStart);
+  const row = input.rowIndices[index];
+  if (row !== undefined && row <= input.visibleEnd) return index;
+  return index > 0 ? index - 1 : null;
 }
 
 export function resolveTimelineMinimapHasPersistentGutter(sideGutter: number): boolean {
@@ -720,11 +721,6 @@ type MessagesTimelineRowContent =
       revision: string;
       mcpApp: McpAppReference;
     };
-
-export interface StableMessagesTimelineRowsState {
-  byId: Map<string, MessagesTimelineRow>;
-  result: MessagesTimelineRow[];
-}
 
 function workGroupId(timelineEntryId: string): string {
   return `work-group:${timelineEntryId}`;
@@ -2945,22 +2941,29 @@ export function deriveMessagesTimelineRowsWithState(
 
 export function computeStableMessagesTimelineRows(
   rows: MessagesTimelineRow[],
-  previous: StableMessagesTimelineRowsState,
-): StableMessagesTimelineRowsState {
-  const next = new Map<string, MessagesTimelineRow>();
-  let anyChanged = rows.length !== previous.byId.size;
-
-  const result = rows.map((row, index) => {
-    const prevRow = previous.byId.get(row.id);
-    const nextRow = prevRow && isRowUnchanged(prevRow, row) ? prevRow : row;
-    next.set(row.id, nextRow);
-    if (!anyChanged && previous.result[index] !== nextRow) {
-      anyChanged = true;
+  previous: MessagesTimelineRow[],
+): MessagesTimelineRow[] {
+  if (previous.length === 0) return rows;
+  let byId: Map<string, MessagesTimelineRow> | undefined;
+  let result = rows;
+  let changed = rows.length !== previous.length;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    const sameSlot = previous[index];
+    if (row === sameSlot) continue;
+    // Streaming patches preserve order. Only index by ID when rows actually shift.
+    if (sameSlot && sameSlot.id !== row.id && !byId) {
+      byId = new Map();
+      for (const prior of previous) byId.set(prior.id, prior);
     }
-    return nextRow;
-  });
-
-  return anyChanged ? { byId: next, result } : previous;
+    const prior = byId ? byId.get(row.id) : sameSlot;
+    if (prior && isRowUnchanged(prior, row)) {
+      if (result === rows) result = rows.slice();
+      result[index] = prior;
+    }
+    if (result[index] !== sameSlot) changed = true;
+  }
+  return changed ? result : previous;
 }
 
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {

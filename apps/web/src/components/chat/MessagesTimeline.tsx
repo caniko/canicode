@@ -90,7 +90,7 @@ import {
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
-  isTimelineMinimapTurnVisible,
+  resolveTimelineMinimapTurnRange,
   resolveTimelineMinimapVisibleRange,
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
@@ -518,6 +518,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
+  const litStripsRef = useRef<Set<HTMLSpanElement> | null>(null);
+  const nextStripsRef = useRef<Set<HTMLSpanElement> | null>(null);
   const normalizedFindQuery = findQuery.trim();
   const findActive = findExpanded;
 
@@ -891,7 +893,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const refreshMinimap = useStableCallback(() => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
+    const litStrips = (litStripsRef.current ??= new Set<HTMLSpanElement>());
     if (!state || minimapItems.length === 0) {
+      for (const strip of litStrips) strip.dataset.inView = "false";
+      litStrips.clear();
       return;
     }
 
@@ -909,26 +914,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
           firstBufferedRow.getBoundingClientRect().top
         : state.scroll;
     const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
-    // Long threads share a strip between items; it is in view if any of them is.
-    const stripsInView = new Map<HTMLSpanElement, boolean>();
-    for (const [index, item] of minimapItems.entries()) {
-      const strip = minimapStripMap.get(item.id);
-      if (!strip) continue;
-      const inView = isTimelineMinimapTurnVisible(
-        item.rowIndex,
-        minimapItems[index + 1]?.rowIndex,
-        visibleRange.start,
-        visibleRange.end,
-      );
-      stripsInView.set(strip, inView || stripsInView.get(strip) === true);
-    }
-    for (const [strip, inView] of stripsInView) {
-      const next = inView ? "true" : "false";
-      // Avoid dirtying style state on every scroll tick for unchanged strips.
-      if (strip.dataset.inView !== next) {
-        strip.dataset.inView = next;
-      }
-    }
     // Ignore rows ending within the offset minimap navigation leaves above its target, or
     // Next turn keeps retargeting the same row. 1px absorbs device-pixel scroll rounding.
     const currentInset = TIMELINE_MINIMAP_TARGET_OFFSET + 1;
@@ -950,6 +935,27 @@ const ConversationTimeline = memo(function ConversationTimeline({
       viewport !== undefined &&
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
     );
+
+    // Multiple turns can share a strip. Diff visible nodes only, after reading layout.
+    const [first, limit] = resolveTimelineMinimapTurnRange(
+      minimapRowIndices,
+      visibleRange.start,
+      visibleRange.end,
+    );
+    const nextStrips = (nextStripsRef.current ??= new Set<HTMLSpanElement>());
+    for (let index = first; index < limit; index++) {
+      const strip = minimapStripMap.get(minimapItems[index]!.id);
+      if (strip) nextStrips.add(strip);
+    }
+    for (const strip of litStrips) {
+      if (!nextStrips.has(strip)) strip.dataset.inView = "false";
+    }
+    for (const strip of nextStrips) {
+      if (!litStrips.has(strip)) strip.dataset.inView = "true";
+    }
+    litStrips.clear();
+    litStripsRef.current = nextStrips;
+    nextStripsRef.current = litStrips;
   });
 
   const minimapRefreshFrameRef = useRef<number | null>(null);
@@ -1286,6 +1292,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
         cancelAnimationFrame(minimapRefreshFrameRef.current);
         minimapRefreshFrameRef.current = null;
       }
+      if (litStripsRef.current) {
+        for (const strip of litStripsRef.current) strip.dataset.inView = "false";
+        litStripsRef.current.clear();
+      }
       listRef.current = null;
       registerTimeline?.(null);
     };
@@ -1512,6 +1522,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               currentIndex={minimapCurrentIndex}
               atEnd={minimapAtEnd}
               stripMap={minimapStripMap}
+              onStripsChanged={scheduleMinimapRefresh}
               onWheel={forwardMinimapWheel}
               onSelect={(item) => {
                 navigateTimeline();
