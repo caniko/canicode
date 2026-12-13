@@ -216,33 +216,36 @@ function requiredIds(schema: Readonly<Record<string, unknown>> | undefined): Rea
   );
 }
 
-/**
- * Applies the schema's `required` list to a form mapped outside `parseElicitationForm`: a single
- * choice the schema leaves optional can be skipped, and one it requires must be answered.
- */
-export function withOptionalChoices(
+/** Apply the schema's required list to scalar questions mapped by a native ACP adapter. */
+export function withSchemaOptionality(
   form: ElicitationQuestionForm,
   requestedSchema: unknown,
 ): ElicitationQuestionForm {
   const schema = unknownRecord(requestedSchema);
   const properties = unknownRecord(schema?.properties) ?? {};
   const required = requiredIds(schema);
+  const isSchemaOptional = (question: OrchestrationV2UserInputQuestion) =>
+    question.required === undefined &&
+    question.multiSelect !== true &&
+    Object.hasOwn(properties, question.id) &&
+    !required.has(question.id);
   return {
     questions: form.questions.map((question) =>
-      question.required === undefined &&
-      question.multiSelect !== true &&
-      question.options.length > 0 &&
-      Object.hasOwn(properties, question.id) &&
-      !required.has(question.id)
-        ? { ...question, required: false }
-        : question,
+      isSchemaOptional(question) ? { ...question, required: false } : question,
     ),
-    respond: (answers) =>
-      form.questions.some(
-        (question) => required.has(question.id) && !Object.hasOwn(answers, question.id),
-      )
-        ? { action: "cancel" }
-        : form.respond(answers),
+    respond: (answers) => {
+      let filtered: Record<string, unknown> | undefined;
+      for (const question of form.questions) {
+        const { id } = question;
+        if (required.has(id) && !Object.hasOwn(answers, id)) return { action: "cancel" };
+        // Clients send "" for skipped text and numbers, but "" can be a real option value.
+        if (answers[id] === "" && question.options.length === 0 && isSchemaOptional(question)) {
+          filtered ??= { ...answers };
+          delete filtered[id];
+        }
+      }
+      return form.respond(filtered ?? answers);
+    },
   };
 }
 

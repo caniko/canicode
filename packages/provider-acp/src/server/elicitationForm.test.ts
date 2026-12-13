@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { parseElicitationForm, withOptionalChoices } from "./elicitationForm.ts";
+import { parseElicitationForm, withSchemaOptionality } from "./elicitationForm.ts";
 
 describe("parseElicitationForm", () => {
   it("asks each question once when a choice has a free-text companion field", () => {
@@ -182,17 +182,17 @@ describe("parseElicitationForm", () => {
   });
 });
 
-describe("withOptionalChoices", () => {
+describe("withSchemaOptionality", () => {
   const choice = (id: string) => ({
     id,
     header: id,
     question: id,
     options: [{ label: "Fast", description: "Fast", value: "fast" }],
   });
-  const form = withOptionalChoices(
+  const form = withSchemaOptionality(
     {
       questions: [
-        choice("mode"),
+        { ...choice("mode"), options: [{ label: "Default", description: "Default", value: "" }] },
         choice("tier"),
         { ...choice("tags"), multiSelect: true },
         { ...choice("notes"), options: [] },
@@ -202,7 +202,7 @@ describe("withOptionalChoices", () => {
     {
       type: "object",
       properties: {
-        mode: { type: "string" },
+        mode: { type: "string", enum: [""] },
         tier: { type: "string" },
         tags: { type: "array" },
         notes: { type: "string" },
@@ -211,11 +211,28 @@ describe("withOptionalChoices", () => {
     },
   );
 
-  it("answers without a skipped choice and cancels without a required one", () => {
+  it("omits skipped choices and text while keeping required answers", () => {
+    assert.deepStrictEqual(
+      form.questions.map((question) => [question.id, question.required]),
+      [
+        ["mode", false],
+        ["tier", undefined],
+        ["tags", undefined],
+        ["notes", false],
+      ],
+    );
     assert.deepStrictEqual(form.respond({ tier: "fast" }), {
       action: "accept",
       content: { answered: ["tier"] },
     });
-    assert.deepStrictEqual(form.respond({ mode: "fast" }), { action: "cancel" });
+    assert.deepStrictEqual(form.respond({ tier: "fast", mode: "", notes: "" }), {
+      action: "accept",
+      content: { answered: ["tier", "mode"] },
+    });
+    assert.deepStrictEqual(form.respond({ tier: "fast", notes: "use side view" }), {
+      action: "accept",
+      content: { answered: ["tier", "notes"] },
+    });
+    assert.deepStrictEqual(form.respond({ mode: "" }), { action: "cancel" });
   });
 });

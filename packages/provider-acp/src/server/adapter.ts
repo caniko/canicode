@@ -140,7 +140,7 @@ import {
 } from "./clientPolicy.ts";
 import {
   parseElicitationForm,
-  withOptionalChoices,
+  withSchemaOptionality,
   type ElicitationQuestionForm,
 } from "./elicitationForm.ts";
 import {
@@ -551,8 +551,8 @@ export interface AcpAdapterV2Flavor {
     readonly message: string;
   }) => Effect.Effect<boolean>;
   /**
-   * The adapter applies the schema's `required` list to the returned form, so `respond` gets no
-   * entry for a single choice the user skipped and leaves that field out of its content.
+   * The adapter applies the schema's `required` list to scalar questions without an explicit
+   * requirement. Skipped fields have no entry in the answers passed to `respond`.
    */
   readonly extractElicitationForm?: (
     request: EffectAcpSchema.CreateElicitationRequest,
@@ -10323,7 +10323,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   : undefined;
               const form: ElicitationQuestionForm | undefined =
                 nativeForm !== undefined
-                  ? withOptionalChoices(nativeForm, params.requestedSchema)
+                  ? withSchemaOptionality(nativeForm, params.requestedSchema)
                   : parsedForm === undefined
                     ? undefined
                     : {
