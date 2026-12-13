@@ -1,0 +1,9 @@
+{
+  "provider": "ohmypi",
+  "driver": "ohmypi",
+  "model": "openai-codex/gpt-6.3-astra",
+  "option": "thinking",
+  "runtimeMode": "approval-required",
+  "effort": "medium",
+  "justifiedEffort": "high"
+}

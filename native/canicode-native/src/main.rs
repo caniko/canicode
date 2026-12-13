@@ -1,3 +1,5 @@
+mod paperclip;
+
 use anyhow::{Result, bail};
 use canicode_native::{
     ipc,
@@ -33,6 +35,11 @@ impl WireguardFlag {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Evaluate a controller snapshot without starting a session.
+    PaperclipPolicy {
+        #[arg(long)]
+        policy: PathBuf,
+    },
     Ipc {
         #[arg(long)]
         socket: Option<PathBuf>,
@@ -106,6 +113,7 @@ enum TlsCommand {
 
 async fn run(command: Command) -> Result<ExitCode> {
     match command {
+        Command::PaperclipPolicy { policy } => paperclip::evaluate(&policy)?,
         Command::Ipc { socket } => ipc::run(socket).await?,
         Command::WgAddress { wg } => {
             let (interface, addresses) = wg_edge::discover_wireguard(wg.interface().as_deref())?;
@@ -224,7 +232,12 @@ async fn run(command: Command) -> Result<ExitCode> {
 fn main() -> ExitCode {
     let command = Cli::parse().command;
     let ipc = matches!(command, Command::Ipc { .. });
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let mut builder = if matches!(command, Command::PaperclipPolicy { .. }) {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    let runtime = match builder
         .enable_all()
         .build()
     {
