@@ -732,9 +732,16 @@ const startHarness = Effect.fn("startThreadSettlementHarness")(function* (
   yield* reactor.drain;
 });
 
-const projectionStoreSql = ProjectionStore.layer.pipe(
-  Layer.provide(NodeCrypto.layerDigest),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+// Set the date before ProjectionStore starts its minute-by-minute cache pruner.
+const projectionStoreSql = Layer.unwrap(
+  TestClock.setTime(Date.parse(NOW)).pipe(
+    Effect.as(
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      ),
+    ),
+  ),
 );
 
 const appThread = (
@@ -927,7 +934,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
     "drains idle subagents of a settled parent and retries busy children without PR lookups",
     () =>
       Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
         const store = yield* ProjectionStore.ProjectionStoreV2;
         const parent = appThread("subagent-parent", "settled");
         const child = (id: string, overrides: Partial<OrchestrationV2AppThread> = {}) => ({
@@ -1043,7 +1049,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
 
   it.effect("settles a finished subagent whose pinned parent never settles", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const parent = { ...appThread("pinned-parent", null), pinnedAt: DateTime.makeUnsafe(NOW) };
       const child = {
@@ -1107,7 +1112,6 @@ describe("ThreadSettlementServiceV2 worker", () => {
     "manual parent settlement drains hidden children with automatic settlement disabled",
     () =>
       Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
         const store = yield* ProjectionStore.ProjectionStoreV2;
         const parent = appThread("manual-parent", null);
         const child = {
