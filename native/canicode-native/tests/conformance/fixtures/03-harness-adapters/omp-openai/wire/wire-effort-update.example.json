@@ -1,0 +1,23 @@
+{
+  "model": "gpt-6.3-astra",
+  "service_tier": "default",
+  "store": true,
+  "previous_response_id": "resp-example-existing-medium-session",
+  "reasoning": {
+    "effort": "medium"
+  },
+  "prompt_cache_key": "example-objective-001:prompt-v1.1:main",
+  "truncation": "disabled",
+  "input": [
+    {
+      "type": "configuration_update",
+      "reasoning": {
+        "effort": "high"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Resolve the bounded architecture issue using the supplied evidence."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "admit_response",
+  "state": {
+    "earlier_completed_effect_refs": [],
+    "pending_local_mutation": true
+  },
+  "input": {
+    "status": "completed",
+    "tool_arguments_complete": true,
+    "proposed_patch": "complete-validated-patch"
+  },
+  "expected": {
+    "decision": "allow",
+    "code": "RESPONSE_ALLOWED"
+  }
+}

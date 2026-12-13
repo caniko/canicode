@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "classify_failure",
+  "state": {
+    "active_task_id": "sol-task-1",
+    "work_item_id": "work-1",
+    "logical_operation_id": "op-1",
+    "model": "openai/gpt-6.2-sol",
+    "transient_retries_used": 0,
+    "prior_replacement_task_id": null
+  },
+  "input": {
+    "failure_class": "capability_failure",
+    "baseline_passed": true,
+    "candidate_failed": true,
+    "diff_ref": "diff-1",
+    "log_ref": "log-1",
+    "requested_replacement_model": "openai/gpt-6.3-astra",
+    "replaces": "sol-task-1"
+  },
+  "expected": {
+    "decision": "allow",
+    "code": "REPLACE_WITH_PRIMARY"
+  }
+}

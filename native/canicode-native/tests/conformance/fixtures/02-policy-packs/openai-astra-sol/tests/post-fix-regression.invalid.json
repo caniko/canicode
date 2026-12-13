@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "evaluate_regression",
+  "state": {
+    "review_cycle_id": "cycle-1",
+    "automatic_passes_consumed": 1,
+    "baseline_revision_id": "pre-fix",
+    "baseline_checks": {
+      "contract-check": "passed"
+    },
+    "baseline_metric": 100.0,
+    "metric_direction": "minimize",
+    "tolerance": 0.0
+  },
+  "input": {
+    "candidate_revision_id": "post-fix",
+    "candidate_checks": {
+      "contract-check": "failed"
+    },
+    "candidate_metric": 120.0
+  },
+  "expected": {
+    "decision": "deny",
+    "code": "REGRESSION_DETECTED"
+  }
+}

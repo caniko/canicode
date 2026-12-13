@@ -1,0 +1,212 @@
+[
+  {
+    "id": "legacy-worker-result.valid",
+    "file": "legacy/v1.0/worker-result.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/WorkerResult.schema.json",
+    "rust_type": "LegacyV10::WorkerResult",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-checkpoint.valid",
+    "file": "legacy/v1.0/checkpoint.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/CheckpointRecord.schema.json",
+    "rust_type": "LegacyV10::CheckpointRecord",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-effort-request.valid",
+    "file": "legacy/v1.0/effort-request.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/RequestEffortChangeArgs.schema.json",
+    "rust_type": "LegacyV10::RequestEffortChangeArgs",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-review-request.valid",
+    "file": "legacy/v1.0/review-request.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/RequestReviewArgs.schema.json",
+    "rust_type": "LegacyV10::RequestReviewArgs",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-blocker.valid",
+    "file": "legacy/v1.0/blocker.valid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/EscalateBlockerArgs.schema.json",
+    "rust_type": "LegacyV10::EscalateBlockerArgs",
+    "expected_valid": true,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "legacy-passed-without-evidence.invalid",
+    "file": "legacy/v1.0/passed-without-evidence.invalid.json",
+    "kind": "legacy_schema",
+    "schema": "legacy/v1.0/CheckReference.schema.json",
+    "rust_type": "LegacyV10::CheckReference",
+    "expected_valid": false,
+    "compatibility_adapter": "legacy_v1_0",
+    "semantic_operation": null
+  },
+  {
+    "id": "review-chain.invalid",
+    "file": "review-chain.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "request_review"
+  },
+  {
+    "id": "leaf-delegation.invalid",
+    "file": "leaf-delegation.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "delegate_task"
+  },
+  {
+    "id": "overlapping-write-scope.invalid",
+    "file": "overlapping-write-scope.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "delegate_task"
+  },
+  {
+    "id": "pending-gate-settle.invalid",
+    "file": "pending-gate-settle.invalid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": "settle_thread"
+  },
+  {
+    "id": "main-delegation.valid",
+    "file": "main-delegation.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "delegate_task"
+  },
+  {
+    "id": "satisfied-gate-settle.valid",
+    "file": "satisfied-gate-settle.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "settle_thread"
+  },
+  {
+    "id": "first-review.valid",
+    "file": "first-review.valid.json",
+    "kind": "semantic",
+    "schema": "https://canicode.invalid/contracts/v1.1/conformance-case.schema.json",
+    "rust_type": "ConformanceCase",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": "request_review"
+  },
+  {
+    "id": "passed-check-v11.valid",
+    "file": "passed-check-v11.valid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/checks.schema.json#/$defs/CheckStatus",
+    "rust_type": "CheckStatus",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "passed-without-evidence-v11.invalid",
+    "file": "passed-without-evidence-v11.invalid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/checks.schema.json#/$defs/CheckStatus",
+    "rust_type": "CheckStatus",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "blank-passed-evidence.invalid",
+    "file": "blank-passed-evidence.invalid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/checks.schema.json#/$defs/CheckStatus",
+    "rust_type": "CheckStatus",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "unknown-cost-v11.valid",
+    "file": "unknown-cost-v11.valid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/usage.schema.json#/$defs/CostEstimate",
+    "rust_type": "CostEstimate",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "unknown-cost-zero-v11.invalid",
+    "file": "unknown-cost-zero-v11.invalid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/usage.schema.json#/$defs/CostEstimate",
+    "rust_type": "CostEstimate",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "generic-accelerated-tier.valid",
+    "file": "generic-accelerated-tier.valid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/common.schema.json#/$defs/TierClass",
+    "rust_type": "TierClass",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "unknown-tier.invalid",
+    "file": "unknown-tier.invalid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/common.schema.json#/$defs/TierClass",
+    "rust_type": "TierClass",
+    "expected_valid": false,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  },
+  {
+    "id": "persistent-capability.valid",
+    "file": "persistent-capability.valid.json",
+    "kind": "schema",
+    "schema": "https://canicode.invalid/contracts/v1.1/common.schema.json#/$defs/EffortLevel",
+    "rust_type": "EffortLevel",
+    "expected_valid": true,
+    "compatibility_adapter": null,
+    "semantic_operation": null
+  }
+]

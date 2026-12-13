@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.1",
+  "operation": "delegate_task",
+  "state": {
+    "caller_role": "leaf",
+    "depth": 1,
+    "max_coordinator_layers": 1
+  },
+  "input": {
+    "children": [
+      {
+        "child_key": "new-child",
+        "role": "leaf",
+        "write_scope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    ]
+  },
+  "expected": {
+    "decision": "deny",
+    "code": "DELEGATION_DENIED"
+  }
+}

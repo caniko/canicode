@@ -1,0 +1,18 @@
+{
+  "model": "gpt-6.3-astra",
+  "service_tier": "default",
+  "reasoning": {
+    "effort": "medium"
+  },
+  "prompt_cache_key": "example-objective-001:prompt-v1.1:main",
+  "input": [
+    {
+      "role": "developer",
+      "content": "Stable execution policy from the governed pack/prompt manifest."
+    },
+    {
+      "role": "user",
+      "content": "The authorized bounded task brief."
+    }
+  ]
+}

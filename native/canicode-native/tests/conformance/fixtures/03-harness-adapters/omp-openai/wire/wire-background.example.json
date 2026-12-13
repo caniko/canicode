@@ -1,0 +1,23 @@
+{
+  "model": "gpt-6.2-sol",
+  "service_tier": "default",
+  "background": true,
+  "stream": false,
+  "background_options": {
+    "completion_window": "8h"
+  },
+  "reasoning": {
+    "effort": "low"
+  },
+  "prompt_cache_key": "example-objective-002:prompt-v1.1:leaf",
+  "input": [
+    {
+      "role": "developer",
+      "content": "Stable execution policy from the governed pack/prompt manifest."
+    },
+    {
+      "role": "user",
+      "content": "The authorized independently prepared bounded extraction task."
+    }
+  ]
+}
