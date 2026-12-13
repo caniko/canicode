@@ -10,7 +10,7 @@ const TEST_EXCLUDE = [
   "**/node_modules/**",
   "**/dist/**",
   "**/apps/mobile-nitro/**",
-  "**/.{idea,git,cache,output,temp}/**",
+  "**/.{idea,git,cache,output,temp,direnv,nix-results,work}/**",
 ];
 
 // Directories whose tests belong to a package's own test config. desktop also
