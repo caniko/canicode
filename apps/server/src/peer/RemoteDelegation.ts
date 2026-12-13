@@ -777,7 +777,9 @@ const make = Effect.gen(function* () {
         // run while still reporting `delivery: "restarted"`. Track it whenever sent.runId is new.
         const reusesTrackedRun =
           sent.delivery === "restarted" &&
-          (parent?.subagents.some((task) => isThere(task) && task.remoteChild?.runId === sent.runId) ??
+          (parent?.subagents.some(
+            (task) => isThere(task) && task.remoteChild?.runId === sent.runId,
+          ) ??
             false);
         const startsDistinctRun =
           sent.delivery === "started" ||
@@ -941,7 +943,10 @@ const make = Effect.gen(function* () {
             Scope.close(claimScope, exit).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
-                  if (followUpKey !== undefined && admittedFollowUps.get(followUpKey) === pendingResult) {
+                  if (
+                    followUpKey !== undefined &&
+                    admittedFollowUps.get(followUpKey) === pendingResult
+                  ) {
                     admittedFollowUps.delete(followUpKey);
                   }
                 }),
@@ -1017,18 +1022,18 @@ const make = Effect.gen(function* () {
                 Effect.repeat({ while: (state) => state !== "terminal" }),
                 Effect.as(true),
                 Effect.catchTags({
-                  OrchestratorMcpFailure: Effect.fn("RemoteDelegation.watchRunFailed")(function* (
-                    error,
-                  ) {
-                    if (isFinal(error)) return false;
-                    if (error.code === "invalid_request") {
-                      const link = yield* links
-                        .get(environmentId)
-                        .pipe(Effect.orElseSucceed(() => Option.some(undefined)));
-                      if (Option.isNone(link)) return false;
-                    }
-                    return yield* error;
-                  }),
+                  OrchestratorMcpFailure: Effect.fn("RemoteDelegation.watchRunFailed")(
+                    function* (error) {
+                      if (isFinal(error)) return false;
+                      if (error.code === "invalid_request") {
+                        const link = yield* links
+                          .get(environmentId)
+                          .pipe(Effect.orElseSucceed(() => Option.some(undefined)));
+                        if (Option.isNone(link)) return false;
+                      }
+                      return yield* error;
+                    },
+                  ),
                 }),
                 Effect.retry(followRetry),
                 Effect.orElseSucceed(() => false),

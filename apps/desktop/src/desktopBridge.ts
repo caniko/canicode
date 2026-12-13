@@ -18,10 +18,12 @@ export interface WireGuardPairing {
 }
 
 export interface CanicodeDesktop {
-  readonly windowControlsOverlay: (EventTarget & {
-    readonly visible: boolean;
-    getTitlebarAreaRect(): DOMRect;
-  }) | null;
+  readonly windowControlsOverlay:
+    | (EventTarget & {
+        readonly visible: boolean;
+        getTitlebarAreaRect(): DOMRect;
+      })
+    | null;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   closeWindow(): Promise<void>;
@@ -33,7 +35,9 @@ export interface CanicodeDesktop {
   getWireGuardPairing(): Promise<WireGuardPairing>;
   startOAuth(state: string, port?: number): Promise<{ id: string; redirectUri: string }>;
   cancelOAuth(id: string): Promise<void>;
-  onOAuthCallback(listener: (result: { id: string } & ({ callbackUrl: string } | { error: string })) => void): () => void;
+  onOAuthCallback(
+    listener: (result: { id: string } & ({ callbackUrl: string } | { error: string })) => void,
+  ): () => void;
 }
 
 export type CanicodeWindow = Window & {
