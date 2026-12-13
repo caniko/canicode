@@ -146,6 +146,9 @@ export const OrchestratorMcpTaskRole = Schema.Literals([
   "design",
   "test",
   "general",
+  "coordinator",
+  "leaf",
+  "reviewer",
 ]);
 export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;
 
@@ -170,7 +173,15 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
-export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+const DelegationItem = Schema.Struct({
+  childKey: Schema.optional(TrimmedNonEmptyString),
+  grantRef: Schema.optional(TrimmedNonEmptyString),
+  writeScope: Schema.optional(
+    Schema.Struct({
+      isolation: Schema.Literals(["shared_workspace", "worktree", "read_only"]),
+      paths: Schema.Array(TrimmedNonEmptyString),
+    }),
+  ),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
@@ -202,6 +213,11 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
 });
+export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  ...DelegationItem.fields,
+  children: Schema.optional(Schema.Array(DelegationItem)),
+  wakePolicy: Schema.optional(Schema.Literals(["group_all", "per_child"])),
+});
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
 // Set only on results for still-running tasks whose completion will wake the parent.
@@ -217,6 +233,15 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  children: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        taskId: NodeId,
+        childThreadId: Schema.NullOr(ThreadId),
+        status: OrchestratorMcpDelegatedTaskStatus,
+      }),
+    ),
+  ),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),

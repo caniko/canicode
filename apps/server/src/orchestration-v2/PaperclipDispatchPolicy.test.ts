@@ -50,13 +50,13 @@ const start = {
   expiresAt: now + 300,
   requestId: "launch-43",
   primary: {
-    providerInstanceId: neon("high").instanceId,
-    model: "gemini-4-neon",
-    options: [{ id: "thought_level", value: "high" }],
+    providerInstanceId: ProviderInstanceId.make("ohmypi"),
+    model: "openai-codex/gpt-6.3-astra",
+    options: [{ id: "thinking", value: "medium" }],
   },
 } satisfies Admission;
 
-function sign(claim: Admission, purpose = "canicode-paperclip-launch-v1") {
+function sign(claim: unknown, purpose = "canicode-paperclip-launch-v1") {
   const payload = Buffer.from(JSON.stringify(claim)).toString("base64url");
   const signature = NodeCrypto.sign(null, Buffer.from(`${purpose}.${payload}`), privateKey);
   return `${payload}.${signature.toString("base64url")}`;
@@ -97,6 +97,35 @@ describe("Paperclip admission and persisted run policy", () => {
     const [payload, signature] = token.split(".");
     expect(verifyAdmission(`${payload}A.${signature}`, key, now)).toBeUndefined();
     expect(verifyAdmission(sign({ ...claim, requestId: "bad id" }), key, now)).toBeUndefined();
+  });
+
+  it("authenticates high only on a nondelegating start with a signed SHA-256 snapshot", () => {
+    const taskSnapshot = "ab".repeat(32);
+    const high = {
+      ...start,
+      taskSnapshot,
+      primary: { ...start.primary, options: [{ id: "thinking", value: "high" }] },
+    };
+    const token = sign(high);
+    expect(verifyAdmission(token, key, now)).toEqual(high);
+    for (const forged of [
+      { ...high, taskSnapshot: undefined },
+      { ...high, taskSnapshot: taskSnapshot.toUpperCase() },
+      { ...high, taskSnapshot: `${taskSnapshot}\n` },
+      { ...high, taskSnapshot: null },
+      { ...high, canDelegate: true },
+      { ...high, action: "send", threadId: rootThreadId },
+      { ...start, action: "send", threadId: rootThreadId, taskSnapshot },
+      { ...start, taskSnapshot },
+      { ...high, primary: { ...high.primary, model: "openai-codex/gpt-6.2-astra" } },
+      { ...high, primary: { ...high.primary, options: [{ id: "thinking", value: "low" }] } },
+    ]) {
+      expect(verifyAdmission(sign(forged), key, now)).toBeUndefined();
+    }
+    const altered = Buffer.from(
+      JSON.stringify({ ...high, taskSnapshot: "cd".repeat(32) }),
+    ).toString("base64url");
+    expect(verifyAdmission(`${altered}.${token.split(".")[1]}`, key, now)).toBeUndefined();
   });
 
   it("rejects malformed UTF-16 in Paperclip receipt keys", () => {
@@ -169,20 +198,31 @@ describe("Paperclip admission and persisted run policy", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it("keeps the root immutable and allows only explicit Sol/Astra child tuples", () => {
-    const paperclipPolicy = { ...binding, rootThreadId, primary: neon("high") };
+  const primary = { ...omp("astra", "medium"), model: "openai-codex/gpt-6.3-astra" };
+
+  it("keeps the root immutable and requires explicit delegation authority", () => {
+    const paperclipPolicy = { ...binding, rootThreadId, primary, canDelegate: true };
     const root = { id: rootThreadId, paperclipPolicy };
     const child = { id: ThreadId.make("paperclip-child"), paperclipPolicy };
-    expect(allowedThreadSelection(root, neon("high"))).toBe(true);
-    expect(allowedThreadSelection(root, omp("sol", "high"))).toBe(false);
-    for (const effort of ["low", "medium", "high"]) {
-      expect(allowedThreadSelection(child, omp("sol", effort))).toBe(true);
-      expect(allowedPrimary(omp("sol", effort))).toBe(true);
-    }
-    expect(allowedThreadSelection(child, omp("astra", "xhigh"))).toBe(true);
-    expect(allowedPrimary(omp("astra", "xhigh"))).toBe(true);
+    expect(allowedThreadSelection(root, primary)).toBe(true);
+    expect(allowedThreadSelection(child, primary)).toBe(true);
+    expect(
+      allowedThreadSelection(
+        { ...child, paperclipPolicy: { ...paperclipPolicy, canDelegate: false } },
+        primary,
+      ),
+    ).toBe(false);
+    expect(allowedThreadSelection(root, neon("high"))).toBe(false);
     expect(allowedChild(undefined)).toBe(false);
     for (const banned of [
+      ...["low", "medium", "high"].map((effort) => omp("sol", effort)),
+      omp("astra", "xhigh"),
+      ...["xhigh", "max", "high", "low", "extra"].map((value) => ({
+        ...primary,
+        options: [{ id: "thinking", value }],
+      })),
+      { ...primary, instanceId: ProviderInstanceId.make("omp") },
+      neon("extra"),
       neon("high"),
       neon("medium"),
       neon("xhigh"),
@@ -200,6 +240,7 @@ describe("Paperclip admission and persisted run policy", () => {
         ],
       },
     ]) {
+      expect(allowedPrimary(banned)).toBe(false);
       expect(allowedThreadSelection(child, banned)).toBe(false);
     }
     expect(allowedPrimary(neon("medium"))).toBe(false);
@@ -211,14 +252,19 @@ describe("Paperclip admission and persisted run policy", () => {
     const ohmypi = { driverKind: ProviderDriverKind.make("ohmypi") };
     const pi = { driverKind: ProviderDriverKind.make("pi") };
     const unresolved = { driverKind: undefined };
-    expect(matchesPrimary(start, neon("high"), antigravity)).toBe(true);
+    const claim = {
+      ...start,
+      primary: { ...primary, providerInstanceId: primary.instanceId, options: primary.options! },
+    };
+    expect(matchesPrimary(claim, primary, ohmypi)).toBe(true);
+    expect(matchesPrimary(start, neon("high"), antigravity)).toBe(false);
     expect(matchesPrimary(start, neon("high"), pi)).toBe(false);
     expect(matchesPrimary(start, neon("high"), unresolved)).toBe(false);
     expect(matchesPrimary(start, omp("sol", "high"), ohmypi)).toBe(false);
     expect(matchesPrimary(start, undefined, unresolved)).toBe(false);
-    expect(allowedChild(omp("sol", "high"), ohmypi)).toBe(true);
-    expect(allowedChild(omp("sol", "high"), pi)).toBe(false);
-    expect(allowedChild(omp("sol", "high"), unresolved)).toBe(false);
+    expect(allowedChild(primary, ohmypi)).toBe(true);
+    expect(allowedChild(primary, pi)).toBe(false);
+    expect(allowedChild(primary, unresolved)).toBe(false);
   });
 
   it.effect("binds checkout authorization to project identity, revision and canonical path", () =>

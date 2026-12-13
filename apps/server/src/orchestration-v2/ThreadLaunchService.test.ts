@@ -130,8 +130,8 @@ const adapter = {
 
 const paperclipSelection = {
   instanceId: ProviderInstanceId.make("ohmypi"),
-  model: "openai-codex/gpt-6.2-sol",
-  options: [{ id: "thinking", value: "high" }],
+  model: "openai-codex/gpt-6.3-astra",
+  options: [{ id: "thinking", value: "medium" }],
 } as const;
 const paperclipAdapter = {
   ...adapter,
@@ -983,6 +983,7 @@ it.effect("rejects Paperclip title regeneration but permits a literal rename", (
         title: "Supplied Paperclip title",
         generateTitle: true,
         modelSelection: paperclipSelection,
+        runtimeMode: "approval-required",
         paperclipPolicy: {
           rootThreadId,
           projectId,
@@ -1045,6 +1046,7 @@ it.effect.each([false, true])(
           message: "Start",
         }),
         modelSelection: paperclipSelection,
+        runtimeMode: "approval-required" as const,
         paperclipPolicy: admission,
       };
       const { initialMessage: _message, ...draft } = retry;
@@ -1084,6 +1086,62 @@ it.effect.each([false, true])(
     }).pipe(Effect.scoped, Effect.provide(harness.layer));
   },
 );
+
+it.effect("binds a Paperclip high implementation to one snapshot and one initial run", () => {
+  const harness = makeHarness({ adapters: [paperclipAdapter], workspaceRoot: process.cwd() });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const rootThreadId = ThreadId.make("paperclip-high");
+    const primary = { ...paperclipSelection, options: [{ id: "thinking", value: "high" }] };
+    const policy = {
+      rootThreadId,
+      projectId,
+      primary,
+      workspaceRoot: process.cwd(),
+      projectUpdatedAt: project.updatedAt,
+      taskSnapshot: "ab".repeat(32),
+    };
+    const input = {
+      ...launchInput({ command: rootThreadId, thread: rootThreadId }),
+      runtimeMode: "approval-required" as const,
+      modelSelection: primary,
+      paperclipPolicy: policy,
+      initialMessage: {
+        messageId: MessageId.make(rootThreadId),
+        text: "Fix the race",
+        attachments: [],
+      },
+    };
+    const accepted = yield* launches.launch(input);
+    const replay = yield* launches.launch(input);
+    assert.equal(replay.projection.runs[0]?.id, accepted.projection.runs[0]?.id);
+    for (const changed of [
+      { ...input, paperclipPolicy: { ...policy, taskSnapshot: "cd".repeat(32) } },
+      { ...input, modelSelection: paperclipSelection },
+      { ...input, runtimeMode: "full-access" as const },
+      { ...input, paperclipPolicy: { ...policy, canDelegate: true } },
+    ]) {
+      const error = yield* launches.launch(changed).pipe(Effect.flip);
+      assert.include(String(error.cause), "must match the admitted thread");
+    }
+    const denied = yield* threads
+      .dispatch({
+        type: "message.dispatch",
+        threadId: rootThreadId,
+        commandId: CommandId.make("later"),
+        messageId: MessageId.make("later"),
+        text: "Continue",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+      })
+      .pipe(Effect.provideService(AuthorizedMessageThread, rootThreadId), Effect.flip);
+    assert.equal(denied._tag, "OrchestratorCommandRejectedError");
+    assert.lengthOf((yield* threads.getThreadProjection(rootThreadId)).runs, 1);
+  }).pipe(Effect.scoped, Effect.provide(harness.layer));
+});
 
 it.effect("cannot commit an admitted launch across a missing-folder repair", () =>
   Effect.gen(function* () {
@@ -1181,6 +1239,7 @@ it.effect("cannot commit an admitted launch across a missing-folder repair", () 
         .launch({
           ...launchInput({ command: "paperclip-launch-after-repair", thread: rootThreadId }),
           modelSelection: paperclipSelection,
+          runtimeMode: "approval-required",
           paperclipPolicy: {
             rootThreadId,
             projectId,
@@ -1217,6 +1276,7 @@ it.effect.each(["unknown", "substituted"] as const)(
         .launch({
           ...launchInput({ command: `paperclip-driver-${kind}`, thread: rootThreadId }),
           modelSelection: paperclipSelection,
+          runtimeMode: "approval-required",
           paperclipPolicy: {
             rootThreadId,
             projectId,
@@ -1247,6 +1307,7 @@ it.effect("refuses external Paperclip messages but accepts trusted wakes and ord
       yield* launches.launch({
         ...launchInput({ command: "paperclip-intake-create", thread: rootThreadId }),
         modelSelection: paperclipSelection,
+        runtimeMode: "approval-required",
         paperclipPolicy: {
           rootThreadId,
           projectId,

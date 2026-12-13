@@ -244,6 +244,7 @@ const launchThread = (requiresAdmission: boolean) =>
             scope.client === undefined ||
             scope.client.linked === true ||
             input.scratch === true ||
+            (input.runtimeMode !== undefined && input.runtimeMode !== Paperclip.runtimeMode) ||
             (input.workspaceStrategy !== undefined && input.workspaceStrategy.type !== "root") ||
             !Paperclip.matchesPrimary(admission, admittedSelection, { driverKind }))
         ) {
@@ -264,6 +265,12 @@ const launchThread = (requiresAdmission: boolean) =>
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
         const attachments = input.attachments ?? [];
+        if (admission?.taskSnapshot !== undefined && !input.message?.trim()) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "A Paperclip implementation launch requires an initial message.",
+          });
+        }
         if (
           admission === undefined &&
           input.generateTitle === true &&
@@ -361,10 +368,14 @@ const launchThread = (requiresAdmission: boolean) =>
             (launched.paperclipPolicy === undefined ||
               launched.deletedAt !== null ||
               launched.worktreePath !== null ||
+              launched.runtimeMode !== Paperclip.runtimeMode ||
               launched.paperclipPolicy.rootThreadId !== threadId ||
               launched.paperclipPolicy.projectId !== admission.projectId ||
               launched.paperclipPolicy.projectUpdatedAt !== admission.projectUpdatedAt ||
               launched.paperclipPolicy.workspaceRoot !== admission.workspaceRoot ||
+              (launched.paperclipPolicy.canDelegate === true) !==
+                (admission.canDelegate === true) ||
+              launched.paperclipPolicy.taskSnapshot !== admission.taskSnapshot ||
               !Paperclip.matchesPrimary(admission, launched.paperclipPolicy.primary, {
                 driverKind,
               }) ||
@@ -683,19 +694,25 @@ const launchThread = (requiresAdmission: boolean) =>
           });
         }
         let startedRuntimeMode =
-          projectDefaults !== undefined && input.runtimeMode === undefined
-            ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
-                Effect.orElseSucceed(() => runtimeMode),
-              )
-            : runtimeMode;
+          admission !== undefined
+            ? yield* resolveRuntimeMode(runtimeMode, Paperclip.runtimeMode)
+            : projectDefaults !== undefined && input.runtimeMode === undefined
+              ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
+                  Effect.orElseSucceed(() => runtimeMode),
+                )
+              : runtimeMode;
         if (!replaying) {
           const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-          startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
-            modelSelection,
-            supportedRuntimeModes: providers.find(
-              (provider) => provider.instanceId === modelSelection.instanceId,
-            )?.supportedRuntimeModes,
-          });
+          startedRuntimeMode = yield* resolveRuntimeMode(
+            startedRuntimeMode,
+            admission ? Paperclip.runtimeMode : input.runtimeMode,
+            {
+              modelSelection,
+              supportedRuntimeModes: providers.find(
+                (provider) => provider.instanceId === modelSelection.instanceId,
+              )?.supportedRuntimeModes,
+            },
+          );
         }
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
@@ -722,6 +739,10 @@ const launchThread = (requiresAdmission: boolean) =>
                   projectUpdatedAt: admission.projectUpdatedAt,
                   workspaceRoot: admission.workspaceRoot,
                   primary: modelSelection,
+                  ...(admission.canDelegate === true ? { canDelegate: true } : {}),
+                  ...(admission.taskSnapshot === undefined
+                    ? {}
+                    : { taskSnapshot: admission.taskSnapshot }),
                 },
               }),
           modelSelection,

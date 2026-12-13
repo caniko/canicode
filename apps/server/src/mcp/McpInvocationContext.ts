@@ -38,6 +38,7 @@ export interface McpThreadCaller {
   readonly operatorRequestRunId?: RunId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  readonly coordinator?: boolean;
 }
 
 export interface McpClientCaller {

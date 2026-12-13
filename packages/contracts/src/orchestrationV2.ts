@@ -563,6 +563,11 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+export const PaperclipTaskSnapshot = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{64}$/),
+  Schema.isMaxLength(64),
+);
+
 /** Server-stamped provenance retained across retries and restarts. */
 export const OrchestrationV2PaperclipPolicy = Schema.Struct({
   rootThreadId: ThreadId,
@@ -570,6 +575,8 @@ export const OrchestrationV2PaperclipPolicy = Schema.Struct({
   projectUpdatedAt: TrimmedNonEmptyString,
   workspaceRoot: TrimmedNonEmptyString,
   primary: ModelSelection,
+  canDelegate: Schema.optional(Schema.Boolean),
+  taskSnapshot: Schema.optional(PaperclipTaskSnapshot),
 });
 export type OrchestrationV2PaperclipPolicy = typeof OrchestrationV2PaperclipPolicy.Type;
 

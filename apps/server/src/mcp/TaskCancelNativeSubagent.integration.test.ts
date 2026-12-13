@@ -549,13 +549,15 @@ const cancelBackgroundOnlyTask = (
           issuedAt: 1,
         };
         if (cancelAt === "delegate") {
-          // The child's run settled while its native subagent still runs, and that subagent delegates.
+          // A surviving native subagent cannot turn a leaf into a coordinator.
           const childScope: McpInvocationScope = {
             ...scope,
             thread: { ...scope.thread!, threadId: task.childThreadId! },
           };
-          const delegated = yield* service.delegateTask(childScope, { task: "Reply OK." });
-          assert.equal(delegated.status, "starting");
+          const rejection = yield* Effect.flip(
+            service.delegateTask(childScope, { task: "Reply OK." }),
+          );
+          assert.equal(rejection.message, "DELEGATION_DENIED");
           return undefined;
         }
         const before = yield* service.taskStatus(scope, task.id);
@@ -718,6 +720,6 @@ it.effect("task_cancel stops a remote descendant without reacquiring its parent 
   cancelBackgroundOnlyTask("command", { remote: true }),
 );
 
-it.effect("a native background subagent delegates after its parent's run completes", () =>
+it.effect("a background subagent cannot delegate after its parent's run completes", () =>
   cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate" }),
 );

@@ -95,7 +95,10 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
     "Start a child agent with only `task`, no parent history. Use `target.projectId` for another registered project and `isolation:'worktree'` for a separate checkout. Keep `taskId` for status and cancellation. No secrets in `task`.",
-  parameters: OrchestratorMcpDelegateTaskInput,
+  parameters: Schema.Struct({
+    ...OrchestratorMcpDelegateTaskInput.fields,
+    task: Schema.optional(OrchestratorMcpDelegateTaskInput.fields.task),
+  }),
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",

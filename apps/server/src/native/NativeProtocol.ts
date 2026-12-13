@@ -22,6 +22,33 @@ export const health = Schema.Struct({
   sqliteVacuum: Schema.optional(Schema.Boolean),
   sqliteHardDeleteThread: Schema.optional(Schema.Boolean),
 });
+export const coreDecision = Schema.Struct({
+  decision: Schema.Literals(["allow", "rewrite", "deny", "block", "ack", "follow_up", "error"]),
+  code: Schema.String,
+  result: Schema.Unknown,
+  implementation: Schema.Literals(["declarative", "stdio_rpc", "builtin"]),
+});
+export const wireEndpoint = Schema.Struct({
+  sessionId: Schema.String,
+  baseUrl: Schema.String,
+  token: Schema.String,
+  version: Schema.String,
+  config: Schema.String,
+});
+export const wireTurn = Schema.Struct({
+  failure: Schema.NullOr(Schema.String),
+  effectiveEffort: Schema.NullOr(Schema.String),
+  visualHeuristic: Schema.NullOr(Schema.String),
+  usage: Schema.NullOr(
+    Schema.Struct({
+      inputTokens: Schema.NullOr(Schema.Int),
+      outputTokens: Schema.NullOr(Schema.Int),
+      cachedReadTokens: Schema.NullOr(Schema.Int),
+      cachedWriteTokens: Schema.NullOr(Schema.Int),
+      thoughtTokens: Schema.NullOr(Schema.Int),
+    }),
+  ),
+});
 export const sqliteHardDeleteThread = Schema.Struct({
   removed: Schema.Int,
   invalidOwnership: Schema.Boolean,

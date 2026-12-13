@@ -22,6 +22,7 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly coordinator?: boolean;
   readonly toolPolicy?: "wrapped";
   readonly issueWrappedCredential?: boolean;
   readonly operatorRequestCreateFor?: {
@@ -150,6 +151,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           ...(runId === undefined ? {} : { operatorRequestRunId: runId }),
           subagent: request.subagent === true,
+          ...(request.coordinator === true ? { coordinator: true } : {}),
         },
         client: undefined,
         capabilities: new Set<McpInvocationContext.McpCapability>(

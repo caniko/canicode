@@ -196,6 +196,7 @@ const clientLaunchHarness = (input: {
                 id: launch.threadId,
                 projectId: launch.projectId,
                 modelSelection: launch.modelSelection,
+                runtimeMode: launch.runtimeMode,
                 paperclipPolicy: launch.paperclipPolicy,
                 deletedAt: null,
               } as unknown as OrchestrationV2ThreadShell),
@@ -303,6 +304,8 @@ it.effect("only starts dispatch for a matching, allowed Paperclip admission", ()
       model: "openai-codex/gpt-6.2-astra",
       options: [{ id: "thinking", value: "xhigh" }],
     };
+    const current = { ...sol, model: "openai-codex/gpt-6.3-astra" };
+    const untagged = { ...current };
     const attempt = Effect.fnUntraced(function* (
       model: ModelSelection,
       admitted: ModelSelection,
@@ -311,6 +314,7 @@ it.effect("only starts dispatch for a matching, allowed Paperclip admission", ()
       paperclipDriver?: "codex",
       replay = false,
       omitAdmission = false,
+      requestedMode?: RuntimeMode,
     ) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = detachedFrom ? [detachedFrom] : [];
       const preparations: ThreadLaunch.ThreadLaunchPreparationInput[] = [];
@@ -360,8 +364,9 @@ it.effect("only starts dispatch for a matching, allowed Paperclip admission", ()
         projectId,
         title: "Keep This",
         message: "do the work",
+        ...(requestedMode === undefined ? {} : { runtimeMode: requestedMode }),
         generateTitle: true,
-        ...(model === neon ? {} : { tags: ["operations", "paperclip", "operations"] }),
+        ...(model === untagged ? {} : { tags: ["operations", "paperclip", "operations"] }),
         modelSelection: model,
       };
       const submit = toolkit
@@ -384,25 +389,44 @@ it.effect("only starts dispatch for a matching, allowed Paperclip admission", ()
       return { result, launch: launched[detachedFrom === undefined ? 0 : 1] };
     });
     for (const model of [neon, sol, astra]) {
+      expect((yield* attempt(model, model)).launch).toBeUndefined();
+    }
+    for (const model of [current, untagged]) {
       const { launch, result } = yield* attempt(model, model);
       expect(launch, JSON.stringify(result)).toBeDefined();
       expect(launch?.paperclipPolicy?.primary).toEqual(model);
+      expect(launch?.runtimeMode).toBe("approval-required");
       expect(launch?.title).toBe("Keep This");
       expect(launch?.workspaceStrategy).toEqual({ type: "root" });
-      expect(launch?.tags).toEqual(model === neon ? ["paperclip"] : ["operations", "paperclip"]);
+      expect(launch?.tags).toEqual(
+        model === untagged ? ["paperclip"] : ["operations", "paperclip"],
+      );
       expect(launch?.generateTitle).toBeUndefined();
     }
-    yield* attempt(neon, neon, {}, undefined, undefined, true);
-    const unsigned = yield* attempt(neon, neon, {}, undefined, undefined, false, true);
+    yield* attempt(current, current, {}, undefined, undefined, true);
+    const high = { ...current, options: [{ id: "thinking", value: "high" }] };
+    const taskSnapshot = "ab".repeat(32);
+    const implementation = yield* attempt(high, high, { taskSnapshot }, undefined, undefined, true);
+    expect(implementation.launch?.paperclipPolicy?.taskSnapshot).toBe(taskSnapshot);
+    expect(implementation.launch?.runtimeMode).toBe("approval-required");
+    for (const mode of ["full-access", "auto", "auto-accept-edits"] as const) {
+      expect(
+        (yield* attempt(high, high, { taskSnapshot }, undefined, undefined, false, false, mode))
+          .launch,
+      ).toBeUndefined();
+    }
+    expect((yield* attempt(high, high)).launch).toBeUndefined();
+    expect((yield* attempt(current, high, { taskSnapshot })).launch).toBeUndefined();
+    const unsigned = yield* attempt(current, current, {}, undefined, undefined, false, true);
     expect(unsigned.launch).toBeUndefined();
     expect(unsigned.result).toMatchObject([
       { isFailure: true, result: { code: "capability_denied" } },
     ]);
-    const { launch: root } = yield* attempt(neon, neon);
+    const { launch: root } = yield* attempt(current, current);
     expect(root).toBeDefined();
-    expect((yield* attempt(neon, neon, {}, root)).launch).toBeUndefined();
-    expect((yield* attempt(neon, sol)).launch).toBeUndefined();
-    expect((yield* attempt(neon, neon, {}, undefined, "codex")).launch).toBeUndefined();
+    expect((yield* attempt(current, current, {}, root)).launch).toBeUndefined();
+    expect((yield* attempt(current, sol)).launch).toBeUndefined();
+    expect((yield* attempt(current, current, {}, undefined, "codex")).launch).toBeUndefined();
     for (const effort of [undefined, "medium", "xhigh", "max"]) {
       const { options: _, ...selection } = neon;
       const banned =
@@ -414,11 +438,13 @@ it.effect("only starts dispatch for a matching, allowed Paperclip admission", ()
     const hydrogen = { ...neon, model: "gemini-4-hydrogen" };
     expect((yield* attempt(hydrogen, hydrogen)).launch).toBeUndefined();
     expect(
-      (yield* attempt(neon, neon, { projectId: ProjectId.make("wrong-project") })).launch,
+      (yield* attempt(current, current, { projectId: ProjectId.make("wrong-project") })).launch,
     ).toBeUndefined();
-    expect((yield* attempt(neon, neon, { projectUpdatedAt: "changed" })).launch).toBeUndefined();
     expect(
-      (yield* attempt(neon, neon, { workspaceRoot: "/different-checkout" })).launch,
+      (yield* attempt(current, current, { projectUpdatedAt: "changed" })).launch,
+    ).toBeUndefined();
+    expect(
+      (yield* attempt(current, current, { workspaceRoot: "/different-checkout" })).launch,
     ).toBeUndefined();
   }),
 );

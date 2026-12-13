@@ -1325,7 +1325,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   } as unknown as OrchestrationV2ThreadProjection;
 
   it.effect(
-    "Paperclip delegation validates Sol/Astra and only acknowledges terminal blocking replays",
+    "Paperclip delegation validates the admitted Astra target and only acknowledges terminal blocking replays",
     () =>
       Effect.gen(function* () {
         const { derive } = yield* Effect.promise(
@@ -1337,25 +1337,31 @@ describe("OrchestratorMcpService provider resolution", () => {
           model: "gemini-4-neon",
           options: [{ id: "thought_level", value: "high" }],
         };
-        const parent = parentProjection([], neon);
+        const primary = {
+          instanceId: ompInstanceId,
+          model: "openai-codex/gpt-6.3-astra",
+          options: [{ id: "thinking", value: "medium" }],
+        };
+        const parent = parentProjection([], primary);
         const paperclipPolicy = {
           rootThreadId: parentThreadId,
           projectId,
           projectUpdatedAt: "test-revision",
           workspaceRoot: "/checkout",
-          primary: neon,
+          primary,
+          canDelegate: true,
         };
         const active = {
           ...parent,
           thread: { ...parent.thread, paperclipPolicy },
           runs: parent.runs.map((run) => ({
             ...run,
-            providerInstanceId: antigravityInstanceId,
+            providerInstanceId: ompInstanceId,
           })),
         };
         const paperclipScope = {
           ...scope,
-          thread: { ...scope.thread!, providerInstanceId: antigravityInstanceId },
+          thread: { ...scope.thread!, providerInstanceId: ompInstanceId },
         };
         const dispatched: Array<string> = [];
         const receipts = new Map<string, OrchestrationV2ThreadProjection["subagents"][number]>();
@@ -1375,10 +1381,11 @@ describe("OrchestratorMcpService provider resolution", () => {
           model: "openai-codex/gpt-6.2-astra",
           options: [{ id: "thinking", value: "xhigh" }],
         };
+        const current = { ...sol, model: primary.model };
         const snapshot = providerSnapshot({
           instanceId: ompInstanceId,
           driver: ProviderDriverKind.make("ohmypi"),
-          model: sol.model,
+          model: primary.model,
         });
         const deps = Layer.mergeAll(
           NodeServices.layer,
@@ -1488,6 +1495,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           const args = { task: "Review", mode: "async" as const };
           for (const target of [
             undefined,
+            sol,
+            astra,
             ...["medium", "xhigh", "max"].map((value) => ({
               providerInstanceId: antigravityInstanceId,
               model: neon.model,
@@ -1510,7 +1519,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const rejectedWorktree = yield* service
             .delegateTask(paperclipScope, {
               ...args,
-              target: sol,
+              target: current,
               isolation: "worktree",
             })
             .pipe(Effect.flip);
@@ -1518,18 +1527,18 @@ describe("OrchestratorMcpService provider resolution", () => {
           const rejectedProject = yield* service
             .delegateTask(paperclipScope, {
               ...args,
-              target: { ...sol, projectId: ProjectId.make("sibling") },
+              target: { ...current, projectId: ProjectId.make("sibling") },
             })
             .pipe(Effect.flip);
           assert.equal(rejectedProject.code, "capability_denied");
           const accepted = yield* service.delegateTask(paperclipScope, {
             ...args,
-            target: sol,
+            target: current,
             clientRequestId: "sol-receipt",
           });
           yield* service.delegateTask(paperclipScope, {
             ...args,
-            target: astra,
+            target: current,
             clientRequestId: "astra-receipt",
           });
           const replay = yield* service.delegateTask(paperclipScope, {
@@ -1581,7 +1590,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const concurrent = yield* service.delegateTask(paperclipScope, {
             ...args,
             mode: "wait",
-            target: sol,
+            target: current,
             clientRequestId: "sol-receipt",
           });
           assert.equal(concurrent.taskId, accepted.taskId);
@@ -1603,7 +1612,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             "delegated_task.completion-delivery.acknowledge",
             "delegated_task.request",
           ]);
-          assert.deepEqual(dispatched, [sol.model, astra.model]);
+          assert.deepEqual(dispatched, [current.model, current.model]);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(deps))));
       }),
   );
@@ -2111,7 +2120,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           for (const provider of providers) {
             assert.deepEqual(
               byId.get(provider.instanceId)?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              byId.get(provider.instanceId)?.canRunChildTask
+                ? provider.models.map((model) => model.slug)
+                : [],
             );
           }
 
@@ -2133,7 +2144,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               refreshed.providers
                 .find((entry) => entry.providerInstanceId === provider.instanceId)
                 ?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              byId.get(provider.instanceId)?.canRunChildTask
+                ? provider.models.map((model) => model.slug)
+                : [],
             );
           }
 
@@ -2270,6 +2283,12 @@ describe("OrchestratorMcpService provider resolution", () => {
                     ),
                 }),
                 ServerSettings.layerTest({
+                  providerInstances: {
+                    [opencodeInstanceId]: {
+                      driver: ProviderDriverKind.make("opencode"),
+                      enabled: true,
+                    },
+                  },
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
                     { provider: opencodeInstanceId, model: "oc/m10" },
@@ -2292,6 +2311,19 @@ describe("OrchestratorMcpService provider resolution", () => {
           ),
         ),
       );
+
+    it.effect("C1-08 unavailable routes expose a blocker, not substitute targets", () =>
+      Effect.gen(function* () {
+        const result = yield* capabilitiesWith(
+          undefined,
+          catalog.map((provider, i) => (i === 0 ? { ...provider, enabled: false } : provider)),
+        );
+        const [blocked, available] = result.providers;
+        assert.ok(blocked && !blocked.canRunChildTask && blocked.constraints.length > 0);
+        assert.deepEqual(blocked.models, []);
+        assert.ok(available?.canRunChildTask && available.models.length > 0);
+      }),
+    );
 
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
       capabilities.providers.map((provider) => ({
@@ -4010,7 +4042,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             { id: "serviceTier", value: "priority" },
           ],
         } as const;
-        const override = [{ id: "reasoningEffort", value: "max" }] as const;
+        const override = [{ id: "reasoningEffort", value: "medium" }] as const;
         const cases = [
           {
             name: "partial override",
@@ -4045,7 +4077,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
           {
             name: "change provider with override",
-            target: { providerInstanceId: peerId, options: { reasoningEffort: "max" } },
+            target: { providerInstanceId: peerId, options: { reasoningEffort: "medium" } },
             expected: { instanceId: peerId, model: inherited.model, options: override },
           },
           {
@@ -4200,6 +4232,16 @@ describe("OrchestratorMcpService provider resolution", () => {
             const service = yield* OrchestratorMcpService.OrchestratorMcpService;
             const capabilities = yield* service.capabilities(scope);
             assert.deepEqual(capabilities.inheritedOptions, inherited.options);
+            if (testCase.name === "partial override") {
+              const denied = yield* Effect.flip(
+                service.delegateTask(scope, {
+                  task: "Review the change.",
+                  target: yield* decodeTarget({ options: { reasoningEffort: "max" } }),
+                }),
+              );
+              assert.equal(denied.message, "AUTHORIZATION_REQUIRED");
+              assert.deepEqual(commands, []);
+            }
             yield* service.delegateTask(scope, {
               task: "Review the change.",
               target: yield* decodeTarget(testCase.target),
@@ -4577,7 +4619,7 @@ describe("OrchestratorMcpService thread lookup", () => {
         const workspaceRoot = process.cwd();
         const primary = {
           instanceId: ProviderInstanceId.make("ohmypi"),
-          model: "openai-codex/gpt-6.2-sol",
+          model: "openai-codex/gpt-6.3-astra",
           options: [{ id: "thinking", value: "medium" }],
         };
         const launched = liveThreadShell(ThreadId.make(`mcp:${bareId}`));

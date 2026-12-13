@@ -11,10 +11,12 @@ import {
   type OrchestrationV2PaperclipPolicy,
   PaperclipAdmissionRequestId,
   PaperclipAdmissionThreadId,
+  PaperclipTaskSnapshot,
   ProjectId,
   type ProviderDriverKind,
   ProviderInstanceId,
   ProviderOptionSelections,
+  RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -23,6 +25,11 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+
+import route from "../../../../native/canicode-native/src/paperclip-routes.json" with { type: "json" };
+
+// A ceiling, not evidence that the underlying adapter enforces read-only isolation.
+export const runtimeMode = Schema.decodeUnknownSync(RuntimeMode)(route.runtimeMode);
 
 export const admissionHeader = "canicode-paperclip-admission";
 export const admittedLaunchTool = "t3_paperclip_thread_launch";
@@ -92,13 +99,19 @@ const binding = Schema.Struct({
     options: ProviderOptionSelections,
   }),
   requestId: PaperclipAdmissionRequestId,
+  canDelegate: Schema.optional(Schema.Boolean),
   expiresAt: Schema.Int,
 });
 const Admission = Schema.Union([
-  Schema.Struct({ ...binding.fields, action: Schema.Literal("start") }),
+  Schema.Struct({
+    ...binding.fields,
+    action: Schema.Literal("start"),
+    taskSnapshot: Schema.optional(PaperclipTaskSnapshot),
+  }),
   Schema.Struct({
     ...binding.fields,
     action: Schema.Literal("send"),
+    taskSnapshot: Schema.optional(Schema.Never),
     threadId: PaperclipAdmissionThreadId,
   }),
 ]);
@@ -127,14 +140,13 @@ export function verifyAdmission(
     return undefined;
   }
   const decoded = decodeAdmission(Buffer.from(payload, "base64url").toString("utf8"));
-  if (
-    decoded._tag === "None" ||
-    decoded.value.expiresAt <= now ||
-    decoded.value.expiresAt > now + 300
-  ) {
-    return undefined;
-  }
-  return decoded.value;
+  if (decoded._tag === "None") return undefined;
+  const admission = decoded.value;
+  return admission.expiresAt > now &&
+    admission.expiresAt <= now + 300 &&
+    allowedPrimary(admittedSelection(admission), undefined, admission)
+    ? admission
+    : undefined;
 }
 
 class InvalidAdmissionPublicKey extends Schema.TaggedError<
@@ -211,35 +223,45 @@ export const authenticateAdmission = Effect.fn("PaperclipDispatchPolicy.authenti
 
 type CheckedDriver = { readonly driverKind: ProviderDriverKind | undefined };
 
+function matchesRoute(
+  selection: ModelSelection | undefined,
+  effort: string,
+  driver?: CheckedDriver,
+): boolean {
+  const option = selection?.options?.[0];
+  return (
+    selection?.instanceId === route.provider &&
+    selection.model === route.model &&
+    selection.options?.length === 1 &&
+    option?.id === route.option &&
+    option.value === effort &&
+    (driver === undefined || driver.driverKind === route.driver)
+  );
+}
+
 export function allowedChild(
   selection: ModelSelection | undefined,
   driver?: CheckedDriver,
 ): boolean {
-  if (selection?.instanceId !== "ohmypi" || selection.options?.length !== 1) return false;
-  const option = selection.options[0];
-  if (option?.id !== "thinking") return false;
-  const effort = option.value;
-  return (
-    ((selection.model === "openai-codex/gpt-6.2-sol" &&
-      (effort === "low" || effort === "medium" || effort === "high")) ||
-      (selection.model === "openai-codex/gpt-6.2-astra" && effort === "xhigh")) &&
-    (driver === undefined || driver.driverKind === "ohmypi")
-  );
+  return matchesRoute(selection, route.effort, driver);
 }
 
 export function allowedPrimary(
   selection: ModelSelection | undefined,
   driver?: CheckedDriver,
+  policy?: Pick<OrchestrationV2PaperclipPolicy, "taskSnapshot" | "canDelegate">,
 ): boolean {
-  return (
-    allowedChild(selection, driver) ||
-    (selection?.instanceId === "antigravity" &&
-      selection.model === "gemini-4-neon" &&
-      selection.options?.length === 1 &&
-      selection.options[0]?.id === "thought_level" &&
-      selection.options[0]?.value === "high" &&
-      (driver === undefined || driver.driverKind === "antigravity"))
-  );
+  return policy?.taskSnapshot === undefined
+    ? allowedChild(selection, driver)
+    : policy.canDelegate !== true && matchesRoute(selection, route.justifiedEffort, driver);
+}
+
+function admittedSelection(admission: Admission): ModelSelection {
+  return {
+    instanceId: admission.primary.providerInstanceId,
+    model: admission.primary.model,
+    options: admission.primary.options,
+  };
 }
 
 export function matchesPrimary(
@@ -249,12 +271,8 @@ export function matchesPrimary(
 ): selection is ModelSelection {
   return (
     selection !== undefined &&
-    allowedPrimary(selection, driver) &&
-    modelSelectionsEqual(selection, {
-      instanceId: admission.primary.providerInstanceId,
-      model: admission.primary.model,
-      options: admission.primary.options,
-    })
+    allowedPrimary(selection, driver, admission) &&
+    modelSelectionsEqual(selection, admittedSelection(admission))
   );
 }
 
@@ -268,9 +286,14 @@ export function allowedThreadSelection(
 ): boolean {
   const policy = thread.paperclipPolicy;
   if (policy === undefined) return true;
-  return thread.id === policy.rootThreadId
-    ? allowedPrimary(selection, driver) && modelSelectionsEqual(policy.primary, selection)
-    : allowedChild(selection, driver);
+  return (
+    modelSelectionsEqual(policy.primary, selection) &&
+    (thread.id === policy.rootThreadId
+      ? allowedPrimary(selection, driver, policy)
+      : policy.taskSnapshot === undefined &&
+        policy.canDelegate === true &&
+        allowedChild(selection, driver))
+  );
 }
 
 export const matchesCheckout = Effect.fn("PaperclipDispatchPolicy.matchesCheckout")(

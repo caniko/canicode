@@ -26,7 +26,12 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.delegateTask(scope, input);
+      if (!input.task && !input.children?.length)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Provide task or children.",
+        });
+      return yield* service.delegateTask(scope, { ...input, task: input.task ?? "" });
     }),
   ),
   task_status: McpToolAccess.actsAsCaller(({ taskId }) =>

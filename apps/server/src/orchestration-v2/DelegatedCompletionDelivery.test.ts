@@ -117,8 +117,8 @@ const providerInstance = {
 } satisfies ProviderInstance;
 const paperclipSelection = {
   instanceId: ProviderInstanceId.make("ohmypi"),
-  model: "openai-codex/gpt-6.2-sol",
-  options: [{ id: "thinking", value: "high" }],
+  model: "openai-codex/gpt-6.3-astra",
+  options: [{ id: "thinking", value: "medium" }],
 } satisfies ModelSelection;
 const paperclipInstance = {
   ...providerInstance,
@@ -1801,6 +1801,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           projectUpdatedAt: DateTime.formatIso(now),
           workspaceRoot: `/workspace/${projectId}`,
           primary: paperclipSelection,
+          canDelegate: true,
         };
         yield* seedParentWithTerminalTask({
           threadId: parentThreadId,
@@ -2221,6 +2222,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
                     projectUpdatedAt: DateTime.formatIso(now),
                     workspaceRoot: `/workspace/${projectId}`,
                     primary: paperclipSelection,
+                    canDelegate: true,
                   },
                 };
           yield* seedParentWithTerminalTask({
@@ -3549,6 +3551,7 @@ it.layer(layerPaperclipTest)("Paperclip delegation", (it) => {
           projectUpdatedAt: DateTime.formatIso(now),
           workspaceRoot: "/checkout",
           primary: paperclipSelection,
+          canDelegate: true,
         },
         now,
       });
@@ -3648,6 +3651,7 @@ it.layer(layerPaperclipTest)("Paperclip delegation", (it) => {
           projectUpdatedAt: DateTime.formatIso(now),
           workspaceRoot: "/checkout",
           primary: paperclipSelection,
+          canDelegate: true,
         };
         yield* seedParentWithTerminalTask({
           threadId: parentThreadId,

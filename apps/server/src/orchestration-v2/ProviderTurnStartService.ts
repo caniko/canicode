@@ -9,7 +9,7 @@ import {
   latestProviderTurnForAttempt,
   withMessageSenderNote,
   type CheckpointId,
-  type MessageId,
+  MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -904,9 +904,17 @@ export const layer: Layer.Layer<
         );
         if (
           projection.thread.worktreePath !== null ||
+          projection.thread.runtimeMode !== Paperclip.runtimeMode ||
           run.providerInstanceId !== run.modelSelection.instanceId ||
           providerThread.providerInstanceId !== run.providerInstanceId ||
           driverKind !== providerThread.driver ||
+          (paperclipPolicy.taskSnapshot !== undefined &&
+            (run.ordinal !== 1 ||
+              run.userMessageId !== MessageId.make(projection.thread.id) ||
+              attempt.reason !== "initial" ||
+              run.manualContinuationOfRunId !== undefined ||
+              providerThread.nativeThreadRef !== null ||
+              !modelSelectionsEqual(run.modelSelection, projection.thread.modelSelection))) ||
           !Paperclip.allowedThreadSelection(projection.thread, run.modelSelection, {
             driverKind,
           }) ||

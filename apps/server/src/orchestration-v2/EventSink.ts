@@ -15,6 +15,8 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
+import { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
+import { CoreSink } from "./CoreSink.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -91,6 +93,7 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
   );
 
 export interface EventSinkV2Shape {
+  readonly core: Effect.Effect<CoreSink>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
     source: Stream.Stream<A, E, R>,
@@ -294,6 +297,11 @@ const layerBase: Layer.Layer<
   EventSinkV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const core = new CoreSink(
+      sql,
+      Option.getOrUndefined(yield* Effect.serviceOption(CanicodeNativeClient)),
+    );
+    const lifetime = yield* Effect.scope;
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -332,12 +340,20 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
     ) =>
-      runOutcomes
-        .record(outcomes)
-        .pipe(
-          Effect.andThen(eventStore.publishCommitted(events)),
-          Effect.andThen(publishLiveEvents(events)),
-        );
+      runOutcomes.record(outcomes).pipe(
+        Effect.andThen(
+          events.some(({ event }) => event.type === "run.updated" && event.payload.completedAt)
+            ? core.observe(events).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logError("Control-plane observation failed", { cause }),
+                ),
+                Effect.forkIn(lifetime),
+              )
+            : Effect.void,
+        ),
+        Effect.andThen(eventStore.publishCommitted(events)),
+        Effect.andThen(publishLiveEvents(events)),
+      );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
@@ -468,6 +484,20 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        for (const { event } of storedEvents) {
+          // A capture commits repository snapshots before the root. Only the root advances the session.
+          if (
+            event.type === "checkpoint.captured" &&
+            storedEvents.some(
+              ({ event: run }) =>
+                run.type === "run.updated" &&
+                run.payload.id === event.payload.runId &&
+                run.payload.checkpointId !== event.payload.id,
+            )
+          )
+            continue;
+          yield* core.project(event);
+        }
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });
@@ -811,6 +841,10 @@ const layerBase: Layer.Layer<
     const commitCommandEffect = Effect.fn("orchestrationV2.EventSink.commitCommand")(function* (
       input: Parameters<EventSinkV2Shape["commitCommand"]>[0],
     ) {
+      for (const event of input.events) {
+        if (event.type === "thread.settled")
+          yield* core.prepareSettlement(input.commandId, event.threadId);
+      }
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
@@ -1291,6 +1325,7 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      core: Effect.succeed(core),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>
