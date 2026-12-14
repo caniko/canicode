@@ -1039,7 +1039,8 @@ export const layerWithOptions = (
         operatorRequestRunId?: RunId,
         refreshRunCredential = false,
       ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+        // A host bearer would make ACP replace the isolated process on the first prompt.
+        options.configureMcp === false || policy.paperclipSandbox !== undefined
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
