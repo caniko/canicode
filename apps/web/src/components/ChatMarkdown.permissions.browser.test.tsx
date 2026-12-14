@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, stubGlobal } from "../../test/render";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -56,6 +56,7 @@ vi.mock(import("../state/session"), async (original) => {
   return {
     ...(await original()),
     readEnvironmentScope,
+    readPreparedConnection: (() => ({ httpBaseUrl: location.origin })) as never,
     useEnvironmentScope: (id: EnvironmentId | null, scope: AuthEnvironmentScope) =>
       useSyncExternalStore(
         (listener) => {
@@ -252,6 +253,26 @@ it.each([
   );
   expect(state.openFile).not.toHaveBeenCalled();
   expect(screen.container.querySelector("video")).toBeNull();
+});
+
+it("previews workspace and external images inside the Linux desktop app", async () => {
+  using _setup = setupLinuxDesktop();
+  await using screen = await renderMarkdown(
+    "[Logo](assets/logo.webp) [Screenshot](file:///tmp/my%20shot.PNG)",
+  );
+  const [logo, screenshot] = screen.container.querySelectorAll("a");
+  await userEvent.click(logo!);
+  await vi.waitFor(() =>
+    expect(state.openFile).toHaveBeenCalledWith(threadRef, "assets/logo.webp", undefined),
+  );
+
+  const src = document.createElement("canvas").toDataURL();
+  state.search.mockResolvedValue(AsyncResult.success({ relativeUrl: src }));
+  await userEvent.click(screenshot!);
+  const image = page.getByRole("img", { name: "my shot.PNG" });
+  await expect.element(image).toHaveAttribute("src", src);
+  expect(state.openEditor).not.toHaveBeenCalled();
+  expect(state.openExternal).not.toHaveBeenCalled();
 });
 
 it("keeps line numbers for Ctrl-click and the file viewer, not for XDG", async () => {
