@@ -104,6 +104,26 @@ in
       if activate; then exit 1; fi
       test -L "$theme"
       jq -e '. == {}' "$settings"
+      base="$TMPDIR/catalog"
+      settings="$base/userdata/settings.json"
+      catalog="$base/userdata/themes"
+      mkdir -m 700 -p "$catalog"
+      echo canicode > "$base/.product-identity"
+      echo '{"defaultTheme":"grove"}' > "$settings"
+      for i in {00..31}; do echo '{}' > "$catalog/a$i.json"; done
+      if activate; then exit 1; fi
+      test ! -e "$catalog/night.json"
+      jq -e '.defaultTheme == "grove"' "$settings"
+      mv "$catalog/a31.json" "$catalog/grove.json"
+      activate
+      jq -e '.defaultTheme == "night"' "$settings"
+      for i in {00..03}; do
+        printf '%530000s' ' ' > "$catalog/a$i.json"
+        cat "$catalog/night.json" >> "$catalog/a$i.json"
+      done
+      if ( ${activate updated} ); then exit 1; fi
+      jq -e '.accent == "#adf"' "$catalog/night.json"
+
       base="$TMPDIR/private"
       settings="$base/userdata/settings.json"
       # Use a runtime path inside the build sandbox, never a store file.

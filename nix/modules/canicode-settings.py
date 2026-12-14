@@ -94,6 +94,35 @@ def fleet_default(state, current, declared, selection, seed):
     return marker, (json.dumps(selection) + "\n").encode()
 
 
+def check_catalog(directory, spec, pending):
+    """Reserve room for retained files before publishing any part of the new catalog."""
+    # Match readPublishedThemes: even malformed files consume an examination slot.
+    max_file_bytes = 6 * 100_000 + 16 * 1024
+    declared = spec["themes"]
+    count = len(declared)
+    total = 0
+    for name in declared:
+        path = directory / f"{name}.json"
+        size = len(pending[path]) if path in pending else path.stat().st_size
+        if size > max_file_bytes:
+            raise SystemExit(f"Canicode: reduce {path} to at most {max_file_bytes} bytes")
+        total += size
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            match = re.fullmatch(r"([a-z0-9][a-z0-9-]{0,47})\.json", entry.name)
+            if not match or match[1] in declared or match[1] in spec["reservedThemes"]:
+                continue
+            count += 1
+            if count > 32:
+                break
+            # Bound the total conservatively without decoding unrelated user files.
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_size <= max_file_bytes:
+                total += info.st_size
+    if count > 32 or total > 2 * 1024 * 1024:
+        raise SystemExit(f"Canicode: reduce {directory} to at most 32 theme files and 2 MiB before publishing")
+
+
 def reconcile(base, spec):
     private = spec["settingsFile"]
     if private:
@@ -166,6 +195,8 @@ def reconcile(base, spec):
         value = patch if path.parent == themes else merge(current, patch)
         if current is None or info.st_mode & 0o077 or json.dumps(current) != json.dumps(value):
             pending[path] = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+    if spec["themes"]:
+        check_catalog(themes, spec, pending)
     for path, data in pending.items():
         write(path, data)
     # If interrupted, a stale marker may relinquish ownership but never
