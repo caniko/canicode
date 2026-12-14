@@ -368,6 +368,8 @@ export class ServerSettingsService extends Context.Service<
     /** The administrator's policy as clients see it; absent when unmanaged. */
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
+    readonly autopilotFallbackOrchestratorModelSelection?: ModelSelection | undefined;
+
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateSettings: (
@@ -920,6 +922,7 @@ const make = Effect.gen(function* () {
     settings: managed,
     providers: managedProviders,
     summary: managedPolicy,
+    autopilotFallbackOrchestratorModelSelection,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
@@ -1712,6 +1715,7 @@ const make = Effect.gen(function* () {
 
   return {
     managedPolicy,
+    autopilotFallbackOrchestratorModelSelection,
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,

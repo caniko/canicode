@@ -52,6 +52,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -69,6 +70,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { createAttachmentId } from "../attachmentStore.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
@@ -10655,6 +10657,139 @@ const collectReview = (service: typeof AutopilotService.AutopilotService.Service
     Stream.runCollect,
     Effect.map((updates) => updates.flatMap((update) => update?.rows ?? [])),
   );
+
+it.effect("Autopilot respects model precedence without replacing a disabled provider", () =>
+  Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const fs = yield* FileSystem.FileSystem;
+    const projectId = ProjectId.make("review-models");
+    const advisor = ThreadId.make("advisor");
+    const target = ThreadId.make("target");
+    yield* projects.create({
+      commandId: CommandId.make("create-review-models"),
+      projectId,
+      title: "Test",
+      workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+    });
+    for (const threadId of [advisor, target]) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("create:" + threadId),
+        threadId,
+        projectId,
+        title: threadId,
+        ...(threadId === advisor ? { threadKind: "autopilot" as const } : {}),
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+    }
+    yield* sink.write({ events: [autopilotRequest(target, yield* DateTime.now)] });
+
+    const selected: ModelSelection[] = [];
+    const controller = AutopilotService.layer.pipe(
+      Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
+      Layer.provide(
+        Layer.mock(TextGeneration)({
+          generateSettlementAdvice: ({ modelSelection, systemPrompt }) => {
+            selected.push(modelSelection);
+            const child = systemPrompt.includes("Autopilot suborchestrator");
+            return Effect.succeed({
+              decisions: [
+                { index: 0, action: child ? "wait" : "delegate", reason: "Pending", next: "Check" },
+              ],
+            });
+          },
+        }),
+      ),
+    );
+    const review = Effect.fn(function* (expected: ModelSelection[]) {
+      selected.length = 0;
+      const service = yield* AutopilotService.AutopilotService;
+      yield* service.review({ action: "start", threadId: advisor });
+      const rows = yield* collectReview(service);
+      assert.deepEqual(selected, expected);
+      assert.equal(rows[0]?.action, expected.length === 0 ? "review" : "wait");
+    }, Effect.provide(controller));
+    const environment = {
+      ...modelSelection,
+      model: "environment",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    };
+    yield* review([environment, environment]).pipe(
+      Effect.provide(ServerSettings.layerTest({ textGenerationModelSelection: environment })),
+    );
+
+    const fallback = {
+      instanceId: ProviderInstanceId.make("ohmypi"),
+      model: "openai-codex/gpt-6.3-astra",
+      options: [{ id: "thinking", value: "high" }],
+    };
+    const project = { ...modelSelection, model: "project" };
+    const primary = { ...modelSelection, model: "primary" };
+    const child = { ...modelSelection, model: "child" };
+    yield* Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const effective = yield* settings.updateSettings({
+        textGenerationModelSelection: environment,
+      });
+      assert.notProperty(effective, "autopilotFallbackOrchestratorModelSelection");
+      assert.notInclude(yield* fs.readFileString(config.settingsPath), fallback.model);
+      yield* review([fallback, fallback]);
+      yield* settings.updateSettings({
+        projectSettingsOverrides: { [projectId]: { textGenerationModelSelection: project } },
+      });
+      yield* review([project, project]);
+      yield* settings.updateSettings({
+        autopilotOrchestratorModelSelection: primary,
+        autopilotSuborchestratorModelSelection: child,
+      });
+      yield* review([primary, child]);
+      yield* settings.updateSettings({
+        autopilotOrchestratorModelSelection: null,
+        projectSettingsOverrides: { [projectId]: null },
+      });
+      yield* review([fallback, child]);
+      yield* settings.updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [fallback.instanceId]: { enabled: false } } },
+        },
+      });
+      yield* review([]);
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provideMerge(layerServerConfig),
+          Layer.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({
+                CANICODE_AUTOPILOT_DEFAULTS: JSON.stringify({
+                  autopilotFallbackOrchestratorModelSelection: fallback,
+                }),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }).pipe(
+    Effect.provide(
+      ProjectionStore.layer.pipe(
+        Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+        Layer.provideMerge(layerPlatformTest),
+      ),
+    ),
+  ),
+);
 
 it.effect("Autopilot reviews every unsettled thread independently without starting work", () =>
   Effect.gen(function* () {

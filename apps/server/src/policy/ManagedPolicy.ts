@@ -8,6 +8,7 @@ import * as NodeModule from "node:module";
 
 import {
   ManagedPolicyDocument,
+  ModelSelection,
   ServerSettingsPatch,
   type ManagedPolicySummary,
 } from "@t3tools/contracts";
@@ -42,6 +43,7 @@ export class ManagedPolicy extends Context.Service<
     readonly document: ManagedPolicyDocument | undefined;
     readonly settings: ManagedSettings.ManagedSettings;
     readonly providers: ManagedProviders.ManagedProviders;
+    readonly autopilotFallbackOrchestratorModelSelection?: ModelSelection | undefined;
     /** What clients are told; absent when no policy applies. */
     readonly summary: ManagedPolicySummary | undefined;
   }
@@ -85,6 +87,7 @@ const decodeAutopilotDefaults = Schema.decodeUnknownOption(
       autopilotSystemPrompt: ServerSettingsPatch.fields.autopilotSystemPrompt,
       autopilotOrchestratorModelSelection:
         ServerSettingsPatch.fields.autopilotOrchestratorModelSelection,
+      autopilotFallbackOrchestratorModelSelection: Schema.optionalKey(ModelSelection),
       autopilotSuborchestratorModelSelection:
         ServerSettingsPatch.fields.autopilotSuborchestratorModelSelection,
     }),
@@ -110,14 +113,16 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
       summary: undefined,
     });
   }
-  const defaults = Option.isSome(raw) ? decodeAutopilotDefaults(raw.value) : Option.some({});
+  const defaults = decodeAutopilotDefaults(Option.getOrElse(raw, () => "{}"));
   if (Option.isNone(defaults)) return yield* invalid();
+  const { autopilotFallbackOrchestratorModelSelection, ...settingDefaults } = defaults.value;
   const maxRuntimeMode = document?.limits?.maxRuntimeMode;
   const policy = document?.settings ?? {};
-  const entries = Object.entries(defaults.value)
-    .filter(
-      ([key]) => !Object.keys(policy).some((path) => path === key || path.startsWith(key + ".")),
-    )
+  const policyPaths = Object.keys(policy);
+  const isManaged = (key: string) =>
+    policyPaths.some((path) => path === key || path.startsWith(key + "."));
+  const entries = Object.entries(settingDefaults)
+    .filter(([key]) => !isManaged(key))
     .map(([key, value]) => [key, { locked: false, value }] as const);
   const settings = ManagedSettings.makeManagedSettings(
     { ...Object.fromEntries(entries), ...policy },
@@ -132,6 +137,7 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
       document: undefined,
       settings: settings.settings,
       providers: ManagedProviders.unmanagedProviders,
+      autopilotFallbackOrchestratorModelSelection,
       summary: undefined,
     });
   }
@@ -154,6 +160,10 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
     document,
     settings: settings.settings,
     providers: providers?.providers ?? ManagedProviders.unmanagedProviders,
+    autopilotFallbackOrchestratorModelSelection:
+      isManaged("autopilotOrchestratorModelSelection") || isManaged("textGenerationModelSelection")
+        ? undefined
+        : autopilotFallbackOrchestratorModelSelection,
     summary: {
       organization: document.organization,
       ...(document.supportUrl === undefined ? {} : { supportUrl: document.supportUrl }),

@@ -1,4 +1,16 @@
 {lib}: let
+  modelOption = lib.types.submodule {
+    options = {
+      id = lib.mkOption {
+        type = lib.types.nonEmptyStr;
+        description = "Provider option ID.";
+      };
+      value = lib.mkOption {
+        type = lib.types.either lib.types.nonEmptyStr lib.types.bool;
+        description = "Value for this provider option.";
+      };
+    };
+  };
   model = lib.types.nullOr (lib.types.submodule {
     options = {
       instanceId = lib.mkOption {
@@ -8,6 +20,11 @@
       model = lib.mkOption {
         type = lib.types.nonEmptyStr;
         description = "Model ID advertised by this instance.";
+      };
+      options = lib.mkOption {
+        type = lib.types.nullOr (lib.types.listOf modelOption);
+        default = null;
+        description = "Provider options for this model, such as thinking effort.";
       };
     };
   });
@@ -21,7 +38,12 @@ in {
     orchestratorModel = lib.mkOption {
       type = model;
       default = null;
-      description = "Model for reviewing unsettled threads. Prefer a large context window. Null follows each project's text generation model.";
+      description = "Model for reviewing unsettled threads. Null follows the project's text generation override, then the fallback model.";
+    };
+    fallbackOrchestratorModel = lib.mkOption {
+      type = model;
+      default = null;
+      description = "Review model when neither an orchestrator nor a project text generation model is set. Null follows the environment's text generation model.";
     };
     suborchestratorModel = lib.mkOption {
       type = model;
@@ -30,9 +52,10 @@ in {
     };
   };
   environment = cfg: let
-    defaults = lib.filterAttrs (_: value: value != null) {
+    defaults = lib.filterAttrsRecursive (_: value: value != null) {
       autopilotSystemPrompt = cfg.systemPrompt;
       autopilotOrchestratorModelSelection = cfg.orchestratorModel;
+      autopilotFallbackOrchestratorModelSelection = cfg.fallbackOrchestratorModel;
       autopilotSuborchestratorModelSelection = cfg.suborchestratorModel;
     };
   in
