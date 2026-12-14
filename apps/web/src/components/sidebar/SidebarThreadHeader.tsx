@@ -66,7 +66,8 @@ export function SidebarThreadHeader({
         <SidebarInput
           ref={searchInputRef}
           nativeInput
-          type="search"
+          type="text"
+          enterKeyHint="search"
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onKeyDown={onSearchKeyDown}
@@ -110,7 +111,7 @@ export function SidebarThreadHeader({
             </MenuPopup>
           </Menu>
         ) : null}
-        {isSearching ? (
+        {searchQuery.length > 0 ? (
           <Button
             type="button"
             size="icon-micro"
