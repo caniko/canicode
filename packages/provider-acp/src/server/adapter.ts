@@ -2954,6 +2954,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
         const sandbox = input.runtimePolicy.paperclipSandbox;
+        // A worker's private profile advertises only its permitted models, efforts and commands.
+        const { onSessionConfigurationUpdate, onAvailableCommandsUpdate } =
+          sandbox === undefined ? flavor : {};
         const readMcpContext =
           sandbox === undefined
             ? readHostMcpContext
@@ -3325,7 +3328,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const publishSessionConfiguration = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
         ) {
-          const onSessionConfigurationUpdate = flavor.onSessionConfigurationUpdate;
           if (onSessionConfigurationUpdate === undefined) return;
           yield* sessionConfigurationPublishPermit.withPermit(
             Effect.gen(function* () {
@@ -9734,7 +9736,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   return updated;
                 });
-                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
+                yield* onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
               }
               if (
                 notification.update.sessionUpdate === "config_option_update" ||

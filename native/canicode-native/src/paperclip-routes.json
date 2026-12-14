@@ -4,6 +4,7 @@
   "model": "openai-codex/gpt-6.3-astra",
   "option": "thinking",
   "runtimeMode": "approval-required",
+  "sandboxEfforts": ["high", "xhigh"],
   "effort": "medium",
   "justifiedEffort": "high"
 }

@@ -254,7 +254,8 @@ export function allowedPrimary(
     return (
       policy.taskSnapshot !== undefined &&
       policy.canDelegate !== true &&
-      allowedChild(selection, driver)
+      (allowedChild(selection, driver) ||
+        route.sandboxEfforts.some((effort) => matchesRoute(selection, effort, driver)))
     );
   }
   return policy?.taskSnapshot === undefined

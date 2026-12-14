@@ -71,11 +71,24 @@ const keyConfig = (path?: string) =>
   );
 
 describe("Paperclip admission and persisted run policy", () => {
-  it("binds sandbox authority to one nondelegating medium start and a distinct signature", () => {
+  it("binds each sandbox effort to one nondelegating start and a distinct signature", () => {
     const purpose = "canicode-paperclip-sandbox-v1";
     const sandbox = { permissions: "read_only", authId: "305731b7-89ea-41fc-9ff2-b2f4d3287746" };
     const claim = { ...start, sandbox, taskSnapshot: "ab".repeat(32) };
-    expect(verifyAdmission(sign(claim, purpose), key, now)).toEqual(claim);
+    const driver = { driverKind: ProviderDriverKind.make("ohmypi") };
+    for (const value of ["medium", "high", "xhigh"]) {
+      const signed = {
+        ...claim,
+        primary: { ...start.primary, options: [{ id: "thinking", value }] },
+      };
+      const admission = verifyAdmission(sign(signed, purpose), key, now);
+      expect(admission).toEqual(signed);
+      if (!admission) throw new Error("Missing sandbox admission");
+      expect(
+        matchesPrimary(admission, { ...primary, options: signed.primary.options }, driver),
+      ).toBe(true);
+      expect(matchesPrimary(admission, primary, driver)).toBe(value === "medium");
+    }
     expect(verifyAdmission(sign(claim), key, now)).toBeUndefined();
     for (const patch of [
       { sandbox: undefined },
@@ -84,7 +97,7 @@ describe("Paperclip admission and persisted run policy", () => {
       { canDelegate: true },
       { taskSnapshot: undefined },
       { action: "send", threadId: rootThreadId },
-      { primary: { ...start.primary, options: [{ id: "thinking", value: "high" }] } },
+      { primary: { ...start.primary, options: [{ id: "thinking", value: "max" }] } },
     ]) {
       expect(verifyAdmission(sign({ ...claim, ...patch }, purpose), key, now)).toBeUndefined();
     }

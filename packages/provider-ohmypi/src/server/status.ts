@@ -116,21 +116,31 @@ const authenticatedAuth = (signedIn: OhMyPiSignedIn | undefined): ServerProvider
   };
 };
 
-/** Discovery's mode option is hidden: T3's Build/Plan toggle owns omp's native plan mode. */
+/** T3's Build/Plan toggle owns omp's native plan mode. */
+export function ompModelCapabilities(configOptions: AcpRegistryLiveConfiguration["configOptions"]) {
+  const optionDescriptors = configOptions.filter((option) => option.id !== OMP_MODE_OPTION_ID);
+  return optionDescriptors.length === 0
+    ? EMPTY_CAPABILITIES
+    : createModelCapabilities({ optionDescriptors });
+}
+
 export function ompModelsFromDiscovery(
   discovery:
-    | Pick<AcpRegistryLiveConfiguration, "models" | "currentModelId" | "configOptions">
+    | Pick<
+        AcpRegistryLiveConfiguration,
+        "models" | "currentModelId" | "configOptions" | "modelOptionIds"
+      >
     | undefined,
   customModels: ReadonlyArray<string>,
+  known?: ReadonlyMap<string, ServerProviderModel["capabilities"]>,
 ): ReadonlyArray<ServerProviderModel> {
   const discovered = discovery?.models ?? [];
-  const optionDescriptors = discovery?.configOptions.filter(
-    (option) => option.id !== OMP_MODE_OPTION_ID,
+  const options = discovery?.configOptions ?? [];
+  const capabilities = ompModelCapabilities(options);
+  const shared = options.filter(
+    (option) => option.id !== "thinking" && !discovery?.modelOptionIds?.includes(option.id),
   );
-  const capabilities =
-    optionDescriptors === undefined || optionDescriptors.length === 0
-      ? EMPTY_CAPABILITIES
-      : createModelCapabilities({ optionDescriptors });
+  const sharedCapabilities = ompModelCapabilities(shared);
   const builtIn: ReadonlyArray<ServerProviderModel> =
     discovered.length === 0
       ? [{ slug: "default", name: "Default", isCustom: false, isDefault: true, capabilities }]
@@ -143,10 +153,17 @@ export function ompModelsFromDiscovery(
             ...(separator > 0 ? { subProvider: model.id.slice(0, separator) } : {}),
             isCustom: false,
             ...(model.id === discovery?.currentModelId ? { isDefault: true } : {}),
-            capabilities,
+            capabilities:
+              model.id === discovery?.currentModelId
+                ? capabilities
+                : model.reasoningEffort === undefined
+                  ? (known?.get(model.id) ?? sharedCapabilities)
+                  : ompModelCapabilities(
+                      model.reasoningEffort ? [...shared, model.reasoningEffort] : shared,
+                    ),
           };
         });
-  return providerModelsFromSettings(builtIn, customModels, capabilities);
+  return providerModelsFromSettings(builtIn, customModels, sharedCapabilities);
 }
 
 export interface OhMyPiSnapshotInput extends OhMyPiSnapshotIdentity {
@@ -157,6 +174,7 @@ export interface OhMyPiSnapshotInput extends OhMyPiSnapshotIdentity {
   /** From `get_login_providers`; undefined when it could not be read. */
   readonly signedIn?: OhMyPiSignedIn;
   readonly probe?: AcpRegistryConfigurationProbeResult;
+  readonly modelCapabilities?: ReadonlyMap<string, ServerProviderModel["capabilities"]>;
   readonly probeError?: AcpRegistryOperationError;
 }
 
@@ -310,7 +328,7 @@ function buildOhMyPiSnapshotBase(input: OhMyPiSnapshotInput): ServerProvider {
     status: "ready",
     auth: authenticatedAuth(signedIn),
     setup,
-    models: ompModelsFromDiscovery(input.probe.probe, customModels),
+    models: ompModelsFromDiscovery(input.probe.probe, customModels, input.modelCapabilities),
   };
 }
 
@@ -330,7 +348,7 @@ function nativeSessionFlags(probe: AcpRegistryConfigurationProbeResult) {
   } satisfies Partial<ServerProvider>;
 }
 
-/** Live session configuration replaces the discovered models without a new probe. */
+/** OMP reports thinking levels for the selected model only. */
 export function applyOhMyPiLiveConfiguration(
   provider: ServerProvider,
   configuration: AcpRegistryLiveConfiguration,
@@ -341,6 +359,10 @@ export function applyOhMyPiLiveConfiguration(
     ...snapshot,
     status:
       provider.enabled && provider.auth.status !== "unauthenticated" ? "ready" : provider.status,
-    models: ompModelsFromDiscovery(configuration, customModels),
+    models: ompModelsFromDiscovery(
+      configuration,
+      customModels,
+      new Map(provider.models.map((model) => [model.slug, model.capabilities])),
+    ),
   };
 }

@@ -13,7 +13,9 @@ import * as Schema from "effect/Schema";
 import { OhMyPiSettings } from "../settings.ts";
 import { OHMYPI_DEFAULT_INSTANCE_ID } from "./kind.ts";
 import {
+  applyOhMyPiLiveConfiguration,
   buildOhMyPiSnapshot,
+  ompModelCapabilities,
   ompModelsFromDiscovery,
   parseOmpVersion,
   signedInModelProviders,
@@ -223,6 +225,51 @@ describe("Oh My Pi snapshot", () => {
     // The UI prints auth.type next to "Not authenticated"; an internal id would leak into it.
     expect(snapshot.auth.type).toBeUndefined();
     expect(snapshot.nativeSessions?.canList).toBe(true);
+  });
+
+  it("keeps OMP's effort levels per model across discovery and live switches", () => {
+    const astra = "openai-codex/gpt-6.3-astra";
+    const qwen = "qwen4-atlas/qwen4-atlas";
+    const levels = ["off", "auto", "low", "medium", "high", "xhigh", "max"];
+    const qwenLevels = ["off", "auto", "low", "high", "xhigh"];
+    const thinking = (values: string[]) => ({
+      id: "thinking",
+      label: "Thinking",
+      type: "select" as const,
+      options: values.map((id) => ({ id, label: id })),
+    });
+    const discovered = probe([qwen, astra]);
+    const config = {
+      ...discovered.probe,
+      configOptions: [thinking(qwenLevels)],
+      modelOptionIds: ["thinking"],
+    };
+    const snapshot = buildOhMyPiSnapshot({
+      ...base,
+      install: installed,
+      probe: { ...discovered, probe: config },
+      modelCapabilities: new Map([[astra, ompModelCapabilities([thinking(levels)])]]),
+    });
+    const switched = applyOhMyPiLiveConfiguration(
+      snapshot,
+      {
+        ...config,
+        currentModelId: astra,
+        configOptions: [thinking(levels)],
+      },
+      [],
+    );
+    for (const provider of [
+      snapshot,
+      switched,
+      applyOhMyPiLiveConfiguration(switched, config, []),
+    ]) {
+      expect(provider.models.map((model) => model.capabilities?.optionDescriptors)).toEqual([
+        [thinking(qwenLevels)],
+        [thinking(levels)],
+      ]);
+    }
+    expect(ompModelsFromDiscovery(config, [])[1]?.capabilities?.optionDescriptors).toEqual([]);
   });
 
   it("warns, keeping the signed-in account, when a signed-in omp lists no models", () => {
