@@ -273,68 +273,6 @@
     return modal;
   }
 
-  let contextMenu;
-  function showContextMenu(items, position) {
-    contextMenu?.close();
-    if (!items.length) return Promise.resolve(null);
-    const modal = dialog();
-    contextMenu = modal;
-    Object.assign(modal.style, { padding: "4px", maxHeight: "80vh", overflow: "auto" });
-    let selected = null;
-    function append(parent, entries) {
-      for (const item of entries) {
-        if (item.separatorBefore) parent.append(document.createElement("hr"));
-        const label = `${item.checked ? "✓ " : ""}${item.label}`;
-        if (item.header || item.children?.length) {
-          const group = document.createElement(item.header ? "div" : "details");
-          const name = document.createElement(item.header ? "strong" : "summary");
-          name.textContent = label;
-          group.append(name);
-          if (item.children?.length && !item.disabled) append(group, item.children);
-          parent.append(group);
-        } else {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.disabled = Boolean(item.disabled);
-          button.textContent = label;
-          button.title = item.detail ?? "";
-          Object.assign(button.style, {
-            display: "block",
-            width: "100%",
-            textAlign: "left",
-            padding: "5px 10px",
-          });
-          if (item.destructive) button.style.color = "#d55555";
-          button.onclick = () => {
-            selected = item.id;
-            modal.close();
-          };
-          parent.append(button);
-        }
-      }
-    }
-    append(modal, items);
-    modal.showModal();
-    if (position) {
-      const margin = 4;
-      Object.assign(modal.style, {
-        margin: 0,
-        left: `${Math.max(margin, Math.min(position.x, innerWidth - modal.offsetWidth - margin))}px`,
-        top: `${Math.max(margin, Math.min(position.y, innerHeight - modal.offsetHeight - margin))}px`,
-      });
-    }
-    return new Promise((resolve) => {
-      modal.addEventListener(
-        "close",
-        () => {
-          if (contextMenu === modal) contextMenu = undefined;
-          resolve(selected);
-        },
-        { once: true },
-      );
-    });
-  }
-
   function showPairing([source, copied]) {
     const modal = dialog();
     const title = document.createElement("h2");
@@ -501,7 +439,6 @@
     pickProjectFavicon: (initialPath) => invoke("pick_favicon", { initialPath }),
     pickThemeFiles: command("pick_themes"),
     setTheme: (theme) => invoke("set_theme", { theme }),
-    showContextMenu,
     receiveProviderAuthCallback: (authorizationUrl) =>
       invoke("receive_provider_callback", { authorizationUrl }),
     cancelProviderAuthCallback: (authorizationUrl) =>

@@ -372,8 +372,16 @@ export function buildThreadActionMenuItems(
           icon: "message-square",
         },
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
-        { id: "copy-transcript-ai", label: resolve(msg("Cleaned thread (AI-friendly)")) },
-        { id: "copy-transcript-human", label: resolve(msg("Cleaned thread (Human-friendly)")) },
+        {
+          id: "copy-transcript-ai",
+          label: resolve(msg("Cleaned thread (AI-friendly)")),
+          icon: "code-xml",
+        },
+        {
+          id: "copy-transcript-human",
+          label: resolve(msg("Cleaned thread (Human-friendly)")),
+          icon: "book-open",
+        },
       ],
     },
     ...(state.canReloadWorkspaceEnvironment
