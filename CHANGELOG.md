@@ -4,6 +4,7 @@
 
 ### Added
 
+- Publish web and desktop themes and set the environment default with Home Manager. The same module manages server preferences, client settings and keybindings.
 - Change how many runs remain in an active loop from the composer, the loop banner, or `/loop N`. The current run keeps its prompt.
 - Delegate a batch of tasks with a choice of one completion notification for the group or one per child. Only coordinators can delegate further.
 - Configure policy packs and managed Oh My Pi sessions to check model selection, effort, and usage. Paperclip can bind an implementation run to a signed task snapshot.

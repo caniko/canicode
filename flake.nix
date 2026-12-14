@@ -72,11 +72,9 @@
         ANDROID_HOME = "${androidSdk.androidsdk}/libexec/android-sdk";
         ANDROID_SDK_ROOT = androidEnv.ANDROID_HOME;
       };
-      treefmt = treefmt-nix.lib.evalModule pkgs {
-        projectRootFile = "flake.nix";
-        programs.alejandra.enable = true;
-        settings.formatter.alejandra.includes = ["flake.nix" "nix/*.nix" "nix/modules/*.nix"];
-      };
+      treefmt = treefmt-nix.lib.evalModule pkgs (import ./nix/treefmt.nix {
+        harbor-meta.treefmtModules.nix = harbor.treefmtModules.core-nix;
+      });
       preCommit =
         (import "${git-hooks}/nix" {
           nixpkgs = selectedNixpkgs;
@@ -91,6 +89,8 @@
         };
       extraChecks = import ./nix/checks.nix {
         inherit pkgs core;
+        inherit (harbor.inputs) home-manager;
+        canicodeModule = self.homeManagerModules.default;
         src = self.outPath;
         packages = {inherit (self.packages.${system}) canicode-native canicode-server;};
       };

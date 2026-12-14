@@ -1,0 +1,120 @@
+{
+  pkgs,
+  home-manager,
+  canicodeModule,
+}: let
+  inherit (pkgs) lib;
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
+  evaluate = canicode:
+    (home-manager.lib.homeManagerConfiguration {
+      inherit pkgs;
+      modules = [
+        canicodeModule
+        {
+          home = {
+            username = "test";
+            homeDirectory = "/home/test";
+            stateVersion = "26.05";
+          };
+          programs.canicode = {enable = true;} // canicode;
+        }
+      ];
+    }).config;
+  night = {
+    name = "Night";
+    appearance = "dark";
+    canvas = "#111";
+    accent = "#adf";
+  };
+  declared = {
+    homeDir = "/home/test/profile";
+    service.enable = isLinux;
+    installDesktop = true;
+    settings = {
+      defaultTheme = "night";
+      projectAutoPullOverrides.demo = false;
+    };
+    clientSettings = {
+      wordWrap = true;
+      fontSizeCode = 14;
+    };
+    keybindings = [];
+    themes = {inherit night;};
+  };
+  home = evaluate declared;
+  activate = cfg: let
+    inherit (cfg.programs.canicode) homeDir;
+    base =
+      if homeDir == null
+      then "/home/test/.canicode-v2"
+      else homeDir;
+  in
+    lib.replaceStrings [base] ["$base"] cfg.home.activation.canicodeSettings.data;
+  updated = evaluate (declared // {themes.night = night // {accent = "#ff8800";};});
+  private = evaluate {
+    settingsFile = "/home/test/private.json";
+    settings.defaultTheme = "night";
+    themes = {inherit night;};
+  };
+  rejected = themes: !(builtins.tryEval (evaluate {inherit themes;})).success;
+in
+  assert !((evaluate {}).home.activation ? canicodeSettings);
+  assert !((evaluate (declared // {enable = false;})).home.activation ? canicodeSettings);
+  assert rejected {system = night;};
+  assert rejected {"../outside" = night;};
+  assert rejected {bad = night // {accent = "red";};};
+  assert rejected {bad = night // {version = 2;};};
+    pkgs.runCommand "canicode-home-manager-settings" {nativeBuildInputs = [pkgs.jq pkgs.coreutils];} ''
+      run() { "$@"; }
+      base="$TMPDIR/profile"
+      settings="$base/userdata/settings.json"
+      theme="$base/userdata/themes/night.json"
+      activate() {
+        ${activate home}
+      }
+      activate
+      jq -e '.defaultTheme == "night" and (.defaultThemeSetAt | endswith("Z"))' "$settings"
+      jq -e '.accent == "#adf"' "$theme"
+      jq -e '. == {wordWrap:true}' "$base/userdata/client-settings.json"
+      jq -e '. == {fontSizeCode:14}' "$base/desktop-client-settings.json"
+      jq -e '. == []' "$base/userdata/keybindings.json"
+      test ! -L "$theme"
+      test "$(stat -c %a "$theme")" = 600
+      test "$(stat -c %a "$settings")" = 600
+      original=$(stat -c %i "$theme" "$settings")
+      stamp=$(jq -r .defaultThemeSetAt "$settings")
+      activate
+      ${lib.optionalString isLinux ''
+        export CANICODE_HOME="$base"
+        ${lib.concatStringsSep "\n" home.systemd.user.services.canicode.Service.ExecStartPre}
+      ''}
+      test "$(stat -c %i "$theme" "$settings")" = "$original"
+      echo '{}' > "$base/userdata/themes/other.json"
+      ${activate updated}
+      jq -e --arg old "$stamp" '.defaultThemeSetAt != $old' "$settings"
+      jq -e '.accent == "#ff8800"' "$theme"
+      test -f "$base/userdata/themes/other.json"
+      printf '%s\n' '{"projectAutoPullOverrides":{"other":true}, // local' '"defaultAppearance":"light",}' > "$settings"
+      activate
+      jq -e '.projectAutoPullOverrides == {demo:false, other:true} and .defaultAppearance == "light"' "$settings"
+      mv "$theme" "$theme.saved"
+      ln -s "$theme.saved" "$theme"
+      echo '{}' > "$settings"
+      if activate; then exit 1; fi
+      test -L "$theme"
+      jq -e '. == {}' "$settings"
+      base="$TMPDIR/private"
+      # Use a runtime path inside the build sandbox, never a store file.
+      run() {
+        jq --arg file "$TMPDIR/private.json" '.settingsFile = $file' "$4" > manifest.json
+        "$1" "$2" "$3" manifest.json "$5"
+      }
+      umask 077
+      echo '{"defaultTheme":"grove"}' > "$TMPDIR/private.json"
+      ${activate private}
+      jq -e '.defaultTheme == "grove" and (has("defaultThemeSetAt") | not)' "$base/userdata/settings.json"
+      echo '{"defaultThemeSetAt":"2026-01-01T00:00:00.000Z"}' > "$TMPDIR/private.json"
+      ${activate private}
+      jq -e '.defaultTheme == "night" and .defaultThemeSetAt == "2026-01-01T00:00:00.000Z"' "$base/userdata/settings.json"
+      touch "$out"
+    ''
