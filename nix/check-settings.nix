@@ -105,6 +105,7 @@ in
       test -L "$theme"
       jq -e '. == {}' "$settings"
       base="$TMPDIR/private"
+      settings="$base/userdata/settings.json"
       # Use a runtime path inside the build sandbox, never a store file.
       run() {
         jq --arg file "$TMPDIR/private.json" '.settingsFile = $file' "$4" > manifest.json
@@ -113,11 +114,16 @@ in
       umask 077
       echo '{"defaultTheme":"grove"}' > "$TMPDIR/private.json"
       ${activate private}
-      jq -e '.defaultTheme == "grove" and (has("defaultThemeSetAt") | not)' "$base/userdata/settings.json"
+      stamp=$(jq -er 'select(.defaultTheme == "grove") | .defaultThemeSetAt | select(endswith("Z"))' "$settings")
+      echo '{"defaultTheme":""}' > "$TMPDIR/private.json"
+      ${activate private}
+      jq -e --arg old "$stamp" '.defaultTheme == "" and .defaultThemeSetAt > $old' "$settings"
+      inode=$(stat -c %i "$settings")
+      ${activate private}
+      test "$(stat -c %i "$settings")" = "$inode"
       echo '{"defaultThemeSetAt":"2026-01-01T00:00:00.000Z"}' > "$TMPDIR/private.json"
       ${activate private}
-      jq -e '.defaultTheme == "night" and .defaultThemeSetAt == "2026-01-01T00:00:00.000Z"' "$base/userdata/settings.json"
-      settings="$base/userdata/settings.json"
+      jq -e '.defaultTheme == "night" and .defaultThemeSetAt == "2026-01-01T00:00:00.000Z"' "$settings"
       echo '{"defaultAppearance":"system"}' > "$TMPDIR/private.json"
       rm "$settings"
       ${activate private}
