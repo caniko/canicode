@@ -80,6 +80,10 @@ vi.mock("../state/entities", () => ({
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
   useQuietThreadShell: () => null,
 }));
+vi.mock("../state/autopilot", () => ({
+  openAutopilot: () => recordEffect("autopilot"),
+  supportsAutopilot: () => true,
+}));
 vi.mock("../state/threadWorkspace", () => ({
   openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
   readCanMoveThreadWorkspace: (environmentId: string) => state.granted.has(environmentId),
@@ -204,14 +208,17 @@ describe("thread menu permissions", () => {
     expect(moveItem()).toBeUndefined();
   });
 
-  it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
-    state.granted.add("secondary");
-    const choice = deferred<ThreadActionMenuId | null>();
-    state.show.mockReturnValue(choice.promise);
-    createMenu().openMenu(position);
-    state.granted.delete("secondary");
-    choice.resolve(action);
-    await state.completed.promise;
-    expect(state.effects).toEqual([]);
-  });
+  it.each(["delete", "autopilot"] as const)(
+    "%s rechecks after the native menu closes",
+    async (action) => {
+      state.granted.add("secondary");
+      const choice = deferred<ThreadActionMenuId | null>();
+      state.show.mockReturnValue(choice.promise);
+      createMenu().openMenu(position);
+      state.granted.delete("secondary");
+      choice.resolve(action);
+      await state.completed.promise;
+      expect(state.effects).toEqual([]);
+    },
+  );
 });

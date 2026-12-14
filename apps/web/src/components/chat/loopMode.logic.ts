@@ -35,10 +35,12 @@ export function decideLoopAction(input: {
   readonly loop: LoopState | null;
   readonly latestRun: { readonly id: string; readonly status: OrchestrationV2RunStatus } | null;
   readonly hasPendingRequest: boolean;
+  readonly latestRunIsAutopilot?: boolean;
 }): LoopAction {
   const { loop, latestRun, hasPendingRequest } = input;
   if (loop === null || loop.prompt === null || latestRun === null) return WAIT;
   if (latestRun.id === loop.lastHandledRunId) return WAIT;
+  if (input.latestRunIsAutopilot) return { type: "disarm" };
   if (ENDED_UNSUCCESSFULLY[latestRun.status]) return { type: "disarm" };
   if (latestRun.status !== "completed" || hasPendingRequest) return WAIT;
   return loop.remaining === 0 ? { type: "finish" } : { type: "resend" };

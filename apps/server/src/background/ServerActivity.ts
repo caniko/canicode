@@ -112,6 +112,7 @@ export const layerDurableWork = Layer.effectDiscard(
       EXISTS (SELECT 1 FROM scheduled_tasks WHERE enabled = 1 OR last_run_status = 'running'
               OR pending_outcome_message_id IS NOT NULL)
       OR EXISTS (SELECT 1 FROM scheduled_task_webhook_pending)
+      OR EXISTS (SELECT 1 FROM autopilot_shift WHERE json_extract(payload_json, '$.snapshot.status') <> 'finished')
       OR EXISTS (SELECT 1 FROM workflow_runs WHERE ended_at IS NULL)
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
                  WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))

@@ -51,6 +51,7 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
 import { openResumeSessionDialog } from "../components/resumeSessionDialogState";
 import { readEnvironmentSupportsSessionResume } from "./useAcpNativeSessions";
+import { openAutopilot, supportsAutopilot } from "../state/autopilot";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -184,6 +185,7 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canShareWithGuest,
+        canAutopilot: supportsAutopilot(threadRef.environmentId),
         canMoveWorkspace:
           isThreadEligibleForWorkspaceMove(thread) &&
           readCanMoveThreadWorkspace(threadRef.environmentId),
@@ -321,6 +323,9 @@ export function useThreadActionMenu(input: {
         }
         case "mark-unread":
           markThreadUnread(threadRef);
+          return;
+        case "autopilot":
+          openAutopilot(threadRef.environmentId, [threadRef]);
           return;
         case "move-workspace":
           openThreadWorkspaceDialog(threadRef, "project");

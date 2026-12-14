@@ -45,6 +45,7 @@ interface LoopModeInput {
     readonly runId: string;
     readonly status: OrchestrationV2RunStatus;
   } | null;
+  readonly latestRunIsAutopilot?: boolean;
   readonly hasPendingRequest: boolean;
   readonly isSendBusy: boolean;
   readonly isConnecting: boolean;
@@ -77,6 +78,7 @@ export function useLoopMode(input: LoopModeInput) {
     activeThread,
     isServerThread,
     latestRun,
+    latestRunIsAutopilot = false,
     hasPendingRequest,
     isSendBusy,
     isConnecting,
@@ -190,7 +192,12 @@ export function useLoopMode(input: LoopModeInput) {
 
   const latestRunForLoop =
     latestRun === null ? null : { id: latestRun.runId, status: latestRun.status };
-  const action = decideLoopAction({ loop, latestRun: latestRunForLoop, hasPendingRequest });
+  const action = decideLoopAction({
+    loop,
+    latestRun: latestRunForLoop,
+    hasPendingRequest,
+    latestRunIsAutopilot,
+  });
   const canResend =
     isServerThread &&
     !isSendBusy &&
@@ -203,6 +210,7 @@ export function useLoopMode(input: LoopModeInput) {
     const next = decideLoopAction({
       loop: current,
       latestRun: latestRunForLoop,
+      latestRunIsAutopilot,
       hasPendingRequest,
     });
     if (next.type === "disarm") {

@@ -3447,6 +3447,10 @@ export default function ChatView(props: ChatViewProps) {
     activeThread,
     isServerThread,
     latestRun: activeLatestRun,
+    latestRunIsAutopilot:
+      activeLatestRun != null &&
+      serverProjection?.runs.findLast((run) => run.id === activeLatestRun.runId)
+        ?.autopilotShiftId !== undefined,
     hasPendingRequest: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
     isSendBusy,
     isConnecting: phase === "connecting",

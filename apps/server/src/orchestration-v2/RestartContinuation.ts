@@ -54,6 +54,7 @@ export function restartContinuationBlocked(
 ): boolean {
   const { thread } = projection;
   if (
+    source.autopilotShiftId !== undefined ||
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
     thread.settledOverride === "settled" ||

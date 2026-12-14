@@ -154,6 +154,12 @@ import {
   AuthAccessStreamEvent,
   EnvironmentAuthorizationError,
 } from "./auth.ts";
+import {
+  AutopilotControl,
+  AutopilotError,
+  AutopilotSnapshot,
+  AutopilotStart,
+} from "./autopilot.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import {
   FilesystemGetMetadataInput,
@@ -595,6 +601,9 @@ export const WS_METHODS = {
 
   shellOpenInEditor: "shell.openInEditor",
 
+  autopilotSubscribe: "autopilot.subscribe",
+  autopilotStart: "autopilot.start",
+  autopilotControl: "autopilot.control",
   filesystemBrowse: "filesystem.browse",
   workspaceListFolders: "workspace.listFolders",
   workspaceScanFolders: "workspace.scanFolders",
@@ -2113,6 +2122,24 @@ const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
 });
 
+const AutopilotRpcError = Schema.Union([AutopilotError, EnvironmentAuthorizationError]);
+const WsAutopilotSubscribeRpc = Rpc.make(WS_METHODS.autopilotSubscribe, {
+  payload: Schema.Struct({}),
+  success: Schema.NullOr(AutopilotSnapshot),
+  error: AutopilotRpcError,
+  stream: true,
+});
+const WsAutopilotStartRpc = Rpc.make(WS_METHODS.autopilotStart, {
+  payload: AutopilotStart,
+  success: AutopilotSnapshot,
+  error: AutopilotRpcError,
+});
+const WsAutopilotControlRpc = Rpc.make(WS_METHODS.autopilotControl, {
+  payload: AutopilotControl,
+  success: AutopilotSnapshot,
+  error: AutopilotRpcError,
+});
+
 const WsFilesystemGetMetadataRpc = Rpc.make(WS_METHODS.filesystemGetMetadata, {
   payload: FilesystemGetMetadataInput,
   success: FilesystemGetMetadataResult,
@@ -3210,6 +3237,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsMutateRpc,
   WsProjectsImportRpc,
   WsShellOpenInEditorRpc,
+  WsAutopilotSubscribeRpc,
+  WsAutopilotStartRpc,
+  WsAutopilotControlRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,
   WsWorkspaceScanFoldersRpc,

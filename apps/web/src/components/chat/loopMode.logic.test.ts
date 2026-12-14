@@ -19,6 +19,14 @@ const loop = (overrides: Partial<LoopState> = {}): LoopState => ({
 const completed = { id: "run-1", status: "completed" } as const;
 
 describe("decideLoopAction", () => {
+  it("disarms a stale loop without replaying its prompt on an Autopilot completion", () => {
+    const input = { latestRun: completed, hasPendingRequest: false, latestRunIsAutopilot: true };
+    expect(decideLoopAction({ ...input, loop: loop() })).toEqual({ type: "disarm" });
+    expect(decideLoopAction({ ...input, loop: loop({ lastHandledRunId: completed.id }) })).toEqual({
+      type: "wait",
+    });
+  });
+
   it("resends after a completed run", () => {
     expect(
       decideLoopAction({ loop: loop(), latestRun: completed, hasPendingRequest: false }),

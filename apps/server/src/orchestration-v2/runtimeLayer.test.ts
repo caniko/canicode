@@ -9,6 +9,8 @@ import * as ThreadIssueService from "./ThreadIssueService.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@t3tools/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import * as AutopilotService from "./AutopilotService.ts";
+import * as AutopilotStore from "./AutopilotStore.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -10622,6 +10624,301 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
     }),
   );
 });
+
+it.effect(
+  "Autopilot rotates verified turns, survives a restart and drains at the original six-hour deadline",
+  () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const projectIds = [0, 1, 2, 3].map((i) => ProjectId.make("autopilot-project-" + i));
+      for (const projectId of projectIds) {
+        yield* projects.create({
+          commandId: CommandId.make("create:" + projectId),
+          projectId,
+          title: projectId,
+          workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+        });
+      }
+      const members = [0, 0, 1, 2, 3].map((p, index) => ({
+        threadId: ThreadId.make("autopilot-thread-" + index),
+        projectId: projectIds[p]!,
+        objective: "Verify increment " + index,
+        expectedRunId: null,
+        runtimeMode: "full-access" as const,
+      }));
+      for (const { threadId, projectId } of members) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("create:" + threadId),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      const shiftId = "b601d05f-da9c-4017-a3cc-29c436ad993a";
+      const input = {
+        shiftId,
+        expectedShiftId: null,
+        durationMinutes: 360,
+        concurrency: 2,
+        acknowledgeFullAccess: true,
+        members,
+      };
+      const read = AutopilotStore.load(sql).pipe(Effect.map((row) => row!.snapshot));
+      const complete = Effect.fn(function* (
+        index: number,
+        state: "continue" | "done" | null,
+        owner = shiftId,
+      ) {
+        const threadId = members[index]!.threadId;
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const run = runs.at(-1)!;
+        assert.equal(run.autopilotShiftId, owner);
+        assert.equal(run.status, state === null ? "waiting" : "starting");
+        if (state) {
+          yield* threads.submitRunOutput({
+            threadId,
+            commandId: CommandId.make("result:" + run.id),
+            json: JSON.stringify({
+              state,
+              summary: "Checked",
+              evidence: ["targeted check passed for " + run.id],
+              next: state === "continue" ? ["Verify the next case"] : [],
+              blocker: null,
+            }),
+          });
+        }
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("complete:" + run.id),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+      });
+      // Await the registered sweep, including real workspace I/O, without advancing another timer.
+      let sweep: Effect.Effect<void>;
+      const controller = AutopilotService.layer.pipe(
+        Layer.provide(
+          Layer.succeed(Scheduler.Scheduler, {
+            register: <E, R>(_name: string, work: Effect.Effect<void, E, R>) =>
+              Effect.gen(function* () {
+                const context = yield* Effect.context<R>();
+                sweep = work.pipe(Effect.provideContext(context), Effect.orDie);
+              }),
+          }),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* AutopilotService.AutopilotService;
+        const refusal = yield* service
+          .start({ ...input, acknowledgeFullAccess: false })
+          .pipe(Effect.flip);
+        assert.equal(refusal.threadId, members[0]!.threadId);
+        assert.isNull(yield* AutopilotStore.load(sql));
+        const started = yield* service.start(input);
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        const live = yield* service.start(input);
+        assert.equal(live.deadline, started.deadline);
+        assert.deepEqual(
+          live.members.map((member) => member.turns),
+          [1, 0, 1, 0, 0],
+        );
+        yield* service.control({ shiftId, action: "pause" });
+        yield* complete(0, "continue");
+        yield* complete(2, "done");
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        assert.deepEqual(
+          (yield* read).members.map((m) => m.status),
+          ["ready", "ready", "done", "ready", "ready"],
+        );
+        yield* service.control({ shiftId, action: "resume" });
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        assert.deepEqual(
+          (yield* read).members.map((member) => member.turns),
+          [1, 1, 1, 1, 0],
+        );
+        const threadId = members[1]!.threadId;
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("waiting:" + run.id),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "waiting", startedAt: now },
+            },
+          ],
+        });
+        yield* sweep;
+        assert.deepEqual(
+          (yield* read).members.map((m) => m.status),
+          ["ready", "waiting", "done", "running", "ready"],
+        );
+        yield* complete(1, null);
+      }).pipe(Effect.provide(controller));
+      yield* TestClock.adjust("6 hours");
+      yield* Effect.gen(function* () {
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        const draining = yield* read;
+        assert.equal(draining.status, "draining");
+        assert.equal(draining.closedBy, "deadline");
+        assert.deepEqual(
+          draining.members.map((m) => m.status),
+          ["stopped", "blocked", "done", "running", "stopped"],
+        );
+        yield* complete(3, "continue");
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        const report = yield* read;
+        assert.equal(report.status, "finished");
+        assert.deepEqual(
+          report.members.map((m) => m.turns),
+          [1, 1, 1, 1, 0],
+        );
+        assert.deepEqual(report.members[3]?.checkpoint?.next, ["Verify the next case"]);
+        assert.isAbove(Date.parse(report.finishedAt!), Date.parse(report.deadline!));
+
+        const service = yield* AutopilotService.AutopilotService;
+        const longId = "337aea1a-75ff-44b2-9ecc-39c4974b6cb9";
+        const longShift = {
+          ...input,
+          expectedShiftId: shiftId,
+          shiftId: longId,
+          durationMinutes: 2880,
+          members: [members[4]!],
+        };
+        yield* service
+          .start({ ...longShift, durationMinutes: Number.MAX_SAFE_INTEGER })
+          .pipe(Effect.flip);
+        yield* service.start(longShift);
+        yield* service.control({ shiftId: longId, action: "pause" });
+        yield* TestClock.adjust("47 hours");
+        yield* sweep;
+        assert.equal((yield* read).status, "paused");
+        yield* TestClock.adjust("1 hour");
+        yield* sweep;
+        assert.equal((yield* read).closedBy, "deadline");
+
+        const repeatId = "558a40d1-ecaa-4810-a4df-9e601f096618";
+        const repeat = {
+          ...input,
+          shiftId: repeatId,
+          expectedShiftId: longId,
+          durationMinutes: null,
+          members: [members[4]!],
+        };
+        yield* service.start(repeat);
+        yield* service.control({ shiftId, action: "stop" }).pipe(Effect.flip);
+        yield* sweep;
+        yield* TestClock.adjust("30 days");
+        for (let turn = 1; turn <= 24; turn++) {
+          yield* complete(4, "continue", repeatId);
+          yield* sweep;
+        }
+        const live = yield* read;
+        assert.isNull(live.deadline);
+        const latest = live.members[0]!;
+        assert.equal(latest.turns, 25);
+        assert.equal(latest.status, "running");
+        const stopping = yield* service.control({ shiftId: repeatId, action: "stop" });
+        assert.equal(stopping.status, "draining");
+        yield* complete(4, "done", repeatId);
+        yield* sweep;
+        assert.equal((yield* read).status, "finished");
+
+        // Stop after the preflight but before the receipt and run can be committed.
+        const raceId = "bbd04192-afbb-4428-912e-948875fe9502";
+        yield* service.start({
+          ...repeat,
+          shiftId: raceId,
+          expectedShiftId: repeatId,
+          members: [
+            { ...members[0]!, expectedRunId: report.members[0]!.runId },
+            { ...members[4]!, expectedRunId: latest.runId },
+          ],
+        });
+        const manual = MessageId.make("manual-takeover");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("manual-takeover"),
+          threadId: members[0]!.threadId,
+          messageId: manual,
+          text: "I am taking over.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const commit = eventSink.commitCommand;
+        const spy = vi
+          .spyOn(eventSink, "commitCommand")
+          .mockImplementation((args) =>
+            args.autopilot
+              ? service
+                  .control({ shiftId: raceId, action: "stop" })
+                  .pipe(Effect.orDie, Effect.andThen(commit(args)))
+              : commit(args),
+          );
+        yield* sweep.pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+        const stopped = yield* read;
+        assert.equal(stopped.closedBy, "stopped");
+        assert.deepEqual(
+          stopped.members.map((member) => member.turns),
+          [0, 0],
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(members[0]!.threadId)).runs.at(-1)
+            ?.userMessageId,
+          manual,
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(members[4]!.threadId)).runs.at(-1)?.id,
+          latest.runId,
+        );
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("delete:autopilot"),
+          threadId: members[4]!.threadId,
+        });
+        const restored = Option.getOrThrow(yield* Stream.runHead(service.subscribe()));
+        assert.equal(restored?.members[1]?.objective, "");
+        assert.isNull((yield* AutopilotStore.load(sql))?.bindings[1]);
+      }).pipe(Effect.provide(controller));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(ProjectionStore.layer, ServerSettings.layerTest()).pipe(
+          Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+          Layer.provideMerge(layerPlatformTest),
+        ),
+      ),
+    ),
+);
 
 it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) => {
   it.effect("takes a result a completed turn still owes from the turn after it", () =>
