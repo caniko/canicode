@@ -148,11 +148,23 @@ def reconcile(base, spec):
                 raise SystemExit(f"Canicode: theme name exceeds 48 characters: {path}")
             if path == selected:
                 palette_changed = current != patch
-        if path == settings and selected is not None:
-            # Clients adopt once per generation and compare this stamp to
-            # defaultAppearanceSetAt. Restarts must not reset a local choice.
-            if palette_changed or not current or current.get("defaultTheme") != default or not current.get("defaultThemeSetAt"):
-                patch["defaultThemeSetAt"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if path == settings:
+            previous = current or {}
+            stamp_theme = selected is not None and (
+                palette_changed or previous.get("defaultTheme") != default or not previous.get("defaultThemeSetAt")
+            )
+            # Clients adopt mode first. A newer single-appearance theme overrides
+            # it, so give jointly declared defaults the same generation.
+            mode = patch.get("defaultAppearance")
+            stamp_mode = mode and "defaultAppearanceSetAt" not in patch and (
+                stamp_theme or previous.get("defaultAppearance") != mode or not previous.get("defaultAppearanceSetAt")
+            )
+            if stamp_theme or stamp_mode:
+                now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                if stamp_theme:
+                    patch["defaultThemeSetAt"] = now
+                if stamp_mode:
+                    patch["defaultAppearanceSetAt"] = now
         value = patch if path.parent == themes else merge(current, patch)
         if current is None or info.st_mode & 0o077 or json.dumps(current) != json.dumps(value):
             pending[path] = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
