@@ -96,7 +96,8 @@ in
       test -f "$base/userdata/themes/other.json"
       printf '%s\n' '{"projectAutoPullOverrides":{"other":true}, // local' '"defaultAppearance":"light",}' > "$settings"
       activate
-      jq -e '.projectAutoPullOverrides == {demo:false, other:true} and .defaultAppearance == "light"' "$settings"
+      jq -e '.projectAutoPullOverrides == {demo:false, other:true} and .defaultAppearance == "light"
+        and (has("defaultAppearanceSetAt") | not)' "$settings"
       mv "$theme" "$theme.saved"
       ln -s "$theme.saved" "$theme"
       echo '{}' > "$settings"
@@ -116,5 +117,20 @@ in
       echo '{"defaultThemeSetAt":"2026-01-01T00:00:00.000Z"}' > "$TMPDIR/private.json"
       ${activate private}
       jq -e '.defaultTheme == "night" and .defaultThemeSetAt == "2026-01-01T00:00:00.000Z"' "$base/userdata/settings.json"
+      settings="$base/userdata/settings.json"
+      echo '{"defaultAppearance":"system"}' > "$TMPDIR/private.json"
+      rm "$settings"
+      ${activate private}
+      jq -e '.defaultAppearance == "system" and .defaultAppearanceSetAt == .defaultThemeSetAt
+        and (.defaultThemeSetAt | endswith("Z"))' "$settings"
+      inode=$(stat -c %i "$settings")
+      ${activate private}
+      test "$(stat -c %i "$settings")" = "$inode"
+      echo '{}' > "$base/userdata/themes/night.json"
+      ${activate private}
+      jq -e '.defaultAppearanceSetAt == .defaultThemeSetAt' "$settings"
+      echo '{"defaultAppearance":"light"}' > "$TMPDIR/private.json"
+      ${activate private}
+      jq -e '.defaultAppearance == "light" and .defaultAppearanceSetAt > .defaultThemeSetAt' "$settings"
       touch "$out"
     ''
