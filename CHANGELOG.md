@@ -4,7 +4,7 @@
 
 ### Added
 
-- Start Autopilot from the sidebar with an outcome for each selected thread. Set a duration or choose **No time limit**. Workers stop when they finish or get blocked, and you can pause or stop the shift.
+- Press **Ctrl+Shift+N** and choose **Thread type → Autopilot** to review unsettled threads. Autopilot can delegate individual reviews and suggests what to settle, continue, wait for or review manually. Configure its system prompt and both models in **Settings → Threads → Autopilot** or with Nix (`programs.canicode.autopilot` or `services.canicode.autopilot`: `systemPrompt`, `orchestratorModel` and `suborchestratorModel`). Each model takes an `instanceId` and a `model`. Workers follow the latest authorized request in each thread. Nothing starts or settles automatically.
 - Change how many runs remain in an active loop from the composer, the loop banner, or `/loop N`. The current run keeps its prompt.
 - Delegate a batch of tasks with a choice of one completion notification for the group or one per child. Only coordinators can delegate further.
 - Configure policy packs and managed Oh My Pi sessions to check model selection, effort, and usage. Paperclip can bind an implementation run to a signed task snapshot.
