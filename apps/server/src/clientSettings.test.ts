@@ -79,6 +79,27 @@ it.layer(NodeServices.layer)("client settings sync service", (it) => {
     }).pipe(Effect.provide(layerClientSettings())),
   );
 
+  it.effect("publishes an external replacement and merges against disk before the next patch", () =>
+    Effect.gen(function* () {
+      const service = yield* ClientSettings.ClientSettingsService;
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* settingsFile;
+      const updates = yield* service.subscribeChanges;
+      assert.equal((yield* service.get).seeded, false);
+
+      yield* fs.writeFileString(`${file}.tmp`, '{"wordWrap":false}');
+      yield* fs.rename(`${file}.tmp`, file);
+      const [external] = yield* updates.pipe(Stream.take(1), Stream.runCollect);
+      assert.equal(external?.settings.wordWrap, false);
+
+      yield* fs.writeFileString(`${file}.tmp`, '{"wordWrap":false,"chatWidth":"comfortable"}');
+      yield* fs.rename(`${file}.tmp`, file);
+      const next = yield* service.update({ patch: { wordWrap: true } });
+      assert.equal(next.settings.chatWidth, "comfortable");
+      assert.include(yield* fs.readFileString(file), '"chatWidth": "comfortable"');
+    }).pipe(Effect.scoped, Effect.provide(layerClientSettings())),
+  );
+
   it.effect("fills defaults for keys a stored file lacks and keeps damaged files intact", () =>
     Effect.gen(function* () {
       const service = yield* ClientSettings.ClientSettingsService;
