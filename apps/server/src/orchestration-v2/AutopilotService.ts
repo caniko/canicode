@@ -10,13 +10,18 @@ import {
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
   resolveProjectProviderInstanceEnabled,
+  resolveTextGenerationSelectionEnabled,
   type AutopilotControl,
   type AutopilotMember,
   type AutopilotSnapshot,
+  type AutopilotSuggestion,
+  type ServerSettings,
+  type SettlementAdvice,
   type OrchestrationV2ThreadShell,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +32,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ProjectService } from "../project/ProjectService.ts";
@@ -34,6 +40,8 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import { Scheduler } from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import * as Review from "./AutopilotReview.ts";
 import {
   autopilotOutputSchema,
   autopilotPrompt,
@@ -54,12 +62,25 @@ export class AutopilotService extends Context.Service<
     readonly start: (input: AutopilotStart) => Effect.Effect<AutopilotSnapshot, AutopilotError>;
     readonly control: (input: AutopilotControl) => Effect.Effect<AutopilotSnapshot, AutopilotError>;
     readonly subscribe: () => Stream.Stream<AutopilotSnapshot | null, AutopilotError>;
+    readonly review: (threadId: ThreadId) => Stream.Stream<AutopilotSuggestion, AutopilotError>;
   }
 >()("t3/orchestration-v2/AutopilotService") {}
 
 type Binding = NonNullable<Store.Shift["bindings"][number]>;
 const isAutopilotError = Schema.is(AutopilotError);
 const encodeStart = Schema.encodeEffect(Schema.fromJsonString(AutopilotStart));
+const encodeReview = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        index: Schema.Int,
+        title: Schema.String,
+        excerpts: Schema.Array(Schema.Struct({ author: Schema.String, text: Schema.String })),
+      }),
+    ),
+  ),
+);
+const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const isoTime = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const identity = (thread: OrchestrationV2ThreadShell) =>
   JSON.stringify([
@@ -76,6 +97,7 @@ const identity = (thread: OrchestrationV2ThreadShell) =>
   ]);
 
 function unavailable(thread: OrchestrationV2ThreadShell, now: number): string | null {
+  if (thread.threadKind === "autopilot") return "An Autopilot thread cannot be a worker.";
   if (
     !isListedThreadLineage(thread.lineage) ||
     isDelegatedAppThread(thread) ||
@@ -93,6 +115,7 @@ function unavailable(thread: OrchestrationV2ThreadShell, now: number): string | 
     isSnoozed(thread, now)
   )
     return "Thread is archived, removed, settled or snoozed.";
+  if (!thread.latestUserAuthoredMessageAt) return "This thread has no human request to continue.";
   if (thread.interactionMode === "plan" || thread.hasActionableProposedPlan)
     return "Resolve the plan first.";
   if (thread.goal && thread.goal.status !== "complete") return "This thread already has a goal.";
@@ -116,11 +139,14 @@ function closeIfNeeded(snapshot: AutopilotSnapshot, now: number): AutopilotSnaps
   const busy = snapshot.members.some(occupied);
   const closedBy =
     snapshot.closedBy ??
-    (now >= deadlineMillis(snapshot.deadline)
-      ? "deadline"
-      : !busy && !snapshot.members.some((m) => m.status === "ready")
-        ? "exhausted"
-        : null);
+    // A pre-upgrade shift authorized a specific objective, not the whole thread.
+    (!snapshot.systemPrompt
+      ? "stopped"
+      : now >= deadlineMillis(snapshot.deadline)
+        ? "deadline"
+        : !busy && !snapshot.members.some((m) => m.status === "ready")
+          ? "exhausted"
+          : null);
   if (
     !closedBy ||
     (snapshot.status === "draining" && busy && !snapshot.members.some((m) => m.status === "ready"))
@@ -149,6 +175,8 @@ export const layer = Layer.effect(
     const threads = yield* ThreadManagementService;
     const projections = yield* ProjectionStoreV2;
     const settings = yield* ServerSettingsService;
+    const generation = yield* TextGeneration;
+    const reviews = yield* Semaphore.make(2);
     const projects = yield* ProjectService;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -179,7 +207,7 @@ export const layer = Layer.effect(
         if (ids.length === 0) return shift;
         const present = yield* sql<{ thread_id: ThreadId }>`
         SELECT thread_id FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL AND thread_id IN ${sql.in(ids)}
+        WHERE deleted_at IS NULL AND thread_id IN (SELECT value FROM json_each(${encodeIds(ids)}))
       `.pipe(Effect.mapError(storageError));
         if (present.length === ids.length) return shift;
         const remaining = new Set(present.map((row) => row.thread_id));
@@ -188,7 +216,6 @@ export const layer = Layer.effect(
             ? member
             : {
                 ...member,
-                objective: "",
                 checkpoint: null,
                 status: "stopped",
                 reason: "Thread removed.",
@@ -290,6 +317,231 @@ export const layer = Layer.effect(
         ),
     );
 
+    const readEvidence = Effect.fn("Autopilot.readEvidence")(function* (
+      thread: OrchestrationV2ThreadShell,
+    ) {
+      const { id: threadId, projectId } = thread;
+      const gate = Review.gate(thread, yield* Clock.currentTimeMillis);
+      if (gate) return gate;
+      const records = yield* projections.getThreadRecords(threadId, ["messages"], {
+        messageRoles: ["user", "assistant"],
+        recentMessageLimit: 12,
+      });
+      const { thread: source } = records;
+      if (
+        source.projectId !== projectId ||
+        source.archivedAt ||
+        source.deletedAt ||
+        source.settledAt ||
+        source.settledOverride === "settled" ||
+        source.paperclipPolicy ||
+        source.workflowRun ||
+        isDelegatedAppThread(source)
+      ) {
+        return Review.manual(
+          "The thread changed before review.",
+          "Check the current thread before acting.",
+        );
+      }
+      return (
+        Review.evidence(thread.title, records.messages) ??
+        Review.manual(
+          "No recent human request was found.",
+          "Check the original request before deciding whether to settle.",
+        )
+      );
+    });
+
+    const validate = Effect.fn("Autopilot.validate")(function* (
+      thread: OrchestrationV2ThreadShell,
+      advice: SettlementAdvice,
+    ) {
+      const { id: threadId, latestRunId, projectId, runtimeMode } = thread;
+      const latest = yield* threads.getThreadShell(threadId);
+      if (
+        !latest ||
+        latest.latestRunId !== latestRunId ||
+        identity(latest) !== identity(thread) ||
+        latest.settledAt ||
+        latest.settledOverride === "settled" ||
+        latest.archivedAt ||
+        latest.deletedAt
+      ) {
+        return Review.manual(
+          "The thread changed during review.",
+          "Check the current thread before acting.",
+        );
+      }
+      const updatedGate = Review.gate(latest, yield* Clock.currentTimeMillis);
+      if (updatedGate) return updatedGate;
+      if (advice.action === "continue") {
+        const eligibility = yield* Effect.result(
+          inspect({ threadId, projectId, runtimeMode }, latestRunId),
+        );
+        if (Result.isFailure(eligibility))
+          return Review.manual(
+            eligibility.failure.message,
+            "Resolve the restriction in this thread before continuing.",
+          );
+      }
+      return advice;
+    });
+
+    const analyze = Effect.fn("Autopilot.analyze")(
+      function* (
+        config: ServerSettings,
+        projectId: OrchestrationV2ThreadShell["projectId"],
+        inputs: readonly Review.Evidence[],
+        role: "orchestrator" | "suborchestrator",
+        compact: boolean,
+      ) {
+        const primary =
+          config.autopilotOrchestratorModelSelection ??
+          resolveProjectSettings(config, projectId).settings.textGenerationModelSelection;
+        const modelSelection =
+          role === "orchestrator"
+            ? primary
+            : (config.autopilotSuborchestratorModelSelection ?? primary);
+        if (!resolveTextGenerationSelectionEnabled(config, projectId, modelSelection.instanceId))
+          return null;
+        const result = yield* generation
+          .generateSettlementAdvice({
+            cwd: yield* fs.makeTempDirectoryScoped({ prefix: "autopilot-review-" }),
+            projectId,
+            modelSelection,
+            systemPrompt: Review.systemPrompt(config.autopilotSystemPrompt, role, compact),
+            prompt: yield* encodeReview(
+              inputs.map((data, index) => ({
+                index,
+                ...(compact ? Review.summarize(data) : data),
+              })),
+            ),
+          })
+          .pipe(Effect.timeout("90 seconds"));
+        return Review.decisions(result, inputs.length);
+      },
+      Effect.scoped,
+      reviews.withPermits(1),
+      Effect.orElseSucceed(() => null),
+    );
+
+    const reviewBatch = Effect.fn("Autopilot.reviewBatch")(function* (
+      batch: readonly OrchestrationV2ThreadShell[],
+      config: ServerSettings,
+      inShift: ReadonlySet<ThreadId>,
+      total: number,
+    ) {
+      const inputs: Review.Evidence[] = [];
+      const plans: (SettlementAdvice | number)[] = [];
+      for (const thread of batch) {
+        if (inShift.has(thread.id)) {
+          plans.push({
+            action: "wait",
+            reason: "Already in an Autopilot shift.",
+            next: "Check the shift report when this worker finishes.",
+          });
+          continue;
+        }
+        const data = yield* readEvidence(thread).pipe(Effect.orElseSucceed(Review.unavailable));
+        if ("action" in data) plans.push(data);
+        else plans.push(inputs.push(data) - 1);
+      }
+      const compact = inputs.length > 1;
+      const decisions = inputs.length
+        ? yield* analyze(config, batch[0]!.projectId, inputs, "orchestrator", compact)
+        : null;
+      return yield* Effect.forEach(
+        batch,
+        (thread, index) =>
+          Effect.gen(function* () {
+            const plan = plans[index]!;
+            let advice: SettlementAdvice;
+            if (typeof plan !== "number") advice = plan;
+            else {
+              let decision = decisions?.[plan];
+              // A summary alone cannot justify continuing work or recommending closure.
+              if (
+                decision &&
+                (decision.action === "delegate" ||
+                  (compact && (decision.action === "continue" || decision.action === "settle")))
+              ) {
+                decision = (yield* analyze(
+                  config,
+                  thread.projectId,
+                  [inputs[plan]!],
+                  "suborchestrator",
+                  false,
+                ))?.[0];
+              }
+              advice =
+                !decision || decision.action === "delegate"
+                  ? Review.unavailable()
+                  : yield* validate(thread, {
+                      action: decision.action,
+                      reason: decision.reason,
+                      next: decision.next,
+                    }).pipe(Effect.orElseSucceed(Review.unavailable));
+            }
+            return {
+              threadId: thread.id,
+              projectId: thread.projectId,
+              runtimeMode: thread.runtimeMode,
+              expectedRunId: thread.latestRunId,
+              title: thread.title,
+              total,
+              ...advice,
+            };
+          }),
+        { concurrency: 2 },
+      );
+    });
+
+    const review = (threadId: ThreadId) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const shell = yield* projections
+            .getShellSnapshot({ location: "active", unsettledOnly: true })
+            .pipe(Effect.mapError(storageError));
+          const advisor = shell.threads.find((thread) => thread.id === threadId);
+          if (
+            advisor?.threadKind !== "autopilot" ||
+            isSnoozed(advisor, yield* Clock.currentTimeMillis)
+          ) {
+            return yield* new AutopilotError({
+              threadId,
+              message: "Open an active Autopilot thread to review.",
+            });
+          }
+          const targets = shell.threads.filter(
+            (thread) => thread.threadKind !== "autopilot" && isListedThreadLineage(thread.lineage),
+          );
+          const shift = (yield* load)?.snapshot;
+          const inShift = new Set(
+            shift?.status === "finished"
+              ? []
+              : shift?.members
+                  .filter(
+                    (m) => m.status === "ready" || m.status === "running" || m.status === "waiting",
+                  )
+                  .map((m) => m.threadId),
+          );
+          const config = yield* settings.getSettings.pipe(Effect.mapError(storageError));
+          // Never send one project's excerpts to another project's configured model.
+          const batches: OrchestrationV2ThreadShell[][] = [];
+          for (const group of Map.groupBy(targets, (thread) => thread.projectId).values()) {
+            const size = group.length > 4 ? 8 : 1;
+            for (let i = 0; i < group.length; i += size) batches.push(group.slice(i, i + size));
+          }
+          return Stream.fromIterable(batches, { chunkSize: 1 }).pipe(
+            Stream.mapEffect((batch) => reviewBatch(batch, config, inShift, targets.length), {
+              concurrency: 2,
+              unordered: true,
+            }),
+            Stream.flatMap((rows) => Stream.fromIterable(rows)),
+          );
+        }),
+      );
+
     const start = Effect.fn("Autopilot.start")(function* (input: AutopilotStart) {
       const prior = yield* current;
       const encoded = yield* encodeStart(input).pipe(Effect.mapError(storageError));
@@ -346,6 +598,8 @@ export const layer = Layer.effect(
         deadline = DateTime.formatIso(end.value);
       }
       const snapshot: AutopilotSnapshot = {
+        systemPrompt: (yield* settings.getSettings.pipe(Effect.mapError(storageError)))
+          .autopilotSystemPrompt,
         shiftId: input.shiftId,
         startedAt: isoTime(now),
         deadline,
@@ -436,6 +690,7 @@ export const layer = Layer.effect(
       index: number,
     ) {
       const { snapshot, revision } = shift;
+      if (!snapshot.systemPrompt) return;
       const member = snapshot.members[index]!;
       const { threadId } = member;
       const binding = shift.bindings[index]!;
@@ -464,7 +719,7 @@ export const layer = Layer.effect(
           commandId,
           messageId,
           threadId,
-          text: autopilotPrompt(member, snapshot.deadline),
+          text: autopilotPrompt(member, snapshot.deadline, snapshot.systemPrompt),
           outputSchema: autopilotOutputSchema,
           attachments: [],
           createdBy: "agent",
@@ -580,6 +835,6 @@ export const layer = Layer.effect(
           );
         }),
       );
-    return { start, control, subscribe };
+    return { start, control, subscribe, review };
   }),
 );

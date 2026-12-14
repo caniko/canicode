@@ -1,10 +1,20 @@
 import "~/index.css";
-import { ProjectId, ProviderInstanceId, ThreadId, type AutopilotStart } from "@t3tools/contracts";
+import {
+  AutopilotStart,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type AutopilotSuggestion,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
-import { AutopilotForm } from "./AutopilotDialog";
+import { AutopilotForm, SettlementReview } from "./AutopilotDialog";
+
+const decodeStart = Schema.decodeUnknownSync(AutopilotStart);
 
 it.each([390, 1440])(
   "requires fresh full-access consent after removing a thread at %i px",
@@ -18,7 +28,6 @@ it.each([390, 1440])(
     const initial = ["Review inbox", "Workspace"].map((title) => ({
       threadId: ThreadId.make(title),
       project: "Workspace",
-      objective: "Verify offline recovery",
       loop: false,
       thread: {
         title,
@@ -59,10 +68,7 @@ it.each([390, 1440])(
     await expect.element(ack).not.toBeChecked();
     await expect.element(start).toBeDisabled();
     await ack.click();
-    const outcome = page.getByRole("textbox");
-    await outcome.fill("  ");
-    await expect.element(start).toBeDisabled();
-    await outcome.fill("  Confirm a clean restart  ");
+    expect(page.getByRole("textbox").elements()).toHaveLength(0);
     await minutes.fill("");
     await expect.element(start).toBeDisabled();
     await minutes.fill("2880");
@@ -71,7 +77,8 @@ it.each([390, 1440])(
       {
         acknowledgeFullAccess: true,
         durationMinutes: 2880,
-        members: [{ threadId: "Workspace", objective: "Confirm a clean restart" }],
+        scope: "thread",
+        members: [{ threadId: "Workspace" }],
       },
     ]);
     await unlimited.click();
@@ -88,3 +95,117 @@ it.each([390, 1440])(
     expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
   },
 );
+
+it.each([390, 1440])(
+  "shows a solution per thread and drafts only selected continuations at %i px",
+  async (width) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(width, 844);
+    await using _restore = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const rows = (
+      [
+        [
+          "continue",
+          "Offline recovery",
+          "One case still fails.",
+          "Verify recovery after an interrupted import.",
+        ],
+        [
+          "settle",
+          "Workspace search",
+          "All search cases passed.",
+          "Confirm the results and mark settled.",
+        ],
+        ["wait", "Build status", "A build is running.", "Check the final build result."],
+        ["review", "Access request", "A decision is pending.", "Review the requested access."],
+      ] as const
+    ).map(([action, title, reason, next], i): AutopilotSuggestion => ({
+      threadId: ThreadId.make(`thread-${i}`),
+      projectId: ProjectId.make("example"),
+      total: 4,
+      title,
+      action,
+      reason,
+      next,
+      runtimeMode: "full-access",
+      expectedRunId: null,
+    }));
+    const drafts: AutopilotSuggestion[][] = [];
+    const panel = (reviewing: boolean) => (
+      <Dialog open>
+        <DialogPopup>
+          <DialogHeader>
+            <DialogTitle>Settlement suggestions</DialogTitle>
+          </DialogHeader>
+          <SettlementReview
+            rows={reviewing ? rows.slice(0, 2) : rows}
+            environmentId={EnvironmentId.make("example")}
+            reviewing={reviewing}
+            failed={false}
+            canDraft
+            onDraft={(picked) => drafts.push(picked)}
+            onBack={() => {}}
+          />
+        </DialogPopup>
+      </Dialog>
+    );
+    await using screen = await render(panel(true));
+    await expect.element(page.getByRole("status")).toHaveTextContent("2 of 4 reviewed");
+    const edit = page.getByRole("button", { name: "Configure shift (1)" });
+    await expect.element(edit).toBeDisabled();
+    await screen.rerender(panel(false));
+    for (const row of rows) {
+      await expect.element(page.getByRole("link", { name: row.title })).toBeVisible();
+      await expect.element(page.getByText(row.next)).toBeVisible();
+    }
+    expect(page.getByRole("checkbox").elements()).toHaveLength(0);
+    const dialog = page.getByRole("dialog").element();
+    expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+    expect(drafts).toEqual([]);
+    await edit.click();
+    expect(drafts).toEqual([[rows[0]]]);
+  },
+);
+
+it("accepts more than twenty threads without increasing parallelism", async () => {
+  const instanceId = ProviderInstanceId.make("ohmypi");
+  const initial = Array.from({ length: 25 }, (_, index) => ({
+    threadId: ThreadId.make(`worker-${index}`),
+    project: "Workspace",
+    loop: false,
+    thread: {
+      title: `Case ${index}`,
+      projectId: ProjectId.make("workspace"),
+      latestRun: null,
+      providerInstanceId: instanceId,
+      runtimeMode: "full-access" as const,
+      modelSelection: { instanceId, model: "default" },
+    },
+  }));
+  const starts: AutopilotStart[] = [];
+  await using _screen = await render(
+    <Dialog open>
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>Start Autopilot</DialogTitle>
+        </DialogHeader>
+        <AutopilotForm
+          initial={initial}
+          previous={null}
+          expectedShiftId={null}
+          disabled={false}
+          problem={null}
+          onStart={(value) => starts.push(value)}
+        />
+      </DialogPopup>
+    </Dialog>,
+    { router: false },
+  );
+  await page.getByRole("checkbox", { name: /full access/ }).click();
+  await page.getByRole("button", { name: "Start Autopilot" }).click();
+  const input = decodeStart(starts[0]);
+  expect(input.members.map((row) => row.threadId)).toEqual(initial.map((row) => row.threadId));
+  expect(input.concurrency).toBe(2);
+});

@@ -232,6 +232,7 @@ function run(
 }
 
 export interface FakeThread {
+  readonly threadKind?: "autopilot";
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -289,6 +290,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     id: thread.id,
     projectId: PROJECT_ID,
     title: thread.title,
+    ...(thread.threadKind ? { threadKind: thread.threadKind } : {}),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -344,6 +346,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       id: shell.id,
       projectId: shell.projectId,
       title: shell.title,
+      ...(shell.threadKind ? { threadKind: shell.threadKind } : {}),
       providerInstanceId: shell.providerInstanceId,
       modelSelection: shell.modelSelection,
       runtimeMode: shell.runtimeMode,
@@ -435,22 +438,33 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
-        if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
-          return Effect.succeed({ sequence: sequence + 1 });
-        const fork: FakeThread = {
-          id: command.targetThreadId,
-          title: command.title ?? "Side chat",
-          sideChatOf: command.sourceThreadId,
-          runs: [],
-          items: [],
-        };
-        threads = [...threads, fork];
+        if (shellSubscriber === null) return Effect.succeed({ sequence: sequence + 1 });
+        let created: FakeThread;
+        if (command.type === "thread.create" && command.threadKind === "autopilot") {
+          created = {
+            id: command.threadId,
+            title: command.title,
+            threadKind: command.threadKind,
+            modelSelection: command.modelSelection,
+            runs: [],
+            items: [],
+          };
+        } else if (command.type === "thread.fork" && command.sideChat) {
+          created = {
+            id: command.targetThreadId,
+            title: command.title ?? "Side chat",
+            sideChatOf: command.sourceThreadId,
+            runs: [],
+            items: [],
+          };
+        } else return Effect.succeed({ sequence: sequence + 1 });
+        threads = [...threads, created];
         sequence += 1;
         return Queue.offer(shellSubscriber, {
           kind: "thread.updated",
           sequence,
           location: "active",
-          thread: shellOf(fork),
+          thread: shellOf(created),
         }).pipe(Effect.as({ sequence }));
       }
       const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
@@ -589,6 +603,7 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    readonly autopilot?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
@@ -607,6 +622,7 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    ...(options?.autopilot ? { autopilot: true, autopilotReview: true } : {}),
   };
   if (configSubscriber !== null) {
     Effect.runSync(Queue.offer(configSubscriber, configSnapshot()));

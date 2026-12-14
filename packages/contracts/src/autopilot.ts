@@ -9,8 +9,8 @@ const Thread = {
   projectId: ProjectId,
   runtimeMode: RuntimeMode,
 };
-const Outcome = TrimmedNonEmptyString.check(Schema.isMaxLength(2000));
 export const AutopilotStart = Schema.Struct({
+  scope: Schema.Literal("thread"),
   expectedShiftId: Schema.NullOr(ShiftId),
   shiftId: ShiftId,
   durationMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -20,11 +20,37 @@ export const AutopilotStart = Schema.Struct({
     Schema.Struct({
       ...Thread,
       expectedRunId: Schema.NullOr(RunId),
-      objective: Outcome,
     }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ).check(Schema.isMinLength(1)),
 });
 export type AutopilotStart = typeof AutopilotStart.Type;
+
+export const SettlementAdvice = Schema.Struct({
+  action: Schema.Literals(["settle", "continue", "wait", "review"]),
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(1000)),
+  next: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+});
+export type SettlementAdvice = typeof SettlementAdvice.Type;
+
+export const AutopilotReviewResult = Schema.Struct({
+  decisions: Schema.Array(
+    Schema.Struct({
+      ...SettlementAdvice.fields,
+      index: Schema.Int,
+      action: Schema.Literals(["settle", "continue", "wait", "review", "delegate"]),
+    }),
+  ),
+});
+export type AutopilotReviewResult = typeof AutopilotReviewResult.Type;
+
+export const AutopilotSuggestion = Schema.Struct({
+  ...Thread,
+  title: Schema.String,
+  expectedRunId: Schema.NullOr(RunId),
+  total: Schema.Int,
+  ...SettlementAdvice.fields,
+});
+export type AutopilotSuggestion = typeof AutopilotSuggestion.Type;
 
 export const AutopilotControl = Schema.Struct({
   shiftId: ShiftId,
@@ -47,7 +73,6 @@ export type AutopilotCheckpoint = typeof AutopilotCheckpoint.Type;
 
 export const AutopilotMember = Schema.Struct({
   ...Thread,
-  objective: Schema.String,
   status: Schema.Literals(["ready", "running", "waiting", "done", "blocked", "stopped"]),
   turns: Schema.Int,
   runId: Schema.NullOr(RunId),
@@ -58,6 +83,7 @@ export type AutopilotMember = typeof AutopilotMember.Type;
 
 export const AutopilotSnapshot = Schema.Struct({
   shiftId: ShiftId,
+  systemPrompt: Schema.optionalKey(Schema.String),
   startedAt: IsoDateTime,
   deadline: Schema.NullOr(IsoDateTime),
   concurrency: Concurrency,

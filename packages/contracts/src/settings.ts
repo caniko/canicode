@@ -1441,6 +1441,8 @@ const EasDeviceHostConfigs = Schema.Array(Schema.Never).pipe(
   Schema.catchDecoding(() => Effect.succeedSome([])),
 );
 
+const AutopilotSystemPrompt = TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(8000));
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1493,6 +1495,19 @@ export const ServerSettings = Schema.Struct({
   ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  autopilotSystemPrompt: AutopilotSystemPrompt.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed(
+        "Identify the latest human-authorized request in each thread. Respect later stops and scope changes. Compare the request with verified results. Prioritize unfinished local work, name blockers, and stop when the request is satisfied. Never invent work to fill time.",
+      ),
+    ),
+  ),
+  autopilotOrchestratorModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  autopilotSuborchestratorModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   // Null follows textGenerationModelSelection; a selection pins transcript cleanup to its own model.
   speechPostProcessingModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -2052,6 +2067,9 @@ export const ServerSettingsPatch = Schema.Struct({
   addProjectBaseDirectory: Schema.optionalKey(TrimmedString),
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
+  autopilotSystemPrompt: Schema.optionalKey(AutopilotSystemPrompt),
+  autopilotOrchestratorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  autopilotSuborchestratorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
   branchNamingMode: Schema.optionalKey(BranchNamingMode),
   branchNamePrefix: Schema.optionalKey(TrimmedString),

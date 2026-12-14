@@ -280,6 +280,10 @@ describe("command permissions", () => {
 
   it.effect.each([
     {
+      method: WS_METHODS.autopilotReview,
+      scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+    },
+    {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
     },
@@ -289,7 +293,7 @@ describe("command permissions", () => {
       const check = createCommandPermissions(runtime, method);
       registry.set(sessions(env), AsyncResult.success(grant(true)));
       expect(registry.get(check.permissionAtom(env))).toBe(false);
-      const hold = (held: typeof scopes) =>
+      const hold = (held: readonly (typeof scopes)[number][]) =>
         registry.set(
           sessions(env),
           AsyncResult.success({ ...grant(false), scopes: held, permissions: held }),

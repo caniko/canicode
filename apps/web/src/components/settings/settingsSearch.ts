@@ -1014,6 +1014,27 @@ const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "autopilot-orchestrator",
+    title: msg("Orchestrator model"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: ["autopilot unsettled threads review delegation"],
+  },
+  {
+    id: "autopilot-suborchestrator",
+    title: msg("Suborchestrator model"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: ["autopilot unsettled threads review delegation"],
+  },
+  {
+    id: "autopilot-prompt",
+    title: msg("Autopilot system prompt"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: ["autopilot unsettled threads review delegation"],
+  },
+  {
     id: "text-generation-model",
     title: msg("Text generation model"),
     to: "/settings/threads",

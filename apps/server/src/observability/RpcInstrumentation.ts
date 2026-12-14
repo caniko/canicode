@@ -162,6 +162,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workflowsSaveDefinition]: "workflows",
   [WS_METHODS.workflowsDeleteDefinition]: "workflows",
   [WS_METHODS.autopilotSubscribe]: "orchestration",
+  [WS_METHODS.autopilotReview]: "orchestration",
   [WS_METHODS.autopilotStart]: "orchestration",
   [WS_METHODS.autopilotControl]: "orchestration",
   [WS_METHODS.scheduledTasksSubscribe]: "scheduledTasks",

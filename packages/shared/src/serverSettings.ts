@@ -609,6 +609,12 @@ export function applyServerSettingsPatch(
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),
+    ...(patch.autopilotOrchestratorModelSelection !== undefined
+      ? { autopilotOrchestratorModelSelection: patch.autopilotOrchestratorModelSelection }
+      : {}),
+    ...(patch.autopilotSuborchestratorModelSelection !== undefined
+      ? { autopilotSuborchestratorModelSelection: patch.autopilotSuborchestratorModelSelection }
+      : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),

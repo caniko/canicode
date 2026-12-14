@@ -335,6 +335,7 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { DraftThreadType } from "./chat/DraftThreadType";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -4163,6 +4164,12 @@ export default function ChatView(props: ChatViewProps) {
                             : undefined
                         }
                       >
+                        {draftId && activeProjectRef && pendingHandoffSelection && (
+                          <DraftThreadType
+                            project={activeProjectRef}
+                            modelSelection={pendingHandoffSelection}
+                          />
+                        )}
                         <DraftHeroHeadline
                           draftId={draftId}
                           activeProjectRef={activeProjectRef}

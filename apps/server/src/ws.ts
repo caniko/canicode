@@ -2422,6 +2422,7 @@ export const layerWsRpc = (
             : { managedPolicy: serverSettings.managedPolicy }),
           shellResumeCompletionMarker: true,
           autopilot: true,
+          autopilotReview: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
@@ -2963,6 +2964,7 @@ export const layerWsRpc = (
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
         [WS_METHODS.autopilotSubscribe]: () => autopilot.subscribe(),
+        [WS_METHODS.autopilotReview]: ({ threadId }) => autopilot.review(threadId),
         [WS_METHODS.autopilotStart]: (input) => autopilot.start(input),
         [WS_METHODS.autopilotControl]: (input) => autopilot.control(input),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>

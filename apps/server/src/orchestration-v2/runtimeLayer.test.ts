@@ -30,6 +30,7 @@ import {
   MessageId,
   NodeId,
   RuntimeRequestId,
+  TextGenerationError,
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -77,6 +78,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -10625,6 +10627,181 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
   );
 });
 
+const autopilotRequest = (threadId: ThreadId, now: DateTime.Utc, agent = false) =>
+  ({
+    id: EventId.make(`message:${threadId}`),
+    type: "message.updated",
+    threadId,
+    occurredAt: now,
+    payload: {
+      id: MessageId.make(threadId),
+      threadId,
+      runId: null,
+      nodeId: null,
+      role: "user",
+      text: `Check ${threadId}`,
+      attachments: [],
+      streaming: false,
+      createdBy: agent ? "agent" : "user",
+      creationSource: agent ? "mcp" : "web",
+      createdAt: now,
+      updatedAt: now,
+    },
+  }) as const;
+
+it.effect("Autopilot reviews every unsettled thread independently without starting work", () =>
+  Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const fs = yield* FileSystem.FileSystem;
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("review-project");
+    const root = yield* fs.makeTempDirectoryScoped();
+    yield* projects.create({
+      commandId: CommandId.make("create-review-project"),
+      projectId,
+      title: "Test",
+      workspaceRoot: root,
+    });
+    const ids = Array.from({ length: 26 }, (_, i) => ThreadId.make(`review-${i}`));
+    for (const [i, threadId] of ids.entries()) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("create:" + threadId),
+        threadId,
+        projectId,
+        title: threadId,
+        ...(i >= 24 ? { threadKind: "autopilot" as const } : {}),
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      if (i < 2) {
+        yield* orchestrator.dispatch({
+          type: i === 0 ? "thread.archive" : "thread.settle",
+          commandId: CommandId.make("close:" + threadId),
+          threadId,
+        });
+        continue;
+      }
+      if (i >= 24) continue;
+      yield* sink.write({ events: [autopilotRequest(threadId, yield* DateTime.now, i === 2)] });
+    }
+    const delegated: string[] = [];
+    const controller = AutopilotService.layer.pipe(
+      Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
+      Layer.provide(
+        Layer.mock(TextGeneration)({
+          generateSettlementAdvice: ({ prompt, systemPrompt, cwd, modelSelection: selected }) => {
+            const inputs: { index: number; title: string; excerpts: unknown[] }[] =
+              JSON.parse(prompt);
+            assert.notEqual(cwd, root);
+            assert.include(systemPrompt, "Use the project checklist.");
+            const child = systemPrompt.includes("Autopilot suborchestrator");
+            assert.equal(selected.model, child ? "detail" : "large-context");
+            for (const input of inputs) {
+              assert.notInclude(systemPrompt, input.title);
+              assert.deepEqual(input.excerpts, [{ author: "human", text: `Check ${input.title}` }]);
+            }
+            if (child) {
+              assert.lengthOf(inputs, 1);
+              delegated.push(inputs[0]!.title);
+            }
+            if (child && inputs[0]!.title === ids[3])
+              return Effect.fail(
+                new TextGenerationError({
+                  operation: "generateSettlementAdvice",
+                  detail: "private model error",
+                }),
+              );
+            return Effect.succeed({
+              decisions: inputs.toReversed().map(({ index, title }) => ({
+                index,
+                action:
+                  title === ids[4] || (!child && title !== ids[5])
+                    ? ("delegate" as const)
+                    : ("continue" as const),
+                reason: "No result yet.",
+                next: `Verify ${title}`,
+              })),
+            });
+          },
+        }),
+      ),
+    );
+    const rows = yield* Effect.gen(function* () {
+      const service = yield* AutopilotService.AutopilotService;
+      const refused = yield* Stream.runCollect(service.review(ids[4]!)).pipe(Effect.flip);
+      assert.equal(refused.threadId, ids[4]);
+      return yield* Stream.runCollect(service.review(ids[24]!));
+    }).pipe(Effect.provide(controller));
+    assert.sameMembers(
+      rows.map((row) => row.threadId),
+      ids.slice(2, 24),
+    );
+    assert.sameMembers(delegated, ids.slice(3, 24));
+    for (const row of rows) {
+      assert.equal(row.total, 22);
+      if (row.threadId === ids[2] || row.threadId === ids[3] || row.threadId === ids[4]) {
+        assert.equal(row.action, "review");
+        assert.notInclude(row.reason, "private model error");
+      } else {
+        assert.equal(row.action, "continue");
+        assert.equal(row.next, `Verify ${row.threadId}`);
+      }
+    }
+    assert.isNull(yield* AutopilotStore.load(sql));
+    const current = yield* orchestrator.getShellSnapshot({
+      location: "active",
+      unsettledOnly: true,
+    });
+    assert.sameMembers(
+      current.threads.map((thread) => thread.id),
+      ids.slice(2),
+    );
+    assert.isTrue(current.threads.every((thread) => !thread.latestRunId));
+    assert.sameMembers(
+      current.threads
+        .filter((thread) => thread.threadKind === "autopilot")
+        .map((thread) => thread.id),
+      ids.slice(24),
+    );
+    const rejection = yield* orchestrator
+      .dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("no-advisor-turn"),
+        threadId: ids[24]!,
+        messageId: MessageId.make("no-advisor-message"),
+        text: "Start a worker",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      })
+      .pipe(Effect.flip);
+    assert.equal(rejection._tag, "OrchestratorCommandRejectedError");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ProjectionStore.layer,
+        ServerSettings.layerTest({
+          autopilotSystemPrompt: "Use the project checklist.",
+          autopilotOrchestratorModelSelection: { ...modelSelection, model: "large-context" },
+          autopilotSuborchestratorModelSelection: { ...modelSelection, model: "detail" },
+        }),
+      ).pipe(
+        Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+        Layer.provideMerge(layerPlatformTest),
+      ),
+    ),
+  ),
+);
+
 it.effect(
   "Autopilot rotates verified turns, survives a restart and drains at the original six-hour deadline",
   () =>
@@ -10647,11 +10824,14 @@ it.effect(
       const members = [0, 0, 1, 2, 3].map((p, index) => ({
         threadId: ThreadId.make("autopilot-thread-" + index),
         projectId: projectIds[p]!,
-        objective: "Verify increment " + index,
         expectedRunId: null,
         runtimeMode: "full-access" as const,
       }));
-      for (const { threadId, projectId } of members) {
+      const advisorId = ThreadId.make("shift-advisor");
+      for (const { threadId, projectId } of [
+        ...members,
+        { threadId: advisorId, projectId: projectIds[0]! },
+      ]) {
         yield* orchestrator.dispatch({
           type: "thread.create",
           createdBy: "user",
@@ -10660,6 +10840,7 @@ it.effect(
           threadId,
           projectId,
           title: threadId,
+          ...(threadId === advisorId ? { threadKind: "autopilot" as const } : {}),
           modelSelection,
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -10669,6 +10850,7 @@ it.effect(
       }
       const shiftId = "b601d05f-da9c-4017-a3cc-29c436ad993a";
       const input = {
+        scope: "thread" as const,
         shiftId,
         expectedShiftId: null,
         durationMinutes: 360,
@@ -10717,6 +10899,7 @@ it.effect(
       // Await the registered sweep, including real workspace I/O, without advancing another timer.
       let sweep: Effect.Effect<void>;
       const controller = AutopilotService.layer.pipe(
+        Layer.provide(Layer.mock(TextGeneration)({})),
         Layer.provide(
           Layer.succeed(Scheduler.Scheduler, {
             register: <E, R>(_name: string, work: Effect.Effect<void, E, R>) =>
@@ -10734,11 +10917,25 @@ it.effect(
           .pipe(Effect.flip);
         assert.equal(refusal.threadId, members[0]!.threadId);
         assert.isNull(yield* AutopilotStore.load(sql));
+        const missing = yield* service.start(input).pipe(Effect.flip);
+        assert.include(missing.message, "no human request");
+        const requestedAt = yield* DateTime.now;
+        for (const { threadId } of members) {
+          yield* eventSink.write({ events: [autopilotRequest(threadId, requestedAt)] });
+        }
         const started = yield* service.start(input);
         yield* TestClock.adjust("5 seconds");
         yield* sweep;
         const live = yield* service.start(input);
         assert.equal(live.deadline, started.deadline);
+        const worker = yield* orchestrator.getThreadProjection(members[0]!.threadId);
+        const request = worker.messages.find(
+          (message) => message.id === worker.runs[0]!.userMessageId,
+        );
+        assert.include(request!.text, "Respect project conventions.");
+        const suggestions = yield* Stream.runCollect(service.review(advisorId));
+        assert.lengthOf(suggestions, members.length);
+        assert.isTrue(suggestions.every((row) => row.action === "wait"));
         assert.deepEqual(
           live.members.map((member) => member.turns),
           [1, 0, 1, 0, 0],
@@ -10907,12 +11104,16 @@ it.effect(
           threadId: members[4]!.threadId,
         });
         const restored = Option.getOrThrow(yield* Stream.runHead(service.subscribe()));
-        assert.equal(restored?.members[1]?.objective, "");
+        assert.equal(restored?.members[1]?.status, "stopped");
+        assert.isNull(restored?.members[1]?.checkpoint);
         assert.isNull((yield* AutopilotStore.load(sql))?.bindings[1]);
       }).pipe(Effect.provide(controller));
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(ProjectionStore.layer, ServerSettings.layerTest()).pipe(
+        Layer.mergeAll(
+          ProjectionStore.layer,
+          ServerSettings.layerTest({ autopilotSystemPrompt: "Respect project conventions." }),
+        ).pipe(
           Layer.provideMerge(layerSharedApplicationDataPlaneTest),
           Layer.provideMerge(layerPlatformTest),
         ),

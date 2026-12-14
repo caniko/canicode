@@ -5,6 +5,7 @@
   ...
 }: let
   cfg = config.services.canicode;
+  autopilot = import ./autopilot.nix {inherit lib;};
   tlsEnabled = cfg.tls.certFile != null && cfg.tls.keyFile != null;
   wireguardCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
   wireguardRouting = cfg.wireguard.interface != null || cfg.wireguard.trustedCidrs != [];
@@ -13,6 +14,7 @@
 in {
   options.services.canicode = {
     enable = lib.mkEnableOption "Canicode (C²) WireGuard-first server";
+    autopilot = autopilot.options;
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -110,6 +112,7 @@ in {
           CANICODE_HOME = "/var/lib/canicode";
           DO_NOT_TRACK = "1";
         }
+        // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) (autopilot.environment cfg.autopilot)
         // lib.optionalAttrs (cfg.wireguard.interface != null) {
           CANICODE_WG_INTERFACE = cfg.wireguard.interface;
         }

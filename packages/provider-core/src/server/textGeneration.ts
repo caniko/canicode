@@ -4,6 +4,7 @@ import type {
   ModelSelection,
   ProjectId,
   PullRequestReviewGuide,
+  AutopilotReviewResult,
   TextGenerationError,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
@@ -119,6 +120,14 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  readonly generateSettlementAdvice: (input: {
+    cwd: string;
+    projectId: ProjectId;
+    modelSelection: ModelSelection;
+    systemPrompt: string;
+    prompt: string;
+  }) => Effect.Effect<AutopilotReviewResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

@@ -2830,7 +2830,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const total = selectedThreadKeys.length;
       const autopilotThreads = orderedThreadKeysRef.current.flatMap((key) => {
         const row = selectedKeys.has(key) ? threadByKeyRef.current.get(key) : undefined;
-        return row ? [scopeThreadRef(row.environmentId, row.id)] : [];
+        return row && row.threadKind !== "autopilot"
+          ? [scopeThreadRef(row.environmentId, row.id)]
+          : [];
       });
       const oneServer =
         autopilotThreads.length === total &&
@@ -3268,7 +3270,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canShareWithGuest: appAtomRegistry.get(
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
-              canAutopilot: supportsAutopilot(threadRef.environmentId),
+              canAutopilot:
+                thread.threadKind !== "autopilot" && supportsAutopilot(threadRef.environmentId),
               canMoveWorkspace:
                 thread.lineage.relationshipToParent !== "subagent" &&
                 threadCanStartHandoff(thread.handoff) &&

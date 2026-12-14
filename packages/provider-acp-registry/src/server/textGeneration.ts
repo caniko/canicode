@@ -85,7 +85,9 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
           yield* runtime.setSessionModel(model);
         }
       }
-      yield* runtime.prompt({ prompt: [{ type: "text", text: request.prompt }] });
+      yield* runtime.prompt({
+        prompt: [{ type: "text", text: TextGenerationOperations.textOnlyPrompt(request) }],
+      });
       const text = [...(yield* Ref.get(messages)).values()].join("").trim();
       if (text.length === 0) {
         return yield* new TextGenerationError({

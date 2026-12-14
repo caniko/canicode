@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -30,6 +31,61 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     Effect.gen(function* () {
       const policy = yield* loadFrom(undefined);
       assert.isUndefined(policy.summary);
+    }),
+  );
+
+  it.effect("applies Nix Autopilot defaults below user choices and machine policy", () =>
+    Effect.gen(function* () {
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          CANICODE_AUTOPILOT_DEFAULTS: JSON.stringify({
+            autopilotSystemPrompt: "Check the latest request.",
+            autopilotOrchestratorModelSelection: { instanceId: "codex", model: "context" },
+            autopilotSuborchestratorModelSelection: { instanceId: "codex", model: "detail" },
+          }),
+        }),
+      );
+      const policy = yield* loadFrom(undefined).pipe(Effect.provide(config));
+      assert.isUndefined(policy.summary);
+      assert.equal(policy.settings.defaults.autopilotSystemPrompt, "Check the latest request.");
+      assert.equal(policy.settings.defaults.autopilotOrchestratorModelSelection?.model, "context");
+      assert.equal(
+        policy.settings.defaults.autopilotSuborchestratorModelSelection?.model,
+        "detail",
+      );
+      assert.deepInclude(
+        policy.settings.withDefaults({ autopilotSystemPrompt: "Use my prompt." }),
+        { autopilotSystemPrompt: "Use my prompt." },
+      );
+      const managed = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example",
+          settings: {
+            autopilotSystemPrompt: { locked: true, value: "Managed prompt." },
+          },
+        }),
+      ).pipe(Effect.provide(config));
+      assert.equal(
+        managed.settings.applyLocks(policy.settings.defaults).autopilotSystemPrompt,
+        "Managed prompt.",
+      );
+    }),
+  );
+
+  it.effect("rejects unrelated settings in Autopilot defaults", () =>
+    Effect.gen(function* () {
+      const error = yield* ManagedPolicy.fromDocument("test", undefined).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              CANICODE_AUTOPILOT_DEFAULTS: '{"defaultRuntimeMode":"full-access"}',
+            }),
+          ),
+        ),
+        Effect.flip,
+      );
+      assert.equal(error.path, "CANICODE_AUTOPILOT_DEFAULTS");
     }),
   );
 

@@ -41,7 +41,6 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
-import { AutopilotEntry } from "./AutopilotEntry";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe, SidebarOperatorRequestsEntry } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
@@ -416,7 +415,6 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
         />
       ) : null}
       {showSidebar && !isSidebarVisible && <SidebarOperatorRequestsEntry collapsed />}
-      {showSidebar && !isSidebarVisible && <AutopilotEntry />}
     </div>
   );
 }

@@ -51,6 +51,9 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.autopilotControl)).toBe(
       AuthOrchestrationOperateScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.autopilotReview)).toBe(
+      AuthOrchestrationOperateScope,
+    );
   });
 
   it("places operator requests behind standard orchestration scopes", () => {

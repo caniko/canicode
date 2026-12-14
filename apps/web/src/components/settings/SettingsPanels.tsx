@@ -99,6 +99,7 @@ import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -664,6 +665,11 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? [gt`Quit shortcut`] : []),
     ...(isTextGenerationModelDirty ? [gt`Text generation model`] : []),
+    ...(settings.autopilotOrchestratorModelSelection ||
+    settings.autopilotSuborchestratorModelSelection ||
+    settings.autopilotSystemPrompt !== DEFAULT_UNIFIED_SETTINGS.autopilotSystemPrompt
+      ? [gt`Autopilot`]
+      : []),
     ...(settings.threadTitleInstructions !== DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions
       ? [gt`Thread title instructions`]
       : []),
@@ -781,6 +787,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+      autopilotOrchestratorModelSelection: null,
+      autopilotSuborchestratorModelSelection: null,
+      autopilotSystemPrompt: DEFAULT_UNIFIED_SETTINGS.autopilotSystemPrompt,
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
       sidebarRowLayout: DEFAULT_UNIFIED_SETTINGS.sidebarRowLayout,
       ...RESET_THREAD_DETAILS_ITEMS,
@@ -1940,7 +1949,11 @@ export function ThreadsSettingsPanel() {
     settings,
     providers: serverProviders.filter((provider) => provider.supportsTextGeneration !== false),
     projectId: target?.projectId ?? null,
-    selections: [settings.textGenerationModelSelection],
+    selections: [
+      settings.textGenerationModelSelection,
+      settings.autopilotOrchestratorModelSelection,
+      settings.autopilotSuborchestratorModelSelection,
+    ],
   });
   const textGenerationProviders = textGenerationTargets.providers;
   const textGenerationModelSelection = resolveAppModelSelectionState(
@@ -1977,6 +1990,25 @@ export function ThreadsSettingsPanel() {
   );
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
+  const mixedPrompt = useScopedSettingsMixed(["autopilotSystemPrompt"]);
+  const orchestrator =
+    settings.autopilotOrchestratorModelSelection ?? settings.textGenerationModelSelection;
+  const roles = [
+    {
+      key: "autopilotOrchestratorModelSelection",
+      id: "autopilot-orchestrator",
+      description: gt`Reviews unsettled threads. Choose a large-context model for busy projects. Defaults to each project’s text generation model.`,
+      mixed: useScopedSettingsMixed(["autopilotOrchestratorModelSelection"]),
+      inherited: gt`Project default`,
+    },
+    {
+      key: "autopilotSuborchestratorModelSelection",
+      id: "autopilot-suborchestrator",
+      description: gt`Checks individual threads delegated by the orchestrator. Workers keep their own models.`,
+      mixed: useScopedSettingsMixed(["autopilotSuborchestratorModelSelection"]),
+      inherited: gt`Same as orchestrator`,
+    },
+  ] as const;
 
   return (
     <SettingsPageContainer>
@@ -2181,6 +2213,115 @@ export function ThreadsSettingsPanel() {
           ) : null}
         </SettingsSection>
       ) : null}
+
+      {!isProjectScope && hasServerTargets && (
+        <SettingsSection id="autopilot" title={gt`Autopilot`}>
+          {roles.map(({ key, id, description, mixed, inherited }) => {
+            const selection = settings[key] ?? orchestrator;
+            const row = setting(id);
+            return (
+              <SettingsRow
+                key={key}
+                serverScoped
+                settingKeys={[key]}
+                {...row}
+                description={description}
+                resetAction={
+                  mixed || settings[key] ? (
+                    <SettingResetButton
+                      ariaLabel={gt`Reset ${{ name: row.title }}`}
+                      onClick={() => updateSettings({ [key]: null })}
+                    />
+                  ) : null
+                }
+                control={
+                  hasTextGenerationProvider ? (
+                    <ProviderModelPicker
+                      environmentId={environmentId}
+                      activeInstanceId={selection.instanceId}
+                      model={selection.model}
+                      lockedProvider={null}
+                      instanceEntries={textGenerationModelInstanceEntries}
+                      modelOptionsByInstance={getTextGenerationModelOptionsByInstance(
+                        settings,
+                        textGenerationProviders,
+                        selection.instanceId,
+                        selection.model,
+                      )}
+                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      triggerAriaLabel={row.title}
+                      {...(mixed
+                        ? { triggerLabel: gt`Mixed` }
+                        : settings[key]
+                          ? {}
+                          : { triggerLabel: inherited })}
+                      getModelDisabledReason={textGenerationModelDisabledReason}
+                      onInstanceModelChange={(instanceId, model) => {
+                        const reason = textGenerationModelDisabledReason(instanceId, model);
+                        if (reason) {
+                          toastManager.add({
+                            type: "error",
+                            title: gt`Text generation model not saved`,
+                            description: reason,
+                          });
+                          return;
+                        }
+                        updateSettings({ [key]: pickModelSelection(selection, instanceId, model) });
+                      }}
+                    />
+                  ) : (
+                    <T>No text generation providers available.</T>
+                  )
+                }
+              />
+            );
+          })}
+          <SettingsRow
+            serverScoped
+            settingKeys={["autopilotSystemPrompt"]}
+            {...setting("autopilot-prompt")}
+            description={gt`Applies to new reviews and shifts. It cannot grant permissions or remove approval checks.`}
+            resetAction={
+              mixedPrompt ||
+              settings.autopilotSystemPrompt !== DEFAULT_UNIFIED_SETTINGS.autopilotSystemPrompt ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset Autopilot system prompt`}
+                  onClick={() =>
+                    updateSettings({
+                      autopilotSystemPrompt: DEFAULT_UNIFIED_SETTINGS.autopilotSystemPrompt,
+                    })
+                  }
+                />
+              ) : null
+            }
+          >
+            <div className="mt-3 max-w-2xl pb-3.5">
+              <Textarea
+                key={JSON.stringify([
+                  connectedEnvironments.map((e) => e.environmentId),
+                  mixedPrompt,
+                  settings.autopilotSystemPrompt,
+                ])}
+                aria-label={gt`Autopilot system prompt`}
+                rows={5}
+                maxLength={8000}
+                defaultValue={mixedPrompt ? "" : settings.autopilotSystemPrompt}
+                placeholder={
+                  mixedPrompt
+                    ? gt`Mixed. Enter instructions to apply to all selected targets.`
+                    : DEFAULT_UNIFIED_SETTINGS.autopilotSystemPrompt
+                }
+                onBlur={(event) => {
+                  const value = event.target.value.trim();
+                  if (!value) event.target.value = event.target.defaultValue;
+                  else if (mixedPrompt || value !== settings.autopilotSystemPrompt)
+                    updateSettings({ autopilotSystemPrompt: value });
+                }}
+              />
+            </div>
+          </SettingsRow>
+        </SettingsSection>
+      )}
 
       <SettingsSection id="text-generation" title={gt`Text generation`}>
         <SettingsRow

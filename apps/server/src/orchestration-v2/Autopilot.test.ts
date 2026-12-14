@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { autopilotOutputSchema, decideCheckpoint } from "./Autopilot.ts";
+import { decisions } from "./AutopilotReview.ts";
 import { checkOutput } from "./runOutput.ts";
 
 const progress = {
@@ -11,6 +12,24 @@ const progress = {
   next: ["Verify c"],
   blocker: null,
 } as const;
+
+it("rejects a partial, duplicate or unassigned review instead of misrouting advice", () => {
+  for (const indexes of [[0], [1, 1], [0, 2]]) {
+    assert.isNull(
+      decisions(
+        {
+          decisions: indexes.map((index) => ({
+            index,
+            action: "continue",
+            reason: "Open",
+            next: "Check",
+          })),
+        },
+        2,
+      ),
+    );
+  }
+});
 
 it.effect("accepts a bounded worker report, never a worker-supplied policy", () =>
   Effect.gen(function* () {

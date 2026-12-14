@@ -185,7 +185,8 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canShareWithGuest,
-        canAutopilot: supportsAutopilot(threadRef.environmentId),
+        canAutopilot:
+          thread.threadKind !== "autopilot" && supportsAutopilot(threadRef.environmentId),
         canMoveWorkspace:
           isThreadEligibleForWorkspaceMove(thread) &&
           readCanMoveThreadWorkspace(threadRef.environmentId),

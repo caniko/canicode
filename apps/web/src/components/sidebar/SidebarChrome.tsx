@@ -23,7 +23,6 @@ import {
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
-import { AutopilotEntry } from "../AutopilotEntry";
 import { usePendingOperatorRequestCount } from "../../state/operatorRequests";
 import { CanicodeMark } from "../CanicodeMark";
 import {
@@ -343,7 +342,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </>
       )}
       {pathname !== "/operator-requests" && <SidebarOperatorRequestsEntry />}
-      <AutopilotEntry />
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
     </SidebarMenu>

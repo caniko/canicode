@@ -25,6 +25,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateBranchName",
   "generateThreadTitle",
   "generateReviewGuide",
+  "generateSettlementAdvice",
   "generateTranscriptionPostProcessing",
 ]);
 
@@ -234,7 +235,9 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
                 // OpenCode Zen refuses free-model requests that carry no tools, so keep read.
                 permission: [
                   { permission: "*", pattern: "*", action: "deny" },
-                  { permission: "read", pattern: "*", action: "allow" },
+                  ...(input.operation === "generateSettlementAdvice"
+                    ? []
+                    : [{ permission: "read", pattern: "*", action: "allow" as const }]),
                 ],
               },
               { signal },
@@ -279,7 +282,10 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
                 model: parsedModel,
                 ...(selectedAgent ? { agent: selectedAgent } : {}),
                 ...(selectedVariant ? { variant: selectedVariant } : {}),
-                parts: [{ type: "text", text: input.prompt }, ...fileParts],
+                parts: [
+                  { type: "text", text: TextGenerationOperations.textOnlyPrompt(input) },
+                  ...fileParts,
+                ],
               },
               { signal },
             ),

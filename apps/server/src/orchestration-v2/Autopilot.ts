@@ -11,13 +11,17 @@ export const autopilotOutputSchema = {
 export const deadlineMillis = (deadline: string | null) =>
   deadline === null ? Infinity : Date.parse(deadline);
 
-export function autopilotPrompt(member: AutopilotMember, deadline: string | null): string {
+export function autopilotPrompt(
+  member: AutopilotMember,
+  deadline: string | null,
+  systemPrompt: string,
+): string {
   return [
-    "Autopilot: work toward this outcome only:",
-    member.objective,
+    "Autopilot: continue only the latest unfinished work explicitly authorized by the human in this thread.",
+    systemPrompt,
     deadline === null ? "No time limit." : "New turns stop at " + deadline + ".",
     "Finish one meaningful, independently checkable increment. Inspect current work first, preserve concurrent changes and verify the result.",
-    "Discover and prioritize necessary follow-ups within the outcome. Do not invent extra work, change permissions, authorize external actions, bypass approvals, schedule work, recruit other threads or queue yourself.",
+    "Honor later stops, changed scope and holds. If authority is unclear, stop. Do not invent extra work, publish, deploy, message others, handle sensitive data, change permissions, bypass approvals, schedule work, recruit other threads or queue yourself.",
     "Give a short handoff. Report done with evidence when the goal is satisfied, even if already complete. Report continue only with new evidence and concrete remaining steps, most important first. Report blocked with the missing decision or obstacle if you cannot safely proceed.",
     "Use an empty next list except for continue, and a null blocker except for blocked. Keep evidence and next to five brief entries each.",
     ...(member.checkpoint

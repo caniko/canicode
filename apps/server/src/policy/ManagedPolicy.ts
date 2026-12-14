@@ -6,7 +6,11 @@
  */
 import * as NodeModule from "node:module";
 
-import { ManagedPolicyDocument, type ManagedPolicySummary } from "@t3tools/contracts";
+import {
+  ManagedPolicyDocument,
+  ServerSettingsPatch,
+  type ManagedPolicySummary,
+} from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -75,24 +79,61 @@ export function deniedBy(
   return policy.document?.limits?.[capability] === false ? policy.document.organization : undefined;
 }
 
+const decodeAutopilotDefaults = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      autopilotSystemPrompt: ServerSettingsPatch.fields.autopilotSystemPrompt,
+      autopilotOrchestratorModelSelection:
+        ServerSettingsPatch.fields.autopilotOrchestratorModelSelection,
+      autopilotSuborchestratorModelSelection:
+        ServerSettingsPatch.fields.autopilotSuborchestratorModelSelection,
+    }),
+  ),
+  { onExcessProperty: "error" },
+);
+
 /** Build the service from a decoded document; fails when the document cannot be enforced. */
 export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
   path: string,
   document: ManagedPolicyDocument | undefined,
 ) {
-  if (document === undefined) {
+  const source = "CANICODE_AUTOPILOT_DEFAULTS";
+  const invalid = () =>
+    new ManagedPolicyFileError({ path: source, reason: "Invalid Autopilot defaults." });
+  const raw = yield* Config.option(Config.String(source)).pipe(Effect.mapError(invalid));
+  if (!document && Option.isNone(raw)) {
     return ManagedPolicy.of({
       path,
-      document: undefined,
+      document,
       settings: ManagedSettings.unmanagedSettings,
       providers: ManagedProviders.unmanagedProviders,
       summary: undefined,
     });
   }
-  const maxRuntimeMode = document.limits?.maxRuntimeMode;
-  const settings = ManagedSettings.makeManagedSettings(document.settings ?? {}, maxRuntimeMode);
+  const defaults = Option.isSome(raw) ? decodeAutopilotDefaults(raw.value) : Option.some({});
+  if (Option.isNone(defaults)) return yield* invalid();
+  const maxRuntimeMode = document?.limits?.maxRuntimeMode;
+  const policy = document?.settings ?? {};
+  const entries = Object.entries(defaults.value)
+    .filter(
+      ([key]) => !Object.keys(policy).some((path) => path === key || path.startsWith(key + ".")),
+    )
+    .map(([key, value]) => [key, { locked: false, value }] as const);
+  const settings = ManagedSettings.makeManagedSettings(
+    { ...Object.fromEntries(entries), ...policy },
+    maxRuntimeMode,
+  );
   if (settings._tag === "Invalid") {
     return yield* new ManagedPolicyFileError({ path, reason: settings.reason });
+  }
+  if (document === undefined) {
+    return ManagedPolicy.of({
+      path,
+      document: undefined,
+      settings: settings.settings,
+      providers: ManagedProviders.unmanagedProviders,
+      summary: undefined,
+    });
   }
   // A ceiling alone also shapes providers: their launch configuration becomes the administrator's.
   const providerLimits = document.limits?.providers;

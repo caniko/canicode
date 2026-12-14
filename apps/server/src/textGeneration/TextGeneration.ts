@@ -41,13 +41,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
   "t3/textGeneration/TextGeneration",
 ) {}
 
-type TextGenerationOp =
-  | "generateCommitMessage"
-  | "generatePrContent"
-  | "generateBranchName"
-  | "generateThreadTitle"
-  | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+type TextGenerationOp = keyof ProviderTextGeneration;
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -116,6 +110,13 @@ export const make = Effect.gen(function* () {
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
     if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+      // An inbox review must not send conversations to a different provider.
+      if (operation === "generateSettlementAdvice") {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The project's review model is unavailable.",
+        });
+      }
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -206,6 +207,16 @@ export const make = Effect.gen(function* () {
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
       );
     }),
+    generateSettlementAdvice: Effect.fn("TextGeneration.generateSettlementAdvice")(
+      function (input) {
+        return generate(
+          "generateSettlementAdvice",
+          input.modelSelection,
+          input.projectId,
+          (service) => service.generateSettlementAdvice(input),
+        );
+      },
+    ),
     generateTranscriptionPostProcessing: Effect.fn(
       "TextGeneration.generateTranscriptionPostProcessing",
     )(function (input) {

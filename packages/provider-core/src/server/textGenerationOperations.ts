@@ -4,7 +4,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  type ModelSelection,
+  AutopilotReviewResult,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 import { canonicalWindowsCachePath, resolvePhysicalDirectorySnapshot } from "@t3tools/shared/shell";
@@ -36,6 +41,7 @@ export interface Request<S extends Schema.Top> {
   readonly operation: Operation;
   readonly cwd: string;
   readonly prompt: string;
+  readonly systemPrompt?: string;
   readonly outputSchema: S;
   readonly modelSelection: ModelSelection;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
@@ -47,6 +53,14 @@ export interface Request<S extends Schema.Top> {
         readonly projectCwd: string;
       }
     | undefined;
+}
+
+/** For transports that only accept a single text block. */
+export function textOnlyPrompt({
+  systemPrompt,
+  prompt,
+}: Pick<Request<Schema.Top>, "systemPrompt" | "prompt">) {
+  return systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
 }
 
 type WorkspaceRequest = Pick<Request<Schema.Top>, "operation" | "cwd" | "investigate">;
@@ -78,6 +92,7 @@ export function makeWorkspaceResolver(input: {
     if (
       investigate ||
       operation === "generateTranscriptionPostProcessing" ||
+      operation === "generateSettlementAdvice" ||
       (yield* input.managed)
     ) {
       return undefined;
@@ -315,6 +330,15 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   });
 
   return {
+    generateSettlementAdvice: ({ cwd, modelSelection, systemPrompt, prompt }) =>
+      run({
+        operation: "generateSettlementAdvice",
+        cwd,
+        modelSelection,
+        systemPrompt,
+        prompt,
+        outputSchema: AutopilotReviewResult,
+      }),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
