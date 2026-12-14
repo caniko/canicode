@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { workspaceTaskState } from "@t3tools/client-runtime/state/backgroundTasks";
+import { backgroundTasks } from "./backgroundTasks";
 import { createWorkspaceEnvironmentAtoms } from "@t3tools/client-runtime/state/workspaceEnvironment";
 import type {
   EnvironmentId,
@@ -34,7 +36,8 @@ export interface WorkspaceEnvironmentState {
   readonly canReview: boolean;
   readonly failed: boolean;
   readonly loading: boolean;
-  readonly reload: (() => Promise<boolean | undefined>) | null;
+  readonly updating: boolean;
+  readonly reload: (() => void) | null;
 }
 
 export function useWorkspaceEnvironmentReviewAccess(environmentId: EnvironmentId | null) {
@@ -63,6 +66,13 @@ export function useWorkspaceEnvironment(
   const state = useAtomValue(
     target && (canRead || canReload) ? workspaceEnvironment.statusAtom(target) : NO_STATUS,
   );
+  const tasks = workspaceTaskState(
+    useAtomValue(backgroundTasks.list),
+    environmentId,
+    cwd,
+    state?.snapshot?.canonicalCwd,
+  );
+  const finishedTask = tasks.latest?.taskId;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- read host status when the workspace or access changes
   useEffect(() => {
@@ -78,7 +88,8 @@ export function useWorkspaceEnvironment(
       { signal: abort.signal, reportFailure: false },
     );
     return () => abort.abort();
-  }, [environmentId, cwd, providerRoot, threadId, canRead]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a completed host task invalidates the workspace snapshot
+  }, [environmentId, cwd, providerRoot, threadId, canRead, finishedTask]);
 
   const snapshot = canRead ? (state?.snapshot ?? undefined) : undefined;
   return {
@@ -90,20 +101,18 @@ export function useWorkspaceEnvironment(
       snapshot?.status === "error",
     canRead,
     canReview: canRead && canApprove && snapshot?.canApprove === true,
-    failed: canRead && state?.error != null,
+    failed: (canRead && state?.error != null) || tasks.latest?.status === "failed",
+    updating: tasks.active.length > 0,
     loading: state?.loading === true,
     reload:
       target && canReload
-        ? async () => {
+        ? () => {
             if (
               !appAtomRegistry.get(reload.permissionAtom(target.environmentId)) ||
-              appAtomRegistry.get(workspaceEnvironment.statusAtom(target)).loading
+              tasks.active.length
             )
               return;
-            const result = await runAtomCommand(appAtomRegistry, reload, target, {
-              reportFailure: false,
-            });
-            return result._tag === "Success";
+            void runAtomCommand(appAtomRegistry, reload, target);
           }
         : null,
   };
@@ -116,8 +125,7 @@ export function useWorkspaceEnvironmentReview(target: WorkspaceEnvironmentTarget
   } = target;
   const [snapshot, setSnapshot] = useState<WorkspaceEnvironmentSnapshot>();
   const [error, setError] = useState<unknown>(null);
-  const [approving, setApproving] = useState(false);
-  const [approved, setApproved] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const inFlight = useRef(false);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load a fresh review from the host only while the review sheet is open
@@ -146,8 +154,8 @@ export function useWorkspaceEnvironmentReview(target: WorkspaceEnvironmentTarget
 
   const review = snapshot?.review;
   const confirm =
-    !approved && snapshot?.canApprove && review && !review.truncated && error === null
-      ? async () => {
+    !submitted && snapshot?.canApprove && review && !review.truncated && error === null
+      ? (onSubmitted?: () => void) => {
           if (
             inFlight.current ||
             !appAtomRegistry.get(getStatus.permissionAtom(environmentId)) ||
@@ -155,27 +163,17 @@ export function useWorkspaceEnvironmentReview(target: WorkspaceEnvironmentTarget
           )
             return;
           inFlight.current = true;
-          setApproving(true);
-          const result = await runAtomCommand(
-            appAtomRegistry,
-            approve,
-            {
-              environmentId,
-              input: {
-                ...target.input,
-                expectedRcPath: review.rcPath,
-                expectedRcRevision: review.rcRevision,
-              },
+          setSubmitted(true);
+          onSubmitted?.();
+          void runAtomCommand(appAtomRegistry, approve, {
+            environmentId,
+            input: {
+              ...target.input,
+              expectedRcPath: review.rcPath,
+              expectedRcRevision: review.rcRevision,
             },
-            { reportFailure: false },
-          );
-          inFlight.current = false;
-          setApproving(false);
-          if (result._tag === "Success") {
-            setSnapshot(result.value);
-            setApproved(true);
-          } else setError(squashAtomCommandFailure(result));
+          });
         }
       : null;
-  return { snapshot, review, error, approving, approved, confirm };
+  return { snapshot, review, error, confirm };
 }

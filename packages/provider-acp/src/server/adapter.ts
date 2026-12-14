@@ -3054,6 +3054,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
             ),
           );
+          if (resolution.status === "error" && resolution.cancelled)
+            return yield* EffectAcpErrors.AcpRequestError.internalError(resolution.reason);
           if (resolution.status === "ready") {
             return { baselineGeneration, delta: resolution.delta };
           }

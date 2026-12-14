@@ -9,9 +9,9 @@ import "~/index.css";
 
 const rpc = vi.hoisted(() => ({
   review: vi.fn<() => Promise<AtomCommandResult<WorkspaceEnvironmentSnapshot, unknown>>>(),
-  approve: vi.fn(async (_registry: unknown, _command: unknown, _target: unknown) => ({
-    _tag: "Success",
-  })),
+  approve: vi.fn((_registry: unknown, _command: unknown, _target: unknown) =>
+    Promise.resolve({ _tag: "Success", value: snapshot }),
+  ),
 }));
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
@@ -87,6 +87,8 @@ it("does not offer approval without a review and sends only the revision shown a
     .element(page.getByText(target.input.providerRoot, { exact: true }))
     .not.toBeInTheDocument();
   await expect.element(page.getByText("This .envrc was previously denied.")).toBeVisible();
+  const pending = Promise.withResolvers<{ _tag: string; value: typeof snapshot }>();
+  rpc.approve.mockReturnValueOnce(pending.promise);
   await userEvent.click(approve);
   await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
   expect(rpc.approve.mock.calls.map((call) => call[2])).toEqual([
@@ -99,4 +101,6 @@ it("does not offer approval without a review and sends only the revision shown a
       },
     },
   ]);
+  pending.resolve({ _tag: "Success", value: snapshot });
+  await pending.promise;
 });

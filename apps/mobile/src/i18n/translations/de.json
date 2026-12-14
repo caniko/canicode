@@ -340,7 +340,10 @@
     [
       "count",
       "plural",
-      { "one": [["count"], " Gerät hat"], "other": [["count"], " Geräte haben"] }
+      {
+        "one": [["count"], " Gerät hat"],
+        "other": [["count"], " Geräte haben"]
+      }
     ],
     " sich über ",
     ["product"],
@@ -11005,7 +11008,10 @@
     [
       "count",
       "plural",
-      { "one": [["count"], " Gerät hat"], "other": [["count"], " Geräte haben"] }
+      {
+        "one": [["count"], " Gerät hat"],
+        "other": [["count"], " Geräte haben"]
+      }
     ],
     " sich über ",
     ["product"],
@@ -13595,7 +13601,6 @@
   "9c7a08156f0bb00c": "Die Arbeitsbereichsumgebung konnte nicht gelesen werden.",
   "d69c9bdad8ed4570": "Neu laden",
   "7f38b0c042840397": "Arbeitsbereichsumgebung neu laden",
-  "5b735cc81293ed65": "Die Arbeitsbereichsumgebung konnte nicht neu geladen werden.",
   "e7807873a7deb1ba": "Die Prüfansicht für .envrc konnte nicht geladen werden.",
   "6b497f5fe4841f4b": "Geprüfte Revision",
   "32021d2656e34df1": "Mit der Freigabe darf direnv diese Datei als Shell-Code ausführen.",
@@ -13603,5 +13608,18 @@
   "ee549e8334360efc": "Die Vorschau ist unvollständig. Eine Freigabe ist nicht möglich.",
   "8250bcf2ab769003": "Keine Prüfansicht für .envrc verfügbar.",
   "e9751755e45f516f": ".envrc wird gelesen…",
-  "5b5a34fede4818cc": ".envrc freigeben"
+  "5b5a34fede4818cc": ".envrc freigeben",
+  "29c6a4518620a3f6": "Hintergrundaufgaben",
+  "74c2614da2c2445a": ["Hintergrundaufgaben (", ["count"], ")"],
+  "e8b97fdbf7473785": "Beim Abbrechen werden Starts gestoppt, die auf diese Umgebung warten.",
+  "c72f1ecb54eb9bb4": "Aufgabe konnte nicht abgebrochen werden.",
+  "8822e1bae5c47af8": "Keine Hintergrundaufgaben",
+  "b6b1942c5e22db80": "direnv wird geladen…",
+  "9a2d5cdc73442bbb": "Umgebung des Arbeitsbereichs laden",
+  "8e87a705b94895b2": "Läuft",
+  "aebc3b9d304d2bdc": ".envrc wurde freigegeben. Neuladen abgebrochen.",
+  "34206c8fced24d53": "Die Datei wurde geändert. Prüfe .envrc erneut.",
+  "689f6fd28a84cdc1": ".envrc konnte nicht freigegeben werden. Prüfe die Datei vor einem neuen Versuch.",
+  "1c850b8b04d6e5e2": "Die Umgebung des Arbeitsbereichs wird bereits aktualisiert.",
+  "50388f9210157b23": "Die Umgebung des Arbeitsbereichs konnte nicht geladen werden."
 }

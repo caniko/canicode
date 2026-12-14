@@ -14621,7 +14621,6 @@
   "9c7a08156f0bb00c": "Nie udało się odczytać środowiska obszaru roboczego.",
   "d69c9bdad8ed4570": "Wczytaj ponownie",
   "7f38b0c042840397": "Wczytaj ponownie środowisko obszaru roboczego",
-  "5b735cc81293ed65": "Nie udało się ponownie wczytać środowiska obszaru roboczego.",
   "e7807873a7deb1ba": "Nie udało się wczytać pliku .envrc do sprawdzenia.",
   "6b497f5fe4841f4b": "Sprawdzona wersja",
   "32021d2656e34df1": "Zatwierdzenie pozwala direnv uruchomić ten plik jako kod powłoki.",
@@ -14629,5 +14628,18 @@
   "ee549e8334360efc": "Podgląd jest niekompletny. Zatwierdzenie jest niedostępne.",
   "8250bcf2ab769003": "Brak podglądu .envrc do sprawdzenia.",
   "e9751755e45f516f": "Odczytywanie .envrc…",
-  "5b5a34fede4818cc": "Zatwierdź .envrc"
+  "5b5a34fede4818cc": "Zatwierdź .envrc",
+  "29c6a4518620a3f6": "Zadania w tle",
+  "74c2614da2c2445a": ["Zadania w tle (", ["count"], ")"],
+  "e8b97fdbf7473785": "Anulowanie zatrzyma uruchamianie procesów oczekujących na to środowisko.",
+  "c72f1ecb54eb9bb4": "Nie udało się anulować zadania.",
+  "8822e1bae5c47af8": "Brak zadań w tle",
+  "b6b1942c5e22db80": "Wczytywanie direnv…",
+  "9a2d5cdc73442bbb": "Wczytaj środowisko obszaru roboczego",
+  "8e87a705b94895b2": "W toku",
+  "aebc3b9d304d2bdc": "Zatwierdzono .envrc. Anulowano ponowne wczytywanie.",
+  "34206c8fced24d53": "Plik uległ zmianie. Sprawdź ponownie .envrc.",
+  "689f6fd28a84cdc1": "Nie udało się zatwierdzić .envrc. Sprawdź plik przed ponowną próbą.",
+  "1c850b8b04d6e5e2": "Aktualizacja środowiska obszaru roboczego już trwa.",
+  "50388f9210157b23": "Nie udało się wczytać środowiska obszaru roboczego."
 }

@@ -170,6 +170,7 @@ import {
   FilesystemBrowseResult,
   FilesystemBrowseError,
 } from "./filesystem.ts";
+import { BackgroundTaskSnapshot } from "./backgroundTasks.ts";
 import {
   WorkspaceEnvironmentApprovalError,
   WorkspaceEnvironmentApproveInput,
@@ -615,6 +616,8 @@ export const WS_METHODS = {
   workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
+  subscribeBackgroundTasks: "subscribeBackgroundTasks",
+  backgroundTaskCancel: "backgroundTask.cancel",
   workspaceEnvironmentGetStatus: "workspaceEnvironment.getStatus",
   workspaceEnvironmentReload: "workspaceEnvironment.reload",
   workspaceEnvironmentApprove: "workspaceEnvironment.approve",
@@ -2167,6 +2170,19 @@ const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   error: Schema.Union([FilesystemBrowseError, EnvironmentAuthorizationError]),
 });
 
+const WsSubscribeBackgroundTasksRpc = Rpc.make(WS_METHODS.subscribeBackgroundTasks, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(BackgroundTaskSnapshot),
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsBackgroundTaskCancelRpc = Rpc.make(WS_METHODS.backgroundTaskCancel, {
+  payload: Schema.Struct({ taskId: Schema.String }),
+  success: Schema.Struct({ applied: Schema.Boolean }),
+  error: EnvironmentAuthorizationError,
+});
+
 const WsWorkspaceEnvironmentGetStatusRpc = Rpc.make(WS_METHODS.workspaceEnvironmentGetStatus, {
   payload: WorkspaceEnvironmentGetStatusInput,
   success: WorkspaceEnvironmentSnapshot,
@@ -3264,6 +3280,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceAddTaskFolderRepositoryRpc,
   WsWorkspaceLayoutCommandsRpc,
   WsWorkspaceApproveLayoutCommandsRpc,
+  WsSubscribeBackgroundTasksRpc,
+  WsBackgroundTaskCancelRpc,
   WsWorkspaceEnvironmentGetStatusRpc,
   WsWorkspaceEnvironmentReloadRpc,
   WsWorkspaceEnvironmentApproveRpc,

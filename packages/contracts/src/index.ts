@@ -58,6 +58,7 @@ export * from "./project.ts";
 export * from "./autopilot.ts";
 export * from "./workspaceFolders.ts";
 export * from "./workspaceEnvironment.ts";
+export * from "./backgroundTasks.ts";
 export * from "./filesystem.ts";
 export * from "./agentSessions.ts";
 export * from "./webPush.ts";

@@ -3459,6 +3459,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               if (hookFreeRequested) {
                 resolution =
                   yield* workspaceEnvironment.value.resolveWorkspaceEnvironmentForPolicy(request);
+                if (resolution.status === "error" && resolution.cancelled)
+                  return yield* Effect.fail({ message: resolution.reason, cancelled: true });
                 session.workspaceCanonicalCwd = resolution.cwd;
               } else {
                 // Interactive startup hooks own activation. Inspect without executing an export.
@@ -3649,6 +3651,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         sequence: session.eventSequence,
         message,
       });
+      if ("cancelled" in error) return;
       yield* Effect.logError("failed to start terminal", {
         threadId: session.threadId,
         terminalId: session.terminalId,

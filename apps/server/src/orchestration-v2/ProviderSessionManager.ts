@@ -580,11 +580,14 @@ export const layerWithOptions = (
             !allowsWorkspaceMcp(policy)
           )
             return undefined;
-          return yield* workspaceEnvironment.resolveWorkspaceEnvironmentForPolicy({
+          const resolution = yield* workspaceEnvironment.resolveWorkspaceEnvironmentForPolicy({
             cwd: policy.cwd,
             providerRoot: policy.workspaceProviderRoot,
             baselineGeneration: workspaceBaselineFingerprint(environment),
           });
+          if (resolution.status === "error" && resolution.cancelled)
+            return yield* Effect.fail(resolution.reason);
+          return resolution;
         },
       );
       const withEnvironmentReferences = Effect.fn(
@@ -1038,7 +1041,7 @@ export const layerWithOptions = (
         policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
         operatorRequestRunId?: RunId,
         refreshRunCredential = false,
-      ): Effect.Effect<PreparedMcpCredential> =>
+      ): Effect.Effect<PreparedMcpCredential, string> =>
         // A host bearer would make ACP replace the isolated process on the first prompt.
         options.configureMcp === false || policy.paperclipSandbox !== undefined
           ? mcpSessions
@@ -2710,6 +2713,14 @@ export const layerWithOptions = (
                 input.runtimePolicy ?? live.workspaceMcp.policy,
                 input.operatorRequestRunId,
                 input.refreshRunCredential,
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionActivityError({
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
               );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -4319,6 +4330,12 @@ export const layerWithOptions = (
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
         }),
         open: (input) => {
+          const workspaceError = (cause: string) =>
+            new ProviderSessionOpenError({
+              instanceId: input.modelSelection.instanceId,
+              providerSessionId: input.providerSessionId,
+              cause,
+            });
           const opened = sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
@@ -4353,7 +4370,7 @@ export const layerWithOptions = (
                   const resolution = yield* resolveWorkspaceMcp(
                     input.runtimePolicy,
                     yield* HostProcess.Environment,
-                  );
+                  ).pipe(Effect.mapError(workspaceError));
                   if (
                     resolution === undefined ||
                     resolution.cwd !== binding.workspaceCwd ||
@@ -4450,7 +4467,10 @@ export const layerWithOptions = (
                 workspaceMcp,
                 input.runtimePolicy,
                 input.operatorRequestRunId,
-              ).pipe(Effect.onError(() => Scope.close(sessionScope, Exit.void)));
+              ).pipe(
+                Effect.mapError(workspaceError),
+                Effect.onError(() => Scope.close(sessionScope, Exit.void)),
+              );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {

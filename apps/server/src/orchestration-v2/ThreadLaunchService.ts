@@ -1029,7 +1029,7 @@ const make = Effect.gen(function* () {
         const providerRoot =
           taskFolder?.repositories.find((repository) => repository.worktreePath === cwd)
             ?.repositoryPath ?? project.workspaceRoot;
-        yield* (
+        const resolution = yield* (
           createdWorktreePath === cwd ? workspaceEnvironment.invalidate(cwd) : Effect.void
         ).pipe(
           Effect.andThen(
@@ -1047,6 +1047,8 @@ const make = Effect.gen(function* () {
             () => Effect.void,
           ),
         );
+        if (resolution && resolution.status === "error" && resolution.cancelled)
+          return yield* Effect.interrupt;
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.

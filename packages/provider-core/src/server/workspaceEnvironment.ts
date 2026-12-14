@@ -5,6 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
+  type BackgroundTaskWork,
   WorkspaceEnvironmentApprovalError,
   WorkspaceEnvironmentReviewError,
   isWorkspaceEnvironmentApprovalError,
@@ -27,6 +28,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
 export type WorkspaceEnvironmentDelta = Readonly<Record<string, string | null>>;
 
@@ -49,6 +51,7 @@ export type WorkspaceEnvironmentResolution =
       readonly status: "error";
       readonly rcPath?: string;
       readonly reason: string;
+      readonly cancelled?: true;
     })
   | Ready;
 
@@ -63,6 +66,16 @@ const reasons = {
   borrow: "Workspace environment borrowing could not be verified",
   paths: "Provider environment references mutable provider paths",
 } as const;
+
+function cancelled({ cwd, baselineGeneration }: WorkspaceLocation) {
+  return {
+    status: "error",
+    cwd,
+    baselineGeneration,
+    cancelled: true,
+    reason: "Workspace environment update cancelled.",
+  } as const;
+}
 
 function failure(
   location: WorkspaceLocation,
@@ -483,6 +496,7 @@ export interface WorkspaceEnvironmentRequest {
   /** Change when the host baseline changes so existing cache entries cannot be reused. */
   readonly baselineGeneration: string;
   readonly selectionVars?: Readonly<Record<string, string>>;
+  readonly task?: WorkspaceTask | undefined;
 }
 
 export interface WorkspaceEnvironmentBorrowRequest extends WorkspaceEnvironmentRequest {
@@ -547,7 +561,17 @@ export interface WorkspaceEnvironmentResolver {
   readonly invalidate: (cwd: string, options?: InvalidationOptions) => Promise<void>;
 }
 
+interface WorkspaceTask {
+  readonly controller: AbortController;
+  readonly approvalApplied: () => void;
+  readonly finish: (
+    status: "succeeded" | "cancelled" | "failed",
+    problem?: BackgroundTaskWork["problem"],
+  ) => void;
+}
+
 export interface WorkspaceEnvironmentResolverOptions {
+  readonly beginTask?: (work: BackgroundTaskWork) => WorkspaceTask;
   readonly hostEnvironment?: Readonly<NodeJS.ProcessEnv>;
   readonly runDirenv?: (
     args:
@@ -555,7 +579,11 @@ export interface WorkspaceEnvironmentResolverOptions {
       | readonly ["export", "json"]
       | readonly ["allow", string]
       | readonly ["deny", string],
-    options: { readonly cwd: string; readonly env: Readonly<NodeJS.ProcessEnv> },
+    options: {
+      readonly cwd: string;
+      readonly env: Readonly<NodeJS.ProcessEnv>;
+      readonly signal?: AbortSignal | undefined;
+    },
   ) => Promise<string>;
   readonly promotionActive?: (cwd: string) => Promise<boolean>;
   readonly resolveRealPath?: (path: string) => Promise<string>;
@@ -670,9 +698,11 @@ export function runDirenvProcess(
     readonly env: Readonly<NodeJS.ProcessEnv>;
     readonly timeout: number;
     readonly maxBuffer: number;
+    readonly signal?: AbortSignal | undefined;
   },
 ): Promise<{ readonly stdout: string }> {
   return new Promise((resolvePromise, rejectPromise) => {
+    options.signal?.throwIfAborted();
     const isPosix = HostProcess.Platform.defaultValue() !== "win32";
     const child = NodeChildProcess.spawn(executable, [...args], {
       cwd: options.cwd,
@@ -684,7 +714,7 @@ export function runDirenvProcess(
     const chunks: Array<Buffer> = [];
     let totalBytes = 0;
     let settled = false;
-    let timedOut = false;
+    let terminating = false;
 
     const killGroup = (signal: NodeJS.Signals) => {
       try {
@@ -714,6 +744,7 @@ export function runDirenvProcess(
       if (settled) return;
       settled = true;
       clearTimeout(termTimer);
+      options.signal?.removeEventListener("abort", abort);
       child.stdout?.destroy();
       child.stderr?.destroy();
       if (error !== undefined) rejectPromise(error);
@@ -721,7 +752,7 @@ export function runDirenvProcess(
     };
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (settled || timedOut) return;
+      if (settled || terminating) return;
       totalBytes += chunk.length;
       if (totalBytes > options.maxBuffer) {
         killGroup("SIGKILL");
@@ -732,12 +763,12 @@ export function runDirenvProcess(
     });
     child.stderr?.resume();
     child.once("error", (error) => {
-      if (settled || timedOut) return;
+      if (settled || terminating) return;
       if (isPosix && child.pid !== undefined) killGroup("SIGKILL");
       finish(error);
     });
     child.once("exit", (code, signal) => {
-      if (settled || timedOut) return;
+      if (settled || terminating) return;
       if (code !== 0 || signal !== null) {
         if (isPosix) killGroup("SIGKILL");
         const exitError = Object.assign(
@@ -748,20 +779,42 @@ export function runDirenvProcess(
       }
     });
     child.once("close", () => {
-      if (!settled && !timedOut) finish(undefined, Buffer.concat(chunks).toString("utf8"));
+      if (!settled && !terminating) finish(undefined, Buffer.concat(chunks).toString("utf8"));
     });
 
-    // @effect-diagnostics-next-line globalTimers:off -- Bounded child timeout inside Promise helper.
-    const termTimer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
+    const terminate = (error: Error) => {
+      if (settled || terminating) return;
+      terminating = true;
+      clearTimeout(termTimer);
+      if (!isPosix && child.pid !== undefined) {
+        const fallback = () => {
+          killGroup("SIGKILL");
+          finish(error);
+        };
+        NodeChildProcess.spawn(
+          windowsSystem32Path(process.env, "taskkill.exe"),
+          ["/pid", String(child.pid), "/T", "/F"],
+          { stdio: "ignore", windowsHide: true },
+        )
+          .once("error", fallback)
+          .once("exit", (code) => (code === 0 ? finish(error) : fallback()));
+        return;
+      }
       killGroup("SIGTERM");
       // @effect-diagnostics-next-line globalTimers:off -- Escalate SIGTERM to SIGKILL and settle.
       setTimeout(() => {
         killGroup("SIGKILL");
-        finish(new Error(`direnv timed out after ${options.timeout}ms`));
+        finish(error);
       }, DIRENV_SIGKILL_GRACE_MS);
-    }, options.timeout);
+    };
+    const abort = () =>
+      terminate(new DOMException("Workspace environment update cancelled.", "AbortError"));
+    // @effect-diagnostics-next-line globalTimers:off -- Bounded child timeout inside Promise helper.
+    const termTimer = setTimeout(
+      () => terminate(new Error(`direnv timed out after ${options.timeout}ms`)),
+      options.timeout,
+    );
+    options.signal?.addEventListener("abort", abort, { once: true });
     termTimer.unref?.();
   });
 }
@@ -908,7 +961,12 @@ async function resolveHostCommandExecutable(
   return anchored;
 }
 
-async function gitDirectory(cwd: string, host: Readonly<NodeJS.ProcessEnv>, common = false) {
+async function gitDirectory(
+  cwd: string,
+  host: Readonly<NodeJS.ProcessEnv>,
+  common = false,
+  signal?: AbortSignal,
+) {
   const env = Object.fromEntries(
     Object.entries(host).filter(([name]) => !name.toUpperCase().startsWith("GIT_")),
   );
@@ -917,17 +975,21 @@ async function gitDirectory(cwd: string, host: Readonly<NodeJS.ProcessEnv>, comm
   const { stdout } = await runDirenvProcess(
     gitExecutable,
     ["rev-parse", "--path-format=absolute", common ? "--git-common-dir" : "--git-dir"],
-    { cwd, env, ...commandLimits },
+    { cwd, env, signal, ...commandLimits },
   );
   return NodeFSP.realpath(stdout.replace(/\r?\n$/, ""));
 }
 
-async function promotionActive(cwd: string, host: Readonly<NodeJS.ProcessEnv>) {
+async function promotionActive(
+  cwd: string,
+  host: Readonly<NodeJS.ProcessEnv>,
+  signal?: AbortSignal,
+) {
   for (let dir = cwd; ; dir = NodePath.dirname(dir)) {
     if (await optional(NodeFSP.lstat(NodePath.join(dir, ".git")))) break;
     if (NodePath.dirname(dir) === dir) return false;
   }
-  const gitDir = await gitDirectory(cwd, host);
+  const gitDir = await gitDirectory(cwd, host, false, signal);
   const marker = NodePath.join(gitDir, "environment-promotion");
   const lock = NodePath.join(gitDir, "environment-preparation.lock");
   if (await optional(NodeFSP.lstat(marker))) return true;
@@ -941,7 +1003,7 @@ async function promotionActive(cwd: string, host: Readonly<NodeJS.ProcessEnv>) {
       await runDirenvProcess(
         flockExecutable,
         ["--shared", "--nonblock", "--conflict-exit-code", "75", "--", lock, trueExecutable],
-        { cwd, env: host, ...commandLimits },
+        { cwd, env: host, signal, ...commandLimits },
       );
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error && error.code === 75)
@@ -1095,6 +1157,8 @@ async function matchingInputs(
 }
 
 interface ProbeContext extends WorkspaceLocation {
+  readonly task: WorkspaceTask | undefined;
+  readonly requestedCwd: string;
   readonly key: string;
   readonly host: Readonly<NodeJS.ProcessEnv>;
   readonly env: Readonly<NodeJS.ProcessEnv>;
@@ -1119,7 +1183,9 @@ interface Slot {
   ready: Ready | undefined;
   providerRoot?: string;
   borrowed?: BorrowedMetadata;
-  flight: Promise<WorkspaceEnvironmentResolution> | undefined;
+  flight:
+    | { pending: Promise<WorkspaceEnvironmentResolution>; task: WorkspaceTask | undefined }
+    | undefined;
 }
 
 interface BorrowedMetadata {
@@ -1260,8 +1326,8 @@ export function makeWorkspaceEnvironmentResolver(
   const resolveRealPath = options.resolveRealPath ?? NodeFSP.realpath;
   const boundedRealPath = (target: string) => withFsTimeout(resolveRealPath(target));
   const boundedSnapshot = (paths: readonly string[]) => withFsTimeout(snapshot(paths));
-  const boundedCheckPromotion = (dir: string, env: NodeJS.ProcessEnv) =>
-    withFsTimeout(checkPromotion(dir, env));
+  const boundedCheckPromotion = (dir: string, ctx: ProbeContext) =>
+    withFsTimeout(checkPromotion(dir, ctx.host, ctx.task?.controller.signal));
   const slots = new Map<string, { readonly cwd: string; readonly slot: Slot }>();
   const listeners = new Set<WorkspaceEnvironmentListener>();
   const observed = new Map<string, WorkspaceEnvironmentChangeEvent>();
@@ -1302,6 +1368,8 @@ export function makeWorkspaceEnvironmentResolver(
     // while keeping verbatim-required paths (trailing dot/space, DOS devices, >= MAX_PATH) intact.
     const cwd = await canonicalize(request.cwd);
     return {
+      task: request.task,
+      requestedCwd: request.cwd,
       cwd,
       baselineGeneration,
       selection,
@@ -1340,7 +1408,13 @@ export function makeWorkspaceEnvironmentResolver(
     const { cwd, baselineGeneration } = ctx;
     let rcPath: string | undefined;
     try {
-      const parsed: unknown = JSON.parse(await direnv(["status", "--json"], { cwd, env: ctx.env }));
+      const parsed: unknown = JSON.parse(
+        await direnv(["status", "--json"], {
+          cwd,
+          env: ctx.env,
+          signal: ctx.task?.controller.signal,
+        }),
+      );
       if (!record(parsed) || !record(parsed.state) || !("foundRC" in parsed.state))
         return failure(ctx, "probe");
       const found = parsed.state.foundRC;
@@ -1354,8 +1428,8 @@ export function makeWorkspaceEnvironmentResolver(
       const files =
         found.allowed === 0 ? await boundedSnapshot(watchedPaths(rcPath, watches)) : undefined;
       if (
-        (await boundedCheckPromotion(cwd, ctx.host)) ||
-        (!inside(cwd, rcPath) && (await boundedCheckPromotion(NodePath.dirname(rcPath), ctx.host)))
+        (await boundedCheckPromotion(cwd, ctx)) ||
+        (!inside(cwd, rcPath) && (await boundedCheckPromotion(NodePath.dirname(rcPath), ctx)))
       ) {
         return failure(ctx, "promotion", rcPath);
       }
@@ -1379,6 +1453,7 @@ export function makeWorkspaceEnvironmentResolver(
       const epoch = slot.epoch;
       const watches = slot.watches;
       const observation = await observe(ctx, watches);
+      if (ctx.task?.controller.signal.aborted) return cancelled(ctx);
       if (slots.get(ctx.key)?.slot !== slot) return failure(ctx, "changed");
       if (observation.status === "approved" && watches !== slot.watches) continue;
       const next =
@@ -1421,10 +1496,17 @@ export function makeWorkspaceEnvironmentResolver(
     const started = NodePerfHooks.performance.timeOrigin + NodePerfHooks.performance.now();
     let payload: unknown;
     try {
-      payload = JSON.parse(await direnv(["export", "json"], { cwd: ctx.cwd, env: ctx.env }));
+      payload = JSON.parse(
+        await direnv(["export", "json"], {
+          cwd: ctx.cwd,
+          env: ctx.env,
+          signal: ctx.task?.controller.signal,
+        }),
+      );
     } catch {
       /* Recheck trust even when export fails. */
     }
+    if (ctx.task?.controller.signal.aborted) return cancelled(ctx);
     const verify = async () => {
       const after = await refresh(ctx, slot);
       if (after.status !== "approved") return after;
@@ -1498,6 +1580,7 @@ export function makeWorkspaceEnvironmentResolver(
         !current(ctx, slot, epoch)
       )
         return failure(ctx, "changed", before.rcPath);
+      if (ctx.task?.controller.signal.aborted) return cancelled(ctx);
       const delta = Object.freeze(
         Object.fromEntries(
           Object.entries({ ...ctx.unwind, ...ctx.selection, ...payload }).filter(
@@ -1530,6 +1613,7 @@ export function makeWorkspaceEnvironmentResolver(
   const resolveLocal = async (
     ctx: ProbeContext,
     slot: Slot,
+    borrower?: ProbeContext,
   ): Promise<WorkspaceEnvironmentResolution> => {
     const before = await refresh(ctx, slot);
     if (before.status !== "approved") return before;
@@ -1538,13 +1622,40 @@ export function makeWorkspaceEnvironmentResolver(
     if (slot.ready) return slot.ready;
     const epoch = slot.epoch;
     if (!slot.flight) {
-      const pending = probe(ctx, slot, before);
-      slot.flight = pending;
-      void pending.finally(() => {
-        if (slot.flight === pending) slot.flight = undefined;
-      });
+      const task =
+        ctx.task ??
+        options.beginTask?.({
+          kind: "workspace-environment",
+          operation: "export",
+          cwd: borrower?.requestedCwd ?? ctx.requestedCwd,
+          canonicalCwd: borrower?.cwd ?? ctx.cwd,
+          ...(borrower ? { providerRoot: ctx.cwd } : {}),
+        });
+      const pending = probe({ ...ctx, task }, slot, before)
+        .then((value) => {
+          const result = task?.controller.signal.aborted ? cancelled(ctx) : value;
+          if (task && !ctx.task) {
+            if (result.status === "ready") task.finish("succeeded");
+            else if (result.status === "error" && result.cancelled) task.finish("cancelled");
+            else task.finish("failed", "resolution-failed");
+          }
+          return result;
+        })
+        .catch((error: unknown) => {
+          if (!ctx.task) task?.finish("failed", "resolution-failed");
+          throw error;
+        })
+        .finally(() => {
+          if (slot.flight?.pending === pending) slot.flight = undefined;
+        });
+      slot.flight = { pending, task };
     }
-    const result = await slot.flight;
+    const flight = slot.flight;
+    const signal = ctx.task?.controller.signal;
+    const abort = () => flight.task?.controller.abort();
+    if (signal && ctx.task !== flight.task) signal.addEventListener("abort", abort, { once: true });
+    const result = await flight.pending.finally(() => signal?.removeEventListener("abort", abort));
+    if (result.status === "error" && result.cancelled) ctx.task?.controller.abort();
     if (result.status === "ready" && !current(ctx, slot, epoch))
       return failure(ctx, "changed", before.rcPath);
     return result;
@@ -1572,8 +1683,8 @@ export function makeWorkspaceEnvironmentResolver(
   ) => {
     if (provider.cwd === ctx.cwd || local.rcPath !== NodePath.join(ctx.cwd, ".envrc")) return;
     const [worktreeCommon, providerCommon] = await Promise.all([
-      gitDirectory(ctx.cwd, ctx.host, true),
-      gitDirectory(provider.cwd, ctx.host, true),
+      gitDirectory(ctx.cwd, ctx.host, true, ctx.task?.controller.signal),
+      gitDirectory(provider.cwd, ctx.host, true, ctx.task?.controller.signal),
     ]);
     if (worktreeCommon !== providerCommon) return;
     const verifyRegistration = async () => {
@@ -1630,7 +1741,8 @@ export function makeWorkspaceEnvironmentResolver(
       if (!before) return fail();
       if (!current(ctx, slot, epoch)) return fail("changed");
       const providerSlot = slotFor(provider);
-      const source = await resolveLocal(provider, providerSlot);
+      const source = await resolveLocal(provider, providerSlot, ctx);
+      if (source.status === "error" && source.cancelled) return cancelled(ctx);
       if (source.status !== "ready" || source.rcPath !== NodePath.join(provider.cwd, ".envrc"))
         return fail();
 
@@ -1749,6 +1861,7 @@ export function makeWorkspaceEnvironmentResolver(
         signature(providerFiles) !== providerSlot.signature
       )
         return fail("changed");
+      if (ctx.task?.controller.signal.aborted) return cancelled(ctx);
       const key = borrowKey(provider, source, before, watchedBefore, rootVars);
       const generation = NodeCrypto.createHash("sha256")
         .update(
@@ -1791,6 +1904,8 @@ export function makeWorkspaceEnvironmentResolver(
     pending: Promise<WorkspaceEnvironmentResolution>,
   ) => {
     const resolution = await pending;
+    if (request.task?.controller.signal.aborted) return cancelled(resolution);
+    if (resolution.status === "error" && resolution.cancelled) return resolution;
     const canonicalCwd = resolution.cwd;
     const source = resolution.status === "ready" ? resolution.source : undefined;
     const generation = resolution.status === "ready" ? resolution.generation : undefined;
@@ -1996,6 +2111,7 @@ export function makeWorkspaceEnvironmentResolver(
     const rcPath = "rcPath" in resolution ? resolution.rcPath : undefined;
     return {
       ...(reason === undefined ? {} : { reason }),
+      ...(resolution.status === "error" && resolution.cancelled ? { cancelled: true } : {}),
       status: resolution.status,
       cwd: request.cwd,
       canonicalCwd: resolution.cwd,
@@ -2047,8 +2163,10 @@ export function makeWorkspaceEnvironmentResolver(
       target = observation.rcPath;
       await verify(target);
     } catch {
+      if (request.task?.controller.signal.aborted) return inspectionOf(request, cancelled(request));
       throw changed();
     }
+    if (request.task?.controller.signal.aborted) return inspectionOf(request, cancelled(request));
     try {
       await direnv(["allow", rcPath], { cwd: ctx.cwd, env: ctx.env });
     } catch {
@@ -2065,8 +2183,11 @@ export function makeWorkspaceEnvironmentResolver(
       await invalidate(request.cwd, { canonicalCwd: ctx.cwd });
       throw changed();
     }
+    request.task?.approvalApplied();
     await invalidate(request.cwd, { canonicalCwd: ctx.cwd });
+    if (request.task?.controller.signal.aborted) return inspectionOf(request, cancelled(ctx));
     const inspection = await resolveInspection(request);
+    if (request.task?.controller.signal.aborted) return inspectionOf(request, cancelled(ctx));
     const { canonicalCwd, cwd, status, source, generation } = inspection;
     emit(
       Object.freeze({
@@ -2081,23 +2202,105 @@ export function makeWorkspaceEnvironmentResolver(
     return inspection;
   };
 
+  // Owned by the shared resolver, not the socket waiting for the result.
+  const updates = new Map<
+    string,
+    { key: string; pending: Promise<WorkspaceEnvironmentInspection> }
+  >();
+  const update = async (
+    input: WorkspaceEnvironmentPolicyRequest | WorkspaceEnvironmentApproveRequest,
+  ) => {
+    const { cwd, providerRoot } = input;
+    const target = await canonicalLocation(cwd);
+    const provider =
+      providerRoot && providerRoot !== cwd ? await canonicalLocation(providerRoot) : target;
+    const approval = "expectedRcPath" in input ? input : undefined;
+    const operation = approval ? "approve" : "reload";
+    const key = JSON.stringify([
+      operation,
+      provider,
+      input.baselineGeneration,
+      input.selectionVars,
+      input.extraEnvInputs,
+      input.rootVars,
+      approval?.expectedRcPath,
+      approval?.expectedRcRevision,
+    ]);
+    const existing = updates.get(target);
+    if (existing?.key === key) {
+      const result = await existing.pending;
+      return result.cwd === cwd ? result : { ...result, cwd };
+    }
+    const task = options.beginTask?.({
+      kind: "workspace-environment",
+      operation,
+      cwd,
+      canonicalCwd: target,
+      providerRoot,
+    });
+    // A reload invalidates descendants as well. Never detach an export that a launch still awaits.
+    const conflictsWithExport = () => {
+      for (const entry of slots.values()) {
+        if (!entry.slot.flight) continue;
+        if (
+          inside(target, entry.cwd) ||
+          (!approval && provider !== target && inside(provider, entry.cwd))
+        )
+          return true;
+      }
+      return false;
+    };
+    if (existing || conflictsWithExport()) {
+      task?.finish("failed", "busy");
+      return inspectionOf(input, {
+        cwd: target,
+        baselineGeneration: input.baselineGeneration,
+        status: "error",
+        reason: "Another workspace environment update is running.",
+      });
+    }
+    const run = async () => {
+      try {
+        let result: WorkspaceEnvironmentInspection;
+        if (approval) result = await approve({ ...approval, task });
+        else {
+          const targets = new Map([[target, cwd]]);
+          if (providerRoot && provider !== target) targets.set(provider, providerRoot);
+          invalidateTargets(targets);
+          result = await resolveInspection({ ...input, task });
+        }
+        if (task?.controller.signal.aborted) {
+          task.finish("cancelled");
+          return inspectionOf(
+            input,
+            cancelled({ cwd: target, baselineGeneration: input.baselineGeneration }),
+          );
+        }
+        if (result.status === "error") task?.finish("failed", "resolution-failed");
+        else task?.finish("succeeded");
+        return result;
+      } catch (error) {
+        task?.finish(
+          "failed",
+          isWorkspaceEnvironmentApprovalError(error) ? error.reason : "resolution-failed",
+        );
+        throw error;
+      } finally {
+        updates.delete(target);
+      }
+    };
+    const pending = run();
+    updates.set(target, { key, pending });
+    return pending;
+  };
+
   return {
     resolve,
     resolveWithVerifiedBorrow,
     resolveWorkspaceEnvironmentForPolicy,
     inspect,
-    approve,
-    async reload(request) {
-      const { cwd, providerRoot } = request;
-      const target = await canonicalLocation(cwd);
-      const targets = new Map([[target, cwd]]);
-      if (providerRoot !== undefined && providerRoot !== cwd) {
-        const provider = await canonicalLocation(providerRoot);
-        if (provider !== target) targets.set(provider, providerRoot);
-      }
-      invalidateTargets(targets);
-      return resolveInspection(request);
-    },
+    approve: update,
+    reload: update,
     invalidate,
     subscribe(listener) {
       listeners.add(listener);

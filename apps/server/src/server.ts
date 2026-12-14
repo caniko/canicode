@@ -22,6 +22,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
 import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
+import * as BackgroundTaskTracker from "./background/BackgroundTaskTracker.ts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -509,11 +510,14 @@ const layerPersistence = Layer.empty.pipe(Layer.provideMerge(SqlitePersistence.l
 
 // Provide below every runtime and route so their optional resolver lookups share this cache.
 const layerSharedWorkspaceEnvironment = Layer.unwrap(
-  HostProcess.Environment.pipe(
-    Effect.map((hostEnvironment) =>
-      WorkspaceEnvironment.layerWorkspaceEnvironment({ hostEnvironment }),
-    ),
-  ),
+  Effect.gen(function* () {
+    const hostEnvironment = yield* HostProcess.Environment;
+    const tasks = yield* BackgroundTaskTracker.BackgroundTaskTracker;
+    return WorkspaceEnvironment.layerWorkspaceEnvironment({
+      hostEnvironment,
+      beginTask: tasks.begin,
+    });
+  }),
 );
 
 const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
@@ -1652,6 +1656,7 @@ const layerMakeServer = (edgeFailed: Deferred.Deferred<never, CanicodeEdgeSuperv
         Layer.provideMerge(FetchHttpClient.layer),
         Layer.provide(VcsProcess.layer),
         Layer.provide(layerSharedWorkspaceEnvironment),
+        Layer.provide(BackgroundTaskTracker.layer),
         Layer.provideMerge(AgentScopeLive.layer),
         Layer.provideMerge(layerPlatformServices),
         Layer.provideMerge(FeatureFlags.layer),

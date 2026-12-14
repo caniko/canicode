@@ -13608,7 +13608,6 @@
   "9c7a08156f0bb00c": "Impossible de lire l’environnement de l’espace de travail.",
   "d69c9bdad8ed4570": "Recharger",
   "7f38b0c042840397": "Recharger l’environnement de l’espace de travail",
-  "5b735cc81293ed65": "Impossible de recharger l’environnement de l’espace de travail.",
   "e7807873a7deb1ba": "Impossible de charger le contenu de .envrc à examiner.",
   "6b497f5fe4841f4b": "Révision examinée",
   "32021d2656e34df1": "L’approbation autorise direnv à exécuter ce fichier comme du code shell.",
@@ -13616,5 +13615,18 @@
   "ee549e8334360efc": "L’aperçu est incomplet. Impossible d’approuver le fichier.",
   "8250bcf2ab769003": "Aucun contenu de .envrc à examiner.",
   "e9751755e45f516f": "Lecture de .envrc…",
-  "5b5a34fede4818cc": "Approuver .envrc"
+  "5b5a34fede4818cc": "Approuver .envrc",
+  "29c6a4518620a3f6": "Tâches en arrière-plan",
+  "74c2614da2c2445a": ["Tâches en arrière-plan (", ["count"], ")"],
+  "e8b97fdbf7473785": "L’annulation arrête les lancements en attente de cet environnement.",
+  "c72f1ecb54eb9bb4": "Impossible d’annuler la tâche.",
+  "8822e1bae5c47af8": "Aucune tâche en arrière-plan",
+  "b6b1942c5e22db80": "Chargement de direnv…",
+  "9a2d5cdc73442bbb": "Charger l’environnement de travail",
+  "8e87a705b94895b2": "En cours",
+  "aebc3b9d304d2bdc": ".envrc approuvé. Rechargement annulé.",
+  "34206c8fced24d53": "Le fichier a changé. Vérifiez à nouveau .envrc.",
+  "689f6fd28a84cdc1": "Impossible d’approuver .envrc. Vérifiez le fichier avant de réessayer.",
+  "1c850b8b04d6e5e2": "Une mise à jour de l’environnement de travail est déjà en cours.",
+  "50388f9210157b23": "Impossible de charger l’environnement de travail."
 }

@@ -43,6 +43,7 @@ vi.mock("../state/workspaceEnvironment", () => ({
   reloadWorkspaceEnvironment: vi.fn(),
   useWorkspaceEnvironmentReviewPermission: () => false,
   useWorkspaceEnvironmentStatus: () => null,
+  useWorkspaceTasks: () => ({ active: [] }),
   workspaceEnvironmentReloadPermissionAtom: () => null,
   workspaceEnvironmentTarget: () => null,
 }));

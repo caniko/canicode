@@ -13354,7 +13354,6 @@
   "9c7a08156f0bb00c": "Could not read the workspace environment.",
   "d69c9bdad8ed4570": "Reload",
   "7f38b0c042840397": "Reload workspace environment",
-  "5b735cc81293ed65": "Could not reload the workspace environment.",
   "e7807873a7deb1ba": "Could not load the .envrc review.",
   "6b497f5fe4841f4b": "Reviewed revision",
   "32021d2656e34df1": "Approving allows direnv to run this file as shell code.",
@@ -13362,5 +13361,18 @@
   "ee549e8334360efc": "The preview is incomplete. Approval is unavailable.",
   "8250bcf2ab769003": "No .envrc review available.",
   "e9751755e45f516f": "Reading .envrc…",
-  "5b5a34fede4818cc": "Approve .envrc"
+  "5b5a34fede4818cc": "Approve .envrc",
+  "29c6a4518620a3f6": "Background tasks",
+  "74c2614da2c2445a": ["Background tasks (", ["count"], ")"],
+  "e8b97fdbf7473785": "Cancelling stops launches waiting for this environment.",
+  "c72f1ecb54eb9bb4": "Could not cancel task.",
+  "8822e1bae5c47af8": "No background tasks",
+  "b6b1942c5e22db80": "Loading direnv…",
+  "9a2d5cdc73442bbb": "Load workspace environment",
+  "8e87a705b94895b2": "Running",
+  "aebc3b9d304d2bdc": ".envrc was approved. Reload cancelled.",
+  "34206c8fced24d53": "The file changed. Review .envrc again.",
+  "689f6fd28a84cdc1": "Could not approve .envrc. Review it again before retrying.",
+  "1c850b8b04d6e5e2": "Another workspace environment update is running.",
+  "50388f9210157b23": "The workspace environment failed to load."
 }

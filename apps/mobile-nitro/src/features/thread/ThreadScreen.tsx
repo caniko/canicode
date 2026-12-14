@@ -347,7 +347,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const missingWorkspace = useMissingWorkspace(shell);
   const workspaceEnvironment = useThreadWorkspaceEnvironment(shell);
   const workspaceEnvironmentNotice =
-    shell && workspaceEnvironment.blocked && !missingWorkspace ? (
+    shell &&
+    (workspaceEnvironment.blocked || workspaceEnvironment.updating) &&
+    !missingWorkspace ? (
       <WorkspaceEnvironmentCard thread={shell} workspace={workspaceEnvironment} inline />
     ) : null;
   const resume = async () => {

@@ -503,6 +503,10 @@
       "types": "./src/state/workspace.ts",
       "default": "./src/state/workspace.ts"
     },
+    "./state/backgroundTasks": {
+      "types": "./src/state/backgroundTasks.ts",
+      "default": "./src/state/backgroundTasks.ts"
+    },
     "./state/workspaceEnvironment": {
       "types": "./src/state/workspaceEnvironment.ts",
       "default": "./src/state/workspaceEnvironment.ts"

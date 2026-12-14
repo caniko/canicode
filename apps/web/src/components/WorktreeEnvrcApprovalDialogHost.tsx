@@ -27,14 +27,10 @@ export function WorktreeEnvrcApprovalDialogHost() {
     readWorktreeEnvrcApprovalState,
   );
   const canReview = useWorkspaceEnvironmentReviewPermission(request?.target ?? null);
-  const snapshot =
-    canReview && (review.status === "review" || review.status === "approving")
-      ? review.snapshot
-      : null;
+  const snapshot = canReview && review.status === "review" ? review.snapshot : null;
   const content = snapshot?.review;
   const providerRoot = snapshot ? snapshot.providerRoot : request?.target.input.providerRoot;
-  const approving = review.status === "approving";
-  const canRetry = review.status === "unavailable" || review.status === "approval-failed";
+  const canRetry = review.status === "unavailable";
 
   return (
     <AlertDialog
@@ -99,15 +95,6 @@ export function WorktreeEnvrcApprovalDialogHost() {
               <p role="alert">
                 <T>Could not load a review of this .envrc. Nothing was approved.</T>
               </p>
-            ) : review.status === "approval-failed" ? (
-              <div role="alert">
-                <p>
-                  <T>Could not approve .envrc. Review it again before retrying.</T>
-                </p>
-                {review.detail && (
-                  <p className="wrap-anywhere text-muted-foreground">{review.detail}</p>
-                )}
-              </div>
             ) : (
               content && (
                 <>
@@ -166,7 +153,7 @@ export function WorktreeEnvrcApprovalDialogHost() {
           </div>
         </AlertDialogHeader>
         <AlertDialogFooter key={request?.id}>
-          <AlertDialogClose render={<Button variant="outline" disabled={approving} />}>
+          <AlertDialogClose render={<Button variant="outline" />}>
             <T>Cancel</T>
           </AlertDialogClose>
           {canRetry && canReview && request && (
@@ -178,12 +165,12 @@ export function WorktreeEnvrcApprovalDialogHost() {
             </Button>
           )}
           <Button
-            disabled={!content || !snapshot?.canApprove || approving}
+            disabled={!content || !snapshot?.canApprove}
             onClick={() => {
               if (request) void approveReviewedWorktreeEnvrc(request.id);
             }}
           >
-            {approving ? <T>Approving .envrc…</T> : <T>Approve .envrc</T>}
+            <T>Approve .envrc</T>
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

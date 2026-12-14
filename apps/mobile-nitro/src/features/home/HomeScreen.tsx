@@ -51,6 +51,7 @@ import { msg } from "gt-i18n";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform } from "nitro-ui-core";
 import { useNavigation } from "nitro-ui-navigation";
+import { BackgroundTasksButton } from "./BackgroundTasksSheet.tsx";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import {
   createListDataSource,
@@ -999,6 +1000,7 @@ function ChatsContent() {
       <View
         layout={{
           flexDirection: "row",
+          flexWrap: "wrap",
           paddingLeft: insets.left + 16,
           paddingRight: insets.right + 16,
           paddingTop: 6,
@@ -1012,6 +1014,7 @@ function ChatsContent() {
           items={threadViewMenu.items}
           onSelect={threadViewMenu.select}
         />
+        <BackgroundTasksButton onPress={() => stackNavigation.push("BackgroundTasks")} />
       </View>
       {!showCatalogEmpty ? (
         chatsList

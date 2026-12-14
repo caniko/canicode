@@ -85,6 +85,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workspaceAddTaskFolderRepository]: AuthSourceControlWriteScope,
   // The server runs an approved layout command: approving one is running code there, as a terminal does.
   [WS_METHODS.workspaceApproveLayoutCommands]: AuthTerminalOperateScope,
+  [WS_METHODS.backgroundTaskCancel]: AuthTerminalOperateScope,
   [WS_METHODS.workspaceEnvironmentGetStatus]: AuthFilesystemReadScope,
   [WS_METHODS.workspaceEnvironmentReload]: AuthTerminalOperateScope,
   [WS_METHODS.workspaceEnvironmentApprove]: AuthTerminalOperateScope,

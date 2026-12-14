@@ -23,7 +23,6 @@ import { useEffect, useRef, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import * as Dialog from "../../components/ui/Dialog";
 import {
   useWorkspaceEnvironmentReview,
   useWorkspaceEnvironmentReviewAccess,
@@ -141,6 +140,14 @@ export function WorkspaceEnvironmentCard({
   const navigation = useNavigation();
   const status = useWorkspaceStatusLabel(workspace.snapshot);
   const reload = workspace.reload;
+  if (workspace.updating)
+    return (
+      <Button
+        label={gt`Loading direnv…`}
+        tone="text"
+        onPress={() => navigation.navigate("BackgroundTasks")}
+      />
+    );
   if (!status && !reload && !workspace.loading && !workspace.failed) return null;
   return (
     <View
@@ -188,10 +195,7 @@ export function WorkspaceEnvironmentCard({
           loading={workspace.loading}
           disabled={workspace.loading}
           tone="text"
-          onPress={async () => {
-            const result = await reload();
-            if (result === false) Dialog.alert(gt`Could not reload the workspace environment.`);
-          }}
+          onPress={reload}
         />
       ) : null}
     </View>
@@ -207,8 +211,7 @@ function WorkspaceEnvironmentReviewBody({
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const { snapshot, review, error, approving, approved, confirm } =
-    useWorkspaceEnvironmentReview(target);
+  const { snapshot, review, error, confirm } = useWorkspaceEnvironmentReview(target);
   const status = useWorkspaceStatusLabel(snapshot);
   return (
     <>
@@ -222,7 +225,7 @@ function WorkspaceEnvironmentReviewBody({
         <Text accessibilityRole="alert">
           {errorDisplayMessage(error, messages) ?? gt`Could not load the .envrc review.`}
         </Text>
-      ) : approved ? null : review ? (
+      ) : review ? (
         <>
           <Text className="font-mono text-xs">{review.rcPath}</Text>
           <Text className="text-xs text-foreground-secondary">{gt`Reviewed revision`}</Text>
@@ -242,20 +245,9 @@ function WorkspaceEnvironmentReviewBody({
         <Text>{snapshot ? gt`No .envrc review available.` : gt`Reading .envrc…`}</Text>
       )}
       {confirm ? (
-        <Button
-          label={gt`Approve .envrc`}
-          tone="primary"
-          loading={approving}
-          disabled={approving}
-          onPress={confirm}
-        />
+        <Button label={gt`Approve .envrc`} tone="primary" onPress={() => confirm(onClose)} />
       ) : null}
-      <Button
-        label={approved ? gt`Done` : gt`Cancel`}
-        tone="text"
-        disabled={approving}
-        onPress={onClose}
-      />
+      <Button label={gt`Cancel`} tone="text" onPress={onClose} />
     </>
   );
 }

@@ -13,6 +13,7 @@ const rpc = vi.hoisted(() => ({
   permissions: {} as { approve?: Atom.Writable<boolean> },
 }));
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: null }));
+vi.mock("./backgroundTasks", () => ({ backgroundTasks: {} }));
 vi.mock("@t3tools/client-runtime/state/workspaceEnvironment", async () => {
   const { Atom: testAtom } = await vi.importActual<{ Atom: typeof Atom }>("effect/reactivity");
   const readPermission = testAtom.make(true);

@@ -253,6 +253,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.threadsMoveWorkspace]: "orchestration",
   [WS_METHODS.shellOpenInEditor]: "workspace",
   [WS_METHODS.filesystemBrowse]: "workspace",
+  [WS_METHODS.subscribeBackgroundTasks]: "workspace",
+  [WS_METHODS.backgroundTaskCancel]: "workspace",
   [WS_METHODS.workspaceEnvironmentGetStatus]: "workspace",
   [WS_METHODS.workspaceEnvironmentReload]: "workspace",
   [WS_METHODS.workspaceEnvironmentApprove]: "workspace",

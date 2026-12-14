@@ -572,6 +572,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }),
       ),
     );
+    if (resolution.status === "error" && resolution.cancelled)
+      return yield* protocolError(resolution.reason);
     if (resolution.status === "ready") {
       return resolution.delta;
     }

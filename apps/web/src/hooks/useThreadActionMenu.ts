@@ -66,6 +66,7 @@ import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 import {
   reloadWorkspaceEnvironment,
+  useWorkspaceTasks,
   useWorkspaceEnvironmentReviewPermission,
   useWorkspaceEnvironmentStatus,
   workspaceEnvironmentReloadPermissionAtom,
@@ -102,6 +103,7 @@ export function useThreadActionMenu(input: {
           threadRef.threadId,
         )
       : null;
+  const updating = useWorkspaceTasks(workspaceTarget).active.length > 0;
   const workspaceSnapshot = useWorkspaceEnvironmentStatus(workspaceTarget)?.snapshot;
   const canReviewEnvrc = useWorkspaceEnvironmentReviewPermission(workspaceTarget);
   const canReloadWorkspaceEnvironment = useAtomValue(
@@ -194,8 +196,9 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         canResumeSession: readEnvironmentSupportsSessionResume(threadRef.environmentId),
-        canReloadWorkspaceEnvironment: workspaceTarget !== null && canReloadWorkspaceEnvironment,
-        canApproveEnvrc: canReviewEnvrc && workspaceSnapshot?.canApprove === true,
+        canReloadWorkspaceEnvironment:
+          !updating && workspaceTarget !== null && canReloadWorkspaceEnvironment,
+        canApproveEnvrc: !updating && canReviewEnvrc && workspaceSnapshot?.canApprove === true,
       },
       resolve,
     );
@@ -242,7 +245,7 @@ export function useThreadActionMenu(input: {
       };
       switch (action) {
         case "reload-workspace-environment":
-          if (workspaceTarget) await reloadWorkspaceEnvironment(workspaceTarget);
+          if (workspaceTarget) void reloadWorkspaceEnvironment(workspaceTarget);
           return;
         case "approve-envrc":
           if (workspaceTarget) await openWorktreeEnvrcApproval(workspaceTarget);

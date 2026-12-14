@@ -130,6 +130,8 @@ export function makeWorkspaceResolver(input: {
       Effect.flatMap(Option.match({ onSome: Effect.succeed, onNone: () => Effect.fail(stale()) })),
     );
     const resolved = yield* resolve;
+    if (resolved.status === "error" && resolved.cancelled)
+      return yield* new TextGenerationError({ operation, detail: resolved.reason });
     yield* checkDirectory;
     if (resolved.status !== "ready") {
       return { cwd: initial.physical, environment: undefined, verify: checkDirectory };

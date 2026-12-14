@@ -13562,7 +13562,6 @@
   "9c7a08156f0bb00c": "Não foi possível ler o ambiente do espaço de trabalho.",
   "d69c9bdad8ed4570": "Recarregar",
   "7f38b0c042840397": "Recarregar o ambiente do espaço de trabalho",
-  "5b735cc81293ed65": "Não foi possível recarregar o ambiente do espaço de trabalho.",
   "e7807873a7deb1ba": "Não foi possível carregar a revisão de .envrc.",
   "6b497f5fe4841f4b": "Revisão analisada",
   "32021d2656e34df1": "A aprovação permite que o direnv execute este arquivo como código de shell.",
@@ -13570,5 +13569,18 @@
   "ee549e8334360efc": "A prévia está incompleta. Não é possível aprovar.",
   "8250bcf2ab769003": "Nenhuma revisão de .envrc disponível.",
   "e9751755e45f516f": "Lendo .envrc…",
-  "5b5a34fede4818cc": "Aprovar .envrc"
+  "5b5a34fede4818cc": "Aprovar .envrc",
+  "29c6a4518620a3f6": "Tarefas em segundo plano",
+  "74c2614da2c2445a": ["Tarefas em segundo plano (", ["count"], ")"],
+  "e8b97fdbf7473785": "O cancelamento interrompe as inicializações que aguardam este ambiente.",
+  "c72f1ecb54eb9bb4": "Não foi possível cancelar a tarefa.",
+  "8822e1bae5c47af8": "Nenhuma tarefa em segundo plano",
+  "b6b1942c5e22db80": "Carregando direnv…",
+  "9a2d5cdc73442bbb": "Carregar ambiente do espaço de trabalho",
+  "8e87a705b94895b2": "Em andamento",
+  "aebc3b9d304d2bdc": ".envrc aprovado. Recarga cancelada.",
+  "34206c8fced24d53": "O arquivo mudou. Revise o .envrc novamente.",
+  "689f6fd28a84cdc1": "Não foi possível aprovar o .envrc. Revise o arquivo antes de tentar novamente.",
+  "1c850b8b04d6e5e2": "O ambiente do espaço de trabalho já está sendo atualizado.",
+  "50388f9210157b23": "Não foi possível carregar o ambiente do espaço de trabalho."
 }

@@ -329,7 +329,14 @@
     ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Canicode på den datorn."
   ],
   "c26bc1929ed281f5": [
-    ["count", "plural", { "one": [["count"], " enhet"], "other": [["count"], " enheter"] }],
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " enhet"],
+        "other": [["count"], " enheter"]
+      }
+    ],
     " anslöt via ",
     ["product"],
     ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Canicode på den datorn."
@@ -10886,7 +10893,14 @@
     ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Canicode på varje dator."
   ],
   "ec1e684b271acb1f": [
-    ["count", "plural", { "one": [["count"], " enhet"], "other": [["count"], " enheter"] }],
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " enhet"],
+        "other": [["count"], " enheter"]
+      }
+    ],
     " anslöt via ",
     ["product"],
     ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Canicode på varje dator."
@@ -13407,7 +13421,6 @@
   "9c7a08156f0bb00c": "Det gick inte att läsa arbetsytans miljö.",
   "d69c9bdad8ed4570": "Läs in igen",
   "7f38b0c042840397": "Läs in arbetsytans miljö igen",
-  "5b735cc81293ed65": "Det gick inte att läsa in arbetsytans miljö igen.",
   "e7807873a7deb1ba": "Det gick inte att läsa in .envrc för granskning.",
   "6b497f5fe4841f4b": "Granskad revision",
   "32021d2656e34df1": "Ett godkännande låter direnv köra filen som skalkod.",
@@ -13415,5 +13428,18 @@
   "ee549e8334360efc": "Förhandsvisningen är ofullständig. Det går inte att godkänna filen.",
   "8250bcf2ab769003": "Det finns ingen .envrc att granska.",
   "e9751755e45f516f": "Läser .envrc…",
-  "5b5a34fede4818cc": "Godkänn .envrc"
+  "5b5a34fede4818cc": "Godkänn .envrc",
+  "29c6a4518620a3f6": "Bakgrundsuppgifter",
+  "74c2614da2c2445a": ["Bakgrundsuppgifter (", ["count"], ")"],
+  "e8b97fdbf7473785": "Om du avbryter stoppas starter som väntar på den här miljön.",
+  "c72f1ecb54eb9bb4": "Det gick inte att avbryta uppgiften.",
+  "8822e1bae5c47af8": "Inga bakgrundsuppgifter",
+  "b6b1942c5e22db80": "Läser in direnv…",
+  "9a2d5cdc73442bbb": "Läs in arbetsytans miljö",
+  "8e87a705b94895b2": "Pågår",
+  "aebc3b9d304d2bdc": ".envrc godkändes. Omladdningen avbröts.",
+  "34206c8fced24d53": "Filen har ändrats. Granska .envrc igen.",
+  "689f6fd28a84cdc1": "Det gick inte att godkänna .envrc. Granska filen innan du försöker igen.",
+  "1c850b8b04d6e5e2": "Arbetsytans miljö uppdateras redan.",
+  "50388f9210157b23": "Det gick inte att läsa in arbetsytans miljö."
 }

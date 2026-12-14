@@ -453,13 +453,14 @@ function ThreadDetailBody(
   const gt = useGT();
   const messages = useMessages();
   const workspaceEnvironment = useThreadWorkspaceEnvironment(props.selectedThread);
-  const workspaceEnvironmentFooter = workspaceEnvironment.blocked ? (
-    <WorkspaceEnvironmentCard
-      thread={props.selectedThread}
-      workspace={workspaceEnvironment}
-      inline
-    />
-  ) : null;
+  const workspaceEnvironmentFooter =
+    workspaceEnvironment.blocked || workspaceEnvironment.updating ? (
+      <WorkspaceEnvironmentCard
+        thread={props.selectedThread}
+        workspace={workspaceEnvironment}
+        inline
+      />
+    ) : null;
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const deviceType = useDeviceType();
   const workspace = useWorkspaceTabs();

@@ -47,7 +47,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { alert, dismissKeyboard, impactHaptic } from "../../ui/uikit.ts";
+import { dismissKeyboard, impactHaptic } from "../../ui/uikit.ts";
 import { requestRevealHomeThread, saveHomeListFilters } from "../home/home-list-filters.ts";
 import {
   failedThreadWorkspaceMoves,
@@ -152,6 +152,15 @@ export function WorkspaceEnvironmentCard({
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const status = useWorkspaceStatusLabel(workspace.snapshot);
   const reload = workspace.reload;
+  if (workspace.updating)
+    return (
+      <Button
+        label={m(msg("Loading direnv…"))}
+        tone="text"
+        compact
+        onPress={() => navigation.push("BackgroundTasks")}
+      />
+    );
   if (!status && !reload && !workspace.loading && !workspace.failed) return null;
   return (
     <View
@@ -201,14 +210,7 @@ export function WorkspaceEnvironmentCard({
           disabled={workspace.loading}
           tone="text"
           compact
-          onPress={async () => {
-            const result = await reload();
-            if (result === false)
-              alert(
-                m(msg("Could not reload the workspace environment.")),
-                m(msg("Check the connection and try again.")),
-              );
-          }}
+          onPress={reload}
         />
       ) : null}
     </View>
@@ -224,8 +226,7 @@ function WorkspaceEnvironmentReviewBody({
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const { snapshot, review, error, approving, approved, confirm } =
-    useWorkspaceEnvironmentReview(target);
+  const { snapshot, review, error, confirm } = useWorkspaceEnvironmentReview(target);
   const status = useWorkspaceStatusLabel(snapshot);
   return (
     <>
@@ -244,7 +245,7 @@ function WorkspaceEnvironmentReviewBody({
         <Text color={theme.danger} numberOfLines={0}>
           {errorDisplayMessage(error, m) ?? m(msg("Could not load the .envrc review."))}
         </Text>
-      ) : approved ? null : review ? (
+      ) : review ? (
         <>
           <Text font={mesloRegular} fontSize={12} color={theme.foreground} numberOfLines={0}>
             {review.rcPath}
@@ -281,19 +282,9 @@ function WorkspaceEnvironmentReviewBody({
         </Text>
       )}
       {confirm ? (
-        <Button
-          label={m(msg("Approve .envrc"))}
-          tone="primary"
-          disabled={approving}
-          onPress={confirm}
-        />
+        <Button label={m(msg("Approve .envrc"))} tone="primary" onPress={() => confirm(onClose)} />
       ) : null}
-      <Button
-        label={approved ? m(msg("Done")) : m(msg("Cancel"))}
-        tone="text"
-        disabled={approving}
-        onPress={onClose}
-      />
+      <Button label={m(msg("Cancel"))} tone="text" onPress={onClose} />
     </>
   );
 }
