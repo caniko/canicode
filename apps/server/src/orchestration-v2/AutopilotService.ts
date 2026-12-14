@@ -367,13 +367,17 @@ export const layer = Layer.effect(
         role: "orchestrator" | "suborchestrator",
         compact: boolean,
       ) {
-        const primary =
-          config.autopilotOrchestratorModelSelection ??
-          resolveProjectSettings(config, projectId).settings.textGenerationModelSelection;
-        const modelSelection =
-          role === "orchestrator"
-            ? primary
-            : (config.autopilotSuborchestratorModelSelection ?? primary);
+        let modelSelection =
+          (role === "suborchestrator" ? config.autopilotSuborchestratorModelSelection : null) ??
+          config.autopilotOrchestratorModelSelection;
+        if (modelSelection === null) {
+          const { settings: project, sources } = resolveProjectSettings(config, projectId);
+          modelSelection =
+            sources.textGenerationModelSelection !== "environment"
+              ? project.textGenerationModelSelection
+              : (settings.autopilotFallbackOrchestratorModelSelection ??
+                config.textGenerationModelSelection);
+        }
         if (!resolveTextGenerationSelectionEnabled(config, projectId, modelSelection.instanceId))
           return null;
         const result = yield* generation

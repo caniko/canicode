@@ -31,6 +31,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     Effect.gen(function* () {
       const policy = yield* loadFrom(undefined);
       assert.isUndefined(policy.summary);
+      assert.isUndefined(policy.autopilotFallbackOrchestratorModelSelection);
     }),
   );
 
@@ -47,6 +48,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       );
       const policy = yield* loadFrom(undefined).pipe(Effect.provide(config));
       assert.isUndefined(policy.summary);
+      assert.isUndefined(policy.autopilotFallbackOrchestratorModelSelection);
       assert.equal(policy.settings.defaults.autopilotSystemPrompt, "Check the latest request.");
       assert.equal(policy.settings.defaults.autopilotOrchestratorModelSelection?.model, "context");
       assert.equal(
@@ -73,19 +75,77 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     }),
   );
 
-  it.effect("rejects unrelated settings in Autopilot defaults", () =>
+  it.effect("keeps the Nix Autopilot fallback private and defers to machine model policy", () =>
     Effect.gen(function* () {
-      const error = yield* ManagedPolicy.fromDocument("test", undefined).pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              CANICODE_AUTOPILOT_DEFAULTS: '{"defaultRuntimeMode":"full-access"}',
-            }),
-          ),
-        ),
-        Effect.flip,
+      const fallback = {
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        model: "openai-codex/gpt-6.3-astra",
+        options: [
+          { id: "thinking", value: "high" },
+          { id: "fast", value: false },
+        ],
+      };
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          CANICODE_AUTOPILOT_DEFAULTS: JSON.stringify({
+            autopilotFallbackOrchestratorModelSelection: fallback,
+          }),
+        }),
       );
-      assert.equal(error.path, "CANICODE_AUTOPILOT_DEFAULTS");
+      const policy = yield* loadFrom(undefined).pipe(Effect.provide(config));
+      assert.deepEqual(policy.autopilotFallbackOrchestratorModelSelection, fallback);
+      assert.isUndefined(policy.summary);
+      assert.deepEqual(policy.settings.withDefaults({}), {});
+      const managed = (settings: Record<string, unknown>) =>
+        loadFrom(JSON.stringify({ schemaVersion: 1, organization: "Example", settings })).pipe(
+          Effect.provide(config),
+        );
+      const other = yield* managed({
+        autopilotSuborchestratorModelSelection: { locked: true, value: null },
+      });
+      assert.deepEqual(other.autopilotFallbackOrchestratorModelSelection, fallback);
+      assert.deepEqual(other.summary, {
+        organization: "Example",
+        lockedSettings: ["autopilotSuborchestratorModelSelection"],
+      });
+      for (const settings of [
+        { autopilotOrchestratorModelSelection: { locked: true, value: null } },
+        {
+          textGenerationModelSelection: {
+            locked: false,
+            value: { instanceId: "codex", model: "managed" },
+          },
+        },
+        { "textGenerationModelSelection.model": { locked: true, value: "managed" } },
+      ]) {
+        assert.isUndefined((yield* managed(settings)).autopilotFallbackOrchestratorModelSelection);
+      }
+    }),
+  );
+
+  it.effect("rejects malformed or unrelated Autopilot defaults", () =>
+    Effect.gen(function* () {
+      for (const raw of [
+        "{",
+        '{"defaultRuntimeMode":"full-access"}',
+        '{"autopilotFallbackOrchestratorModelSelection":null}',
+        '{"autopilotFallbackOrchestratorModelSelection":{"model":"missing-instance"}}',
+        JSON.stringify({
+          autopilotFallbackOrchestratorModelSelection: {
+            instanceId: "ohmypi",
+            model: "review",
+            options: [{ id: "thinking", value: 3 }],
+          },
+        }),
+      ]) {
+        const error = yield* ManagedPolicy.fromDocument("test", undefined).pipe(
+          Effect.provide(
+            ConfigProvider.layer(ConfigProvider.fromUnknown({ CANICODE_AUTOPILOT_DEFAULTS: raw })),
+          ),
+          Effect.flip,
+        );
+        assert.equal(error.path, "CANICODE_AUTOPILOT_DEFAULTS");
+      }
     }),
   );
 
