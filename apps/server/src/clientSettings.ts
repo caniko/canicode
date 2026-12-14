@@ -8,7 +8,9 @@ import {
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -21,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 
 import * as ServerConfig from "./config.ts";
+import { watchDirectoryEntry } from "./watchDirectoryReplacements.ts";
 
 export const CLIENT_SETTINGS_FILE_NAME = "client-settings.json";
 
@@ -50,8 +53,8 @@ const make = Effect.gen(function* () {
   const settingsPath = path.join(stateDir, CLIENT_SETTINGS_FILE_NAME);
   const writeSemaphore = yield* Semaphore.make(1);
   const changes = yield* PubSub.unbounded<ClientSettingsSyncSnapshot>();
-  // Unset until first read; a missing file is cached as an unseeded snapshot.
-  const cache = yield* Ref.make(Option.none<ClientSettingsSyncSnapshot>());
+  // Only for suppressing echoes from our own atomic writes, never a merge base.
+  const lastSnapshot = yield* Ref.make(Option.none<ClientSettingsSyncSnapshot>());
 
   const failure =
     (operation: ClientSettingsSyncError["operation"]) =>
@@ -73,12 +76,22 @@ const make = Effect.gen(function* () {
   });
 
   const current = Effect.gen(function* () {
-    const cached = yield* Ref.get(cache);
-    if (Option.isSome(cached)) return cached.value;
     const loaded = yield* loadFromDisk;
-    yield* Ref.set(cache, Option.some(loaded));
+    const previous = yield* Ref.getAndSet(lastSnapshot, Option.some(loaded));
+    if (Option.isSome(previous) && !Equal.equals(previous.value, loaded)) {
+      yield* PubSub.publish(changes, loaded);
+    }
     return loaded;
   });
+  const refresh = writeSemaphore.withPermits(1)(current);
+  const ready = yield* Deferred.make<void>();
+  yield* watchDirectoryEntry(settingsPath, ready).pipe(
+    Stream.runForEach(() => refresh.pipe(Effect.ignore({ log: true }))),
+    Effect.ignore({ log: true }),
+    Effect.ensuring(Deferred.succeed(ready, undefined)),
+    Effect.forkScoped,
+  );
+  yield* Deferred.await(ready);
 
   const persist = Effect.fnUntraced(function* (settings: SyncedClientSettings) {
     const contents = yield* encodeSettingsJson(settings).pipe(
@@ -92,7 +105,7 @@ const make = Effect.gen(function* () {
   });
 
   return ClientSettingsService.of({
-    get: writeSemaphore.withPermits(1)(current),
+    get: refresh,
     update: Effect.fn("clientSettings.update")(function* (input) {
       return yield* writeSemaphore.withPermits(1)(
         Effect.gen(function* () {
@@ -104,7 +117,7 @@ const make = Effect.gen(function* () {
             seeded: true,
           };
           yield* persist(next.settings);
-          yield* Ref.set(cache, Option.some(next));
+          yield* Ref.set(lastSnapshot, Option.some(next));
           yield* PubSub.publish(changes, next);
           return next;
         }),
