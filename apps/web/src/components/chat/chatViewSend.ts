@@ -17,6 +17,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { m } from "../../i18n/messages";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readLocalApi } from "../../localApi";
 import {
   getUploadedAttachments,
@@ -57,6 +58,9 @@ import { formatInlineContextReference } from "../../lib/composerContextReference
 export const draftFanoutSelectionsAtom = Atom.family((_routeKey: string) =>
   Atom.make<ReadonlyArray<ModelSelection> | null>(null).pipe(Atom.keepAlive),
 );
+export const draftSendInFlightAtom = Atom.family((_routeKey: string) =>
+  Atom.make(false).pipe(Atom.keepAlive),
+);
 const draftSendStateByRouteKey = new Map<
   string,
   {
@@ -67,7 +71,18 @@ const draftSendStateByRouteKey = new Map<
 export function draftSendState(routeKey: string) {
   let state = draftSendStateByRouteKey.get(routeKey);
   if (!state) {
-    state = { sendInFlight: { current: false }, uncertainSubmissions: { current: new Map() } };
+    const sending = draftSendInFlightAtom(routeKey);
+    state = {
+      sendInFlight: {
+        get current() {
+          return appAtomRegistry.get(sending);
+        },
+        set current(value: boolean) {
+          appAtomRegistry.set(sending, value);
+        },
+      },
+      uncertainSubmissions: { current: new Map() },
+    };
     draftSendStateByRouteKey.set(routeKey, state);
   }
   return state;

@@ -3443,18 +3443,9 @@ export default function ChatView(props: ChatViewProps) {
     latestRunId: activeLatestRun?.runId ?? null,
   });
   const { loop, stopLoop } = useLoopMode({
-    environmentId,
     routeThreadKey,
-    activeThread,
-    isServerThread,
-    latestRun: activeLatestRun,
-    latestRunIsAutopilot:
-      activeLatestRun != null &&
-      serverProjection?.runs.findLast((run) => run.id === activeLatestRun.runId)
-        ?.autopilotShiftId !== undefined,
-    hasPendingRequest: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+    currentRouteThreadKeyRef,
     isSendBusy,
-    isConnecting: phase === "connecting",
     composerRef,
     beginLocalDispatch,
     resetLocalDispatch,
