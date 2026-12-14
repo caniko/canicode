@@ -277,7 +277,7 @@
   declarations = {
     inherit (cfg) settings settingsFile keybindings themes fleetDefaultModelSelection modelSeed;
     clientSettings = removeAttrs cfg.clientSettings localKeys;
-    inherit localSettings;
+    inherit localSettings reservedThemes;
   };
   configured = cfg.fleetDefaultModelSelection != null || cfg.settings != {} || cfg.settingsFile != null || cfg.clientSettings != {} || cfg.keybindings != null || cfg.themes != {};
   manifest = pkgs.writeText "canicode-settings.json" (builtins.toJSON declarations);
