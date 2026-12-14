@@ -148,6 +148,86 @@ const pullRequest = (number: number) => ({
   number,
 });
 
+it.effect("Canix approvals leave the sidebar on dispatch and return only if requeued", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const fs = yield* FileSystem.FileSystem;
+    const stateDir = yield* fs.makeTempDirectoryScoped();
+    const threadId = ThreadId.make("thread:canix-ops");
+    yield* createThread(threadId);
+    const options = { stateDir, projection, orchestrator };
+    const original = yield* makeOperatorRequests(options);
+    const card = (txId: string) =>
+      ({
+        threadId,
+        externalId: `ops:${txId}`,
+        kind: "ops",
+        privilege: "elevated-external",
+        title: "Check deployment",
+        metadata: { txId },
+      }) as const;
+    const first = yield* original.create(card("first"));
+    const other = yield* original.create(card("other"));
+    const directory = `${stateDir}/v2/state`;
+    yield* fs.makeDirectory(directory, { recursive: true });
+    const phase = (value: string) =>
+      fs
+        .writeFileString(`${directory}/next`, JSON.stringify({ phase: value }))
+        .pipe(Effect.andThen(fs.rename(`${directory}/next`, `${directory}/first.json`)));
+    yield* phase("running");
+    const changes = yield* Queue.make<string>();
+    const requests = yield* makeOperatorRequests({
+      ...options,
+      ops: { fs, spoolDir: stateDir },
+      orchestrator: {
+        dispatch: (command) =>
+          orchestrator
+            .dispatch(command)
+            .pipe(
+              Effect.tap(() =>
+                command.type === "operator_request.record" &&
+                command.request.requestId === first.requestId
+                  ? Queue.offer(changes, command.request.status)
+                  : Effect.void,
+              ),
+            ),
+      },
+    });
+    const checkMarker = Effect.fnUntraced(function* (expected: string | null) {
+      const memory = ProjectionStore.threadShellFromProjection(
+        yield* projection.getThreadProjection(threadId),
+      );
+      const sql = (yield* projection.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      assert.equal(memory.pendingRuntimeRequest?.id ?? null, expected);
+      assert.deepEqual(sql?.pendingRuntimeRequest, memory.pendingRuntimeRequest);
+    });
+    assert.equal(yield* Queue.take(changes), "active");
+    yield* checkMarker(other.turnItemId!);
+    assert.deepEqual((yield* requests.listPending({ threadId })).requests, [other]);
+    yield* requests.resolve({ requestId: other.requestId, status: "declined", wakeThread: false });
+    yield* checkMarker(null);
+    yield* phase("pending");
+    assert.equal(yield* Queue.take(changes), "pending");
+    yield* checkMarker(first.turnItemId!);
+    yield* phase("terminal");
+    assert.equal(yield* Queue.take(changes), "active");
+    yield* checkMarker(null);
+    assert.isUndefined((yield* requests.status({ requestId: first.requestId })).receipt);
+    const decision = yield* requests.resolve({
+      externalId: first.externalId!,
+      status: "submitted",
+      decidedVia: "cli",
+      wakeThread: false,
+    });
+    assert.equal(decision.receipt?.status, "submitted");
+    yield* checkMarker(null);
+    assert.deepEqual((yield* projection.getThreadProjection(threadId)).runs, []);
+  }).pipe(Effect.provide(Layer.mergeAll(layerTest, NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("a pending operator request closes on Stop without a wake or a later answer", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

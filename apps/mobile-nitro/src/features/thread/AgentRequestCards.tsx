@@ -22,6 +22,7 @@ import {
   type SecretRequestReply,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
+import { createOperatorRequestEnvironmentAtoms } from "@t3tools/client-runtime/state/operator-requests";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -38,13 +39,16 @@ import {
   type AgentFeedbackPreview,
   AuthProvidersManageScope,
   type EnvironmentId,
+  isOperatorRequestTerminalStatus,
+  type OperatorRequestRecord,
   type OrchestrationV2ProjectedTurnItem,
   type SecretProviderId,
 } from "@t3tools/contracts";
-import { msg } from "gt-i18n";
+import { msg, select } from "gt-i18n";
 import { useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
+import { connectionAtomRuntime } from "../../connection/runtime.ts";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { openUrl } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -73,9 +77,10 @@ export const isAgentRequestActivityGroup = (entry: ActivityGroup) =>
   isSecretRequestActivityGroup(entry) ||
   isFeedbackRequestActivityGroup(entry) ||
   isHandoffRequestActivityGroup(entry) ||
-  isLinkRequestActivityGroup(entry);
+  isLinkRequestActivityGroup(entry) ||
+  (entry.activities.length === 1 &&
+    entry.activities[0]?.projectedItem.item.type === "operator_request");
 
-/** apps/mobile's SecretRequestCard, FeedbackRequestCard, HandoffRequestCard and LinkRequestCard. */
 export function AgentRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
@@ -90,6 +95,13 @@ export function AgentRequestCard(props: {
       <HandoffRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "link_request" ? (
       <LinkRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
+    ) : projectedItem.item.type === "operator_request" ? (
+      <OperatorRequestCard
+        key={projectedItem.item.request.requestId}
+        environmentId={props.environmentId}
+        request={projectedItem.item.request}
+        local={projectedItem.visibility === "local"}
+      />
     ) : null;
   return <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>{content}</View>;
 }
@@ -134,6 +146,83 @@ function Chip(props: {
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
 const answerOptions = { reportFailure: false, reportDefect: false } as const;
+const operatorRequests = createOperatorRequestEnvironmentAtoms(connectionAtomRuntime);
+
+function OperatorRequestCard({
+  environmentId,
+  request,
+  local,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly request: OperatorRequestRecord;
+  readonly local: boolean;
+}) {
+  const m = useMessages();
+  const canAnswer = useAtomValue(operatorRequests.answer.permissionAtom(environmentId));
+  const canCancel = useAtomValue(operatorRequests.cancel.permissionAtom(environmentId));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [resolved, setResolved] = useState<OperatorRequestRecord>();
+  const status = isOperatorRequestTerminalStatus(request.status)
+    ? request.status
+    : (resolved?.status ?? request.status);
+  if (isOperatorRequestTerminalStatus(status)) {
+    const outcome = m(
+      msg`${select({ status }, { submitted: "Submitted", declined: "Declined", cancelled: "Cancelled", expired: "Expired" })}`,
+    );
+    return (
+      <RequestOutcome
+        icon={status === "submitted" ? "checkmark" : "minus"}
+        label={`${request.title} · ${outcome}`}
+      />
+    );
+  }
+  async function decide(action: "decline" | "cancel") {
+    setBusy(true);
+    setError(null);
+    const { requestId, threadId, turnItemId } = request;
+    const target = { requestId, threadId, turnItemId };
+    const result =
+      action === "decline"
+        ? await runAtomCommand(
+            appAtomRegistry,
+            operatorRequests.answer,
+            {
+              environmentId,
+              input: { ...target, status: "declined", decidedVia: "inline" },
+            },
+            answerOptions,
+          )
+        : await runAtomCommand(
+            appAtomRegistry,
+            operatorRequests.cancel,
+            { environmentId, input: target },
+            answerOptions,
+          );
+    setBusy(false);
+    if (result._tag === "Success") setResolved(result.value);
+    else if (!isAtomCommandInterrupted(result)) {
+      setError(mNow(msg("Could not update the operator request.")));
+    }
+  }
+  return (
+    <Card>
+      <RequestTitle title={request.title} detail={request.reason ?? ""} />
+      <RequestError message={error} />
+      {local && canAnswer ? (
+        <Button label={m(msg("Decline"))} disabled={busy} onPress={() => void decide("decline")} />
+      ) : null}
+      {local && canCancel ? (
+        <Button
+          label={m(msg("Cancel request"))}
+          tone="text"
+          disabled={busy}
+          onPress={() => void decide("cancel")}
+        />
+      ) : null}
+    </Card>
+  );
+}
 
 function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;

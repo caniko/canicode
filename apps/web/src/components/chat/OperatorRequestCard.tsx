@@ -12,7 +12,7 @@ import {
   type OperatorRequestStatus,
 } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { isWebUrl } from "~/browser/webUrl";
 import { ensureLocalApi } from "~/localApi";
@@ -207,7 +207,6 @@ interface CardProps {
   readonly environmentId: EnvironmentId;
   readonly request: OperatorRequestRecord;
   readonly context?: ReactNode;
-  readonly allowCancel?: boolean;
   readonly local?: boolean;
 }
 
@@ -215,10 +214,11 @@ export function OperatorRequestCard(props: CardProps) {
   return <RequestCard key={`${props.environmentId}:${props.request.requestId}`} {...props} />;
 }
 
-function RequestCard({ environmentId, request, context, allowCancel, local = true }: CardProps) {
+function RequestCard({ environmentId, request, context, local = true }: CardProps) {
   const gt = useGT();
   const m = useMessages();
   const inlineForm = request.surfaces?.inlineForm;
+  const formId = useId();
   const [answers, setAnswers] = useState<Record<string, unknown>>(() =>
     Object.fromEntries((inlineForm?.fields ?? []).map((field) => [field.id, defaultValue(field)])),
   );
@@ -259,9 +259,8 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
       await action();
     } catch (cause) {
       setError(cause instanceof Error && cause.message ? cause.message : failure);
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   }
 
   function submit(input: OperatorRequestAnswerInput) {
@@ -317,6 +316,7 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
         <>
           {inlineForm && (
             <form
+              id={formId}
               className="space-y-3"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -383,24 +383,27 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
                     <Textarea value={note} onChange={(event) => setNote(event.target.value)} />
                   </label>
                 )}
-                <div className="flex flex-wrap gap-2">
-                  <Button type="submit" size="sm">{gt`Submit`}</Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      void submit({
-                        status: "declined",
-                        ...(inlineForm.allowFreeformNote && note.trim() ? { note } : {}),
-                      })
-                    }
-                  >{gt`Decline`}</Button>
-                </div>
               </fieldset>
             </form>
           )}
-          <div className="flex flex-wrap items-center gap-2 empty:hidden">
+          <div className="flex flex-wrap items-center gap-2">
+            {inlineForm && (
+              <Button type="submit" form={formId} size="sm" disabled={!canAnswer || busy}>
+                {gt`Submit`}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canAnswer || busy}
+              onClick={() =>
+                void submit({
+                  status: "declined",
+                  ...(inlineForm?.allowFreeformNote && note.trim() ? { note } : {}),
+                })
+              }
+            >{gt`Decline`}</Button>
             {surfaces?.previewAvailable && (
               <Button
                 type="button"
@@ -483,24 +486,22 @@ function RequestCard({ environmentId, request, context, allowCancel, local = tru
                   {surfaces.desktopAction.label ?? gt`Open in Vagrant Desktop`}
                 </Button>
               )}
-            {allowCancel && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost-muted"
-                disabled={!canCancel || busy}
-                onClick={() =>
-                  void run(
-                    async () => {
-                      const result = await cancel({ environmentId, input: target });
-                      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                      setResolved(result.value);
-                    },
-                    gt`Could not cancel the operator request.`,
-                  )
-                }
-              >{gt`Cancel request`}</Button>
-            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost-muted"
+              disabled={!canCancel || busy}
+              onClick={() =>
+                void run(
+                  async () => {
+                    const result = await cancel({ environmentId, input: target });
+                    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                    setResolved(result.value);
+                  },
+                  gt`Could not cancel the operator request.`,
+                )
+              }
+            >{gt`Cancel request`}</Button>
           </div>
           {cliCommand && (
             <div className="flex items-center gap-2">

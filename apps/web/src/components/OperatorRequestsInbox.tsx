@@ -81,7 +81,6 @@ export function OperatorRequestsInbox() {
                   <OperatorRequestCard
                     environmentId={environmentId}
                     request={request}
-                    allowCancel
                     context={
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                         <OperatorRequestTime value={request.createdAt} />

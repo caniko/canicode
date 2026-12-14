@@ -12805,7 +12805,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? request.status === "submitted"
               ? "completed"
               : "cancelled"
-            : "waiting",
+            : request.kind === "ops" && request.status === "active"
+              ? "running"
+              : "waiting",
           title: request.title,
           startedAt: existing?.startedAt ?? now,
           completedAt: terminal ? now : null,

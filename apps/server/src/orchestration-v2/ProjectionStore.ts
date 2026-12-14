@@ -7411,8 +7411,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             input.includeTerminal === true
               ? sql``
               : input.includePendingFallbackWakes === true
-                ? sql`AND (item.status = 'waiting' OR json_extract(item.payload_json, '$.fallbackWakePending') = 1)`
-                : sql`AND item.status = 'waiting'`
+                ? sql`AND (item.status IN ('waiting', 'running') OR json_extract(item.payload_json, '$.fallbackWakePending') = 1)`
+                : sql`AND item.status IN ('waiting', 'running')`
           }
           ${input.threadId === undefined ? sql`` : sql`AND item.thread_id = ${input.threadId}`}
           ${input.turnItemId === undefined ? sql`` : sql`AND item.turn_item_id = ${input.turnItemId}`}

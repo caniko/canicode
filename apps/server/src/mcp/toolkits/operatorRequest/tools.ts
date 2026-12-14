@@ -91,7 +91,7 @@ export const OperatorRequestToolkit = Toolkit.make(
   }).annotate(Tool.Readonly, true),
   Tool.make("t3_operator_request_list", {
     ...shared,
-    description: "List operator requests. Set pending to exclude terminal requests.",
+    description: "pending: true lists outstanding inputs and their requestIds.",
     parameters: OperatorRequestListParameters,
     success: Schema.Struct({ requests: Schema.Array(OperatorRequestMcpRecord) }),
   }).annotate(Tool.Readonly, true),
@@ -102,7 +102,7 @@ export const OperatorRequestToolkit = Toolkit.make(
   }).annotate(Tool.Destructive, true),
   Tool.make("t3_operator_request_cancel", {
     ...shared,
-    description: "Cancel an operator request. Requires a writable operator credential.",
+    description: "Stop asking: cancel this thread's own request by requestId or externalId.",
     parameters: OperatorRequestCancelParameters,
   }).annotate(Tool.Destructive, true),
 );

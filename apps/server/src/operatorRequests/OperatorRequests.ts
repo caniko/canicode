@@ -30,6 +30,8 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -42,6 +44,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { ServerConfig } from "../config.ts";
 import {
@@ -61,6 +64,7 @@ type RequestScope = {
   readonly ownerPrincipal?: string | null;
   readonly issuerNamespace?: string | undefined;
   readonly issuerGrantId?: string | undefined;
+  readonly withdrawOwn?: boolean;
   readonly allowThread?: (threadId: ThreadId) => Effect.Effect<boolean, { readonly _tag: string }>;
 };
 type OperatorRequestService = {
@@ -119,6 +123,45 @@ const storeFailure = () =>
 const alreadyTerminal = () => failure("already_terminal", "Operator request is already terminal.");
 const errno = (cause: unknown) => (cause as NodeJS.ErrnoException | undefined)?.code;
 const safeId = (id: string) => /^[A-Za-z0-9._:-]{1,128}$/.test(id) && id !== "." && id !== "..";
+
+function opsSpoolDir() {
+  const { CANIX_OPS_SPOOL_DIR, XDG_STATE_HOME } = process.env;
+  if (CANIX_OPS_SPOOL_DIR && NodePath.isAbsolute(CANIX_OPS_SPOOL_DIR)) return CANIX_OPS_SPOOL_DIR;
+  const state =
+    XDG_STATE_HOME && NodePath.isAbsolute(XDG_STATE_HOME)
+      ? XDG_STATE_HOME
+      : NodePath.join(NodeOS.homedir(), ".local", "state");
+  return NodePath.join(state, "canix", "ops");
+}
+
+function opsTransactionId(record: OperatorRequestRecord) {
+  const id = record.metadata?.txId;
+  return record.kind === "ops" &&
+    record.issuerNamespace === OPERATOR_CLI_ISSUER &&
+    record.threadId !== undefined &&
+    record.waitPolicy.mode === "async" &&
+    !isOperatorRequestTerminalStatus(record.status) &&
+    typeof id === "string" &&
+    /^[A-Za-z0-9-]{1,64}$/.test(id) &&
+    record.externalId === `ops:${id}`
+    ? id
+    : undefined;
+}
+
+const decodeOpsState = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      phase: Schema.Literals([
+        "pending",
+        "pre-dispatch-lock-busy",
+        "running",
+        "indeterminate",
+        "terminal",
+      ]),
+    }),
+  ),
+);
+
 const standaloneJson = Schema.fromJsonString(
   Schema.Struct({
     ...OperatorRequestRecord.fields,
@@ -254,6 +297,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   readonly orchestrator: Pick<OrchestratorV2["Service"], "dispatch"> &
     Partial<Pick<OrchestratorV2["Service"], "streamStoredEventsFrom">>;
   readonly desktop?: OperatorRequestDesktopRuntime;
+  readonly ops?: { readonly fs: FileSystem.FileSystem; readonly spoolDir: string };
 }) {
   const { projection, orchestrator, desktop } = options;
   const random = yield* SecureRandom.SecureRandom;
@@ -336,7 +380,11 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           );
     return [
       ...items
-        .filter((item) => allowed === undefined || allowed.has(item.threadId))
+        .filter(
+          (item) =>
+            (allowed === undefined || allowed.has(item.threadId)) &&
+            (!scope?.withdrawOwn || item.request.issuerNamespace === scope.issuerNamespace),
+        )
         .map((item) => ({ ...item.request, threadId: item.threadId, turnItemId: item.id })),
       ...matchingStandalone(input, standaloneOwner(scope)),
     ];
@@ -548,19 +596,88 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     return saved;
   });
 
+  const ops = options.ops && {
+    fs: options.ops.fs,
+    directory: NodePath.join(options.ops.spoolDir, "v2", "state"),
+  };
+  const syncOps = Effect.fnUntraced(function* (record: OperatorRequestRecord) {
+    const id = opsTransactionId(record);
+    if (ops === undefined || id === undefined) return record;
+    const state = yield* ops.fs
+      .readFileString(NodePath.join(ops.directory, `${id}.json`))
+      .pipe(Effect.option, Effect.map(Option.flatMap(decodeOpsState)));
+    if (Option.isNone(state)) return record;
+    // The spool tells us whether approval is still needed. Only the bridge can
+    // supply a decision, its receipt and any associated thread wake.
+    const status = state.value.phase === "pending" ? "pending" : "active";
+    if (record.status === status) return record;
+    const updated = {
+      ...record,
+      status,
+      updatedAt: DateTime.formatIso(yield* DateTime.now),
+    } as const;
+    yield* commitRecord(updated);
+    return yield* readPersisted(updated);
+  });
+
   const refreshLocked = (record: OperatorRequestRecord, scope?: RequestScope) =>
     locks.withLock(
       record.requestId,
       find({ requestId: record.requestId, threadId: record.threadId }, scope).pipe(
         Effect.flatMap(expire),
+        Effect.flatMap(syncOps),
         Effect.uninterruptible,
       ),
     );
+
+  let opsReady: Deferred.Deferred<void> | undefined;
+  const trackOps = Effect.fnUntraced(function* (
+    record: OperatorRequestRecord,
+    scope?: RequestScope,
+  ) {
+    if (ops === undefined || opsTransactionId(record) === undefined) return record;
+    // Canix replaces state files atomically. Register one directory watch before
+    // reading the initial phases, including cards restored after a server restart.
+    if (opsReady === undefined) {
+      const ready = yield* Deferred.make<void>();
+      opsReady = ready;
+      yield* ops.fs
+        .watch(ops.directory, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
+        .pipe(
+          Stream.runForEach(({ path }) => {
+            const id = /^([A-Za-z0-9-]{1,64})\.json$/.exec(NodePath.basename(path))?.[1];
+            if (id === undefined) return Effect.void;
+            return matching({ externalId: `ops:${id}` }, { ownerPrincipal: null }).pipe(
+              Effect.flatMap((records) =>
+                Effect.forEach(records, (card) => refreshLocked(card), { discard: true }),
+              ),
+              Effect.ignore({ log: true }),
+            );
+          }),
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound",
+            () => Effect.void,
+          ),
+          Effect.ignore({ log: true }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              opsReady = undefined;
+              Deferred.doneUnsafe(ready, Exit.void);
+            }),
+          ),
+          Effect.forkIn(serviceScope),
+        );
+    }
+    if (opsReady !== undefined) yield* Deferred.await(opsReady);
+    return yield* refreshLocked(record, scope);
+  });
 
   const refresh = Effect.fnUntraced(function* (
     record: OperatorRequestRecord,
     scope?: RequestScope,
   ) {
+    if (ops !== undefined && opsTransactionId(record) !== undefined)
+      return yield* trackOps(record, scope);
     const now = yield* DateTime.now;
     return isOperatorRequestDue(record, DateTime.toEpochMillis(now))
       ? yield* refreshLocked(record, scope)
@@ -878,7 +995,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
             }),
           );
           const reread = sequence === undefined ? Effect.succeed(record) : readPersisted(record);
-          if (waiter === undefined) return yield* reread;
+          if (waiter === undefined) return yield* reread.pipe(Effect.flatMap(trackOps));
           const awaitDelivery = reread.pipe(
             Effect.flatMap(
               Effect.fnUntraced(function* (record) {
@@ -1085,6 +1202,8 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         {
           ...input,
           status: "cancelled",
+          // A withdrawing agent is already running. Don't queue another turn for its own action.
+          ...(scope?.withdrawOwn && { wakeThread: false }),
           ...(input.reason === undefined ? {} : { summary: input.reason }),
         },
         scope,
@@ -1099,7 +1218,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         requests: records
           .filter(
             (record) =>
-              input.includeTerminal === true || !isOperatorRequestTerminalStatus(record.status),
+              input.includeTerminal === true ||
+              (!isOperatorRequestTerminalStatus(record.status) &&
+                !(record.kind === "ops" && record.status === "active")),
           )
           .filter((record) => input.kind === undefined || record.kind === input.kind)
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
@@ -1124,7 +1245,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       yield* recoverFallback(record, limit !== undefined).pipe(
         Effect.provideService(DispatchModeLimit, limit === "unrestricted" ? undefined : limit),
       );
-    } else yield* demote(record);
+    } else yield* demote(record).pipe(Effect.flatMap(trackOps));
   }
   for (const { record } of standalone.values()) yield* demote(record);
 
@@ -1147,6 +1268,12 @@ export const layer = Layer.effect(
     const { stateDir } = yield* ServerConfig;
     const projection = yield* ProjectionStoreV2;
     const orchestrator = yield* OrchestratorV2;
-    return yield* make({ stateDir, projection, orchestrator });
+    const fs = yield* FileSystem.FileSystem;
+    return yield* make({
+      stateDir,
+      projection,
+      orchestrator,
+      ops: { fs, spoolDir: opsSpoolDir() },
+    });
   }).pipe(Effect.orDie),
 );
