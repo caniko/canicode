@@ -316,6 +316,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
+    latestUserAuthoredMessageAt: latest && !thread.providerSubagentOf ? AT : null,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
@@ -622,7 +623,7 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
-    ...(options?.autopilot ? { autopilot: true, autopilotReview: true } : {}),
+    ...(options?.autopilot ? { autopilot: true, autopilotWorkspace: true } : {}),
   };
   if (configSubscriber !== null) {
     Effect.runSync(Queue.offer(configSubscriber, configSnapshot()));

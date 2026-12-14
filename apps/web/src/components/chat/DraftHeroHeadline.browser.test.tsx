@@ -1,6 +1,20 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { ProjectId, WS_METHODS, type AutopilotStart, type ThreadId } from "@t3tools/contracts";
+import {
+  scopeProjectRef,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import {
+  ProjectId,
+  ProviderInstanceId,
+  WS_METHODS,
+  type AutopilotStart,
+  type AutopilotSnapshot,
+  type AutopilotReviewUpdate,
+  type AutopilotControl,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { useLoopModeStore } from "./loopModeStore";
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
@@ -8,7 +22,7 @@ import {
 } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Stream from "effect/Stream";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -24,6 +38,7 @@ import { pendingScopedWritesAtom } from "~/components/settings/scopedSettings";
 import { installChatRouteCommands } from "~/shortcuts/chatRouteCommands";
 import {
   ENVIRONMENT_ID,
+  CODEX_PROVIDER,
   PROJECT_ID,
   answerRpc,
   dispatchedCommands,
@@ -93,7 +108,7 @@ it("starting without a project moves focus to the newly mounted No project trigg
 });
 
 it.each([390, 1440])(
-  "creates an Autopilot thread, reopens its review and starts only on confirmation at %i px",
+  "keeps a review across navigation and starts only the chosen workers at %i px",
   async (width) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(width, 844);
@@ -101,35 +116,53 @@ it.each([390, 1440])(
       [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
     };
     const worker = threadWithHistory(`manual-${width}`, 1);
-    using _environment = installFakeEnvironment([worker], {
+    const omp = ProviderInstanceId.make("ohmypi");
+    const other = threadWithHistory(`second-${width}`, 1, { instanceId: omp, model: "gpt-5.4" });
+    using _environment = installFakeEnvironment([worker, other], {
       acceptCommands: true,
+      providers: [CODEX_PROVIDER, { ...CODEX_PROVIDER, driver: "ohmypi", instanceId: omp }],
       autopilot: true,
     });
     const reviews: ThreadId[] = [];
     const starts: AutopilotStart[] = [];
+    using resources = new DisposableStack();
+    const registry = resources.adopt(AtomRegistry.make(), (value) => value.dispose());
+    const shift = Atom.make<AutopilotSnapshot | null>(null).pipe(Atom.keepAlive);
+    const analysis = Atom.make<AutopilotReviewUpdate | null>(null).pipe(Atom.keepAlive);
     using _status = answerRpc(WS_METHODS.autopilotSubscribe, () =>
-      Stream.make(null).pipe(Stream.concat(Stream.never)),
+      AtomRegistry.toStream(registry, shift),
+    );
+    using _progress = answerRpc(WS_METHODS.autopilotReviewSubscribe, () =>
+      AtomRegistry.toStream(registry, analysis),
     );
     using _review = answerRpc(
       WS_METHODS.autopilotReview,
       ({ threadId }: { threadId: ThreadId }) => {
         reviews.push(threadId);
-        return Stream.make({
-          threadId: worker.id,
-          title: worker.title,
-          projectId: PROJECT_ID,
-          runtimeMode: "full-access",
-          total: 1,
-          expectedRunId: worker.runs[0]!.id,
-          action: "continue",
-          reason: "One check remains.",
-          next: "Verify offline recovery",
+        registry.set(analysis, {
+          reviewId: "test",
+          offset: 0,
+          status: "running",
+          rows: [
+            {
+              threadId: worker.id,
+              title: worker.title,
+              projectId: PROJECT_ID,
+              runtimeMode: "full-access",
+              total: 2,
+              expectedRunId: worker.runs[0]!.id,
+              action: "continue",
+              reason: "One check remains.",
+              next: "Verify offline recovery",
+            },
+          ],
         });
+        return Effect.void;
       },
     );
     using _start = answerRpc(WS_METHODS.autopilotStart, (input: AutopilotStart) => {
       starts.push(input);
-      return Effect.succeed({
+      const state: AutopilotSnapshot = {
         shiftId: input.shiftId,
         startedAt: "2026-01-01T00:00:00.000Z",
         deadline: null,
@@ -145,7 +178,21 @@ it.each([390, 1440])(
           checkpoint: null,
           reason: null,
         })),
-      });
+      };
+      registry.set(shift, state);
+      return Effect.succeed(state);
+    });
+    const added: AutopilotControl[] = [];
+    using _control = answerRpc(WS_METHODS.autopilotControl, (input: AutopilotControl) => {
+      added.push(input);
+      const current = registry.get(shift)!;
+      if (input.action !== "add") throw new Error(input.action);
+      const state = {
+        ...current,
+        members: [...current.members, { ...current.members[0]!, ...input.members[0]! }],
+      };
+      registry.set(shift, state);
+      return Effect.succeed(state);
     });
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
@@ -155,8 +202,7 @@ it.each([390, 1440])(
       createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${worker.id}`] }),
     );
     await router.load();
-    using shortcuts = new DisposableStack();
-    shortcuts.defer(installChatRouteCommands(router));
+    resources.defer(installChatRouteCommands(router));
     await using _app = await render(<AppRoot router={router} />, { router: false });
     await expect
       .element(page.getByText(`Answer 0 for manual-${width}.`, { exact: false }).first())
@@ -167,17 +213,33 @@ it.each([390, 1440])(
     await page.getByRole("option", { name: "Autopilot" }).click();
     const review = page.getByRole("button", { name: "Review all unsettled threads" });
     await expect.element(review).toBeEnabled();
+    const choose = page.getByRole("button", { name: "Choose threads" });
+    await expect.element(choose).toBeEnabled();
+    await choose.click();
+    await expect
+      .element(page.getByRole("checkbox", { name: new RegExp(worker.title) }))
+      .toBeVisible();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
     const command = dispatchedCommands().find((cmd) => cmd.type === "thread.create");
     expect(command?.threadKind).toBe("autopilot");
     expect(reviews).toEqual([]);
     await review.click();
     const configure = page.getByRole("button", { name: "Configure shift (1)" });
     await expect.element(configure).toBeVisible();
+    await expect.element(page.getByText("1 of 2 reviewed")).toBeVisible();
     await page.getByRole("link", { name: worker.title }).last().click();
     await vi.waitFor(() => expect(router.state.location.pathname).toContain(worker.id));
-    router.history.back();
+    await router.navigate({ to: "/agents", search: {} });
+    await page.getByRole("button", { name: /Autopilot.*1 of 2 reviewed/ }).click();
     await expect.element(configure).toBeVisible();
     expect(reviews).toEqual([command!.threadId]);
+    await expect.element(page.getByRole("button", { name: "Cancel review" })).toBeVisible();
+    await choose.click();
+    await page.getByRole("checkbox", { name: new RegExp(worker.title) }).click();
+    await page.getByRole("searchbox", { name: "Search threads" }).fill(other.title);
+    await expect
+      .element(page.getByRole("checkbox", { name: new RegExp(other.title) }))
+      .not.toBeChecked();
     await configure.click();
     expect(page.getByRole("dialog").getByRole("textbox").elements()).toHaveLength(0);
     const start = page.getByRole("button", { name: "Start Autopilot" });
@@ -196,6 +258,71 @@ it.each([390, 1440])(
         },
       ]),
     );
+    await expect.element(page.getByText("Not started", { exact: false }).first()).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Cancel review" })).toBeVisible();
+    const progress = registry.get(analysis)!;
+    registry.set(analysis, {
+      ...progress,
+      status: "complete",
+      offset: 1,
+      rows: [
+        {
+          ...progress.rows[0]!,
+          threadId: other.id,
+          title: other.title,
+          expectedRunId: other.runs[0]!.id,
+        },
+      ],
+    });
+    await expect.element(page.getByText("2 of 2 reviewed")).toBeVisible();
+    expect(added).toEqual([]);
+    await page.getByRole("link", { name: other.title }).last().click();
+    const plan = page.getByRole("button", { name: "Plan mode" });
+    if (width === 1440) await expect.element(plan.first()).toBeVisible();
+    const otherRef = scopeThreadRef(ENVIRONMENT_ID, other.id);
+    const key = scopedThreadKey(otherRef);
+    useLoopModeStore.getState().setRuns(key, 3);
+    using _loop = { [Symbol.dispose]: () => useLoopModeStore.getState().disarm(key) };
+    await page.getByRole("button", { name: `Thread actions for ${other.title}` }).click();
+    await page.getByText("Add to Autopilot…", { exact: true }).click();
+    const modal = page.getByRole("dialog");
+    const add = modal.getByRole("button", { name: "Add to Autopilot" });
+    await expect.element(add).toBeDisabled();
+    await modal.getByRole("checkbox", { name: /full access/ }).click();
+    await add.click();
+    await vi.waitFor(() =>
+      expect(added).toMatchObject([
+        { action: "add", shiftId: starts[0]!.shiftId, members: [{ threadId: other.id }] },
+      ]),
+    );
+    await vi.waitFor(() => expect(useLoopModeStore.getState().loops[key]).toBeUndefined());
+    expect(starts).toHaveLength(1);
+    await modal.getByRole("link", { name: other.title }).click();
+    await expect
+      .element(page.getByText(`Answer 0 for second-${width}.`, { exact: false }).first())
+      .toBeVisible();
+    if (width === 1440) {
+      await expect
+        .element(page.getByRole("button", { name: "Autopilot", exact: true }).first())
+        .toBeVisible();
+      expect(page.getByRole("button", { name: "Loop", exact: true }).elements()).toHaveLength(0);
+      expect(plan.elements()).toHaveLength(0);
+    } else {
+      await page.getByRole("button", { name: "Expand composer" }).click();
+    }
+    await page.getByTestId("composer-editor").click();
+    await userEvent.keyboard("/loop 3{Enter}");
+    await expect
+      .element(page.getByText("Loop is unavailable while Autopilot manages this thread.").first())
+      .toBeVisible();
+    expect(useLoopModeStore.getState().loops[key]).toBeUndefined();
+    registry.set(shift, { ...registry.get(shift)!, status: "finished" });
+    if (width === 1440) {
+      await expect
+        .element(page.getByRole("button", { name: "Loop", exact: true }).first())
+        .toBeVisible();
+      await expect.element(plan.first()).toBeVisible();
+    }
   },
 );
 

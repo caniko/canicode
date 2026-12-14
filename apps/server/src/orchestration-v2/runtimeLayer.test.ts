@@ -10649,6 +10649,13 @@ const autopilotRequest = (threadId: ThreadId, now: DateTime.Utc, agent = false) 
     },
   }) as const;
 
+const collectReview = (service: typeof AutopilotService.AutopilotService.Service) =>
+  service.subscribeReview().pipe(
+    Stream.takeUntil((update) => update?.status === "complete"),
+    Stream.runCollect,
+    Effect.map((updates) => updates.flatMap((update) => update?.rows ?? [])),
+  );
+
 it.effect("Autopilot reviews every unsettled thread independently without starting work", () =>
   Effect.gen(function* () {
     const projects = yield* ProjectService.ProjectService;
@@ -10693,11 +10700,15 @@ it.effect("Autopilot reviews every unsettled thread independently without starti
       yield* sink.write({ events: [autopilotRequest(threadId, yield* DateTime.now, i === 2)] });
     }
     const delegated: string[] = [];
+    let hold = true;
+    const entered = yield* Deferred.make<void>();
     const controller = AutopilotService.layer.pipe(
       Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
       Layer.provide(
         Layer.mock(TextGeneration)({
           generateSettlementAdvice: ({ prompt, systemPrompt, cwd, modelSelection: selected }) => {
+            if (hold)
+              return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never));
             const inputs: { index: number; title: string; excerpts: unknown[] }[] =
               JSON.parse(prompt);
             assert.notEqual(cwd, root);
@@ -10736,9 +10747,33 @@ it.effect("Autopilot reviews every unsettled thread independently without starti
     );
     const rows = yield* Effect.gen(function* () {
       const service = yield* AutopilotService.AutopilotService;
-      const refused = yield* Stream.runCollect(service.review(ids[4]!)).pipe(Effect.flip);
+      const refused = yield* service
+        .review({ action: "start", threadId: ids[4]! })
+        .pipe(Effect.flip);
       assert.equal(refused.threadId, ids[4]);
-      return yield* Stream.runCollect(service.review(ids[24]!));
+      yield* service.review({ action: "start", threadId: ids[24]! });
+      yield* Deferred.await(entered);
+      const busy = Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()))!;
+      assert.equal(busy.status, "running");
+      yield* service.review({ action: "start", threadId: ids[24]! });
+      assert.equal(
+        Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()))?.reviewId,
+        busy.reviewId,
+      );
+      yield* service.review({ action: "cancel", reviewId: busy.reviewId });
+      assert.isNull(Option.getOrThrow(yield* Stream.runHead(service.subscribeReview())));
+      hold = false;
+      yield* service.review({ action: "start", threadId: ids[24]! });
+      const first = Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()));
+      assert.isNotNull(first);
+      yield* service.review({ action: "cancel", reviewId: busy.reviewId });
+      const completed = yield* collectReview(service);
+      const replay = Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()));
+      assert.equal(replay?.reviewId, first?.reviewId);
+      assert.deepEqual(replay?.rows, completed);
+      yield* TestClock.adjust("30 minutes");
+      assert.isNull(Option.getOrThrow(yield* Stream.runHead(service.subscribeReview())));
+      return completed;
     }).pipe(Effect.provide(controller));
     assert.sameMembers(
       rows.map((row) => row.threadId),
@@ -10923,17 +10958,43 @@ it.effect(
         for (const { threadId } of members) {
           yield* eventSink.write({ events: [autopilotRequest(threadId, requestedAt)] });
         }
-        const started = yield* service.start(input);
+        const first = { ...input, members: members.slice(0, -1) };
+        const started = yield* service.start(first);
+        const add = {
+          action: "add" as const,
+          shiftId,
+          members: members.slice(-1),
+          acknowledgeFullAccess: true,
+        };
+        const unconfirmed = yield* service
+          .control({ ...add, acknowledgeFullAccess: false })
+          .pipe(Effect.flip);
+        assert.include(unconfirmed.message, "full access");
+        const stale = yield* service
+          .control({
+            ...add,
+            members: [{ ...add.members[0]!, expectedRunId: RunId.make("stale") }],
+          })
+          .pipe(Effect.flip);
+        assert.include(stale.message, "changed");
+        const extended = yield* service.control(add);
+        assert.deepEqual(
+          extended.members.map((m) => m.threadId),
+          members.map((m) => m.threadId),
+        );
+        assert.equal(extended.deadline, started.deadline);
+        assert.include((yield* service.control(add).pipe(Effect.flip)).message, "Duplicate");
         yield* TestClock.adjust("5 seconds");
         yield* sweep;
-        const live = yield* service.start(input);
+        const live = yield* service.start(first);
         assert.equal(live.deadline, started.deadline);
         const worker = yield* orchestrator.getThreadProjection(members[0]!.threadId);
         const request = worker.messages.find(
           (message) => message.id === worker.runs[0]!.userMessageId,
         );
         assert.include(request!.text, "Respect project conventions.");
-        const suggestions = yield* Stream.runCollect(service.review(advisorId));
+        yield* service.review({ action: "start", threadId: advisorId });
+        const suggestions = yield* collectReview(service);
         assert.lengthOf(suggestions, members.length);
         assert.isTrue(suggestions.every((row) => row.action === "wait"));
         assert.deepEqual(

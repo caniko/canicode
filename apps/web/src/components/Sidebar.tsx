@@ -2931,7 +2931,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   {
                     id: "autopilot" as const,
                     label: oneServer
-                      ? gt`Start Autopilot…`
+                      ? gt`Add to Autopilot…`
                       : gt`Autopilot requires visible threads on one server`,
                     disabled: !oneServer || !canOperateThreads(selectedThreads),
                   },

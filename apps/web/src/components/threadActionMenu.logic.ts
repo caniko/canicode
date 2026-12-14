@@ -278,7 +278,7 @@ export function buildThreadActionMenuItems(
       ? [
           {
             id: "autopilot" as const,
-            label: resolve(msg("Start Autopilot…")),
+            label: resolve(msg("Add to Autopilot…")),
             disabled: !state.canOperate,
           },
         ]

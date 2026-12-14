@@ -14,6 +14,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   /** Set while the loop control is among the hidden blocks. */
   loopThreadKey?: string | undefined;
+  onShowShift?: (() => void) | undefined;
   planModeActive?: boolean;
   onTogglePlanMode?: (() => void) | undefined;
   showPermissions: boolean;
@@ -53,7 +54,11 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             {props.planModeActive ? gt`Switch to Build mode` : gt`Switch to Plan mode`}
           </MenuItem>
         ) : null}
-        {props.loopThreadKey !== undefined ? (
+        {props.loopThreadKey !== undefined && props.onShowShift ? (
+          <MenuItem onClick={props.onShowShift}>
+            <T>Autopilot</T>
+          </MenuItem>
+        ) : props.loopThreadKey !== undefined ? (
           <>
             <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">
               <T>Loop</T>

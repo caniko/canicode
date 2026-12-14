@@ -284,6 +284,10 @@ describe("command permissions", () => {
       scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
     },
     {
+      method: WS_METHODS.autopilotReviewSubscribe,
+      scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+    },
+    {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
     },

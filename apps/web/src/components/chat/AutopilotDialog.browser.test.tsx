@@ -146,7 +146,6 @@ it.each([390, 1440])(
             failed={false}
             canDraft
             onDraft={(picked) => drafts.push(picked)}
-            onBack={() => {}}
           />
         </DialogPopup>
       </Dialog>
@@ -154,7 +153,9 @@ it.each([390, 1440])(
     await using screen = await render(panel(true));
     await expect.element(page.getByRole("status")).toHaveTextContent("2 of 4 reviewed");
     const edit = page.getByRole("button", { name: "Configure shift (1)" });
-    await expect.element(edit).toBeDisabled();
+    await expect.element(edit).toBeEnabled();
+    await edit.click();
+    expect(drafts).toEqual([[rows[0]]]);
     await screen.rerender(panel(false));
     for (const row of rows) {
       await expect.element(page.getByRole("link", { name: row.title })).toBeVisible();
@@ -163,9 +164,9 @@ it.each([390, 1440])(
     expect(page.getByRole("checkbox").elements()).toHaveLength(0);
     const dialog = page.getByRole("dialog").element();
     expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
-    expect(drafts).toEqual([]);
-    await edit.click();
     expect(drafts).toEqual([[rows[0]]]);
+    await edit.click();
+    expect(drafts).toEqual([[rows[0]], [rows[0]]]);
   },
 );
 

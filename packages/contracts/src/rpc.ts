@@ -159,7 +159,8 @@ import {
   AutopilotError,
   AutopilotSnapshot,
   AutopilotStart,
-  AutopilotSuggestion,
+  AutopilotReviewCommand,
+  AutopilotReviewUpdate,
 } from "./autopilot.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import {
@@ -604,6 +605,7 @@ export const WS_METHODS = {
 
   autopilotSubscribe: "autopilot.subscribe",
   autopilotReview: "autopilot.review",
+  autopilotReviewSubscribe: "autopilot.reviewSubscribe",
   autopilotStart: "autopilot.start",
   autopilotControl: "autopilot.control",
   filesystemBrowse: "filesystem.browse",
@@ -2132,8 +2134,13 @@ const WsAutopilotSubscribeRpc = Rpc.make(WS_METHODS.autopilotSubscribe, {
   stream: true,
 });
 const WsAutopilotReviewRpc = Rpc.make(WS_METHODS.autopilotReview, {
-  payload: Schema.Struct({ threadId: ThreadId }),
-  success: AutopilotSuggestion,
+  payload: AutopilotReviewCommand,
+  success: Schema.Void,
+  error: AutopilotRpcError,
+});
+const WsAutopilotReviewSubscribeRpc = Rpc.make(WS_METHODS.autopilotReviewSubscribe, {
+  payload: Schema.Struct({}),
+  success: Schema.NullOr(AutopilotReviewUpdate),
   error: AutopilotRpcError,
   stream: true,
 });
@@ -3247,6 +3254,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsShellOpenInEditorRpc,
   WsAutopilotSubscribeRpc,
   WsAutopilotReviewRpc,
+  WsAutopilotReviewSubscribeRpc,
   WsAutopilotStartRpc,
   WsAutopilotControlRpc,
   WsFilesystemBrowseRpc,

@@ -31,7 +31,7 @@ export function DraftThreadType({
   const { environmentId, projectId } = project;
   const supported = useAtomValue(
     environmentServerConfigsAtom,
-    (configs) => configs.get(environmentId)?.autopilotReview === true,
+    (configs) => configs.get(environmentId)?.autopilotWorkspace === true,
   );
   const connected = useConnectedEnvironmentIds().includes(environmentId);
   const read = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);

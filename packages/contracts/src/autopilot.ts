@@ -1,6 +1,11 @@
 import * as Schema from "effect/Schema";
 import { IsoDateTime, ProjectId, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import {
+  isDelegatedAppThread,
+  isListedThreadLineage,
+  type OrchestrationV2ThreadShell,
+} from "./orchestrationV2.ts";
 
 const ShiftId = Schema.String.check(Schema.isUUID());
 const Concurrency = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
@@ -52,10 +57,32 @@ export const AutopilotSuggestion = Schema.Struct({
 });
 export type AutopilotSuggestion = typeof AutopilotSuggestion.Type;
 
-export const AutopilotControl = Schema.Struct({
-  shiftId: ShiftId,
-  action: Schema.Literals(["pause", "resume", "stop"]),
+export const AutopilotReviewCommand = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("start"), threadId: ThreadId }),
+  Schema.Struct({ action: Schema.Literal("cancel"), reviewId: Schema.String }),
+]);
+export type AutopilotReviewCommand = typeof AutopilotReviewCommand.Type;
+
+export const AutopilotReviewUpdate = Schema.Struct({
+  reviewId: Schema.String,
+  status: Schema.Literals(["running", "complete", "failed"]),
+  offset: Schema.Int,
+  rows: Schema.Array(AutopilotSuggestion),
 });
+export type AutopilotReviewUpdate = typeof AutopilotReviewUpdate.Type;
+
+export const AutopilotControl = Schema.Union([
+  Schema.Struct({
+    shiftId: ShiftId,
+    action: Schema.Literals(["pause", "resume", "stop"]),
+  }),
+  Schema.Struct({
+    shiftId: ShiftId,
+    action: Schema.Literal("add"),
+    members: AutopilotStart.fields.members,
+    acknowledgeFullAccess: Schema.Boolean,
+  }),
+]);
 export type AutopilotControl = typeof AutopilotControl.Type;
 
 const Note = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
@@ -80,6 +107,51 @@ export const AutopilotMember = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
 });
 export type AutopilotMember = typeof AutopilotMember.Type;
+
+export function isAutopilotOwner(member: AutopilotMember) {
+  return member.status === "ready" || member.status === "running" || member.status === "waiting";
+}
+
+export function autopilotUnavailable(
+  thread: OrchestrationV2ThreadShell,
+  snoozed: boolean,
+): string | null {
+  if (thread.threadKind === "autopilot") return "An Autopilot thread cannot be a worker.";
+  if (
+    !isListedThreadLineage(thread.lineage) ||
+    isDelegatedAppThread(thread) ||
+    thread.paperclipPolicy ||
+    thread.workflowRun ||
+    thread.handoff?.state === "pending" ||
+    thread.handoff?.state === "departing"
+  )
+    return "This thread is managed by another workflow or handoff.";
+  if (
+    thread.archivedAt ||
+    thread.deletedAt ||
+    thread.settledAt ||
+    thread.settledOverride === "settled" ||
+    snoozed
+  )
+    return "Thread is archived, removed, settled or snoozed.";
+  if (!thread.latestUserAuthoredMessageAt) return "This thread has no human request to continue.";
+  if (thread.interactionMode === "plan" || thread.hasActionableProposedPlan)
+    return "Resolve the plan first.";
+  if (thread.goal && thread.goal.status !== "complete") return "This thread already has a goal.";
+  if (thread.latestRunStopRequested) return "A stop was requested.";
+  if (
+    thread.pendingRuntimeRequest ||
+    thread.pendingGuestMessageCount ||
+    thread.blockedOnThreadWait ||
+    thread.pendingBackgroundTasks?.length ||
+    thread.limitRecovery?.autoResume
+  )
+    return "Resolve pending work or requests first.";
+  if (thread.activeRunId || (thread.status !== "completed" && thread.status !== "idle")) {
+    return "Only idle or successfully completed threads can start.";
+  }
+  return null;
+}
 
 export const AutopilotSnapshot = Schema.Struct({
   shiftId: ShiftId,

@@ -3,6 +3,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as Path from "effect/Path";
 import {
   AutopilotError,
+  autopilotUnavailable,
+  isAutopilotOwner,
+  type AutopilotReviewCommand,
+  type AutopilotReviewUpdate,
   AutopilotStart,
   CommandId,
   MessageId,
@@ -26,6 +30,8 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -62,7 +68,8 @@ export class AutopilotService extends Context.Service<
     readonly start: (input: AutopilotStart) => Effect.Effect<AutopilotSnapshot, AutopilotError>;
     readonly control: (input: AutopilotControl) => Effect.Effect<AutopilotSnapshot, AutopilotError>;
     readonly subscribe: () => Stream.Stream<AutopilotSnapshot | null, AutopilotError>;
-    readonly review: (threadId: ThreadId) => Stream.Stream<AutopilotSuggestion, AutopilotError>;
+    readonly review: (input: AutopilotReviewCommand) => Effect.Effect<void, AutopilotError>;
+    readonly subscribeReview: () => Stream.Stream<AutopilotReviewUpdate | null>;
   }
 >()("t3/orchestration-v2/AutopilotService") {}
 
@@ -95,44 +102,6 @@ const identity = (thread: OrchestrationV2ThreadShell) =>
     thread.latestUserAuthoredMessageAt &&
       DateTime.toEpochMillis(thread.latestUserAuthoredMessageAt),
   ]);
-
-function unavailable(thread: OrchestrationV2ThreadShell, now: number): string | null {
-  if (thread.threadKind === "autopilot") return "An Autopilot thread cannot be a worker.";
-  if (
-    !isListedThreadLineage(thread.lineage) ||
-    isDelegatedAppThread(thread) ||
-    thread.paperclipPolicy ||
-    thread.workflowRun ||
-    thread.handoff?.state === "pending" ||
-    thread.handoff?.state === "departing"
-  )
-    return "This thread is managed by another workflow or handoff.";
-  if (
-    thread.archivedAt ||
-    thread.deletedAt ||
-    thread.settledAt ||
-    thread.settledOverride === "settled" ||
-    isSnoozed(thread, now)
-  )
-    return "Thread is archived, removed, settled or snoozed.";
-  if (!thread.latestUserAuthoredMessageAt) return "This thread has no human request to continue.";
-  if (thread.interactionMode === "plan" || thread.hasActionableProposedPlan)
-    return "Resolve the plan first.";
-  if (thread.goal && thread.goal.status !== "complete") return "This thread already has a goal.";
-  if (thread.latestRunStopRequested) return "A stop was requested.";
-  if (
-    thread.pendingRuntimeRequest ||
-    thread.pendingGuestMessageCount ||
-    thread.blockedOnThreadWait ||
-    thread.pendingBackgroundTasks?.length ||
-    thread.limitRecovery?.autoResume
-  )
-    return "Resolve pending work or requests first.";
-  if (thread.activeRunId || (thread.status !== "completed" && thread.status !== "idle")) {
-    return "Only idle or successfully completed threads can start.";
-  }
-  return null;
-}
 
 function closeIfNeeded(snapshot: AutopilotSnapshot, now: number): AutopilotSnapshot {
   if (snapshot.status === "finished") return snapshot;
@@ -249,7 +218,10 @@ export const layer = Layer.effect(
         ) {
           return yield* problem("The thread, its settings or its latest run changed.");
         }
-        const reason = unavailable(shell, yield* Clock.currentTimeMillis);
+        const reason = autopilotUnavailable(
+          shell,
+          isSnoozed(shell, yield* Clock.currentTimeMillis),
+        );
         if (reason) return yield* problem(reason);
         if (
           !resolveProjectProviderInstanceEnabled(
@@ -496,73 +468,130 @@ export const layer = Layer.effect(
       );
     });
 
-    const review = (threadId: ThreadId) =>
+    const prepareReview = Effect.fn("Autopilot.prepareReview")(function* (threadId: ThreadId) {
+      const shell = yield* projections
+        .getShellSnapshot({ location: "active", unsettledOnly: true })
+        .pipe(Effect.mapError(storageError));
+      const advisor = shell.threads.find((thread) => thread.id === threadId);
+      if (
+        advisor?.threadKind !== "autopilot" ||
+        isSnoozed(advisor, yield* Clock.currentTimeMillis)
+      ) {
+        return yield* new AutopilotError({
+          threadId,
+          message: "Open an active Autopilot thread to review.",
+        });
+      }
+      const targets = shell.threads.filter(
+        (thread) => thread.threadKind !== "autopilot" && isListedThreadLineage(thread.lineage),
+      );
+      const shift = (yield* load)?.snapshot;
+      const inShift = new Set(
+        shift?.status === "finished"
+          ? []
+          : shift?.members.filter(isAutopilotOwner).map((m) => m.threadId),
+      );
+      const config = yield* settings.getSettings.pipe(Effect.mapError(storageError));
+      // Never send one project's excerpts to another project's configured model.
+      const batches: OrchestrationV2ThreadShell[][] = [];
+      for (const group of Map.groupBy(targets, (thread) => thread.projectId).values()) {
+        const size = group.length > 4 ? 8 : 1;
+        for (let i = 0; i < group.length; i += size) batches.push(group.slice(i, i + size));
+      }
+      return Stream.fromIterable(batches, { chunkSize: 1 }).pipe(
+        Stream.mapEffect((batch) => reviewBatch(batch, config, inShift, targets.length), {
+          concurrency: 2,
+          unordered: true,
+        }),
+      );
+    });
+
+    // A review covers the whole environment. Views only subscribe; closing the last one
+    // must not cancel model work or turn a reconnect into a second review.
+    const reviewJob = yield* FiberHandle.make();
+    const reviewLock = yield* Semaphore.make(1);
+    const random = yield* SecureRandom.SecureRandom;
+    const reviewChanges = yield* PubSub.sliding<void>(1);
+    const notifyReview = PubSub.publish(reviewChanges, undefined).pipe(Effect.asVoid);
+    let activeReview: {
+      reviewId: string;
+      status: AutopilotReviewUpdate["status"];
+      rows: AutopilotSuggestion[];
+      removed: Set<ThreadId>;
+      revision: number;
+    } | null = null;
+    const review = Effect.fn("Autopilot.review")(function* (input: AutopilotReviewCommand) {
+      if (input.action === "cancel") {
+        if (input.reviewId !== activeReview?.reviewId || activeReview.status !== "running") return;
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* FiberHandle.clear(reviewJob);
+            activeReview = null;
+            yield* notifyReview;
+          }),
+        );
+      }
+      if (activeReview?.status === "running") return;
+      const batches = yield* prepareReview(input.threadId);
+      const job: NonNullable<typeof activeReview> = {
+        reviewId: yield* random.uuidV4(),
+        status: "running",
+        rows: [],
+        removed: new Set(),
+        revision: 0,
+      };
+      const run = Effect.gen(function* () {
+        const outcome = yield* Stream.runForEach(batches, (batch) => {
+          for (const row of batch) if (!job.removed.has(row.threadId)) job.rows.push(row);
+          return notifyReview;
+        }).pipe(Effect.exit);
+        job.status = outcome._tag === "Success" ? "complete" : "failed";
+        yield* notifyReview;
+        yield* Effect.sleep("30 minutes");
+        if (activeReview === job) {
+          activeReview = null;
+          yield* notifyReview;
+        }
+      });
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          activeReview = job;
+          yield* notifyReview;
+          yield* FiberHandle.run(reviewJob, Effect.interruptible(run));
+        }),
+      );
+    }, reviewLock.withPermits(1));
+
+    const subscribeReview = () =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const shell = yield* projections
-            .getShellSnapshot({ location: "active", unsettledOnly: true })
-            .pipe(Effect.mapError(storageError));
-          const advisor = shell.threads.find((thread) => thread.id === threadId);
-          if (
-            advisor?.threadKind !== "autopilot" ||
-            isSnoozed(advisor, yield* Clock.currentTimeMillis)
-          ) {
-            return yield* new AutopilotError({
-              threadId,
-              message: "Open an active Autopilot thread to review.",
-            });
-          }
-          const targets = shell.threads.filter(
-            (thread) => thread.threadKind !== "autopilot" && isListedThreadLineage(thread.lineage),
-          );
-          const shift = (yield* load)?.snapshot;
-          const inShift = new Set(
-            shift?.status === "finished"
-              ? []
-              : shift?.members
-                  .filter(
-                    (m) => m.status === "ready" || m.status === "running" || m.status === "waiting",
-                  )
-                  .map((m) => m.threadId),
-          );
-          const config = yield* settings.getSettings.pipe(Effect.mapError(storageError));
-          // Never send one project's excerpts to another project's configured model.
-          const batches: OrchestrationV2ThreadShell[][] = [];
-          for (const group of Map.groupBy(targets, (thread) => thread.projectId).values()) {
-            const size = group.length > 4 ? 8 : 1;
-            for (let i = 0; i < group.length; i += size) batches.push(group.slice(i, i + size));
-          }
-          return Stream.fromIterable(batches, { chunkSize: 1 }).pipe(
-            Stream.mapEffect((batch) => reviewBatch(batch, config, inShift, targets.length), {
-              concurrency: 2,
-              unordered: true,
-            }),
-            Stream.flatMap((rows) => Stream.fromIterable(rows)),
+          const subscription = yield* PubSub.subscribe(reviewChanges);
+          let reviewId: string | undefined;
+          let revision = 0;
+          let offset = 0;
+          const update = (): AutopilotReviewUpdate | null => {
+            if (!activeReview) return null;
+            if (reviewId !== activeReview.reviewId || revision !== activeReview.revision)
+              offset = 0;
+            revision = activeReview.revision;
+            reviewId = activeReview.reviewId;
+            const rows = activeReview.rows.slice(offset);
+            const delta = { reviewId, status: activeReview.status, offset, rows };
+            offset += rows.length;
+            return delta;
+          };
+          return Stream.concat(
+            Stream.succeed(update()),
+            Stream.fromSubscription(subscription).pipe(Stream.map(update)),
           );
         }),
       );
 
-    const start = Effect.fn("Autopilot.start")(function* (input: AutopilotStart) {
-      const prior = yield* current;
-      const encoded = yield* encodeStart(input).pipe(Effect.mapError(storageError));
-      const key = yield* digest
-        .digest(Digest.sha256, new TextEncoder().encode(encoded))
-        .pipe(Effect.map(Hex.encode), Effect.mapError(storageError));
-      if (prior?.snapshot.shiftId === input.shiftId) {
-        if (key === prior.digest) return prior.snapshot;
-        return yield* new AutopilotError({
-          message: "Shift ID already used with different settings.",
-        });
-      }
-      if (
-        (prior?.snapshot.shiftId ?? null) !== input.expectedShiftId ||
-        (prior && prior.snapshot.status !== "finished")
-      ) {
-        return yield* new AutopilotError({
-          message: "Another shift is active or has replaced this one.",
-        });
-      }
-      const seen = new Set<ThreadId>();
+    const enroll = Effect.fn("Autopilot.enroll")(function* (
+      input: Pick<AutopilotStart, "members" | "acknowledgeFullAccess">,
+      existing: readonly AutopilotMember[] = [],
+    ) {
+      const seen = new Set(existing.map((member) => member.threadId));
       const bindings: Binding[] = [];
       const members: AutopilotMember[] = [];
       for (const { expectedRunId, ...member } of input.members) {
@@ -586,6 +615,30 @@ export const layer = Layer.effect(
           checkpoint: null,
         });
       }
+      return { members, bindings, seen };
+    });
+
+    const start = Effect.fn("Autopilot.start")(function* (input: AutopilotStart) {
+      const prior = yield* current;
+      const encoded = yield* encodeStart(input).pipe(Effect.mapError(storageError));
+      const key = yield* digest
+        .digest(Digest.sha256, new TextEncoder().encode(encoded))
+        .pipe(Effect.map(Hex.encode), Effect.mapError(storageError));
+      if (prior?.snapshot.shiftId === input.shiftId) {
+        if (key === prior.digest) return prior.snapshot;
+        return yield* new AutopilotError({
+          message: "Shift ID already used with different settings.",
+        });
+      }
+      if (
+        (prior?.snapshot.shiftId ?? null) !== input.expectedShiftId ||
+        (prior && prior.snapshot.status !== "finished")
+      ) {
+        return yield* new AutopilotError({
+          message: "Another shift is active or has replaced this one.",
+        });
+      }
+      const { members, bindings, seen } = yield* enroll(input);
       const now = yield* Clock.currentTimeMillis;
       let deadline: string | null = null;
       if (input.durationMinutes !== null) {
@@ -618,16 +671,35 @@ export const layer = Layer.effect(
       return yield* new AutopilotError({ message: "Shift changed. Review it before starting." });
     });
 
-    const control = Effect.fn("Autopilot.control")(function* ({
-      shiftId,
-      action,
-    }: AutopilotControl) {
+    const control = Effect.fn("Autopilot.control")(function* (input: AutopilotControl) {
+      const { shiftId, action } = input;
       while (true) {
         const shift = yield* current;
         if (!shift || shift.snapshot.shiftId !== shiftId) {
           return yield* new AutopilotError({ message: "This shift is no longer current." });
         }
         const before = shift.snapshot;
+        if (action === "add") {
+          if (before.status !== "running" && before.status !== "paused") {
+            return yield* new AutopilotError({ message: "This shift is closing or finished." });
+          }
+          const added = yield* enroll(input, before.members);
+          if ((yield* Clock.currentTimeMillis) >= deadlineMillis(before.deadline)) {
+            return yield* new AutopilotError({ message: "This shift has expired." });
+          }
+          const snapshot = { ...before, members: [...before.members, ...added.members] };
+          if (
+            yield* save(shift.revision, {
+              ...shift,
+              snapshot,
+              bindings: [...shift.bindings, ...added.bindings],
+            })
+          ) {
+            enrolled = added.seen;
+            return snapshot;
+          }
+          continue;
+        }
         if (before.status === "draining" || before.status === "finished") return before;
         const now = yield* Clock.currentTimeMillis;
         const snapshot = closeIfNeeded(
@@ -772,6 +844,16 @@ export const layer = Layer.effect(
 
     yield* forkParked(
       Stream.runForEach(threads.streamDomainEvents, (event) => {
+        if (event.type === "thread.deleted" && activeReview) {
+          const job = activeReview;
+          job.removed.add(event.threadId);
+          const index = job.rows.findIndex((row) => row.threadId === event.threadId);
+          if (index >= 0) {
+            job.rows.splice(index, 1);
+            job.revision++;
+            return Effect.andThen(notifyReview, due.invalidate);
+          }
+        }
         if (!enrolled.has(event.threadId)) return Effect.void;
         return event.type.startsWith("run.") ||
           event.type.startsWith("thread.") ||
@@ -835,6 +917,6 @@ export const layer = Layer.effect(
           );
         }),
       );
-    return { start, control, subscribe, review };
+    return { start, control, subscribe, review, subscribeReview };
   }),
 );

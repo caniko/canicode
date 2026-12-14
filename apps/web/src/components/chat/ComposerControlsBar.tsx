@@ -3,7 +3,8 @@ import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
-import { CircleAlertIcon, ClipboardListIcon, HammerIcon } from "lucide-react";
+import { CircleAlertIcon, ClipboardListIcon, HammerIcon, OrbitIcon } from "lucide-react";
+import { openAutopilot } from "../../state/autopilot";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { ComposerLoopControl } from "./ComposerLoopControl";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
@@ -64,6 +65,7 @@ export function ComposerControlsBar(props: {
   compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
   planModeActive: boolean;
+  autopilotOwned?: boolean;
   onTogglePlanMode: (() => void) | undefined;
   composerControlsCollapsed: boolean;
   composerControlsHidden: boolean;
@@ -174,6 +176,7 @@ export function ComposerControlsBar(props: {
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
   const loopThreadKey = scopedThreadKey(routeThreadRef);
+  const showShift = useStableCallback(() => openAutopilot(props.environmentId));
   const restingBlockDefs = [
     ...(showModeBlock
       ? [
@@ -219,7 +222,17 @@ export function ComposerControlsBar(props: {
       : []),
     {
       id: "loop",
-      content: (
+      content: props.autopilotOwned ? (
+        <ComposerControl
+          size={controlSize}
+          aria-label={gt`Autopilot`}
+          title={gt`Autopilot`}
+          onClick={showShift}
+        >
+          <ComposerControlIcon icon={OrbitIcon} size={controlSize} />
+          <span data-composer-control-label className="hidden sm:inline">{gt`Autopilot`}</span>
+        </ComposerControl>
+      ) : (
         <ComposerLoopControl
           threadKey={loopThreadKey}
           size={controlSize}
@@ -350,6 +363,7 @@ export function ComposerControlsBar(props: {
             size={controlSize}
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             loopThreadKey={hiddenRestingBlockIds.includes("loop") ? loopThreadKey : undefined}
+            onShowShift={props.autopilotOwned ? showShift : undefined}
             planModeActive={planModeActive}
             onTogglePlanMode={hiddenRestingBlockIds.includes("plan") ? onTogglePlanMode : undefined}
             // Permissions join the overflow only when their normal home is in it.

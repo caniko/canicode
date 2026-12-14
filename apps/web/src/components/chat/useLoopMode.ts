@@ -31,6 +31,7 @@ import { DEFAULT_INTERACTION_MODE } from "../../types";
 import { draftSendState } from "./chatViewSend";
 import { decideLoopAction, loopFinishedTitle, type LoopPrompt } from "./loopMode.logic";
 import { useLoopModeStore } from "./loopModeStore";
+import { useAutopilotOwnership } from "../../state/autopilot";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 import type { useTimelineFollow } from "./useTimelineFollow";
 
@@ -93,6 +94,7 @@ export function useLoopMode(input: LoopModeInput) {
     persistThreadSettingsForNextTurn,
   } = input;
   const loop = useLoopModeStore((state) => state.loops[routeThreadKey] ?? null);
+  const ownership = useAutopilotOwnership(environmentId, activeThread?.id ?? null);
   const gt = useGT();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
@@ -159,6 +161,12 @@ export function useLoopMode(input: LoopModeInput) {
       runtimeMode,
       interactionMode: DEFAULT_INTERACTION_MODE,
     });
+    if (useLoopModeStore.getState().loops[routeThreadKey]?.prompt !== prompt) {
+      setOptimisticUserMessages((messages) => messages.filter((item) => item.id !== messageId));
+      resetLocalDispatch();
+      sendInFlightRef.current = false;
+      return;
+    }
     const result =
       settingsResult._tag === "Failure"
         ? settingsResult
@@ -199,6 +207,7 @@ export function useLoopMode(input: LoopModeInput) {
     latestRunIsAutopilot,
   });
   const canResend =
+    ownership === "free" &&
     isServerThread &&
     !isSendBusy &&
     !isConnecting &&
@@ -207,6 +216,10 @@ export function useLoopMode(input: LoopModeInput) {
     const store = useLoopModeStore.getState();
     // The store, not this render, says whether the run was already handled: an effect can run twice.
     const current = store.loops[routeThreadKey] ?? null;
+    if (ownership === "owned") {
+      store.disarm(routeThreadKey);
+      return;
+    }
     const next = decideLoopAction({
       loop: current,
       latestRun: latestRunForLoop,
@@ -230,9 +243,9 @@ export function useLoopMode(input: LoopModeInput) {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a run settling is a server event no handler in this view causes; the loop answers it with the next turn
   useEffect(() => {
-    if (action.type === "resend" && !canResend) return;
+    if (ownership !== "owned" && action.type === "resend" && !canResend) return;
     runLoopAction();
-  }, [action.type, canResend, runLoopAction]);
+  }, [action.type, canResend, ownership, runLoopAction]);
 
   return { loop, stopLoop };
 }

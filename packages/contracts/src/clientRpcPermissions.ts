@@ -81,6 +81,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.autopilotStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.autopilotControl]: AuthOrchestrationOperateScope,
   [WS_METHODS.autopilotReview]: AuthOrchestrationOperateScope,
+  [WS_METHODS.autopilotReviewSubscribe]: AuthOrchestrationOperateScope,
   [WS_METHODS.workspaceAddTaskFolderRepository]: AuthSourceControlWriteScope,
   // The server runs an approved layout command: approving one is running code there, as a terminal does.
   [WS_METHODS.workspaceApproveLayoutCommands]: AuthTerminalOperateScope,
@@ -155,7 +156,7 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
-  if (method === WS_METHODS.autopilotReview) {
+  if (method === WS_METHODS.autopilotReview || method === WS_METHODS.autopilotReviewSubscribe) {
     return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
   }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {

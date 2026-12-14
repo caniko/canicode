@@ -1,13 +1,20 @@
+import { useAtomValue } from "@effect/atom-react";
+import { autopilot, openAutopilot } from "../../state/autopilot";
 import { T, useGT, useMessages } from "gt-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ProjectId, ServerProvider } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ServerProvider, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { BotIcon, ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { useProjects, useThreadAgentHub, useThreadShells } from "../../state/entities";
+import {
+  useProjects,
+  useServerConfigs,
+  useThreadAgentHub,
+  useThreadShells,
+} from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -90,6 +97,63 @@ function ParentAgentGroup(props: {
   );
 }
 
+function AutopilotActivity({
+  environmentId,
+  advisorId,
+  projectId,
+}: {
+  environmentId: EnvironmentId;
+  advisorId: ThreadId | undefined;
+  projectId: ProjectId | undefined;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const state = useAtomValue(autopilot.state(environmentId));
+  const review = useAtomValue(autopilot.reviewState(environmentId));
+  const shift = state?.snapshot;
+  const active =
+    shift &&
+    shift.status !== "finished" &&
+    shift.members.some((member) => !projectId || member.projectId === projectId);
+  const analyzing = advisorId && review?.status === "running";
+  if (!active && !analyzing) return null;
+  return (
+    <button
+      type="button"
+      className="mb-3 flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-4 py-3 text-left text-sm hover:bg-muted/50"
+      onClick={() => {
+        if (advisorId)
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(environmentId, advisorId)),
+          });
+        else openAutopilot(environmentId);
+      }}
+    >
+      <span className="font-medium">
+        <T>Autopilot</T> · {state?.label}
+      </span>
+      {active && (
+        <span>
+          {shift.status === "paused"
+            ? gt`Paused`
+            : shift.status === "draining"
+              ? gt`Finishing current turns`
+              : gt`Running`}
+        </span>
+      )}
+      {analyzing && (
+        <span className="text-muted-foreground tabular-nums">
+          {review.rows.length
+            ? gt`${{ count: review.rows.length }} of ${{ total: review.rows[0]!.total }} reviewed`
+            : gt`Reviewing unsettled threads…`}
+        </span>
+      )}
+      <ExternalLinkIcon aria-hidden className="ml-auto size-4" />
+    </button>
+  );
+}
+
 export function RunningAgentsPage(props: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly projectId?: ProjectId | undefined;
@@ -99,6 +163,7 @@ export function RunningAgentsPage(props: {
   const { environmentId, projectId } = props;
   const navigate = useNavigate();
   const shells = useThreadShells();
+  const servers = useServerConfigs();
   const projects = useProjects();
   const providersByEnvironment = useEnvironmentProviders();
   const [filter, setFilter] = useState<AgentGridFilter>("live");
@@ -151,11 +216,34 @@ export function RunningAgentsPage(props: {
         {...workspaceAreaProps("running-agents", 1, gt`Running agents`)}
         className="@container/agent-grid min-h-0 flex-1 overflow-y-auto p-3 sm:p-4"
       >
+        {Array.from(
+          servers,
+          ([id, config]) =>
+            config.autopilotWorkspace &&
+            (!environmentId || environmentId === id) && (
+              <AutopilotActivity
+                key={id}
+                environmentId={id}
+                projectId={projectId}
+                advisorId={
+                  shells.find(
+                    (thread) =>
+                      thread.environmentId === id &&
+                      thread.threadKind === "autopilot" &&
+                      !thread.archivedAt &&
+                      !thread.deletedAt &&
+                      !thread.settledAt &&
+                      (!projectId || thread.projectId === projectId),
+                  )?.id
+                }
+              />
+            ),
+        )}
         {parents.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
             <BotIcon aria-hidden className="size-6 text-muted-foreground" />
             <p className="text-sm">
-              <T>No agents are running.</T>
+              <T>No subagents are running.</T>
             </p>
             <p className="text-xs text-muted-foreground">
               <T>Subagents appear here while a thread has them working.</T>
