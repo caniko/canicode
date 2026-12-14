@@ -4,6 +4,7 @@
 
 ### Added
 
+- Publish web and desktop themes and set the environment default with Home Manager. The same module manages server preferences, client settings and keybindings.
 - Press **Ctrl+Shift+N** and choose **Thread type → Autopilot** to review unsettled threads. Autopilot can delegate individual reviews and suggests what to settle, continue, wait for or review manually. Configure its system prompt and both models in **Settings → Threads → Autopilot** or with Nix (`programs.canicode.autopilot` or `services.canicode.autopilot`: `systemPrompt`, `orchestratorModel` and `suborchestratorModel`). Each model takes an `instanceId` and a `model`. Workers follow the latest authorized request in each thread. Nothing starts or settles automatically.
 - Change how many runs remain in an active loop from the composer, the loop banner, or `/loop N`. The current run keeps its prompt.
 - Delegate a batch of tasks with a choice of one completion notification for the group or one per child. Only coordinators can delegate further.
