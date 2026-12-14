@@ -107,9 +107,6 @@ def reconcile(base, spec):
     themes = state / "themes"
     settings = state / "settings.json"
     default = spec["settings"].get("defaultTheme")
-    selected = None
-    if isinstance(default, str) and default in spec["themes"] and "defaultThemeSetAt" not in spec["settings"]:
-        selected = themes / f"{default}.json"
     # Publish palettes before the settings which reference them.
     documents = {
         **{themes / f"{name}.json": theme for name, theme in spec["themes"].items()},
@@ -146,11 +143,12 @@ def reconcile(base, spec):
             # The server counts UTF-16 code units, not UTF-8 bytes.
             if len(patch["name"].strip().encode("utf-16-le")) > 96:
                 raise SystemExit(f"Canicode: theme name exceeds 48 characters: {path}")
-            if path == selected:
+            if path.stem == default:
                 palette_changed = current != patch
         if path == settings:
             previous = current or {}
-            stamp_theme = selected is not None and (
+            # An empty ID with a timestamp selects stock; without one clients ignore it.
+            stamp_theme = isinstance(default, str) and "defaultThemeSetAt" not in patch and (
                 palette_changed or previous.get("defaultTheme") != default or not previous.get("defaultThemeSetAt")
             )
             # Clients adopt mode first. A newer single-appearance theme overrides
