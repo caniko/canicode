@@ -155,9 +155,9 @@ private OMP launcher and an allowed project root. Plan mode, approval prompts an
 worktrees do not enforce read-only access.
 
 `scopedDelegation` also accepts `shared_workspace` with existing, project-relative files or
-directories. The launcher mounts the checkout read-only and grants writes only to the listed
-paths. A changed checkout, changed mount or unavailable launcher stops the task. Select a
-directory if the editor needs to replace files by renaming them.
+directories. Only implementation workers can write to the listed paths. Coordinators and
+reviewers see a read-only checkout. A changed checkout, changed mount or unavailable launcher
+stops the task. Select a directory if the editor needs to replace files by renaming them.
 
 Coordinators can run together on distinct projects. Each can delegate implementation within its
 own scope and request read-only verification in the same project. Its private relay exposes only

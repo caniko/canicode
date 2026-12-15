@@ -13468,7 +13468,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           get providerSession() {
             return providerSession;
           },
-          canResumeAfterRestart: canLoadSession || canResumeSession,
+          // Isolated OMP workers keep their native session store on a private tmpfs.
+          canResumeAfterRestart: worker === undefined && (canLoadSession || canResumeSession),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           ...(flavor.getModelContextWindow === undefined
             ? {}

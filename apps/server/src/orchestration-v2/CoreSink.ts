@@ -127,7 +127,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
   if (role !== "main" && role !== "coordinator") return "DELEGATION_DENIED";
   if (!children.length || children.length > 32) return "INVALID_BATCH";
   const keys = new Set<string>();
-  const sharedPaths = new Map<string, string>();
+  const sharedPaths: { path: string; owner: Child }[] = [];
   for (const child of children) {
     if (
       role === "coordinator" &&
@@ -164,9 +164,13 @@ function validateChildren(role: Role, children: readonly Child[]) {
       )
         return "INVALID_WRITE_SCOPE";
       if (child.scope.isolation !== "shared_workspace") continue;
-      for (const [other, key] of sharedPaths) {
+      for (const { path: other, owner } of sharedPaths) {
+        // An unbound workspace may overlap any checkout. Only a pair of
+        // distinct, pinned directory identities proves the paths are disjoint.
+        if (owner.worker && child.worker && owner.worker.directoryId !== child.worker.directoryId)
+          continue;
         if (
-          key !== child.key &&
+          owner.key !== child.key &&
           (path === "." ||
             other === "." ||
             path === other ||
@@ -175,7 +179,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
         )
           return "WRITE_SCOPE_CONFLICT";
       }
-      sharedPaths.set(path, child.key);
+      sharedPaths.push({ path, owner: child });
     }
   }
   return null;

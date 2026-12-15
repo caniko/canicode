@@ -172,11 +172,20 @@ it.effect("only isolated coordinators can reserve scoped leaves and read-only re
       };
       return { ...child(key), role, scope, worker, permissions: digest({ scope, worker }) };
     };
-    const coordinator = bound("a", "coordinator", "janus", ["sorter"]);
-    const sibling = bound("b", "coordinator", "sorrel", ["crates"]);
+    const coordinator = bound("a", "coordinator", "janus", ["sorter", "Cargo.toml"]);
+    const sibling = bound("b", "coordinator", "sorrel", ["sorter/src", "Cargo.toml"]);
     yield* core.reserve(batch(coordinator, sibling));
     yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key='launch:a'`;
     const nested = (...items: Child[]) => ({ ...batch(...items), id: "inside", parent: "a" });
+    const overlap = yield* Effect.flip(
+      core.reserve(
+        nested(
+          bound("first", "leaf", "janus", ["sorter"]),
+          bound("second", "leaf", "janus", ["sorter/src"]),
+        ),
+      ),
+    );
+    assert.equal(overlap.message, "WRITE_SCOPE_CONFLICT");
     for (const denied of [
       child("unbound"),
       bound("other", "leaf", "sorrel", ["sorter"]),
