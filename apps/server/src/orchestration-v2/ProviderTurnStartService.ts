@@ -1305,10 +1305,10 @@ export const layer: Layer.Layer<
             checkpointScope,
             sourceOrdinalWithinScope,
           });
-      const brokenNativeThread = providerThread.status === "error";
-      // Opened without the broken native id, a session that was not live starts fresh.
+      // Isolated workers lose their entire native session store when the process exits.
+      const skipNativeResume = worker !== undefined || providerThread.status === "error";
       const opensFreshSession =
-        brokenNativeThread &&
+        skipNativeResume &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
@@ -1322,10 +1322,10 @@ export const layer: Layer.Layer<
           ...(worker || existingSessionProjection === undefined
             ? {}
             : { resumeFromSession: existingSessionProjection }),
-          ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
+          ...(providerThread.nativeThreadRef?.nativeId == null || skipNativeResume
             ? {}
             : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+          ...(worker || providerThread.nativeMetadata?.itemIdentityVersion === undefined
             ? {}
             : {
                 initialProviderItemIdentityVersion:
@@ -2240,10 +2240,11 @@ export const layer: Layer.Layer<
         if (rejectedHistory && (yield* hasPendingWork(providerThread))) {
           return yield* failForPendingWork;
         }
-        // A provider that cannot truncate rolls back into a fresh native session holding none of the kept turns.
+        // A replacement worker or a non-truncating rollback has no native history.
         const nativeSessionLacksKeptTurns =
-          !session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
-          nativeSessionMissesKeptTurns(projection, providerThread, run);
+          (worker !== undefined && opensFreshSession) ||
+          (!session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
+            nativeSessionMissesKeptTurns(projection, providerThread, run));
         // Dispatch prepares no import handoff for a session import: its history is in the native session.
         const importedNativeSession =
           projection.thread.historyOrigin === "v1_import" &&
