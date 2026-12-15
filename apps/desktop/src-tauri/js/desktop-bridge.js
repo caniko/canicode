@@ -125,6 +125,7 @@
   const maxMediaBytes = 256 * 1024 * 1024;
   let fullscreen = state.fullscreen;
   let zoom = state.zoom;
+  let rightResizeInset = 0;
   let localUpdate = Promise.resolve();
 
   const overlay = state.windowControls ? new EventTarget() : null;
@@ -147,6 +148,14 @@
       overlay.dispatchEvent(new Event("geometrychange"));
     }
     for (const listener of fullscreenListeners) listener(value);
+  }
+
+  function syncRightResizeInset() {
+    if (!state.windowControls) return;
+    document.documentElement.style.setProperty(
+      "--desktop-window-right-resize-inset",
+      `${Math.ceil(rightResizeInset / zoom)}px`,
+    );
   }
 
   function installWindowControls(labels) {
@@ -177,7 +186,9 @@
     const registrations = new Set();
     subscribe(
       "canicode:window-state",
-      ({ maximized, fullscreen }) => {
+      ({ maximized, fullscreen, rightResizeInset: inset }) => {
+        rightResizeInset = inset;
+        syncRightResizeInset();
         controls.hidden = fullscreen;
         const label = maximized ? labels.restore : labels.maximize;
         maximize.title = label;
@@ -562,6 +573,7 @@
         async setZoomFactor(value) {
           await changeWindow("zoom", value);
           zoom = value;
+          syncRightResizeInset();
         },
         writeClipboardText: (text) => invoke("set_clipboard_text", { text }),
         notify: (title, body) => invoke("show_notification", { title, body }),

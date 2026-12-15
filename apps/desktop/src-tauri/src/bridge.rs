@@ -286,7 +286,7 @@ pub(crate) fn window_action(
                 .map_err(err)?
                 .window()
                 .ok_or("Window not realized")?;
-            crate::emit_window_state(&window, surface.state()).map_err(err)
+            crate::emit_window_state(&window, surface.state(), surface.scale_factor()).map_err(err)
         }
         WindowAction::Minimize => window.minimize().map_err(err),
         WindowAction::ToggleMaximize => {
