@@ -153,7 +153,14 @@ impl ProductionConformanceDriver for Driver {
         let (decision,success)=match d.semantic_operation.as_deref() {
             Some("delegate_task") => {
                 let children:Vec<Slot>=serde_json::from_value(input["children"].clone())?;
-                (orchestration::validate_batch(&serde_json::from_value(state["caller_role"].clone())?,serde_json::from_value(state["depth"].clone())?,children.iter().map(|c|(c.child_key.as_str(),&c.role,&c.write_scope))),"ADMISSION_ALLOWED")
+                (orchestration::validate_batch(
+                    &serde_json::from_value(state["caller_role"].clone())?,
+                    serde_json::from_value(state["depth"].clone())?,
+                    children.iter().map(|c| {
+                        let key = c.child_key.as_str();
+                        (key, &c.role, &c.write_scope, state["checkout_ids"][key].as_str())
+                    }),
+                ),"ADMISSION_ALLOWED")
             }
             Some("request_review") => (orchestration::review(serde_json::from_value(state["caller_role"].clone())?,state["review_cycle_id"].as_str().ok_or("cycle")?,input["review_cycle_id"].as_str().ok_or("cycle")?,serde_json::from_value(state["automatic_passes_consumed"].clone())?,serde_json::from_value(state["max_review_passes"].clone())?),"REVIEW_ALLOWED"),
             Some("settle_thread") => {

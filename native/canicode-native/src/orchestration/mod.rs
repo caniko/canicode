@@ -4,12 +4,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-pub fn validate_batch<'a>(caller: &Role, depth: u32, children: impl IntoIterator<Item = (&'a str, &'a Role, &'a WriteScope)>) -> Result<(), &'static str> {
+pub fn validate_batch<'a>(
+    caller: &Role,
+    depth: u32,
+    children: impl IntoIterator<Item = (&'a str, &'a Role, &'a WriteScope, Option<&'a str>)>,
+) -> Result<(), &'static str> {
     if !matches!((caller, depth), (Role::Main, 0) | (Role::Coordinator, 1)) { return Err("DELEGATION_DENIED"); }
     let mut keys = HashSet::new();
-    let mut shared_paths: Vec<(String, &str)> = vec![];
+    let mut shared_paths: Vec<(String, &str, Option<&str>)> = vec![];
     let mut scoped_coordinator = None;
-    for (key, role, scope) in children {
+    for (key, role, scope, checkout) in children {
+        let checkout = checkout.filter(|id| !id.is_empty());
         if key.trim().is_empty() || !keys.insert(key) || keys.len() > 32 { return Err("INVALID_CHILD"); }
         let verifier = *role == Role::Reviewer && scope.isolation == Isolation::ReadOnly;
         if matches!(role, Role::Main) || (depth == 1 && *role != Role::Leaf && !verifier) {
@@ -33,10 +38,14 @@ pub fn validate_batch<'a>(caller: &Role, depth: u32, children: impl IntoIterator
                 continue;
             }
             let canonical = if path == "." { String::new() } else { format!("{}/", path.to_lowercase()) };
-            if shared_paths.iter().any(|(other, owner)| *owner != key && (canonical.starts_with(other) || other.starts_with(&canonical))) {
+            if shared_paths.iter().any(|(other, owner, prior)| {
+                *owner != key
+                    && !matches!((checkout, *prior), (Some(a), Some(b)) if a != b)
+                    && (canonical.starts_with(other) || other.starts_with(&canonical))
+            }) {
                 return Err("WRITE_SCOPE_CONFLICT");
             }
-            shared_paths.push((canonical, key));
+            shared_paths.push((canonical, key, checkout));
         }
     }
     if keys.is_empty() { return Err("INVALID_CHILD"); }
@@ -74,7 +83,10 @@ pub struct Invocation {
 fn check_batch(ctx: &HookContext, req: &DelegateRequest, snapshots: &BTreeMap<String, Value>) -> Result<(), &'static str> {
     let state = snapshots.get(&ctx.state_snapshot_ref).ok_or("STALE_SNAPSHOT")?;
     let depth = serde_json::from_value(state["depth"].clone()).map_err(|_| "INVALID_DEPTH")?;
-    validate_batch(&ctx.caller_role, depth, req.children.iter().map(|c| (c.child_key.as_str(), &c.role, &c.write_scope)))?;
+    validate_batch(&ctx.caller_role, depth, req.children.iter().map(|c| {
+        let key = c.child_key.as_str();
+        (key, &c.role, &c.write_scope, state["checkout_ids"][key].as_str())
+    }))?;
     if req.brief.permission_profile_ref != ctx.permission_snapshot_ref { return Err("SCOPE_MISMATCH"); }
     let profiles = snapshots.get(&ctx.capability_snapshot_ref).ok_or("STALE_SNAPSHOT")?;
     for child in &req.children {
@@ -154,13 +166,29 @@ mod tests {
                 &Role::Main,
                 0,
                 [
-                    ("shared", &Role::Leaf, &shared),
-                    ("root", &Role::Leaf, &worktree_root),
-                    ("nested", &Role::Leaf, &worktree_nested),
+                    ("shared", &Role::Leaf, &shared, None),
+                    ("root", &Role::Leaf, &worktree_root, None),
+                    ("nested", &Role::Leaf, &worktree_nested, None),
                 ],
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn overlapping_shared_paths_require_distinct_pinned_checkouts() {
+        let root = WriteScope { isolation: Isolation::SharedWorkspace, paths: vec!["src".into()] };
+        let nested = WriteScope { isolation: Isolation::SharedWorkspace, paths: vec!["SRC/sub".into()] };
+        let pair = |scope, checkout| validate_batch(&Role::Main, 0, [
+            ("a", &Role::Coordinator, &root, Some("1:2")),
+            ("b", &Role::Coordinator, scope, checkout),
+        ]);
+        for scope in [&root, &nested] {
+            assert_eq!(pair(scope, Some("1:3")), Ok(()));
+            for checkout in [Some("1:2"), Some(""), None] {
+                assert_eq!(pair(scope, checkout), Err("WRITE_SCOPE_CONFLICT"));
+            }
+        }
     }
 
     #[test]
@@ -170,12 +198,12 @@ mod tests {
         let root = WriteScope { isolation: Isolation::SharedWorkspace, paths: vec![".".into()] };
         let read = WriteScope { isolation: Isolation::ReadOnly, paths: vec![] };
         let pair = |second| validate_batch(&Role::Main, 0, [
-            ("a", &Role::Coordinator, &a), ("b", &Role::Coordinator, second),
+            ("a", &Role::Coordinator, &a, None), ("b", &Role::Coordinator, second, None),
         ]);
         assert_eq!(pair(&b), Ok(()));
         assert_eq!(pair(&root), Err("DELEGATION_DENIED"));
         assert_eq!(pair(&a), Err("WRITE_SCOPE_CONFLICT"));
-        let nested = |role, scope| validate_batch(&Role::Coordinator, 1, [("child", role, scope)]);
+        let nested = |role, scope| validate_batch(&Role::Coordinator, 1, [("child", role, scope, None)]);
         assert_eq!(nested(&Role::Reviewer, &read), Ok(()));
         assert_eq!(nested(&Role::Reviewer, &b), Err("DELEGATION_DENIED"));
         assert_eq!(nested(&Role::Coordinator, &a), Err("DELEGATION_DENIED"));
@@ -188,7 +216,7 @@ mod tests {
             paths: vec!["../src".into()],
         };
         assert_eq!(
-            validate_batch(&Role::Main, 0, [("child", &Role::Leaf, &worktree)]),
+            validate_batch(&Role::Main, 0, [("child", &Role::Leaf, &worktree, None)]),
             Err("INVALID_WRITE_SCOPE")
         );
     }

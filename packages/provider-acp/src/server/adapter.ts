@@ -12561,12 +12561,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               sandbox?.authId !== requestedSandbox?.authId ||
               sandbox?.permissions !== requestedSandbox?.permissions ||
               requestedSandbox === null ||
-              worker?.threadId !== requestedWorker?.threadId ||
+              !Equal.equals(worker, requestedWorker) ||
               (worker &&
                 (worker.threadId !== turnInput.threadId ||
-                  worker.launcher !== requestedWorker?.launcher ||
-                  worker.directoryId !== requestedWorker.directoryId ||
-                  JSON.stringify(worker.scope) !== JSON.stringify(requestedWorker.scope) ||
                   worker.model !== turnInput.modelSelection.model ||
                   worker.effort !==
                     turnInput.modelSelection.options?.find(({ id }) => id === "thinking")?.value ||

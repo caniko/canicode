@@ -167,7 +167,11 @@ function validateChildren(role: Role, children: readonly Child[]) {
       for (const { path: other, owner } of sharedPaths) {
         // An unbound workspace may overlap any checkout. Only a pair of
         // distinct, pinned directory identities proves the paths are disjoint.
-        if (owner.worker && child.worker && owner.worker.directoryId !== child.worker.directoryId)
+        if (
+          owner.worker?.directoryId &&
+          child.worker?.directoryId &&
+          owner.worker.directoryId !== child.worker.directoryId
+        )
           continue;
         if (
           owner.key !== child.key &&
@@ -306,9 +310,14 @@ export class CoreSink {
       profiles: object = {},
       permissions: object = {},
       admission?: object,
+      checkoutIds?: Readonly<Record<string, string>>,
     ) {
       const { owner, role } = yield* context(thread);
-      const state = { depth: role === "main" ? 0 : role === "coordinator" ? 1 : 2, ...data };
+      const state = {
+        depth: role === "main" ? 0 : role === "coordinator" ? 1 : 2,
+        ...data,
+        ...(checkoutIds && { checkout_ids: checkoutIds }),
+      };
       const snapshots = {
         [digest(profiles)]: profiles,
         [digest(permissions)]: permissions,
@@ -439,6 +448,13 @@ export class CoreSink {
         permissions,
         batch.children.some((c) => c.admission)
           ? Object.fromEntries(batch.children.map((c) => [c.key, c.admission]))
+          : undefined,
+        batch.children.some((c) => c.worker?.scope)
+          ? Object.fromEntries(
+              batch.children.flatMap((c) =>
+                c.worker?.scope ? [[c.key, c.worker.directoryId]] : [],
+              ),
+            )
           : undefined,
       );
       const outcome = yield* sql.withTransaction(

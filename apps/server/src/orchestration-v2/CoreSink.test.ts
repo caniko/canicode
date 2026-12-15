@@ -48,6 +48,18 @@ const layer = EventSink.layer.pipe(
   ),
   Layer.provideMerge(Sqlite.layerMemory),
 );
+const admissionLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const enabled = yield* Config.String("CANICODE_TEST_NATIVE").pipe(Config.withDefault(""));
+    return enabled
+      ? layer.pipe(
+          Layer.provide(
+            CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false }),
+          ),
+        )
+      : layer;
+  }),
+);
 const child = (key: string): Child => ({
   id: key,
   node: `node:${key}`,
@@ -149,7 +161,7 @@ const rig = Effect.gen(function* () {
   return { sink, sql, core, db, time, threadId, runId, finish, capture };
 });
 
-it.effect("only isolated coordinators can reserve scoped leaves and read-only reviewers", () =>
+it.live("only isolated coordinators can reserve scoped leaves and read-only reviewers", () =>
   Effect.gen(function* () {
     const { sql, core } = yield* rig;
     const bound = (key: string, role: Child["role"], projectId: string, paths: string[]): Child => {
@@ -212,7 +224,7 @@ it.effect("only isolated coordinators can reserve scoped leaves and read-only re
       String(yield* Effect.flip(core.checkDelegatedRuntime("audit"))),
       "WRITE_SCOPE_UNSUPPORTED",
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.provide(admissionLayer)),
 );
 
 it.effect("H3-03 persists semantic state only at a ready workspace boundary", () =>
@@ -936,22 +948,7 @@ it.live("C6-01 C6-04 pinned audit order and stable action keys survive event red
         { hook_name: "before_thread_settle", decision_kind: "allow" },
       ],
     );
-  }).pipe(
-    Effect.provide(
-      Layer.unwrap(
-        Effect.gen(function* () {
-          const enabled = yield* Config.String("CANICODE_TEST_NATIVE").pipe(Config.withDefault(""));
-          return enabled
-            ? layer.pipe(
-                Layer.provide(
-                  CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false }),
-                ),
-              )
-            : layer;
-        }),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(admissionLayer)),
 );
 
 it.effect(
