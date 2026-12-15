@@ -84,12 +84,12 @@ export function withCodexReplayChildMetadata(
   );
   return {
     ...client,
-    request: ((method, params) =>
+    request: ((method, params, onRejected) =>
       method === "config/read" &&
       Predicate.isObject(params) &&
       Reflect.get(params, "cwd") === REPLAY_CHILD_CWD
         ? Effect.succeed({ config: {}, origins: {} })
-        : client.request(method, params)) as typeof client.request,
+        : client.request(method, params, onRejected)) as typeof client.request,
     raw: {
       ...client.raw,
       request: (method, params) =>
