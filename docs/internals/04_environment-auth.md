@@ -149,10 +149,11 @@ any file the server's OS user can read (for example, artifacts an agent writes i
 or a folder a worktree links in from outside it). Writes stay inside the workspace root, symlinks
 included; see [`WorkspaceFileSystem.ts`](../../apps/server/src/workspace/WorkspaceFileSystem.ts).
 
-`delegate_task` rejects read-only and path-limited write scopes before dispatch. No current
-general-purpose adapter enforces those limits across provider tools, subprocesses and MCP. Plan mode and
-approval prompts do not establish read-only access. Recheck stored delegations before workspace
-preparation and session attachment: queued work can outlive the server that admitted it.
+`delegate_task` accepts `writeScope: {isolation: "read_only", paths: []}` only for local projects
+and models that advertise `readOnlyDelegation`. The host must provide a private OMP launcher and
+an allowed project root. The worker sees the selected checkout read-only, without host tools or MCP
+credentials. A changed checkout or unavailable launcher stops the task. Path-limited writes remain
+unsupported. Plan mode, approval prompts and separate worktrees do not enforce read-only access.
 
 Paperclip uses a separate, signed, single-run launch. The signature domain differs so an older
 server cannot silently discard the sandbox scope. The host launcher must enforce checkout access

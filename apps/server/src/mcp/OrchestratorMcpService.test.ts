@@ -1274,6 +1274,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   const adapterRegistryLayer = (
     instanceIds: ReadonlyArray<ProviderInstanceId>,
     drivers?: ReadonlyMap<ProviderInstanceId, ProviderDriverKind>,
+    readOnlyProfile?: ProviderAdapter.ProviderAdapterV2["Service"]["readOnlyProfile"],
   ) =>
     Layer.succeed(
       ProviderAdapterRegistry.ProviderAdapterRegistryV2,
@@ -1284,6 +1285,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             ? Effect.succeed({
                 instanceId,
                 driver: drivers?.get(instanceId),
+                ...(drivers?.get(instanceId) === "ohmypi" ? { readOnlyProfile } : {}),
               } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
@@ -4061,6 +4063,17 @@ describe("OrchestratorMcpService provider resolution", () => {
         const driver = ProviderDriverKind.make("codex");
         const ompId = ProviderInstanceId.make("ohmypi");
         const ompDriver = ProviderDriverKind.make("ohmypi");
+        const neon = "antigravity/gemini-4-neon";
+        const targetProject = ProjectId.make("project:local-neon");
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const profile = {
+          root,
+          launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
+          model: neon,
+          efforts: ["low", "high"],
+          defaultEffort: "high",
+        };
         const primary = {
           instanceId: ompId,
           model: "openai/gpt-6.3-astra",
@@ -4282,26 +4295,25 @@ describe("OrchestratorMcpService provider resolution", () => {
               providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
               {
                 ...providerSnapshot({ instanceId: ompId, driver: ompDriver }),
-                models: [
-                  {
-                    slug: primary.model,
-                    name: primary.model,
-                    isCustom: false,
-                    capabilities: {
-                      optionDescriptors: [
-                        {
-                          id: "thinking",
-                          label: "Thinking",
-                          type: "select",
-                          options: [
-                            { id: "medium", label: "Medium" },
-                            { id: "high", label: "High" },
-                          ],
-                        },
-                      ],
-                    },
+                models: [primary.model, neon].map((slug) => ({
+                  slug,
+                  name: slug,
+                  isCustom: false,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "thinking",
+                        label: "Thinking",
+                        type: "select",
+                        options: [
+                          { id: "low", label: "Low" },
+                          { id: "medium", label: "Medium" },
+                          { id: "high", label: "High" },
+                        ],
+                      },
+                    ],
                   },
-                ],
+                })),
               },
               {
                 ...providerSnapshot({
@@ -4361,8 +4373,14 @@ describe("OrchestratorMcpService provider resolution", () => {
             adapterRegistryLayer(
               [codexInstanceId, peerId, antigravityId, claudeId, ompId],
               new Map([[ompId, ompDriver]]),
+              pack ? undefined : Effect.succeed(profile),
             ),
-            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: (id) =>
+                id === targetProject
+                  ? Effect.succeedSome({ id, workspaceRoot: root } as never)
+                  : Effect.succeedNone,
+            }),
             Layer.mock(SecretRequests.SecretRequests)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -4399,6 +4417,37 @@ describe("OrchestratorMcpService provider resolution", () => {
               }
               assert.deepEqual(commands, []);
               assert.deepEqual(yield* sql`SELECT task_id FROM core_task`, []);
+              const target = { providerInstanceId: ompId, model: neon, projectId: targetProject };
+              const readOnly = { isolation: "read_only", paths: [] } as const;
+              assert.deepEqual(
+                capabilities.providers
+                  .find((p) => p.providerInstanceId === ompId)
+                  ?.models.find((m) => m.id === neon)?.readOnlyDelegation,
+                {
+                  localOnly: true,
+                  efforts: ["low", "high"],
+                  defaultEffort: "high",
+                },
+              );
+              for (const invalid of [
+                { writeScope: { ...readOnly, paths: ["src"] } },
+                { target: { ...target, options: [{ id: "thinking", value: "medium" }] } },
+                { target: { ...target, environmentId: EnvironmentId.make("remote") } },
+                { target: { ...target, model: primary.model } },
+                { isolation: "worktree" },
+                { children: [first] },
+              ] as const) {
+                const refusal = yield* Effect.flip(
+                  service.delegateTask(scope, {
+                    task: "Inspect",
+                    target,
+                    writeScope: readOnly,
+                    ...invalid,
+                  }),
+                );
+                assert.equal(refusal.code, "capability_denied");
+              }
+              assert.deepEqual(yield* sql`SELECT task_id FROM core_task`, []);
               const denied = yield* Effect.flip(
                 service.delegateTask(scope, {
                   task: "Review the change.",
@@ -4418,6 +4467,52 @@ describe("OrchestratorMcpService provider resolution", () => {
               disabledAtDispatch = false;
               assert.include(refused.message, "disabled");
               assert.deepEqual((yield* (yield* core).ledger.blockers(parentThreadId)).work, []);
+              for (const role of ["research", "review"] as const) {
+                const options = role === "research" ? {} : { options: { thinking: "high" } };
+                yield* service.delegateTask(scope, {
+                  clientRequestId: `local-neon-${role}`,
+                  task: "Inspect",
+                  role,
+                  target: yield* decodeTarget({ ...target, ...options }),
+                  writeScope: readOnly,
+                });
+                const command = commands.pop() as Extract<
+                  OrchestrationV2ServerCommand,
+                  { type: "delegated_task.request" }
+                >;
+                assert.deepInclude(command, {
+                  projectId: targetProject,
+                  runtimeMode: "approval-required",
+                  modelSelection: {
+                    instanceId: ompId,
+                    model: neon,
+                    options: [{ id: "thinking", value: "high" }],
+                  },
+                });
+                const id = derive.delegatedTaskThread({ commandId: command.commandId });
+                const sink = yield* core;
+                assert.include(
+                  String(yield* Effect.flip(sink.checkDelegatedRuntime(id))),
+                  "WRITE_SCOPE_UNSUPPORTED",
+                );
+                yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key=${`launch:${id}`}`;
+                assert.deepInclude(yield* sink.checkDelegatedRuntime(id), {
+                  threadId: id,
+                  projectId: targetProject,
+                  cwd: root,
+                  launcher: profile.launcher,
+                  effort: "high",
+                });
+                if (role === "research") {
+                  yield* sql`UPDATE core_work_item SET write_scope_json=${JSON.stringify(whole)} WHERE active_task_id=${id}`;
+                } else {
+                  yield* sql`UPDATE core_outbox SET payload_json=json_set(payload_json,'$.readOnly.cwd','/other') WHERE action_key=${`launch:${id}`}`;
+                }
+                assert.include(
+                  String(yield* Effect.flip(sink.checkDelegatedRuntime(id))),
+                  "WRITE_SCOPE_UNSUPPORTED",
+                );
+              }
             }
             const delegation = {
               task: "Review the change.",

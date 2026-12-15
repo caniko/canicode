@@ -106,6 +106,7 @@ import {
   endRunlessRootTurns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { digest } from "./CoreLedger.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
@@ -1043,7 +1044,9 @@ export const layerWithOptions = (
         refreshRunCredential = false,
       ): Effect.Effect<PreparedMcpCredential, string> =>
         // A host bearer would make ACP replace the isolated process on the first prompt.
-        options.configureMcp === false || policy.paperclipSandbox !== undefined
+        options.configureMcp === false ||
+        policy.paperclipSandbox !== undefined ||
+        policy.readOnlyDelegation !== undefined
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
@@ -2694,6 +2697,35 @@ export const layerWithOptions = (
                 cause: "The workspace MCP environment changed.",
               });
             }
+            const worker = live?.workspaceMcp.policy.readOnlyDelegation;
+            if (
+              live &&
+              (worker ||
+                input.runtimePolicy?.readOnlyDelegation ||
+                !live.attachedThreadIds.has(input.threadId))
+            ) {
+              const stale = (cause: unknown) =>
+                new ProviderSessionActivityError({
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                });
+              const binding = yield* (yield* eventSink.core)
+                .checkDelegatedRuntime(input.threadId)
+                .pipe(Effect.mapError(stale));
+              if (binding || worker || input.runtimePolicy?.readOnlyDelegation) {
+                if (
+                  !worker ||
+                  !binding ||
+                  worker.threadId !== input.threadId ||
+                  digest(worker) !== digest(binding) ||
+                  (input.runtimePolicy &&
+                    digest(input.runtimePolicy) !== digest(live.workspaceMcp.policy))
+                )
+                  return yield* stale(
+                    "Read-only workers cannot change scope or attach another thread.",
+                  );
+              }
+            }
             const attached = yield* attachThread(input).pipe(
               // Record without interruption so cleanup undoes only this call's attachment.
               Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
@@ -4339,17 +4371,48 @@ export const layerWithOptions = (
           const opened = sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
-              yield* (yield* eventSink.core).checkDelegatedRuntime(input.threadId).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderSessionOpenError({
-                      instanceId: input.modelSelection.instanceId,
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
-                ),
-              );
+              const worker = yield* (yield* eventSink.core)
+                .checkDelegatedRuntime(input.threadId)
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                );
               const cwd = input.runtimePolicy.cwd;
+              const requested = input.runtimePolicy.readOnlyDelegation;
+              if (worker || requested) {
+                if (
+                  !worker ||
+                  !requested ||
+                  digest(worker) !== digest(requested) ||
+                  input.runtimePolicy.runtimeMode !== "approval-required" ||
+                  input.runtimePolicy.interactionMode !== worker.interactionMode ||
+                  input.runtimePolicy.disableNativeSubagents !== true ||
+                  input.runtimePolicy.requireExactModelSelection !== true ||
+                  input.runtimePolicy.paperclipSandbox !== undefined ||
+                  input.modelSelection.instanceId !== worker.instanceId ||
+                  input.modelSelection.model !== worker.model ||
+                  input.modelSelection.options?.length !== 1 ||
+                  input.modelSelection.options[0]?.id !== "thinking" ||
+                  input.modelSelection.options[0]?.value !== worker.effort ||
+                  cwd !== worker.cwd
+                )
+                  return yield* workspaceError(
+                    "Read-only delegation does not match the admitted worker.",
+                  );
+                const directory = yield* fileSystem.stat(worker.cwd).pipe(Effect.option);
+                if (
+                  Option.isNone(directory) ||
+                  Option.isNone(directory.value.ino) ||
+                  `${directory.value.dev}:${directory.value.ino.value}` !== worker.directoryId
+                )
+                  return yield* workspaceError("Read-only checkout changed after admission.");
+              }
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
                   Effect.map((stat) => stat.type === "Directory"),
@@ -4364,6 +4427,13 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
+              if (
+                live &&
+                live.workspaceMcp.policy.readOnlyDelegation?.threadId !== worker?.threadId
+              )
+                return yield* workspaceError(
+                  "An isolated session belongs only to its admitted thread.",
+                );
               if (live !== undefined) {
                 const binding = live.workspaceMcp.bindings.get(input.threadId);
                 if (binding !== undefined && !live.workspaceMcp.revoked) {
@@ -4442,6 +4512,16 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              if (worker) {
+                const profile = adapter.readOnlyProfile && (yield* adapter.readOnlyProfile);
+                if (
+                  adapter.driver !== "ohmypi" ||
+                  profile?.launcher !== worker.launcher ||
+                  input.initialNativeThreadId !== undefined ||
+                  input.resumeFromSession !== undefined
+                )
+                  return yield* workspaceError("A fresh, isolated OMP session is required.");
+              }
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
               const workspaceMcp: WorkspaceMcpRuntime = {
                 providerSessionId: input.providerSessionId,

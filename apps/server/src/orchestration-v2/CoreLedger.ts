@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - stable content identities shared with the native host.
 import * as NodeCrypto from "node:crypto";
 import type { Admission } from "./PolicySink.ts";
+import type { ReadOnlyDelegation } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
@@ -54,6 +55,7 @@ export interface Child {
   effort: string;
   grant: string | null;
   scope: Scope;
+  readOnly?: ReadOnlyDelegation;
   permissions: string;
   capability: string;
   request: unknown;

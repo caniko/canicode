@@ -63,6 +63,29 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
 });
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
 
+/** Server-issued, persisted with the delegation. Never inferred from a model name or mode. */
+export const ReadOnlyDelegation = Schema.Struct({
+  version: Schema.Literal(1),
+  threadId: Schema.String,
+  projectId: Schema.String,
+  cwd: Schema.String,
+  directoryId: Schema.String,
+  launcher: Schema.String,
+  instanceId: Schema.String,
+  model: Schema.String,
+  effort: Schema.String,
+  interactionMode: ProviderInteractionMode,
+});
+export type ReadOnlyDelegation = typeof ReadOnlyDelegation.Type;
+
+export interface ReadOnlyProfile {
+  readonly launcher: string;
+  readonly root: string;
+  readonly model: string;
+  readonly efforts: readonly string[];
+  readonly defaultEffort: string;
+}
+
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -79,6 +102,7 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   disableNativeSubagents: Schema.optional(Schema.Boolean),
   requireExactModelSelection: Schema.optional(Schema.Boolean),
   paperclipSandbox: Schema.optional(Schema.NullOr(PaperclipSandbox)),
+  readOnlyDelegation: Schema.optional(ReadOnlyDelegation),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -921,6 +945,7 @@ export class ProviderAdapterV2 extends Context.Service<
   {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
+    readonly readOnlyProfile?: Effect.Effect<ReadOnlyProfile | undefined>;
     /**
      * Set when `openSession` rates the version the runtime reports at its handshake. The host then
      * skips its own check, which only knows the version from the last status probe.

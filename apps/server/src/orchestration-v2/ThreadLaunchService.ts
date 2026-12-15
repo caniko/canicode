@@ -671,9 +671,15 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
   ) {
-    yield* (yield* eventSink.core)
+    const worker = yield* (yield* eventSink.core)
       .checkDelegatedRuntime(threadId)
       .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+    if (worker)
+      return yield* mapError(
+        input,
+        "provision-worktree",
+        threadId,
+      )("Read-only workers cannot provision workspaces.");
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
       Effect.flatMap(
