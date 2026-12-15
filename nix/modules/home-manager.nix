@@ -65,6 +65,8 @@
     });
   systemdEnvironment = lib.mapAttrsToList (name: value: ''"${name}=${lib.escape ["\\" "\""] value}"'');
 in {
+  imports = [(import ./canicode-settings.nix {inherit serviceHome;})];
+
   options.programs.canicode = {
     enable = lib.mkEnableOption "Canicode";
     package = lib.mkOption {

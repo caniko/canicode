@@ -47,10 +47,12 @@ jobs:
       - uses: ./.github/actions/setup-ci-deps
       - run: vp lint
       - run: vp run typecheck
-      - name: Run core CLI, web, and upstream watch tests
+      - name: Run core CLI, thread, web, and upstream watch tests
         run: >-
           vp test run
           apps/server/src/cli/config.test.ts
+          apps/server/src/orchestration-v2/ShellStream.test.ts
+          apps/server/src/orchestration-v2/ThreadStop.test.ts
           apps/server/src/startupAccess.test.ts
           apps/web/src/versionSkew.test.ts
           scripts/upstream-watch.test.ts

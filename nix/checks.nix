@@ -2,6 +2,8 @@
   pkgs,
   core,
   src,
+  home-manager,
+  canicodeModule,
   packages ? {},
   serverEntry ? null,
   ...
@@ -25,6 +27,7 @@
     else null;
 in
   {
+    home-manager-settings = import ./check-settings.nix {inherit pkgs home-manager canicodeModule;};
     banned-endpoints = check "banned-endpoints" "static" (with pkgs; [ripgrep unzip gnutar gzip bzip2 xz zstd]) ''
       bash "${scripts}/check-banned-endpoints.sh" --root "${src}"
       ${lib.optionalString (artifactPaths != []) ''

@@ -4,6 +4,7 @@
 
 ### Added
 
+- Publish web and desktop themes and set the environment default with Home Manager. The same module manages server preferences, client settings and keybindings.
 - Change how many runs remain in an active loop from the composer, the loop banner, or `/loop N`. The current run keeps its prompt.
 - Delegate a batch of tasks with a choice of one completion notification for the group or one per child. Only coordinators can delegate further.
 - Configure policy packs and managed Oh My Pi sessions to check model selection, effort, and usage. Paperclip can bind an implementation run to a signed task snapshot.
@@ -20,6 +21,7 @@
 
 ### Fixed
 
+- The `OPs` badge clears when Canix starts an operation, even if the operation never reports a result. It returns if Canix queues the operation for approval again.
 - Restoring a settled thread reveals it in the sidebar, even outside the folder preview.
 - Text selection in WebKit no longer highlights the gaps between blocks.
 - Capturing a checkpoint after a failed run preserves the failure status.
