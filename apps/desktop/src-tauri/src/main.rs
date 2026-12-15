@@ -100,12 +100,18 @@ fn guard_main_frame(webview: &webkit2gtk::WebView, origin: Url) {
 fn emit_window_state(
     window: &tauri::WebviewWindow,
     state: gtk::gdk::WindowState,
+    scale_factor: i32,
 ) -> tauri::Result<()> {
     use gtk::gdk::WindowState;
+    // Wry intercepts presses within 5 × the GTK scale factor of an undecorated
+    // window's edge before WebKit sees them. Leave two more units for aiming.
+    let maximized = state.contains(WindowState::MAXIMIZED);
+    let right_resize_inset = if maximized { 0 } else { 5 * scale_factor + 2 };
     window.emit(
         "canicode:window-state",
         serde_json::json!({
-            "maximized": state.contains(WindowState::MAXIMIZED),
+            "maximized": maximized,
+            "rightResizeInset": right_resize_inset,
             "fullscreen": state.contains(WindowState::FULLSCREEN),
         }),
     )
@@ -169,18 +175,23 @@ fn create_window(app: &AppHandle) -> Result<()> {
     {
         use gtk::{gdk::WindowState, prelude::WidgetExt};
         window.with_webview(move |webview| guard_main_frame(&webview.inner(), main_origin))?;
+        let gtk_window = window.gtk_window()?;
         let frame = window.clone();
-        window
-            .gtk_window()?
-            .connect_window_state_event(move |_, event| {
-                if event
-                    .changed_mask()
-                    .intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN)
-                {
-                    let _ = emit_window_state(&frame, event.new_window_state());
-                }
-                gtk::glib::Propagation::Proceed
-            });
+        gtk_window.connect_window_state_event(move |widget, event| {
+            if event
+                .changed_mask()
+                .intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN)
+            {
+                let _ = emit_window_state(&frame, event.new_window_state(), widget.scale_factor());
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        let frame = window.clone();
+        gtk_window.connect_scale_factor_notify(move |widget| {
+            if let Some(surface) = widget.window() {
+                let _ = emit_window_state(&frame, surface.state(), surface.scale_factor());
+            }
+        });
     }
     let badge_clear = window.clone();
     window.on_window_event(move |event| match event {
