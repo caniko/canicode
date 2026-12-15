@@ -2719,7 +2719,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             {
               readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
               readonly hasPrompt?: boolean;
-              readonly startSent?: boolean;
             }
           >(),
         );
@@ -8627,74 +8626,83 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
         );
 
-        const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(
-          function* (
-            turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
-            codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
-          ) {
-            const threadId = yield* getNativeThreadId(turnInput.providerThread);
-            // A thread can reach its first turn without ensureThread or resumeThread, like a fork.
-            if (!appThreadByNativeThread.has(threadId)) {
-              appThreadByNativeThread.set(threadId, turnInput.threadId);
-              yield* reportStartupPhase();
+        const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
+        ) {
+          const threadId = yield* getNativeThreadId(turnInput.providerThread);
+          // A thread can reach its first turn without ensureThread or resumeThread, like a fork.
+          if (!appThreadByNativeThread.has(threadId)) {
+            appThreadByNativeThread.set(threadId, turnInput.threadId);
+            yield* reportStartupPhase();
+          }
+          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
+          const withhold = withholdsCodexProjectStdio(turnInput.runtimePolicy, mcpSession);
+          const response = yield* readThreadConfig(turnInput.runtimePolicy.cwd, withhold);
+          const configuredReasoningSummary = response.config.model_reasoning_summary ?? undefined;
+          const stdioMcpServers = yield* codexStdioMcpConfig(response, withhold);
+          if (stdioMcpConfigChanged(threadId, stdioMcpServers)) {
+            // Loaded Codex threads keep their old stdio overrides across an in-place resume.
+            yield* unsubscribeNativeThread(threadId);
+            pinnedStdioMcpServers.delete(threadId);
+            yield* resumeNativeThread(threadId, stdioMcpServers, {
+              excludeTurns: true,
+              ...codexThreadRuntimeParams({
+                canicodeHome: serverConfig.baseDir,
+                threadId: turnInput.threadId,
+                mcpSession,
+                stdioMcpServers,
+                reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+              }),
+            }).pipe(withAppServerDeadline("thread/resume"));
+          }
+          const turnStartParams = yield* buildCodexTurnStartParams({
+            cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
+            models,
+            nativeThreadId: threadId,
+            codexInput,
+            runtimePolicy: turnInput.runtimePolicy,
+            modelSelection: turnInput.modelSelection,
+            hasT3Mcp: mcpSession !== undefined,
+            agentFeedback: turnInput.agentFeedback ?? "off",
+            browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
+            deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
+            subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
+            ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
+            ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+          });
+          yield* Ref.update(additionalContextByThread, (current) => {
+            const next = new Map(current);
+            if (turnStartParams.additionalContext)
+              next.set(threadId, turnStartParams.additionalContext);
+            else next.delete(threadId);
+            return next;
+          });
+          // Completion can remove the old context while turn/start is in flight.
+          const previousTurns = new Map([
+            ...(yield* Ref.get(settledTurns)),
+            ...(yield* Ref.get(activeTurns)),
+          ]);
+          const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0 };
+          const clearPending = Ref.update(pendingRootTurns, (current) => {
+            if (current.get(threadId) !== pendingTurn) return current;
+            const updated = new Map(current);
+            updated.delete(threadId);
+            return updated;
+          });
+          // Stop can cancel the caller, but only Codex knows whether it accepted the start.
+          // Keep the bounded request alive until its reply or session shutdown.
+          yield* Effect.gen(function* () {
+            // Even a rejected first start can be followed by an autonomous goal turn.
+            if (!rootProviderThreads.has(threadId)) {
+              rootProviderThreads.set(threadId, turnInput.providerThread);
             }
-            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-            const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const withhold = withholdsCodexProjectStdio(turnInput.runtimePolicy, mcpSession);
-            const response = yield* readThreadConfig(turnInput.runtimePolicy.cwd, withhold);
-            const configuredReasoningSummary = response.config.model_reasoning_summary ?? undefined;
-            const stdioMcpServers = yield* codexStdioMcpConfig(response, withhold);
-            if (stdioMcpConfigChanged(threadId, stdioMcpServers)) {
-              // Loaded Codex threads keep their old stdio overrides across an in-place resume.
-              yield* unsubscribeNativeThread(threadId);
-              pinnedStdioMcpServers.delete(threadId);
-              yield* resumeNativeThread(threadId, stdioMcpServers, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  canicodeHome: serverConfig.baseDir,
-                  threadId: turnInput.threadId,
-                  mcpSession,
-                  stdioMcpServers,
-                  reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
-                }),
-              }).pipe(withAppServerDeadline("thread/resume"));
-            }
-            const turnStartParams = yield* buildCodexTurnStartParams({
-              cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
-              models,
-              nativeThreadId: threadId,
-              codexInput,
-              runtimePolicy: turnInput.runtimePolicy,
-              modelSelection: turnInput.modelSelection,
-              hasT3Mcp: mcpSession !== undefined,
-              agentFeedback: turnInput.agentFeedback ?? "off",
-              browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
-              deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
-              subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
-              ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
-              ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
-            });
-            const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
-            yield* Ref.update(pendingRootTurns, (current) => {
-              const updated = new Map(current);
-              updated.set(threadId, pendingTurn);
-              return updated;
-            });
-            yield* Ref.update(additionalContextByThread, (current) => {
-              const next = new Map(current);
-              if (turnStartParams.additionalContext)
-                next.set(threadId, turnStartParams.additionalContext);
-              else next.delete(threadId);
-              return next;
-            });
-            // Completion can remove the old context while turn/start is in flight.
-            const previousTurns = new Map([
-              ...(yield* Ref.get(settledTurns)),
-              ...(yield* Ref.get(activeTurns)),
-            ]);
-            pendingTurn.startSent = true;
+            yield* Ref.update(pendingRootTurns, (current) =>
+              new Map(current).set(threadId, pendingTurn),
+            );
             const started = yield* client
-              .request("turn/start", turnStartParams)
+              .request("turn/start", turnStartParams, clearPending)
               .pipe(withAppServerDeadline("turn/start"));
             const previousTurn =
               previousTurns.get(started.turn.id) ??
@@ -8717,25 +8725,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               startedAt: codexTimestamp(started.turn.startedAt),
               waitForNativeStart: started.turn.startedAt === null,
             });
-          },
-          (effect, turnInput) =>
-            effect.pipe(
-              Effect.onExit((exit) =>
-                Effect.flatMap(getNativeThreadId(turnInput.providerThread), (threadId) =>
-                  Ref.update(pendingRootTurns, (current) => {
-                    const pending = current.get(threadId);
-                    if (pending?.turnInput !== turnInput) return current;
-                    // Codex may have accepted an interrupted turn/start; its late turn/started
-                    // must still register as this root turn so Stop can reach it.
-                    if (pending.startSent === true && Exit.hasInterrupts(exit)) return current;
-                    const updated = new Map(current);
-                    updated.delete(threadId);
-                    return updated;
-                  }),
-                ).pipe(Effect.ignore),
-              ),
-            ),
-        );
+          }).pipe(
+            Effect.ensuring(clearPending),
+            Effect.forkIn(scope, { startImmediately: true }),
+            Effect.flatMap(Fiber.join),
+          );
+        });
 
         /** Starts a turn and then activates its paused goal; Stop cancels activation. */
         const activateGoal = Effect.fnUntraced(function* (
