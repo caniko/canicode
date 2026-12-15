@@ -22,6 +22,7 @@
 
 ### Fixed
 
+- Scoped Oh My Pi coordinators can discover and call delegation tools when the client uses stateless MCP.
 - Restoring a settled thread reveals it in the sidebar, even outside the folder preview.
 - Text selection in WebKit no longer highlights the gaps between blocks.
 - Capturing a checkpoint after a failed run preserves the failure status.

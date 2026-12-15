@@ -79,6 +79,25 @@ const threadCaller = (threadId: ThreadId): McpInvocationContext.McpInvocationSco
   issuedAt: 0,
 });
 
+it("exposes only child orchestration to isolated coordinators", () => {
+  const caller = threadCaller(ThreadId.make("coordinator"));
+  const scope = {
+    ...caller,
+    thread: { ...caller.thread!, subagent: true, coordinator: true },
+    toolPolicy: "scoped-coordinator" as const,
+  };
+  for (const name of ["orchestrator_capabilities", "delegate_task", "task_status", "task_cancel"])
+    expect(McpToolAccess.allowsTool(scope, name)).toBe(true);
+  for (const name of [
+    "tool_call",
+    "t3_thread_send",
+    "request_secret",
+    "t3_operator_request",
+    "preview_open",
+  ])
+    expect(McpToolAccess.allowsTool(scope, name)).toBe(false);
+});
+
 const clientCaller = (
   access: McpInvocationContext.McpClientCaller["access"],
 ): McpInvocationContext.McpInvocationScope => ({

@@ -896,6 +896,46 @@ export const layer: Layer.Layer<
               : null;
         }
       }
+      let worker: ProviderAdapter.IsolatedDelegation | undefined;
+      if (projection.thread.lineage.relationshipToParent === "subagent") {
+        const admission = yield* (yield* eventSink.core)
+          .checkDelegatedRuntime(projection.thread.id)
+          .pipe(Effect.result);
+        if (admission._tag === "Failure") {
+          yield* settleStartFailure({
+            signal: "delegation-refused",
+            title: "Cannot start delegated task",
+            error: new Error(String(admission.failure)),
+          });
+          return;
+        }
+        worker = admission.success;
+        if (worker) {
+          const project = yield* projects.getById(projection.thread.projectId);
+          if (
+            paperclipPolicy ||
+            Option.isNone(project) ||
+            project.value.workspaceRoot !== worker.cwd ||
+            projection.thread.projectId !== worker.projectId ||
+            projection.thread.worktreePath !== null ||
+            projection.thread.runtimeMode !== "approval-required" ||
+            projection.thread.interactionMode !== worker.interactionMode ||
+            providerThread.driver !== "ohmypi" ||
+            run.providerInstanceId !== worker.instanceId ||
+            providerThread.providerInstanceId !== worker.instanceId ||
+            !modelSelectionsEqual(run.modelSelection, projection.thread.modelSelection) ||
+            providerMessage.attachments.length ||
+            providerMessage.text.trimStart().startsWith("/")
+          ) {
+            yield* settleStartFailure({
+              signal: "delegation-refused",
+              title: "Isolated delegation refused",
+              error: new Error("The requested turn does not match the admitted isolated worker."),
+            });
+            return;
+          }
+        }
+      }
       if (paperclipPolicy !== undefined) {
         const project = yield* projects.getById(projection.thread.projectId);
         const driverKind = yield* resolveDriverKind(
@@ -1055,7 +1095,9 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
+      const recreateResult = yield* Effect.result(
+        worker ? Effect.void : restoreMissingWorktree(projection.thread),
+      );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
         const { worktreePath } = projection.thread;
@@ -1076,8 +1118,9 @@ export const layer: Layer.Layer<
       }
       if (recreateResult.success !== undefined)
         yield* worktreeRestore.markSetupPending(recreateResult.success.worktreePath);
-      const recreated =
-        recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
+      const recreated = worker
+        ? undefined
+        : (recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread)));
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
         // Opening the setup terminal takes its own workspace lease.
@@ -1164,6 +1207,7 @@ export const layer: Layer.Layer<
         .resolve({
           thread: projection.thread,
           modelSelection: run.modelSelection,
+          ...(worker ? { isolatedDelegation: worker } : {}),
         })
         .pipe(Effect.result);
       if (resolvedPolicy._tag === "Failure") {
@@ -1253,16 +1297,18 @@ export const layer: Layer.Layer<
             .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
       );
       // Opening a session does not prompt the provider, so the workspace is still unchanged.
-      const baseline = yield* runExecution.forkBaseline({
-        appThread: projection.thread,
-        run,
-        checkpointScope,
-        sourceOrdinalWithinScope,
-      });
-      const brokenNativeThread = providerThread.status === "error";
-      // Opened without the broken native id, a session that was not live starts fresh.
+      const baseline = worker
+        ? Effect.void
+        : yield* runExecution.forkBaseline({
+            appThread: projection.thread,
+            run,
+            checkpointScope,
+            sourceOrdinalWithinScope,
+          });
+      // Isolated workers lose their entire native session store when the process exits.
+      const skipNativeResume = worker !== undefined || providerThread.status === "error";
       const opensFreshSession =
-        brokenNativeThread &&
+        skipNativeResume &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
@@ -1273,13 +1319,13 @@ export const layer: Layer.Layer<
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined
+          ...(worker || existingSessionProjection === undefined
             ? {}
             : { resumeFromSession: existingSessionProjection }),
-          ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
+          ...(providerThread.nativeThreadRef?.nativeId == null || skipNativeResume
             ? {}
             : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+          ...(worker || providerThread.nativeMetadata?.itemIdentityVersion === undefined
             ? {}
             : {
                 initialProviderItemIdentityVersion:
@@ -2194,10 +2240,11 @@ export const layer: Layer.Layer<
         if (rejectedHistory && (yield* hasPendingWork(providerThread))) {
           return yield* failForPendingWork;
         }
-        // A provider that cannot truncate rolls back into a fresh native session holding none of the kept turns.
+        // A replacement worker or a non-truncating rollback has no native history.
         const nativeSessionLacksKeptTurns =
-          !session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
-          nativeSessionMissesKeptTurns(projection, providerThread, run);
+          (worker !== undefined && opensFreshSession) ||
+          (!session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
+            nativeSessionMissesKeptTurns(projection, providerThread, run));
         // Dispatch prepares no import handoff for a session import: its history is in the native session.
         const importedNativeSession =
           projection.thread.historyOrigin === "v1_import" &&

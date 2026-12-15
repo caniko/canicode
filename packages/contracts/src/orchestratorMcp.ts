@@ -710,6 +710,20 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       /** Omitted when it only restates the id. */
       label: Schema.optional(Schema.String),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
+      readOnlyDelegation: Schema.optional(
+        Schema.Struct({
+          localOnly: Schema.Literal(true),
+          efforts: Schema.Array(Schema.String),
+          defaultEffort: Schema.String,
+        }),
+      ),
+      scopedDelegation: Schema.optional(
+        Schema.Struct({
+          localOnly: Schema.Literal(true),
+          efforts: Schema.Array(Schema.String),
+          defaultEffort: Schema.String,
+        }),
+      ),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
     }),

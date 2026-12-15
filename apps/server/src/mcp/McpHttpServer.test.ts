@@ -5,7 +5,9 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { expect, it } from "@effect/vitest";
-import { NodeHttpServer } from "@effect/platform-node";
+import { NodeHttpClient, NodeHttpServer } from "@effect/platform-node";
+import { coordinatorRelay } from "@t3tools/provider-ohmypi/testing";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -33,7 +35,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { TestClock } from "effect/testing";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import { McpClient, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
@@ -791,13 +793,13 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
   Effect.scoped(
     Effect.gen(function* () {
       const token = "providerTokenWithoutDots";
-      const scope: McpInvocationContext.McpInvocationScope = {
+      const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: "provider-session",
         thread: {
           threadId: ThreadId.make("thread-provider"),
           providerSessionId: "provider-session",
-          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("ohmypi"),
         },
         client: undefined,
         capabilities: new Set(["orchestration"]),
@@ -820,12 +822,7 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (presented) =>
-              Effect.succeed(
-                presented === token
-                  ? (scope as McpInvocationContext.McpThreadInvocationScope)
-                  : undefined,
-              ),
+            resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
           }),
         ),
       );
@@ -887,6 +884,32 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
       expect(tools.result.tools).toEqual(
         expect.arrayContaining([expect.objectContaining({ name: "probe" })]),
       );
+
+      // The scoped Linux coordinator reaches this same endpoint through a private socket.
+      // Discovery needs Mcp-Method; calling the advertised tool also needs Mcp-Name.
+      if (HostProcess.Platform.defaultValue() === "linux") {
+        const { address } = yield* HttpServer.HttpServer;
+        if (!NetAddress.isInetAddress(address)) throw new Error("Expected a TCP test server");
+        const socketPath = yield* coordinatorRelay(yield* FileSystem.FileSystem, {
+          ...scope.thread,
+          environmentId,
+          endpoint: `http://127.0.0.1:${address.port}/mcp`,
+          authorizationHeader: `Bearer ${token}`,
+          browserToolsAvailable: false,
+          scopedCoordinator: true,
+        });
+        const context = yield* McpClient.layerHttp({
+          name: "test-coordinator",
+          version: "1.0.0",
+          url: "http://localhost/mcp",
+          protocol: McpProtocol.v2026_07_28,
+        }).pipe(Layer.provide(NodeHttpClient.layerUndiciOptions({ socketPath })), Layer.build);
+        const client = Context.get(context, McpClient.McpClient);
+        const probe = (yield* client.listTools()).find((tool) => tool.name === "probe");
+        if (!probe) throw new Error("Coordinator could not discover probe");
+        const result = yield* client.callTool({ tool: probe, arguments: {} });
+        expect(result.structuredContent).toEqual({ ok: true });
+      }
 
       // The Go MCP SDK sends this without request metadata, though 2026-07-28 does not define it.
       const rootsChanged = (
