@@ -717,6 +717,13 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
           defaultEffort: Schema.String,
         }),
       ),
+      scopedDelegation: Schema.optional(
+        Schema.Struct({
+          localOnly: Schema.Literal(true),
+          efforts: Schema.Array(Schema.String),
+          defaultEffort: Schema.String,
+        }),
+      ),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
     }),

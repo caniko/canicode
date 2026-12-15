@@ -94,7 +94,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Child gets `task` only, no parent history. No secrets. Other project: `target.projectId`. New checkout: `isolation:'worktree'`. Only `readOnlyDelegation` models accept `writeScope:{isolation:'read_only',paths:[]}`. Keep `taskId` for status and cancellation.",
+    "Child gets `task` only. No secrets. Other project: `target.projectId`. New checkout: `isolation:'worktree'`. `scopedDelegation`: shared_workspace paths or read_only:[]; `readOnlyDelegation`: read_only:[] only. Keep `taskId`.",
   parameters: Schema.Struct({
     ...OrchestratorMcpDelegateTaskInput.fields,
     task: Schema.optional(OrchestratorMcpDelegateTaskInput.fields.task),

@@ -56,6 +56,11 @@ export const isOperatorRequestTool = (name: string): boolean =>
 export function allowsTool(scope: McpInvocationContext.McpInvocationScope, name: string): boolean {
   if (name === "delegate_task" && scope.thread?.subagent && !scope.thread.coordinator) return false;
   switch (scope.toolPolicy) {
+    case "scoped-coordinator":
+      return (
+        scope.thread?.coordinator === true &&
+        ["orchestrator_capabilities", "delegate_task", "task_status", "task_cancel"].includes(name)
+      );
     case "operator-request-create":
       return name === "t3_operator_request";
     case "wrapped":

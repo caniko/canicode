@@ -896,7 +896,7 @@ export const layer: Layer.Layer<
               : null;
         }
       }
-      let worker: ProviderAdapter.ReadOnlyDelegation | undefined;
+      let worker: ProviderAdapter.IsolatedDelegation | undefined;
       if (projection.thread.lineage.relationshipToParent === "subagent") {
         const admission = yield* (yield* eventSink.core)
           .checkDelegatedRuntime(projection.thread.id)
@@ -929,8 +929,8 @@ export const layer: Layer.Layer<
           ) {
             yield* settleStartFailure({
               signal: "delegation-refused",
-              title: "Read-only delegation refused",
-              error: new Error("The requested turn does not match the admitted read-only worker."),
+              title: "Isolated delegation refused",
+              error: new Error("The requested turn does not match the admitted isolated worker."),
             });
             return;
           }
@@ -1207,7 +1207,7 @@ export const layer: Layer.Layer<
         .resolve({
           thread: projection.thread,
           modelSelection: run.modelSelection,
-          ...(worker ? { readOnlyDelegation: worker } : {}),
+          ...(worker ? { isolatedDelegation: worker } : {}),
         })
         .pipe(Effect.result);
       if (resolvedPolicy._tag === "Failure") {

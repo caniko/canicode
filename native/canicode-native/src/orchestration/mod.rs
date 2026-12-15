@@ -8,12 +8,19 @@ pub fn validate_batch<'a>(caller: &Role, depth: u32, children: impl IntoIterator
     if !matches!((caller, depth), (Role::Main, 0) | (Role::Coordinator, 1)) { return Err("DELEGATION_DENIED"); }
     let mut keys = HashSet::new();
     let mut shared_paths: Vec<(String, &str)> = vec![];
-    let mut coordinator = false;
+    let mut scoped_coordinator = None;
     for (key, role, scope) in children {
         if key.trim().is_empty() || !keys.insert(key) || keys.len() > 32 { return Err("INVALID_CHILD"); }
-        if matches!(role, Role::Main) || (depth == 1 && *role != Role::Leaf)
-            || (*role == Role::Coordinator && (depth != 0 || std::mem::replace(&mut coordinator, true))) {
+        let verifier = *role == Role::Reviewer && scope.isolation == Isolation::ReadOnly;
+        if matches!(role, Role::Main) || (depth == 1 && *role != Role::Leaf && !verifier) {
             return Err("DELEGATION_DENIED");
+        }
+        if *role == Role::Coordinator {
+            let scoped = scope.isolation == Isolation::SharedWorkspace
+                && scope.paths.iter().all(|p| p.trim_end_matches('/') != ".");
+            if scoped_coordinator.replace(scoped).is_some_and(|prior| !prior || !scoped) {
+                return Err("DELEGATION_DENIED");
+            }
         }
         if scope.paths.len() > 128 || (scope.isolation == Isolation::ReadOnly && !scope.paths.is_empty()) ||
             (scope.isolation == Isolation::SharedWorkspace && scope.paths.is_empty()) { return Err("INVALID_WRITE_SCOPE"); }
@@ -154,6 +161,24 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn scoped_coordinators_can_delegate_only_leaves_and_read_only_verifiers() {
+        let a = WriteScope { isolation: Isolation::SharedWorkspace, paths: vec!["sorter".into()] };
+        let b = WriteScope { isolation: Isolation::SharedWorkspace, paths: vec!["crates".into()] };
+        let root = WriteScope { isolation: Isolation::SharedWorkspace, paths: vec![".".into()] };
+        let read = WriteScope { isolation: Isolation::ReadOnly, paths: vec![] };
+        let pair = |second| validate_batch(&Role::Main, 0, [
+            ("a", &Role::Coordinator, &a), ("b", &Role::Coordinator, second),
+        ]);
+        assert_eq!(pair(&b), Ok(()));
+        assert_eq!(pair(&root), Err("DELEGATION_DENIED"));
+        assert_eq!(pair(&a), Err("WRITE_SCOPE_CONFLICT"));
+        let nested = |role, scope| validate_batch(&Role::Coordinator, 1, [("child", role, scope)]);
+        assert_eq!(nested(&Role::Reviewer, &read), Ok(()));
+        assert_eq!(nested(&Role::Reviewer, &b), Err("DELEGATION_DENIED"));
+        assert_eq!(nested(&Role::Coordinator, &a), Err("DELEGATION_DENIED"));
     }
 
     #[test]

@@ -37,7 +37,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import type { Child } from "./CoreLedger.ts";
+import { digest, type Child } from "./CoreLedger.ts";
 
 const layer = EventSink.layer.pipe(
   Layer.provideMerge(
@@ -148,6 +148,63 @@ const rig = Effect.gen(function* () {
   };
   return { sink, sql, core, db, time, threadId, runId, finish, capture };
 });
+
+it.effect("only isolated coordinators can reserve scoped leaves and read-only reviewers", () =>
+  Effect.gen(function* () {
+    const { sql, core } = yield* rig;
+    const bound = (key: string, role: Child["role"], projectId: string, paths: string[]): Child => {
+      const scope: Child["scope"] = {
+        isolation: paths.length ? "shared_workspace" : "read_only",
+        paths,
+      };
+      const worker: NonNullable<Child["worker"]> = {
+        version: 1,
+        threadId: key,
+        projectId,
+        cwd: `/owned/${projectId}`,
+        directoryId: projectId,
+        launcher: "/bin/omp-scoped",
+        instanceId: "ohmypi",
+        model: "astra",
+        effort: "medium",
+        interactionMode: "default",
+        scope: { role, mounts: paths.map((path) => ({ path, identity: path })) },
+      };
+      return { ...child(key), role, scope, worker, permissions: digest({ scope, worker }) };
+    };
+    const coordinator = bound("a", "coordinator", "janus", ["sorter"]);
+    const sibling = bound("b", "coordinator", "sorrel", ["crates"]);
+    yield* core.reserve(batch(coordinator, sibling));
+    yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key='launch:a'`;
+    const nested = (...items: Child[]) => ({ ...batch(...items), id: "inside", parent: "a" });
+    for (const denied of [
+      child("unbound"),
+      bound("other", "leaf", "sorrel", ["sorter"]),
+      bound("prefix", "leaf", "janus", ["sorter-other"]),
+      bound("nested", "coordinator", "janus", ["sorter"]),
+      bound("writer", "reviewer", "janus", ["sorter"]),
+    ]) {
+      assert.include(String(yield* Effect.flip(core.reserve(nested(denied)))), "DELEGATION_DENIED");
+    }
+    yield* core.reserve(
+      nested(
+        bound("impl", "leaf", "janus", ["sorter/src"]),
+        bound("audit", "reviewer", "janus", []),
+      ),
+    );
+    yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key='launch:audit'`;
+    assert.deepEqual((yield* core.checkDelegatedRuntime("audit"))?.scope, {
+      role: "reviewer",
+      mounts: [],
+    });
+    yield* sql`UPDATE core_outbox SET payload_json=json_set(payload_json,'$.worker.scope.role','leaf')
+      WHERE action_key='launch:audit'`;
+    assert.include(
+      String(yield* Effect.flip(core.checkDelegatedRuntime("audit"))),
+      "WRITE_SCOPE_UNSUPPORTED",
+    );
+  }).pipe(Effect.provide(layer)),
+);
 
 it.effect("H3-03 persists semantic state only at a ready workspace boundary", () =>
   Effect.gen(function* () {

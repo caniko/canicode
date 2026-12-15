@@ -1275,6 +1275,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     instanceIds: ReadonlyArray<ProviderInstanceId>,
     drivers?: ReadonlyMap<ProviderInstanceId, ProviderDriverKind>,
     readOnlyProfile?: ProviderAdapter.ProviderAdapterV2["Service"]["readOnlyProfile"],
+    scopedProfile?: ProviderAdapter.ProviderAdapterV2["Service"]["scopedProfile"],
   ) =>
     Layer.succeed(
       ProviderAdapterRegistry.ProviderAdapterRegistryV2,
@@ -1285,7 +1286,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             ? Effect.succeed({
                 instanceId,
                 driver: drivers?.get(instanceId),
-                ...(drivers?.get(instanceId) === "ohmypi" ? { readOnlyProfile } : {}),
+                ...(drivers?.get(instanceId) === "ohmypi"
+                  ? { readOnlyProfile, scopedProfile }
+                  : {}),
               } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
@@ -4049,7 +4052,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
-  function delegatedOptions(pack?: string) {
+  function delegatedOptions(pack?: string, scoped = false) {
     const native = pack
       ? CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false })
       : Layer.empty;
@@ -4079,6 +4082,15 @@ describe("OrchestratorMcpService provider resolution", () => {
           model: "openai/gpt-6.3-astra",
           options: [{ id: "thinking", value: "high" }],
         } as const;
+        const astra = {
+          ...primary,
+          model: "openai-codex/gpt-6.3-astra",
+          options: [{ id: "thinking", value: "xhigh" }],
+        } as const;
+        const projects = [
+          { id: ProjectId.make("sorter"), paths: ["generative-spike-sorter"] },
+          { id: ProjectId.make("renderer"), paths: ["crates/io", "crates/render", "Cargo.toml"] },
+        ];
         const inherited = {
           instanceId: codexInstanceId,
           model: "gpt-5.4",
@@ -4089,6 +4101,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         } as const;
         const override = [{ id: "reasoningEffort", value: "medium" }] as const;
         const cases = [
+          { name: "scoped coordinators", target: {}, parent: astra, expected: astra },
           {
             name: "partial override",
             target: { options: override },
@@ -4209,6 +4222,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
         ] as const;
         for (const testCase of cases) {
+          if ((testCase.name === "scoped coordinators") !== scoped) continue;
           if ("commissioned" in testCase !== !!pack) continue;
           const commands: Array<unknown> = [];
           let disabledAtDispatch = false;
@@ -4295,7 +4309,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
               {
                 ...providerSnapshot({ instanceId: ompId, driver: ompDriver }),
-                models: [primary.model, neon].map((slug) => ({
+                models: [primary.model, neon, astra.model].map((slug) => ({
                   slug,
                   name: slug,
                   isCustom: false,
@@ -4309,6 +4323,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                           { id: "low", label: "Low" },
                           { id: "medium", label: "Medium" },
                           { id: "high", label: "High" },
+                          { id: "xhigh", label: "Extra High" },
                         ],
                       },
                     ],
@@ -4374,12 +4389,22 @@ describe("OrchestratorMcpService provider resolution", () => {
               [codexInstanceId, peerId, antigravityId, claudeId, ompId],
               new Map([[ompId, ompDriver]]),
               pack ? undefined : Effect.succeed(profile),
+              pack
+                ? undefined
+                : Effect.succeed({
+                    ...profile,
+                    launcher: "/nix/store/test-omp-scoped/bin/omp-scoped",
+                    model: astra.model,
+                    efforts: ["medium", "high", "xhigh"],
+                  }),
             ),
             Layer.mock(ProjectService.ProjectService)({
               getById: (id) =>
                 id === targetProject
                   ? Effect.succeedSome({ id, workspaceRoot: root } as never)
-                  : Effect.succeedNone,
+                  : projects.some((project) => project.id === id)
+                    ? Effect.succeedSome({ id, workspaceRoot: `${root}/${id}` } as never)
+                    : Effect.succeedNone,
             }),
             Layer.mock(SecretRequests.SecretRequests)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -4388,6 +4413,64 @@ describe("OrchestratorMcpService provider resolution", () => {
           yield* Effect.gen(function* () {
             const service = yield* OrchestratorMcpService.OrchestratorMcpService;
             const capabilities = yield* service.capabilities(scope);
+            if (testCase.name === "scoped coordinators") {
+              const children = projects.map(({ id, paths }) => ({
+                childKey: String(id),
+                task: "Coordinate",
+                role: "coordinator" as const,
+                target: { projectId: id },
+                isolation: "shared" as const,
+                writeScope: { isolation: "shared_workspace" as const, paths },
+              }));
+              for (const { id, paths } of projects) {
+                yield* fs.makeDirectory(`${root}/${id}/.git`, { recursive: true });
+                for (const path of paths) {
+                  if (path === "Cargo.toml") yield* fs.writeFileString(`${root}/${id}/${path}`, "");
+                  else yield* fs.makeDirectory(`${root}/${id}/${path}`, { recursive: true });
+                }
+              }
+              const model = capabilities.providers
+                .find((p) => p.providerInstanceId === ompId)
+                ?.models.find((m) => m.id === astra.model);
+              assert.equal(model?.scopedDelegation?.localOnly, true);
+              for (const path of [".git", "../sorter", "missing", "crates/../io"]) {
+                const refusal = yield* Effect.flip(
+                  service.delegateTask(scope, {
+                    task: "Delegate",
+                    children: [
+                      children[0]!,
+                      {
+                        ...children[1]!,
+                        writeScope: { isolation: "shared_workspace", paths: [path] },
+                      },
+                    ],
+                  }),
+                );
+                assert.equal(refusal.code, "capability_denied");
+              }
+              assert.deepEqual(commands, []);
+              assert.deepEqual(yield* sql`SELECT task_id FROM core_task`, []);
+              yield* service.delegateTask(scope, {
+                task: "Delegate",
+                children,
+                clientRequestId: "paired",
+              });
+              assert.equal(commands.length, 2);
+              for (const [i, command] of commands.entries()) {
+                const { commandId } = command as { commandId: CommandId };
+                const id = derive.delegatedTaskThread({ commandId });
+                yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key=${`launch:${id}`}`;
+                const binding = yield* (yield* core).checkDelegatedRuntime(id);
+                assert.equal(binding?.projectId, projects[i]!.id);
+                assert.equal(binding?.effort, "xhigh");
+                assert.equal(binding?.scope?.role, "coordinator");
+                assert.deepEqual(
+                  binding?.scope?.mounts.map((m) => m.path),
+                  projects[i]!.paths,
+                );
+              }
+              return;
+            }
             assert.deepEqual(
               capabilities.inheritedOptions,
               "commissioned" in testCase ? primary.options : inherited.options,
@@ -4506,7 +4589,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 if (role === "research") {
                   yield* sql`UPDATE core_work_item SET write_scope_json=${JSON.stringify(whole)} WHERE active_task_id=${id}`;
                 } else {
-                  yield* sql`UPDATE core_outbox SET payload_json=json_set(payload_json,'$.readOnly.cwd','/other') WHERE action_key=${`launch:${id}`}`;
+                  yield* sql`UPDATE core_outbox SET payload_json=json_set(payload_json,'$.worker.cwd','/other') WHERE action_key=${`launch:${id}`}`;
                 }
                 assert.include(
                   String(yield* Effect.flip(sink.checkDelegatedRuntime(id))),
@@ -4579,6 +4662,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
       );
   }
+
+  it.effect(
+    "admits isolated coordinators atomically on two registered projects",
+    delegatedOptions(undefined, true),
+  );
 
   it.effect(
     "inherits delegated options, merges overrides, and resets on explicit clearing or a new target",

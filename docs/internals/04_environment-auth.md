@@ -149,11 +149,20 @@ any file the server's OS user can read (for example, artifacts an agent writes i
 or a folder a worktree links in from outside it). Writes stay inside the workspace root, symlinks
 included; see [`WorkspaceFileSystem.ts`](../../apps/server/src/workspace/WorkspaceFileSystem.ts).
 
-`delegate_task` accepts `writeScope: {isolation: "read_only", paths: []}` only for local projects
-and models that advertise `readOnlyDelegation`. The host must provide a private OMP launcher and
-an allowed project root. The worker sees the selected checkout read-only, without host tools or MCP
-credentials. A changed checkout or unavailable launcher stops the task. Path-limited writes remain
-unsupported. Plan mode, approval prompts and separate worktrees do not enforce read-only access.
+For local projects, `delegate_task` accepts `writeScope: {isolation: "read_only", paths: []}`
+on models that advertise `readOnlyDelegation` or `scopedDelegation`. The host must provide a
+private OMP launcher and an allowed project root. Plan mode, approval prompts and separate
+worktrees do not enforce read-only access.
+
+`scopedDelegation` also accepts `shared_workspace` with existing, project-relative files or
+directories. The launcher mounts the checkout read-only and grants writes only to the listed
+paths. A changed checkout, changed mount or unavailable launcher stops the task. Select a
+directory if the editor needs to replace files by renaming them.
+
+Coordinators can run together on distinct projects. Each can delegate implementation within its
+own scope and request read-only verification in the same project. Its private relay exposes only
+capability discovery, delegation, task status and cancellation. Implementers and reviewers get
+no relay. Workers never receive the host's MCP credentials.
 
 Paperclip uses a separate, signed, single-run launch. The signature domain differs so an older
 server cannot silently discard the sandbox scope. The host launcher must enforce checkout access
