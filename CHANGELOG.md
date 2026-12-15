@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- On Linux, clicking or dragging the right scrollbar no longer resizes the window.
 - The `OPs` badge clears when Canix starts an operation, even if the operation never reports a result. It returns if Canix queues the operation for approval again.
 - Restoring a settled thread reveals it in the sidebar, even outside the folder preview.
 - Text selection in WebKit no longer highlights the gaps between blocks.
