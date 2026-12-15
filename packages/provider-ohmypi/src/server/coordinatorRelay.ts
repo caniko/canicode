@@ -6,7 +6,7 @@ import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcp
 import { OmpProcessError } from "./process.ts";
 
 // The private network namespace has no host loopback. Keep the bearer on this
-// side of a per-session socket; never proxy an agent-supplied route or headers.
+// side of a per-session socket; allow only MCP routing and session headers.
 export const coordinatorRelay = Effect.fn("omp.coordinatorRelay")(function* (
   fs: FileSystem.FileSystem,
   session: McpProviderSessionConfig,
@@ -32,7 +32,13 @@ export const coordinatorRelay = Effect.fn("omp.coordinatorRelay")(function* (
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
     };
-    for (const key of ["mcp-session-id", "mcp-protocol-version", "last-event-id"]) {
+    for (const key of [
+      "mcp-session-id",
+      "mcp-protocol-version",
+      "mcp-method",
+      "mcp-name",
+      "last-event-id",
+    ]) {
       const value = request.headers[key];
       if (typeof value === "string") headers[key] = value;
     }
