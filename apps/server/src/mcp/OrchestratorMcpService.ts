@@ -1,4 +1,5 @@
 import { digest, isUnrestrictedWriteScope, type Child } from "../orchestration-v2/CoreLedger.ts";
+import type { ReadOnlyProfile } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   CommandId,
   ProviderDriverKind,
@@ -2029,6 +2030,15 @@ const make = Effect.gen(function* () {
   });
 
   const loadProviders = providerRegistry.getProviders;
+  const readOnlyProfile = Effect.fnUntraced(function* (instanceId: ModelSelection["instanceId"]) {
+    const adapter = yield* providerAdapters.get(instanceId).pipe(Effect.option);
+    if (
+      Option.isSome(adapter) &&
+      adapter.value.driver === "ohmypi" &&
+      adapter.value.readOnlyProfile
+    )
+      return yield* adapter.value.readOnlyProfile;
+  });
 
   /** The folder the composer's model picker scans for this thread. */
   const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
@@ -3671,6 +3681,20 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const readOnlyProfiles = new Map<string, ReadOnlyProfile>();
+      if (
+        parent?.thread.paperclipPolicy === undefined &&
+        !scope.thread?.subagent &&
+        Object.hasOwn(threadLaunch, "core") &&
+        threadLaunch.core
+      ) {
+        for (const provider of machineProviders) {
+          if (provider.driver !== "ohmypi" || !provider.enabled) continue;
+          const profile = yield* readOnlyProfile(provider.instanceId);
+          if (profile && provider.models.some((model) => model.slug === profile.model))
+            readOnlyProfiles.set(provider.instanceId, profile);
+        }
+      }
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3724,8 +3748,18 @@ const make = Effect.gen(function* () {
               ? []
               : listed.map((model) => {
                   const options = model.capabilities?.optionDescriptors ?? [];
+                  const profile = readOnlyProfiles.get(provider.instanceId);
                   return {
                     id: model.slug,
+                    ...(profile?.model === model.slug
+                      ? {
+                          readOnlyDelegation: {
+                            localOnly: true as const,
+                            efforts: profile.efforts,
+                            defaultEffort: profile.defaultEffort,
+                          },
+                        }
+                      : {}),
                     ...(model.name.toLowerCase() === model.slug.toLowerCase()
                       ? {}
                       : { label: model.name }),
@@ -3793,15 +3827,25 @@ const make = Effect.gen(function* () {
             "Expected 1–32 asynchronous children and a durable delegation service.",
           );
         }
-        if (
-          (request.writeScope && !isUnrestrictedWriteScope(request.writeScope)) ||
-          batch?.some((child) => child.writeScope && !isUnrestrictedWriteScope(child.writeScope))
-        ) {
-          return yield* failure(
+        const cannotEnforce = () =>
+          failure(
             "capability_denied",
-            "The provider cannot enforce a read-only or path-restricted delegation.",
+            "The provider cannot enforce a read-only or path-restricted delegation. Use an advertised local readOnlyDelegation profile with paths: [].",
           );
-        }
+        const unsupported = (scope: OrchestratorMcpDelegateTaskInput["writeScope"]) =>
+          scope &&
+          !isUnrestrictedWriteScope(scope) &&
+          (scope.isolation !== "read_only" || scope.paths.length !== 0);
+        if (
+          unsupported(request.writeScope) ||
+          batch?.some(
+            (child) =>
+              unsupported(child.writeScope) ||
+              (request.writeScope?.isolation === "read_only" &&
+                child.writeScope?.isolation !== "read_only"),
+          )
+        )
+          return yield* cannotEnforce();
         const dispatchKey = yield* requestKey(request.clientRequestId);
         const prepare = Effect.fn("OrchestratorMcpService.prepareChild")(function* (
           input: OrchestratorMcpDelegateTaskInput,
@@ -3816,6 +3860,25 @@ const make = Effect.gen(function* () {
             input.target === undefined
               ? undefined
               : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          const readOnly = input.writeScope?.isolation === "read_only";
+          if (
+            readOnly &&
+            (!core ||
+              nested ||
+              parent.thread.paperclipPolicy !== undefined ||
+              environmentId !== undefined ||
+              input.isolation === "worktree" ||
+              input.grantRef ||
+              input.role === "coordinator" ||
+              !input.target?.providerInstanceId ||
+              !input.target.model ||
+              (input.runtimeMode &&
+                input.runtimeMode !== "inherit" &&
+                input.runtimeMode !== "approval-required") ||
+              (input.target.options?.length ?? 0) > 1 ||
+              input.target.options?.some(({ id }) => id !== "thinking"))
+          )
+            return yield* cannotEnforce();
           if (input.target !== undefined && environmentId !== undefined) {
             if (
               batch ||
@@ -3923,20 +3986,66 @@ const make = Effect.gen(function* () {
           }
           const isRetryOfAcceptedDelegation =
             !scoped && (yield* threadManagement.hasReceipt(commandId));
-          if (batch && isRetryOfAcceptedDelegation) {
+          const childId = derive.delegatedTaskThread({ commandId });
+          if (
+            isRetryOfAcceptedDelegation &&
+            (batch ||
+              readOnly ||
+              (core && (yield* core.hasRestrictedScope(childId).pipe(Effect.mapError(refusal)))))
+          ) {
             if (!core) return yield* failure("capability_denied", "RECONCILIATION_REQUIRED");
-            const child = yield* core
-              .accepted(derive.delegatedTaskThread({ commandId }), input)
-              .pipe(Effect.mapError(refusal));
+            const child = yield* core.accepted(childId, input).pipe(Effect.mapError(refusal));
             return {
-              child,
+              child: batch ? child : undefined,
               launch: readAcceptedTask(scope, derive.delegatedTaskNode({ commandId }), input),
             };
           }
           const project =
-            crossProject && !isRetryOfAcceptedDelegation
+            (crossProject || readOnly) && !isRetryOfAcceptedDelegation
               ? yield* requireProject(projectId)
               : undefined;
+          const bindWorker = Effect.fnUntraced(function* () {
+            if (!readOnly) return;
+            const instanceId = input.target?.providerInstanceId;
+            const profile = instanceId && (yield* readOnlyProfile(instanceId));
+            const fs = Option.getOrUndefined(fileSystemOption);
+            const cwd = project?.workspaceRoot;
+            if (
+              !profile ||
+              !fs ||
+              !cwd ||
+              (!crossProject && parent.thread.worktreePath !== null) ||
+              (cwd !== profile.root && !cwd.startsWith(`${profile.root}/`)) ||
+              (yield* fs.realPath(cwd).pipe(Effect.option)).pipe(Option.getOrUndefined) !== cwd ||
+              profile.model !== input.target?.model
+            )
+              return yield* cannotEnforce();
+            const effort = input.target.options?.[0]?.value ?? profile.defaultEffort;
+            const meta = yield* fs.stat(cwd).pipe(Effect.mapError(cannotEnforce));
+            if (
+              meta.type !== "Directory" ||
+              Option.isNone(meta.ino) ||
+              typeof effort !== "string" ||
+              !profile.efforts.includes(effort)
+            )
+              return yield* cannotEnforce();
+            return {
+              version: 1 as const,
+              threadId: childId,
+              projectId,
+              cwd,
+              directoryId: `${meta.dev}:${meta.ino.value}`,
+              launcher: profile.launcher,
+              instanceId,
+              model: profile.model,
+              effort,
+              interactionMode: yield* resolveInteractionMode(
+                parent.thread.interactionMode,
+                input.interactionMode,
+              ),
+            };
+          });
+          const worker = yield* bindWorker();
           const role =
             input.role === "coordinator"
               ? "coordinator"
@@ -3968,8 +4077,19 @@ const make = Effect.gen(function* () {
               : undefined;
           const plannedTarget = autoPolicy
             ? { ...input.target, model: autoPolicy.admission.plan.model }
-            : input.target;
+            : worker
+              ? { ...input.target, options: [{ id: "thinking", value: worker.effort }] }
+              : input.target;
           const resolveChild = Effect.fn("OrchestratorMcpService.resolveChild")(function* () {
+            // The sandbox does not inherit direnv or workspace-defined provider models.
+            if (worker)
+              return yield* resolveTarget({
+                parent,
+                target: plannedTarget,
+                requireUnambiguousModel: true,
+                providers: yield* loadProviders,
+                skipInheritedEffort: true,
+              });
             return yield* resolveTargetRechecking({
               parent,
               target: plannedTarget,
@@ -4003,7 +4123,11 @@ const make = Effect.gen(function* () {
           }
           const runtimeMode = isRetryOfAcceptedDelegation
             ? parent.thread.runtimeMode
-            : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode, target);
+            : yield* resolveRuntimeMode(
+                parent.thread.runtimeMode,
+                worker ? "approval-required" : input.runtimeMode,
+                target,
+              );
           const interactionMode = isRetryOfAcceptedDelegation
             ? parent.thread.interactionMode
             : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
@@ -4086,6 +4210,16 @@ const make = Effect.gen(function* () {
             return yield* failure("capability_denied", "AMBIGUOUS_EFFORT");
           const effort = ProviderRegistry.delegationEffort(target.driver, efforts?.[0]);
           if (
+            worker &&
+            (target.driver !== "ohmypi" ||
+              selection.instanceId !== worker.instanceId ||
+              selection.model !== worker.model ||
+              selection.options?.length !== 1 ||
+              selection.options[0]?.id !== "thinking" ||
+              effort !== worker.effort)
+          )
+            return yield* cannotEnforce();
+          if (
             typeof effort !== "string" ||
             (!isRetryOfAcceptedDelegation &&
               (effort === "max" || effort === "persistent") &&
@@ -4118,7 +4252,7 @@ const make = Effect.gen(function* () {
           )
             return yield* failure("capability_denied", "UNVERIFIED_ROUTE");
           const child: Child = {
-            id: derive.delegatedTaskThread({ commandId }),
+            id: childId,
             node: derive.delegatedTaskNode({ commandId }),
             key: input.childKey ?? key,
             route: policy?.admission.plan.route ?? digest([selection.instanceId, selection.model]),
@@ -4126,12 +4260,15 @@ const make = Effect.gen(function* () {
             role,
             effort,
             grant: input.grantRef ?? null,
-            permissions: digest({
-              projectId,
-              runtimeMode,
-              interactionMode,
-              scope: input.writeScope,
-            }),
+            ...(worker ? { readOnly: worker } : {}),
+            permissions: worker
+              ? digest({ scope: input.writeScope, worker })
+              : digest({
+                  projectId,
+                  runtimeMode,
+                  interactionMode,
+                  scope: input.writeScope,
+                }),
             capability: digest({ selection, modes: target.supportedRuntimeModes }),
             scope:
               input.writeScope ??
@@ -4147,6 +4284,7 @@ const make = Effect.gen(function* () {
               if (core && !isRetryOfAcceptedDelegation) {
                 const live = yield* resolveChild();
                 if (
+                  (worker && digest(yield* bindWorker()) !== digest(worker)) ||
                   live.driver !== target.driver ||
                   digest({ selection: live.modelSelection, modes: live.supportedRuntimeModes }) !==
                     child.capability

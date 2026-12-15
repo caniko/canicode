@@ -94,6 +94,68 @@ it.live("rejects changes to a bound wire selection before ACP reconfiguration", 
   ),
 );
 
+it.live(
+  "never falls back to interactive OMP for a missing or instance-supplied read-only launcher",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const instanceId = ProviderInstanceId.make("ohmypi");
+      const threadId = ThreadId.make("isolated");
+      const model = "antigravity/gemini-4-neon";
+      const launcher = `/nix/store/${"a".repeat(32)}-omp-read-only/bin/omp-read-only`;
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId,
+        settings: yield* decodeSettings({}),
+        environment: {
+          HOME: cwd,
+          CANICODE_OMP_READ_ONLY_LAUNCHER: launcher,
+          CANICODE_OMP_READ_ONLY_ROOT: cwd,
+        },
+        hostEnvironment: { HOME: cwd },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(cwd))));
+      expect(yield* adapter.readOnlyProfile).toBeUndefined();
+      const error = yield* Effect.flip(
+        adapter.openSession({
+          providerSessionId: ProviderSessionId.make("isolated-omp"),
+          threadId,
+          modelSelection: { instanceId, model, options: [{ id: "thinking", value: "high" }] },
+          runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd,
+            disableNativeSubagents: true,
+            requireExactModelSelection: true,
+            readOnlyDelegation: {
+              version: 1,
+              threadId,
+              projectId: "project",
+              instanceId,
+              cwd,
+              directoryId: "1:2",
+              model,
+              effort: "high",
+              launcher,
+              interactionMode: "default",
+            },
+          }),
+        }),
+      );
+      expect(JSON.stringify(error)).toContain(
+        "Read-only delegation requires a fresh, isolated provider launch",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+);
+
 it.live("refuses Paperclip launches without an isolated launcher or a signed scope", () =>
   Effect.gen(function* () {
     const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();

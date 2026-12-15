@@ -528,6 +528,7 @@ function makeLocalCommandHarness(input: {
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
   readonly legacyParent?: OrchestrationV2ThreadProjection["thread"];
+  readonly worker?: ProviderAdapter.ReadOnlyDelegation;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -585,7 +586,7 @@ function makeLocalCommandHarness(input: {
   const providerSessionId = ProviderSessionId.make("new-provider-session");
   const oldProviderThreadId = ProviderThreadId.make("existing-native-provider-thread");
   const oldInstanceId = ProviderInstanceId.make("antigravity-personal");
-  const newInstanceId = ProviderInstanceId.make("codex-personal");
+  const newInstanceId = ProviderInstanceId.make(input.worker?.instanceId ?? "codex-personal");
   const checkpointScopeId = CheckpointScopeId.make("scope-native-account-command");
   const messageId = MessageId.make("message-native-account-command");
   const run: OrchestrationV2ThreadProjection["runs"][number] = {
@@ -594,7 +595,13 @@ function makeLocalCommandHarness(input: {
     threadId,
     ordinal: 2,
     providerInstanceId: newInstanceId,
-    modelSelection: { instanceId: newInstanceId, model: "gpt-5.4" },
+    modelSelection: input.worker
+      ? {
+          instanceId: newInstanceId,
+          model: input.worker.model,
+          options: [{ id: "thinking", value: input.worker.effort }],
+        }
+      : { instanceId: newInstanceId, model: "gpt-5.4" },
     providerThreadId,
     userMessageId: messageId,
     rootNodeId,
@@ -609,7 +616,11 @@ function makeLocalCommandHarness(input: {
   const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
     id: providerThreadId,
     driver: ProviderDriverKind.make(
-      input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode"),
+      input.worker
+        ? "ohmypi"
+        : input.nativeGoals === undefined
+          ? "codex"
+          : (input.goalDriver ?? "opencode"),
     ),
     providerInstanceId: newInstanceId,
     providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
@@ -645,7 +656,8 @@ function makeLocalCommandHarness(input: {
       id: threadId,
       activeProviderThreadId: providerThreadId,
       projectId: ProjectId.make("project-native-account-command"),
-      runtimeMode: "full-access",
+      runtimeMode: input.worker ? "approval-required" : "full-access",
+      modelSelection: run.modelSelection,
       interactionMode: "default",
       branch: input.worktreePath === undefined ? null : "feature/restore",
       worktreePath: input.worktreePath ?? null,
@@ -1237,7 +1249,14 @@ function makeLocalCommandHarness(input: {
       : (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
           startTurn(ProviderAdapter.resumeTurnInput(input)),
   };
-  const open = vi.fn(() =>
+  if (input.worker)
+    projection = {
+      ...projection,
+      providerSessions: [
+        providerSession as OrchestrationV2ThreadProjection["providerSessions"][number],
+      ],
+    };
+  const open = vi.fn((_request?: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
     input.sideChat !== undefined
       ? Effect.succeed(sideChatSession as never)
       : input.interruptOpen === true
@@ -1264,7 +1283,19 @@ function makeLocalCommandHarness(input: {
                 ? Effect.succeed({
                     driver: providerThread.driver,
                     providerSession,
-                    ensureThread: () => Effect.succeed(providerThread),
+                    ensureThread: () =>
+                      Effect.succeed(
+                        input.worker
+                          ? {
+                              ...providerThread,
+                              nativeThreadRef: {
+                                driver: providerThread.driver,
+                                nativeId: "new-worker",
+                                strength: "strong",
+                              },
+                            }
+                          : providerThread,
+                      ),
                     resumeThread: () => Effect.succeed(projection.providerThreads[0]),
                   } as never)
                 : Effect.die("A local command must not open a native session."),
@@ -1351,7 +1382,7 @@ function makeLocalCommandHarness(input: {
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
   >((handoff) =>
-    input.sideChat?.nativeForkFrom === undefined
+    !input.worker && input.sideChat?.nativeForkFrom === undefined
       ? Effect.die("history read must fail first")
       : Effect.succeed({
           ...handoff,
@@ -1409,6 +1440,13 @@ function makeLocalCommandHarness(input: {
           prepareProviderHandoff,
         }),
         Layer.mock(EventSink.EventSinkV2)({
+          ...(input.worker
+            ? {
+                core: Effect.succeed({
+                  checkDelegatedRuntime: () => Effect.succeed(input.worker),
+                } as never),
+              }
+            : {}),
           writeIfRunCurrent,
           write: ({ events: incoming }) =>
             Effect.sync(() => {
@@ -1420,7 +1458,9 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(1),
+        }),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: input.runSetup ?? (() => Effect.succeed({ status: "no-script" })),
         }),
@@ -1480,6 +1520,8 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          isLive: () => Effect.succeed(input.previousTurn?.liveSession !== false),
+          forgetLoadedProviderThread: () => Effect.void,
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -1549,6 +1591,47 @@ function makeLocalCommandHarness(input: {
     }).pipe(Effect.provide(layer)),
   };
 }
+
+effectIt.effect("rebuilds read-only history without resuming an expired worker session", () =>
+  Effect.gen(function* () {
+    const rootThreadId = ThreadId.make("worker-parent");
+    const worker: ProviderAdapter.ReadOnlyDelegation = {
+      version: 1,
+      threadId: "thread-native-account-command",
+      projectId: "project-native-account-command",
+      cwd: "/tmp/native-account-project",
+      directoryId: "1:2",
+      launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
+      instanceId: "ohmypi",
+      model: "antigravity/gemini-4-neon",
+      effort: "high",
+      interactionMode: "default",
+    };
+    const harness = makeLocalCommandHarness({
+      worker,
+      text: "Continue the review",
+      previousTurn: { runStatus: "completed", turnStatus: "completed", liveSession: false },
+    });
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      thread: {
+        ...projection.thread,
+        lineage: { parentThreadId: rootThreadId, rootThreadId, relationshipToParent: "subagent" },
+      },
+      providerThreads: projection.providerThreads.map((thread) => ({ ...thread, status: "idle" })),
+    });
+    yield* harness.start;
+    expect(harness.open).toHaveBeenCalledOnce();
+    const [opened] = harness.open.mock.calls[0]!;
+    expect(opened).not.toHaveProperty("initialNativeThreadId");
+    expect(opened).not.toHaveProperty("resumeFromSession");
+    expect(harness.prepareProviderHandoff).toHaveBeenCalledOnce();
+    expect(harness.startRootRun.mock.calls[0]?.[0].providerThread.nativeThreadRef?.nativeId).toBe(
+      "new-worker",
+    );
+  }),
+);
 
 effectIt.effect(
   "does not start an old unscoped child receipt under an admitted Paperclip root",

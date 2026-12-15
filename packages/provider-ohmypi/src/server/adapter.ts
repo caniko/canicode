@@ -1,6 +1,7 @@
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
+import type { ReadOnlyProfile } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -128,6 +129,46 @@ function setOmpEnvironmentValue(
   env[name] = value;
 }
 
+// Only service configuration can enable this profile, never a provider or workspace override.
+function readOnlyProfile(
+  env: NodeJS.ProcessEnv | undefined,
+  fs: FileSystem.FileSystem,
+  uid: number | undefined,
+): Effect.Effect<ReadOnlyProfile | undefined> {
+  const launcher = env?.CANICODE_OMP_READ_ONLY_LAUNCHER;
+  const root = env?.CANICODE_OMP_READ_ONLY_ROOT;
+  if (
+    !launcher ||
+    !/^\/nix\/store\/[a-z0-9]{32}-omp-read-only\/bin\/omp-read-only$/.test(launcher) ||
+    !root?.startsWith("/") ||
+    root === "/" ||
+    uid === undefined
+  )
+    return Effect.undefined;
+  const socket = `/run/user/${uid}/fleetix-agent-proxy/worker-google.sock`;
+  return Effect.gen(function* () {
+    const info = yield* fs.stat(socket);
+    const executable = yield* fs.stat(launcher);
+    if (
+      info.type !== "Socket" ||
+      Option.getOrUndefined(info.uid) !== uid ||
+      (info.mode & 0o7777) !== 0o600 ||
+      (yield* fs.realPath(socket)) !== socket ||
+      (yield* fs.realPath(launcher)) !== launcher ||
+      executable.type !== "File" ||
+      (executable.mode & 0o111) === 0
+    )
+      return undefined;
+    return {
+      launcher,
+      root,
+      model: "antigravity/gemini-4-neon",
+      efforts: ["low", "high"],
+      defaultEffort: "high",
+    };
+  }).pipe(Effect.orElseSucceed(() => undefined));
+}
+
 function makeOmpRuntime(
   options: OhMyPiAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
@@ -136,6 +177,7 @@ function makeOmpRuntime(
   path: Path.Path | undefined,
   fileSystem: FileSystem.FileSystem,
   platform: NodeJS.Platform,
+  profile: Effect.Effect<ReadOnlyProfile | undefined>,
 ) {
   const registrySettings = toAcpRegistrySettings(options.settings);
   const windows = platform === "win32";
@@ -151,13 +193,30 @@ function makeOmpRuntime(
       const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
       const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
       const sandbox = input.runtimePolicy.paperclipSandbox;
-      if (sandbox !== undefined) {
-        const launcher = liveHostEnvironment.CANICODE_PAPERCLIP_SANDBOX;
+      const readOnly = input.runtimePolicy.readOnlyDelegation;
+      if (sandbox !== undefined || readOnly !== undefined) {
+        const worker = readOnly && (yield* profile);
+        const launcher = readOnly
+          ? worker?.launcher
+          : liveHostEnvironment.CANICODE_PAPERCLIP_SANDBOX;
+        const authorized = readOnly
+          ? sandbox === undefined &&
+            worker !== undefined &&
+            readOnly.launcher === launcher &&
+            readOnly.threadId === input.threadId &&
+            readOnly.cwd === input.cwd &&
+            readOnly.instanceId === options.instanceId &&
+            readOnly.model === worker.model &&
+            readOnly.model === input.modelSelection?.model &&
+            readOnly.effort === selectedEffort(input.modelSelection) &&
+            worker.efforts.includes(readOnly.effort)
+          : sandbox &&
+            launcher &&
+            /^\/nix\/store\/[a-z0-9]{32}-[\w.+-]+\/bin\/paperclip-omp$/.test(launcher);
         if (
           managed ||
-          !sandbox ||
+          !authorized ||
           !launcher ||
-          !/^\/nix\/store\/[a-z0-9]{32}-[\w.+-]+\/bin\/paperclip-omp$/.test(launcher) ||
           input.resumeSessionId !== undefined ||
           input.cwd !== input.runtimePolicy.cwd ||
           input.runtimePolicy.runtimeMode !== "approval-required" ||
@@ -169,8 +228,8 @@ function makeOmpRuntime(
           input.httpMcpServers?.length
         ) {
           return yield* new EffectAcpErrors.AcpSpawnError({
-            command: "paperclip-omp",
-            cause: "Paperclip requires a fresh, isolated provider launch.",
+            command: readOnly ? "omp-read-only" : "paperclip-omp",
+            cause: `${readOnly ? "Read-only delegation" : "Paperclip"} requires a fresh, isolated provider launch.`,
           });
         }
         const context = yield* Layer.build(
@@ -180,7 +239,9 @@ function makeOmpRuntime(
             cancelBehavior: "wait-for-prompt",
             spawn: {
               command: launcher,
-              args: [sandbox.permissions, sandbox.authId, input.cwd],
+              args: readOnly
+                ? [input.cwd, readOnly.directoryId, readOnly.effort]
+                : [sandbox!.permissions, sandbox!.authId, input.cwd],
               cwd: "/",
               extendEnv: false,
               env: {},
@@ -362,6 +423,10 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
   });
   const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
   const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
+  const profile =
+    !managed && platform === "linux" && !options.makeRuntime
+      ? readOnlyProfile(options.hostEnvironment, fileSystem, yield* HostProcess.UserId)
+      : Effect.undefined;
   const sessionsDataRoot = managed ? undefined : pinnedProfile.sessionsDataRoot;
   const readChildAgentTranscript =
     path === undefined || sessionsDataRoot === undefined
@@ -445,6 +510,7 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
         path,
         fileSystem,
         platform,
+        profile,
       ),
     onAvailableCommandsUpdate: (commands) => {
       const normalized = normalizeAcpRegistryCommands(commands, OMP_SKILL_PREFIXES);
@@ -494,6 +560,7 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
           : planAcpTransition(input)
     : planAcpTransition;
   return Object.assign(adapter, {
+    readOnlyProfile: profile,
     planSelectionTransition,
     supportsSubagentStop: stopSubagent !== undefined,
   });

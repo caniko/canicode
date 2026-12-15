@@ -1,4 +1,5 @@
 import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import { ReadOnlyDelegation } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
@@ -57,6 +58,7 @@ const decodeChild = Schema.decodeEffect(
       effort: Schema.String,
       grant: Schema.NullOr(Schema.String),
       scope: writeScope,
+      readOnly: Schema.optionalKey(ReadOnlyDelegation),
       permissions: Schema.String,
       capability: Schema.String,
       request: Schema.Unknown,
@@ -141,6 +143,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
 export class CoreSink {
   readonly ledger;
   readonly checkDelegatedRuntime;
+  readonly hasRestrictedScope;
   readonly recordUsage;
   readonly policy;
   readonly reserve;
@@ -193,20 +196,52 @@ export class CoreSink {
       );
     const pack = policySink(sql, db, native);
     this.policy = pack;
+    // Completion may release the lease before its checkpoint effect runs.
+    this.hasRestrictedScope = Effect.fn("Core.hasRestrictedScope")(function* (thread: string) {
+      const [row] = yield* sql<{ write_scope_json: string }>`
+        SELECT w.write_scope_json FROM core_task t JOIN core_work_item w USING(work_item_id)
+        WHERE t.task_id=${thread} AND t.role!='main'`;
+      return (
+        row !== undefined &&
+        !isUnrestrictedWriteScope(yield* decodeWriteScope(row.write_scope_json))
+      );
+    });
     // Queued or resumed children may have been admitted by an older server.
     // A fenced task must not be mistaken for an ordinary, unscoped thread.
     this.checkDelegatedRuntime = Effect.fn("Core.checkDelegatedRuntime")(function* (
       thread: string,
     ) {
-      const [binding] = yield* sql<{ current: number; write_scope_json: string }>`
-        SELECT w.write_scope_json,
+      const [binding] = yield* sql<{
+        current: number;
+        write_scope_json: string;
+        payload_json: string | null;
+        has_worker: number;
+        permission_snapshot_ref: string;
+      }>`
+        SELECT w.write_scope_json, t.permission_snapshot_ref,
+          CASE WHEN o.state='acknowledged' THEN o.payload_json END AS payload_json,
+          json_type(o.payload_json, '$.readOnly') IS NOT NULL AS has_worker,
           (w.active_task_id=t.task_id AND w.lease_epoch=t.lease_epoch) AS current
         FROM core_task t JOIN core_work_item w USING(work_item_id)
+        LEFT JOIN core_outbox o ON o.action_key='launch:' || t.task_id
         WHERE t.task_id=${thread} AND t.role!='main'`;
       if (!binding) return;
       if (!binding.current) return yield* denied("STALE_OWNER");
-      if (!isUnrestrictedWriteScope(yield* decodeWriteScope(binding.write_scope_json)))
+      const scope = yield* decodeWriteScope(binding.write_scope_json);
+      if (isUnrestrictedWriteScope(scope) && !binding.has_worker) return;
+      if (scope.isolation !== "read_only" || scope.paths.length || !binding.payload_json)
         return yield* denied("WRITE_SCOPE_UNSUPPORTED");
+      const child = yield* decodeChild(binding.payload_json);
+      const worker = child.readOnly;
+      if (
+        !worker ||
+        child.id !== thread ||
+        worker.threadId !== thread ||
+        digest(child.scope) !== digest(scope) ||
+        digest({ scope, worker }) !== binding.permission_snapshot_ref
+      )
+        return yield* denied("WRITE_SCOPE_UNSUPPORTED");
+      return worker;
     });
     const context = Effect.fn("Core.context")(function* (thread: string) {
       const task = yield* db.task(thread);
