@@ -3762,28 +3762,21 @@ const make = Effect.gen(function* () {
               ? []
               : listed.map((model) => {
                   const options = model.capabilities?.optionDescriptors ?? [];
-                  const profile = readOnlyProfiles.get(provider.instanceId);
                   const scoped = scopedProfiles.get(provider.instanceId);
+                  const canScope = scoped?.model === model.slug;
+                  const profile = canScope ? scoped : readOnlyProfiles.get(provider.instanceId);
+                  const isolation =
+                    profile?.model === model.slug
+                      ? {
+                          localOnly: true as const,
+                          efforts: profile.efforts,
+                          defaultEffort: profile.defaultEffort,
+                        }
+                      : undefined;
                   return {
                     id: model.slug,
-                    ...(scoped?.model === model.slug
-                      ? {
-                          scopedDelegation: {
-                            localOnly: true as const,
-                            efforts: scoped.efforts,
-                            defaultEffort: scoped.defaultEffort,
-                          },
-                        }
-                      : {}),
-                    ...(profile?.model === model.slug
-                      ? {
-                          readOnlyDelegation: {
-                            localOnly: true as const,
-                            efforts: profile.efforts,
-                            defaultEffort: profile.defaultEffort,
-                          },
-                        }
-                      : {}),
+                    ...(isolation ? { readOnlyDelegation: isolation } : {}),
+                    ...(canScope && isolation ? { scopedDelegation: isolation } : {}),
                     ...(model.name.toLowerCase() === model.slug.toLowerCase()
                       ? {}
                       : { label: model.name }),

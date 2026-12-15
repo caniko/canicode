@@ -4433,6 +4433,21 @@ describe("OrchestratorMcpService provider resolution", () => {
                 .find((p) => p.providerInstanceId === ompId)
                 ?.models.find((m) => m.id === astra.model);
               assert.equal(model?.scopedDelegation?.localOnly, true);
+              const confined = yield* service.capabilities({
+                ...scope,
+                toolPolicy: "scoped-coordinator",
+                thread: {
+                  ...scope.thread!,
+                  providerInstanceId: ompId,
+                  subagent: true,
+                  coordinator: true,
+                },
+              });
+              const reviewer = confined.providers
+                .find((p) => p.providerInstanceId === ompId)
+                ?.models.find((m) => m.id === astra.model);
+              assert.deepEqual(reviewer?.readOnlyDelegation, model?.scopedDelegation);
+              assert.deepEqual(model?.readOnlyDelegation, model?.scopedDelegation);
               for (const path of [".git", "../sorter", "missing", "crates/../io"]) {
                 const refusal = yield* Effect.flip(
                   service.delegateTask(scope, {
@@ -4502,16 +4517,15 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.deepEqual(yield* sql`SELECT task_id FROM core_task`, []);
               const target = { providerInstanceId: ompId, model: neon, projectId: targetProject };
               const readOnly = { isolation: "read_only", paths: [] } as const;
-              assert.deepEqual(
-                capabilities.providers
-                  .find((p) => p.providerInstanceId === ompId)
-                  ?.models.find((m) => m.id === neon)?.readOnlyDelegation,
-                {
-                  localOnly: true,
-                  efforts: ["low", "high"],
-                  defaultEffort: "high",
-                },
-              );
+              const neonModel = capabilities.providers
+                .find((p) => p.providerInstanceId === ompId)
+                ?.models.find((m) => m.id === neon);
+              assert.isUndefined(neonModel?.scopedDelegation);
+              assert.deepEqual(neonModel?.readOnlyDelegation, {
+                localOnly: true,
+                efforts: ["low", "high"],
+                defaultEffort: "high",
+              });
               for (const invalid of [
                 { writeScope: { ...readOnly, paths: ["src"] } },
                 { target: { ...target, options: [{ id: "thinking", value: "medium" }] } },
