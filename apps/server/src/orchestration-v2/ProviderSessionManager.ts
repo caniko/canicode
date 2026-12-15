@@ -1043,16 +1043,52 @@ export const layerWithOptions = (
         operatorRequestRunId?: RunId,
         refreshRunCredential = false,
       ): Effect.Effect<PreparedMcpCredential, string> =>
-        // A host bearer would make ACP replace the isolated process on the first prompt.
+        // Only a scoped coordinator receives an orchestration-only host relay.
         options.configureMcp === false ||
         policy.paperclipSandbox !== undefined ||
-        policy.readOnlyDelegation !== undefined
+        (policy.isolatedDelegation !== undefined &&
+          policy.isolatedDelegation.scope?.role !== "coordinator")
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
           : mcpPrepareLock.withLock(
               threadId,
               Effect.gen(function* () {
+                if (policy.isolatedDelegation) {
+                  if (runtime.revoked) return { mcpCredentialId: undefined, issued: false };
+                  const existing = yield* mcpSessions.read(threadId);
+                  if (
+                    existing?.scopedCoordinator &&
+                    existing.providerInstanceId === providerInstanceId
+                  ) {
+                    const resolved = yield* mcpSessionRegistry.resolve(
+                      existing.authorizationHeader.replace(/^Bearer\s+/, ""),
+                    );
+                    if (
+                      resolved?.toolPolicy === "scoped-coordinator" &&
+                      resolved.thread.threadId === threadId
+                    ) {
+                      reserveMcpCredential(threadId, existing.providerSessionId);
+                      return { mcpCredentialId: existing.providerSessionId, issued: false };
+                    }
+                  }
+                  yield* mcpSessionRegistry.revokeThread(threadId);
+                  const { config } = yield* mcpSessionRegistry.issue({
+                    threadId,
+                    providerInstanceId,
+                    subagent: true,
+                    coordinator: true,
+                    browserToolsAvailable: false,
+                    toolPolicy: "scoped-coordinator",
+                  });
+                  yield* mcpSessions.set({
+                    ...config,
+                    scopedCoordinator: true,
+                    tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+                  });
+                  reserveMcpCredential(threadId, config.providerSessionId);
+                  return { mcpCredentialId: config.providerSessionId, issued: true };
+                }
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
                 const {
                   browser: browserToolsAvailable,
@@ -1112,6 +1148,7 @@ export const layerWithOptions = (
                     );
                   if (
                     resolved !== undefined &&
+                    resolved.toolPolicy !== "scoped-coordinator" &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
                     (!refreshRunCredential ||
@@ -2697,11 +2734,11 @@ export const layerWithOptions = (
                 cause: "The workspace MCP environment changed.",
               });
             }
-            const worker = live?.workspaceMcp.policy.readOnlyDelegation;
+            const worker = live?.workspaceMcp.policy.isolatedDelegation;
             if (
               live &&
               (worker ||
-                input.runtimePolicy?.readOnlyDelegation ||
+                input.runtimePolicy?.isolatedDelegation ||
                 !live.attachedThreadIds.has(input.threadId))
             ) {
               const stale = (cause: unknown) =>
@@ -2712,7 +2749,7 @@ export const layerWithOptions = (
               const binding = yield* (yield* eventSink.core)
                 .checkDelegatedRuntime(input.threadId)
                 .pipe(Effect.mapError(stale));
-              if (binding || worker || input.runtimePolicy?.readOnlyDelegation) {
+              if (binding || worker || input.runtimePolicy?.isolatedDelegation) {
                 if (
                   !worker ||
                   !binding ||
@@ -2722,7 +2759,7 @@ export const layerWithOptions = (
                     digest(input.runtimePolicy) !== digest(live.workspaceMcp.policy))
                 )
                   return yield* stale(
-                    "Read-only workers cannot change scope or attach another thread.",
+                    "Isolated workers cannot change scope or attach another thread.",
                   );
               }
             }
@@ -4384,7 +4421,7 @@ export const layerWithOptions = (
                   ),
                 );
               const cwd = input.runtimePolicy.cwd;
-              const requested = input.runtimePolicy.readOnlyDelegation;
+              const requested = input.runtimePolicy.isolatedDelegation;
               if (worker || requested) {
                 if (
                   !worker ||
@@ -4403,7 +4440,7 @@ export const layerWithOptions = (
                   cwd !== worker.cwd
                 )
                   return yield* workspaceError(
-                    "Read-only delegation does not match the admitted worker.",
+                    "Isolated delegation does not match the admitted worker.",
                   );
                 const directory = yield* fileSystem.stat(worker.cwd).pipe(Effect.option);
                 if (
@@ -4411,7 +4448,7 @@ export const layerWithOptions = (
                   Option.isNone(directory.value.ino) ||
                   `${directory.value.dev}:${directory.value.ino.value}` !== worker.directoryId
                 )
-                  return yield* workspaceError("Read-only checkout changed after admission.");
+                  return yield* workspaceError("Isolated checkout changed after admission.");
               }
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
@@ -4429,7 +4466,7 @@ export const layerWithOptions = (
               const live = (yield* Ref.get(sessions)).get(key);
               if (
                 live &&
-                live.workspaceMcp.policy.readOnlyDelegation?.threadId !== worker?.threadId
+                live.workspaceMcp.policy.isolatedDelegation?.threadId !== worker?.threadId
               )
                 return yield* workspaceError(
                   "An isolated session belongs only to its admitted thread.",
@@ -4513,7 +4550,8 @@ export const layerWithOptions = (
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
               if (worker) {
-                const profile = adapter.readOnlyProfile && (yield* adapter.readOnlyProfile);
+                const resolve = worker.scope ? adapter.scopedProfile : adapter.readOnlyProfile;
+                const profile = resolve && (yield* resolve);
                 if (
                   adapter.driver !== "ohmypi" ||
                   profile?.launcher !== worker.launcher ||

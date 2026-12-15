@@ -72,7 +72,7 @@ export interface RuntimePolicyV2Shape {
   readonly resolve: (input: {
     readonly thread: OrchestrationV2AppThread;
     readonly modelSelection: ModelSelection;
-    readonly readOnlyDelegation?: ProviderAdapter.ReadOnlyDelegation;
+    readonly isolatedDelegation?: ProviderAdapter.IsolatedDelegation;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
 }
 
@@ -183,12 +183,12 @@ export const layerFromProjectStore: Layer.Layer<
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
-        if (input.readOnlyDelegation) {
+        if (input.isolatedDelegation) {
           return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
             runtimeMode: "approval-required",
             interactionMode: input.thread.interactionMode,
-            cwd: input.readOnlyDelegation.cwd,
-            readOnlyDelegation: input.readOnlyDelegation,
+            cwd: input.isolatedDelegation.cwd,
+            isolatedDelegation: input.isolatedDelegation,
             disableNativeSubagents: true,
             requireExactModelSelection: true,
             workspace: { folders: [], extraRoots: [] },
@@ -256,7 +256,7 @@ export function layerWithOverride(
                 ...policy,
                 ...(override.cwd === undefined ||
                 input.thread.paperclipPolicy !== undefined ||
-                policy.readOnlyDelegation
+                policy.isolatedDelegation
                   ? {}
                   : { cwd: override.cwd }),
                 ...(override.approvalPolicy === undefined

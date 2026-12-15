@@ -2954,8 +2954,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
         const sandbox = input.runtimePolicy.paperclipSandbox;
-        const readOnly = input.runtimePolicy.readOnlyDelegation;
-        const isolated = sandbox !== undefined || readOnly !== undefined;
+        const worker = input.runtimePolicy.isolatedDelegation;
+        const isolated = sandbox !== undefined || worker !== undefined;
         // A worker's private profile advertises only its permitted models, efforts and commands.
         const {
           onSessionConfigurationUpdate,
@@ -12556,20 +12556,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
             const requestedSandbox = turnInput.runtimePolicy.paperclipSandbox;
-            const requestedReadOnly = turnInput.runtimePolicy.readOnlyDelegation;
+            const requestedWorker = turnInput.runtimePolicy.isolatedDelegation;
             if (
               sandbox?.authId !== requestedSandbox?.authId ||
               sandbox?.permissions !== requestedSandbox?.permissions ||
               requestedSandbox === null ||
-              readOnly?.threadId !== requestedReadOnly?.threadId ||
-              (readOnly &&
-                (readOnly.threadId !== turnInput.threadId ||
-                  readOnly.launcher !== requestedReadOnly?.launcher ||
-                  readOnly.directoryId !== requestedReadOnly.directoryId ||
-                  readOnly.model !== turnInput.modelSelection.model ||
-                  readOnly.effort !==
+              !Equal.equals(worker, requestedWorker) ||
+              (worker &&
+                (worker.threadId !== turnInput.threadId ||
+                  worker.model !== turnInput.modelSelection.model ||
+                  worker.effort !==
                     turnInput.modelSelection.options?.find(({ id }) => id === "thinking")?.value ||
-                  readOnly.interactionMode !== turnInput.runtimePolicy.interactionMode ||
+                  worker.interactionMode !== turnInput.runtimePolicy.interactionMode ||
                   turnInput.runtimePolicy.runtimeMode !== "approval-required")) ||
               (isolated && turnInput.runtimePolicy.cwd !== sessionCwd)
             ) {
@@ -13467,7 +13465,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           get providerSession() {
             return providerSession;
           },
-          canResumeAfterRestart: canLoadSession || canResumeSession,
+          // Isolated OMP workers keep their native session store on a private tmpfs.
+          canResumeAfterRestart: worker === undefined && (canLoadSession || canResumeSession),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           ...(flavor.getModelContextWindow === undefined
             ? {}

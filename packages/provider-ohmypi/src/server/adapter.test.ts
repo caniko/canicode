@@ -110,11 +110,14 @@ it.live(
           HOME: cwd,
           CANICODE_OMP_READ_ONLY_LAUNCHER: launcher,
           CANICODE_OMP_READ_ONLY_ROOT: cwd,
+          CANICODE_OMP_SCOPED_LAUNCHER: `/nix/store/${"a".repeat(32)}-omp-scoped/bin/omp-scoped`,
+          CANICODE_OMP_SCOPED_ROOT: cwd,
         },
         hostEnvironment: { HOME: cwd },
         selfInvocation: { command: process.execPath, entrypoint: undefined },
       }).pipe(Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(cwd))));
       expect(yield* adapter.readOnlyProfile).toBeUndefined();
+      expect(yield* adapter.scopedProfile).toBeUndefined();
       const error = yield* Effect.flip(
         adapter.openSession({
           providerSessionId: ProviderSessionId.make("isolated-omp"),
@@ -126,7 +129,7 @@ it.live(
             cwd,
             disableNativeSubagents: true,
             requireExactModelSelection: true,
-            readOnlyDelegation: {
+            isolatedDelegation: {
               version: 1,
               threadId,
               projectId: "project",
@@ -142,7 +145,7 @@ it.live(
         }),
       );
       expect(JSON.stringify(error)).toContain(
-        "Read-only delegation requires a fresh, isolated provider launch",
+        "Isolated delegation requires a fresh, isolated provider launch",
       );
     }).pipe(
       Effect.provide(

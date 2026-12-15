@@ -111,7 +111,7 @@ export const layer: Layer.Layer<
       }
 
       const capturedAt = yield* DateTime.now;
-      const skipSnapshot = sideChat || context.readOnlyDelegation === true;
+      const skipSnapshot = sideChat || context.isolatedDelegation === true;
       const baselineOrdinalWithinScope = Math.max(0, run.ordinal - 1);
       const isPreserved = (ordinalWithinScope: number) =>
         preservedCheckpointOrdinals.includes(ordinalWithinScope);
