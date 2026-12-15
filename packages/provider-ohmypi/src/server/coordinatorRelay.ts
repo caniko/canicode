@@ -1,8 +1,9 @@
-import { once } from "node:events";
-import * as Http from "node:http";
+// @effect-diagnostics nodeBuiltinImport:off -- Stream HTTP between a Unix listener and host loopback.
+import * as NodeHttp from "node:http";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import { OmpProcessError } from "./process.ts";
 
 // The private network namespace has no host loopback. Keep the bearer on this
 // side of a per-session socket; never proxy an agent-supplied route or headers.
@@ -17,16 +18,16 @@ export const coordinatorRelay = Effect.fn("omp.coordinatorRelay")(function* (
     endpoint.pathname !== "/mcp" ||
     !["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname)
   ) {
-    return yield* Effect.fail(new Error("Missing local coordinator endpoint"));
+    return yield* new OmpProcessError({ detail: "Missing local coordinator endpoint" });
   }
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: "omp-" });
   const socket = `${directory}/coordinator.sock`;
-  const server = Http.createServer((request, response) => {
+  const server = NodeHttp.createServer((request, response) => {
     if (request.url !== "/mcp" || !["POST", "DELETE", "GET"].includes(request.method ?? "")) {
       response.writeHead(404).end();
       return;
     }
-    const headers: Http.OutgoingHttpHeaders = {
+    const headers: NodeHttp.OutgoingHttpHeaders = {
       authorization: session.authorizationHeader,
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
@@ -35,7 +36,7 @@ export const coordinatorRelay = Effect.fn("omp.coordinatorRelay")(function* (
       const value = request.headers[key];
       if (typeof value === "string") headers[key] = value;
     }
-    const upstream = Http.request(endpoint, { method: request.method, headers }, (reply) => {
+    const upstream = NodeHttp.request(endpoint, { method: request.method, headers }, (reply) => {
       response.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.on("error", () => response.destroy());
       reply.pipe(response);
@@ -54,6 +55,11 @@ export const coordinatorRelay = Effect.fn("omp.coordinatorRelay")(function* (
       server.closeAllConnections();
     }),
   );
-  yield* Effect.tryPromise(() => once(server.listen(socket), "listening"));
+  yield* Effect.callback<void, OmpProcessError>((resume) => {
+    server.once("error", (error) =>
+      resume(Effect.fail(new OmpProcessError({ detail: error.message }))),
+    );
+    server.listen(socket, () => resume(Effect.void));
+  });
   return socket;
 });
