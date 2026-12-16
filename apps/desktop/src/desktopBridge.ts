@@ -24,6 +24,8 @@ export interface CanicodeDesktop {
         getTitlebarAreaRect(): DOMRect;
       })
     | null;
+  openPreviewPlayer(): Window | null;
+  savePreviewCapture(bytes: Uint8Array): Promise<void>;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   closeWindow(): Promise<void>;

@@ -5,16 +5,20 @@ import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { cn } from "~/lib/utils";
 import { previewBridge } from "./previewBridge";
+import type { RefObject } from "react";
+import type { ServerBrowserHandle } from "~/browser/ServerBrowserSurface";
 
 interface PreviewFindBarProps {
   readonly tabId: string;
+  readonly stream?: RefObject<ServerBrowserHandle | null> | undefined;
   readonly focusRequestId: number;
   readonly onClose: () => void;
 }
 
-export function PreviewFindBar({ tabId, focusRequestId, onClose }: PreviewFindBarProps) {
+export function PreviewFindBar({ tabId, stream, focusRequestId, onClose }: PreviewFindBarProps) {
   const gt = useGT();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const request = useRef(0);
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<{ active: number; matches: number } | null>(null);
 
@@ -27,6 +31,13 @@ export function PreviewFindBar({ tabId, focusRequestId, onClose }: PreviewFindBa
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Chromium find results for this tab and stops the search on unmount
   useEffect(() => {
+    if (stream) {
+      const page = stream.current;
+      return () => {
+        request.current++;
+        void page?.tool({ type: "find", text: "", forward: true, newSession: true });
+      };
+    }
     if (!previewBridge) return;
     const unsubscribe = previewBridge.onFindResult((event) => {
       if (event.tabId !== tabId) return;
@@ -40,9 +51,16 @@ export function PreviewFindBar({ tabId, focusRequestId, onClose }: PreviewFindBa
       unsubscribe();
       void previewBridge?.stopFindInPage(tabId).catch(() => undefined);
     };
-  }, [tabId]);
+  }, [stream, tabId]);
 
   const search = (text: string, options: { forward: boolean; newSession: boolean }) => {
+    if (stream) {
+      const id = ++request.current;
+      void stream.current?.tool({ type: "find", text, ...options }).then((reply) => {
+        if (id === request.current) setResult(text && reply?.type === "find" ? reply : null);
+      });
+      return;
+    }
     if (!previewBridge) return;
     void previewBridge.findInPage(tabId, text, options).catch(() => undefined);
   };
@@ -51,7 +69,8 @@ export function PreviewFindBar({ tabId, focusRequestId, onClose }: PreviewFindBa
     setQuery(next);
     if (next.length === 0) {
       setResult(null);
-      void previewBridge?.stopFindInPage(tabId).catch(() => undefined);
+      if (stream) search("", { forward: true, newSession: true });
+      else void previewBridge?.stopFindInPage(tabId).catch(() => undefined);
       return;
     }
     search(next, { forward: true, newSession: true });

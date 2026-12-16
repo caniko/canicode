@@ -7,8 +7,11 @@ import type {
   DesktopPreviewAnnotationVoiceConfig,
   DesktopPreviewRecordingArtifact,
   DesktopPreviewScreenshotArtifact,
+  PreviewAnnotationSubmissionResult,
 } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
 import { previewStreamDownloadUrl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import type { PreviewStreamViewport } from "@t3tools/client-runtime/preview/server-browser-stream";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -32,7 +35,7 @@ import {
   resolveSearchUrlTemplate,
 } from "@t3tools/shared/preview";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import {
   BROWSER_HISTORY_MAX_ENTRIES_PER_PROJECT,
@@ -45,6 +48,7 @@ import { capturePreviewAnnotationScreenshot } from "~/lib/previewAnnotation";
 import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
 import { ensureLocalApi } from "~/localApi";
 import { getClientSettings } from "~/hooks/useSettings";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import {
   previewNavStatus,
   rememberPreviewUrl,
@@ -98,6 +102,20 @@ import {
   useRendersServerTabNatively,
 } from "~/browser/previewRuntime";
 import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/ServerBrowserSurface";
+import {
+  captureStreamScreenshot,
+  downloadCapture,
+  recordStream,
+  supportsStreamRecording,
+} from "~/browser/streamCapture";
+import {
+  closeServerPictureInPicture,
+  openServerPictureInPicture,
+  serverPictureInPictureKey,
+  supportsServerPictureInPicture,
+  useServerPictureInPictureKey,
+} from "~/browser/serverPictureInPicture";
+import { StreamPreviewOverlay } from "./StreamPreviewOverlay";
 import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
@@ -121,6 +139,7 @@ type SavedCaptureArtifact = Pick<
   DesktopPreviewScreenshotArtifact | DesktopPreviewRecordingArtifact,
   "id" | "path" | "mimeType" | "sizeBytes"
 >;
+type Capture = File | { bridge: NonNullable<typeof previewBridge>; artifact: SavedCaptureArtifact };
 
 interface Props {
   threadRef: ScopedThreadRef;
@@ -197,6 +216,14 @@ export function PreviewView({
   const gt = useGT();
   const messages = useMessages();
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const activeThread = useRef<ScopedThreadRef | null>(threadRef);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a crop can finish after the parent send callback has switched conversations
+  useLayoutEffect(() => {
+    activeThread.current = threadRef;
+    return () => {
+      activeThread.current = null;
+    };
+  }, [threadRef]);
   const [find, setFind] = useState<{ tabId: string; requestId: number } | null>(null);
   const [pickActive, setPickActive] = useState(false);
   const canSendAnnotation =
@@ -257,8 +284,14 @@ export function PreviewView({
     );
   }, [serverToolbarShown]);
   const [serverControlledTabId, setServerControlledTabId] = useState<string | null>(null);
+  const [toolsTabId, setToolsTabId] = useState<string | null>(null);
+  const [streamViewport, setStreamViewport] = useState<PreviewStreamViewport | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const [streamRecording, setStreamRecording] = useState<AbortController | null>(null);
+  const pipKey = useServerPictureInPictureKey();
+  const serverPip = tabId && pipKey === serverPictureInPictureKey(threadRef.threadId, tabId);
   const serverInputDisabled = isServerTab && serverControlledTabId !== runtimeTabId;
-  const [serverStreamSettledTabId, setServerStreamSettledTabId] = useState<string | null>(null);
+  const [streamFrame, setStreamFrame] = useState<{ tabId: string; painted: boolean } | null>(null);
   // A desktop page that mounted before its tab went headless leaves its stale state here.
   const desktopOverlay =
     tabId && !isServerTab ? (previewState.desktopByTabId[tabId] ?? null) : null;
@@ -272,7 +305,25 @@ export function PreviewView({
   const isUnreachable = navStatus._tag === "LoadFailed";
   const showEmptyState = navStatus._tag === "Idle";
   const serverStreamPending =
-    isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
+    isServerTab && !showEmptyState && !isUnreachable && streamFrame?.tabId !== runtimeTabId;
+  const pdfUrl =
+    navStatus._tag === "Success" ? previewPdfAssetUrl(url, environmentHttpBaseUrl) : null;
+  const streamActive =
+    isServerTab &&
+    visible &&
+    !serverInputDisabled &&
+    !serverStreamPending &&
+    !pdfUrl &&
+    !isUnreachable &&
+    !showEmptyState;
+  const streamReady = streamActive && streamFrame?.painted === true && navStatus._tag === "Success";
+  const streamTools = streamReady && toolsTabId === runtimeTabId && streamViewport !== null;
+  const recordingTarget = streamActive ? runtimeTabId : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop capturing before another viewer takes over or the canvas changes tabs
+  useEffect(() => {
+    if (!recordingTarget) streamRecording?.abort();
+    return () => streamRecording?.abort();
+  }, [recordingTarget, streamRecording]);
   const controller = desktopOverlay?.controller ?? "none";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const browserDefaults = useBrowserDefaults();
@@ -398,16 +449,18 @@ export function PreviewView({
   };
 
   const canFindInPage =
-    previewBridge !== null &&
     runtimeTabId !== null &&
-    desktopOverlay !== null &&
-    !isServerTab &&
-    !showEmptyState &&
-    !isUnreachable;
+    (isServerTab
+      ? streamTools
+      : previewBridge !== null && desktopOverlay !== null && !showEmptyState && !isUnreachable);
   const handleFind = () => {
     if (!canFindInPage) {
       toastManager.add({ type: "info", title: gt`Find on page isn't available for this page` });
       return;
+    }
+    if (isServerTab) {
+      setInspecting(false);
+      setPickActive(false);
     }
     setFind((previous) => ({ tabId: runtimeTabId, requestId: (previous?.requestId ?? 0) + 1 }));
   };
@@ -415,7 +468,8 @@ export function PreviewView({
   // Otherwise focus falls to the body and the next find shortcut misses the preview.
   const closeFind = () => {
     setFind(null);
-    if (runtimeTabId) focusPreviewPage(runtimeTabId);
+    if (isServerTab) serverSurfaceRef.current?.focus();
+    else if (runtimeTabId) focusPreviewPage(runtimeTabId);
   };
 
   const handleZoomIn = () => {
@@ -533,11 +587,26 @@ export function PreviewView({
         resetZoom: handleResetZoom,
         clearCookies: () => void adjustServerTab({ clear: "cookies" }),
         clearCache: () => void adjustServerTab({ clear: "cache" }),
+        ...(canFindInPage ? { find: handleFind } : {}),
+        ...(streamTools
+          ? {
+              openDevTools: () => {
+                setFind(null);
+                setPickActive(false);
+                setInspecting(!inspecting);
+              },
+            }
+          : {}),
+        ...(streamReady && !streamRecording && supportsStreamRecording()
+          ? { record: () => handleCapture(true) }
+          : {}),
+        ...(isServerTab && (serverPip || (!pdfUrl && supportsServerPictureInPicture()))
+          ? { toggleNativePictureInPicture: () => handleNativePictureInPicture() }
+          : {}),
         ...(nativeServerTab && previewBridge
           ? {
               openDevTools: desktopCall(previewBridge.openDevTools),
               toggleNativePictureInPicture: () => handleNativePictureInPicture(),
-              ...(canFindInPage ? { find: handleFind } : {}),
             }
           : {}),
       }
@@ -565,7 +634,23 @@ export function PreviewView({
         }
       : null;
 
-  const handleNativePictureInPicture = () => {
+  const handleNativePictureInPicture = useStableCallback(() => {
+    if (isServerTab && tabId) {
+      if (serverPip) closeServerPictureInPicture();
+      else
+        void openServerPictureInPicture({
+          ...threadRef,
+          tabId,
+          seed: serverSurfaceRef.current?.canvas() ?? null,
+        }).catch((error) => {
+          toastManager.add({
+            type: "error",
+            title: gt`Unable to pop out preview`,
+            description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+          });
+        });
+      return;
+    }
     if (!previewBridge || !runtimeTabId) return;
     const operation = desktopOverlay?.pictureInPicture
       ? previewBridge.pictureInPicture.close
@@ -577,28 +662,41 @@ export function PreviewView({
         description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
       });
     });
-  };
+  });
 
   /** Resolves with null once the composer has the capture, or why it could not be staged. */
   const attachArtifactToChat = async (
-    bridge: NonNullable<typeof previewBridge>,
     captureThreadRef: ScopedThreadRef,
-    artifact: SavedCaptureArtifact,
+    capture: Capture,
   ): Promise<string | null> => {
     const wrongChat = gt`Open the chat this capture came from and try again.`;
-    const name = artifact.path.split(/[\\/]/).pop() || "capture";
+    const artifact = capture instanceof File ? capture : capture.artifact;
+    const name =
+      artifact instanceof File ? artifact.name : artifact.path.split(/[\\/]/).pop() || "capture";
+    const type = artifact instanceof File ? artifact.type : artifact.mimeType;
     const limit = composerRef?.current?.attachmentLimitFor(captureThreadRef, {
       name,
-      type: artifact.mimeType,
+      type,
     });
     if (!limit) return wrongChat;
     if ("error" in limit) return limit.error;
     // Checked before reading so an oversized recording never crosses IPC.
-    if (artifact.sizeBytes > limit.maxBytes) {
+    if ((artifact instanceof File ? artifact.size : artifact.sizeBytes) > limit.maxBytes) {
       return fileAttachmentTooLargeMessage(name, limit.maxBytes, m);
     }
-    const bytes = await bridge.readArtifact(artifact.id, limit.maxBytes);
-    const file = new File([bytes as Uint8Array<ArrayBuffer>], name, { type: artifact.mimeType });
+    const file =
+      capture instanceof File
+        ? capture
+        : new File(
+            [
+              (await capture.bridge.readArtifact(
+                capture.artifact.id,
+                limit.maxBytes,
+              )) as Uint8Array<ArrayBuffer>,
+            ],
+            name,
+            { type },
+          );
     const staging = composerRef?.current?.attachFilesToThread(captureThreadRef, [file]);
     if (!staging) return wrongChat;
     // The composer reports why its intake declined the file; this only keeps the toast honest.
@@ -606,47 +704,72 @@ export function PreviewView({
   };
 
   const showSavedCaptureToast = (
-    bridge: NonNullable<typeof previewBridge>,
     captureThreadRef: ScopedThreadRef,
     kind: "screenshot" | "recording",
-    artifact: SavedCaptureArtifact,
+    capture: Capture,
   ) => {
-    const savedTitle = kind === "screenshot" ? gt`Screenshot saved` : gt`Recording saved`;
+    const savedTitle =
+      capture instanceof File
+        ? capture.name
+        : kind === "screenshot"
+          ? gt`Screenshot saved`
+          : gt`Recording saved`;
+    const oversized = capture instanceof File && capture.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES;
     let attaching = false;
     let pathCopied = false;
     // Changed only by an outcome; the Copy path label resets without touching it.
-    let status: { type: "success" | "error"; title: string; description?: string } = {
-      type: "success",
-      title: savedTitle,
-    };
+    let status: { type: "success" | "error"; title: string; description?: string } = oversized
+      ? {
+          type: "error",
+          title: savedTitle,
+          description: fileAttachmentTooLargeMessage(
+            capture.name,
+            PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+            m,
+          ),
+        }
+      : { type: "success", title: savedTitle };
     let toastId: ReturnType<typeof toastManager.add>;
 
     const captureToast = () =>
       stackedThreadToast({
+        ...(capture instanceof File ? { timeout: 0 } : {}),
         type: status.type,
         title: status.title,
         description: status.description,
         actionProps: {
           children: gt`Attach to chat`,
-          disabled: attaching,
+          disabled: attaching || oversized,
           onClick: attachToChat,
         },
         data: {
           threadRef: captureThreadRef,
-          additionalActions: [
-            {
-              id: "copy-path",
-              props: {
-                children: pathCopied ? gt`Copied!` : gt`Copy path`,
-                disabled: pathCopied,
-                onClick: copyPath,
-              },
-            },
-          ],
-          secondaryActionProps: {
-            children: revealInFileExplorerLabel(navigator.platform, messages),
-            onClick: () => void bridge.revealArtifact(artifact.path),
-          },
+          additionalActions:
+            capture instanceof File
+              ? []
+              : [
+                  {
+                    id: "copy-path",
+                    props: {
+                      children: pathCopied ? gt`Copied!` : gt`Copy path`,
+                      disabled: pathCopied,
+                      onClick: copyPath,
+                    },
+                  },
+                ],
+          secondaryActionProps:
+            capture instanceof File
+              ? {
+                  children: gt`Download`,
+                  onClick: () =>
+                    void downloadCapture(capture).catch((error) =>
+                      setCaptureStatus("error", gt`An error occurred.`, failureDescription(error)),
+                    ),
+                }
+              : {
+                  children: revealInFileExplorerLabel(navigator.platform, messages),
+                  onClick: () => void capture.bridge.revealArtifact(capture.artifact.path),
+                },
           secondaryActionVariant: "outline",
         },
       });
@@ -666,10 +789,11 @@ export function PreviewView({
       if (attaching) return;
       attaching = true;
       renderCaptureToast();
-      void attachArtifactToChat(bridge, captureThreadRef, artifact).then(
+      void attachArtifactToChat(captureThreadRef, capture).then(
         (failure) => {
           attaching = false;
-          if (failure === null) setCaptureStatus("success");
+          if (failure === null && capture instanceof File) toastManager.close(toastId);
+          else if (failure === null) setCaptureStatus("success");
           else setCaptureStatus("error", gt`Unable to add to chat`, failure);
         },
         (error) => {
@@ -680,6 +804,7 @@ export function PreviewView({
     }
 
     function copyPath() {
+      if (capture instanceof File) return;
       // A copy failure gets its own notice so it never replaces the attach result.
       const reportCopyFailure = (description: string) =>
         toastManager.add({
@@ -694,7 +819,7 @@ export function PreviewView({
         reportCopyFailure(gt`Clipboard API unavailable.`);
         return;
       }
-      void navigator.clipboard.writeText(artifact.path).then(
+      void navigator.clipboard.writeText(capture.artifact.path).then(
         () => {
           pathCopied = true;
           renderCaptureToast();
@@ -710,14 +835,45 @@ export function PreviewView({
     toastId = toastManager.add(captureToast());
   };
 
-  const handleCapture = (record: boolean) => {
+  const handleCapture = useStableCallback((record: boolean) => {
+    if (isServerTab) {
+      if (streamRecording) {
+        streamRecording.abort();
+        return;
+      }
+      const surface = serverSurfaceRef.current;
+      const canvas = surface?.canvas();
+      if (!streamReady || !canvas || !surface) return;
+      const controller = record ? new AbortController() : null;
+      if (controller) setStreamRecording(controller);
+      const capture = controller
+        ? recordStream(canvas, surface.subscribeInput, controller.signal)
+        : captureStreamScreenshot(canvas);
+      void capture
+        .then(
+          (file) => {
+            if (file) showSavedCaptureToast(threadRef, record ? "recording" : "screenshot", file);
+          },
+          (error) => {
+            toastManager.add({
+              type: "error",
+              title: record ? gt`Recording interrupted` : gt`Unable to capture screenshot`,
+              description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            });
+          },
+        )
+        .finally(() => {
+          if (controller) setStreamRecording(null);
+        });
+      return;
+    }
     if (!previewBridge || !runtimeTabId || !tabId) return;
     const bridge = previewBridge;
     const captureThreadRef = threadRef;
     if (recordingRuntimeTabId) {
       void stopBrowserRecording(recordingRuntimeTabId).then(
         (artifact) => {
-          if (artifact) showSavedCaptureToast(bridge, captureThreadRef, "recording", artifact);
+          if (artifact) showSavedCaptureToast(captureThreadRef, "recording", { bridge, artifact });
         },
         (error) => {
           toastManager.add({
@@ -742,7 +898,7 @@ export function PreviewView({
       return;
     }
     void bridge.captureScreenshot(runtimeTabId).then(
-      (artifact) => showSavedCaptureToast(bridge, captureThreadRef, "screenshot", artifact),
+      (artifact) => showSavedCaptureToast(captureThreadRef, "screenshot", { bridge, artifact }),
       (error) => {
         toastManager.add({
           type: "error",
@@ -751,9 +907,68 @@ export function PreviewView({
         });
       },
     );
+  });
+
+  const acceptAnnotation = async (result: PreviewAnnotationSubmissionResult) => {
+    const { annotation: picked, submission, screenshotFailed = false } = result;
+    // Send annotations even if the optional crop fails or stalls; drop failed screenshots so prompts cannot
+    // claim an attachment.
+    const capture = capturePreviewAnnotationScreenshot(picked);
+    const cropDropped = screenshotFailed || capture.status === "failed";
+    const annotation = capture.status === "failed" ? { ...picked, screenshot: null } : picked;
+    if (capture.status === "captured") await readComposerImageBytes(capture.file);
+    addPreviewAnnotation(threadRef, annotation);
+    if (cropDropped) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not capture the picked element`,
+          description: gt`The annotation was kept without the screenshot.`,
+        }),
+      );
+    }
+    const screenshotFile = capture.status === "captured" ? capture.file : null;
+    const image =
+      screenshotFile && annotation.screenshot
+        ? ({
+            type: "image",
+            id: annotation.id,
+            name: screenshotFile.name,
+            mimeType: screenshotFile.type,
+            sizeBytes: screenshotFile.size,
+            previewUrl: annotation.screenshot.dataUrl,
+            file: screenshotFile,
+          } satisfies ComposerImageAttachment)
+        : null;
+    if (image) {
+      addImage(threadRef, image);
+    }
+    if (
+      submission === "send" &&
+      activeThread.current &&
+      scopedThreadKey(activeThread.current) === scopedThreadKey(threadRef) &&
+      readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
+    ) {
+      onSendAnnotation?.(annotation, image);
+    }
+  };
+
+  const closeStreamOverlay = () => {
+    setPickActive(false);
+    setInspecting(false);
+    serverSurfaceRef.current?.focus();
   };
 
   const handlePickElement = () => {
+    if (isServerTab) {
+      if (pickActive) closeStreamOverlay();
+      else {
+        setInspecting(false);
+        setFind(null);
+        setPickActive(true);
+      }
+      return;
+    }
     if (!previewBridge || !runtimeTabId) return;
     if (pickActiveRef.current) {
       pickActiveRef.current.cancelled = true;
@@ -813,45 +1028,7 @@ export function PreviewView({
         setAnnotationVoice(null);
         submitted = true;
       }
-      const { annotation: picked, submission, screenshotFailed = false } = result;
-      // Send annotations even if the optional crop fails or stalls; drop failed screenshots so prompts cannot
-      // claim an attachment.
-      const capture = capturePreviewAnnotationScreenshot(picked);
-      const cropDropped = screenshotFailed || capture.status === "failed";
-      const annotation = capture.status === "failed" ? { ...picked, screenshot: null } : picked;
-      if (capture.status === "captured") await readComposerImageBytes(capture.file);
-      addPreviewAnnotation(threadRef, annotation);
-      if (cropDropped) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not capture the picked element`,
-            description: gt`The annotation was kept without the screenshot.`,
-          }),
-        );
-      }
-      const screenshotFile = capture.status === "captured" ? capture.file : null;
-      const image =
-        screenshotFile && annotation.screenshot
-          ? ({
-              type: "image",
-              id: annotation.id,
-              name: screenshotFile.name,
-              mimeType: screenshotFile.type,
-              sizeBytes: screenshotFile.size,
-              previewUrl: annotation.screenshot.dataUrl,
-              file: screenshotFile,
-            } satisfies ComposerImageAttachment)
-          : null;
-      if (image) {
-        addImage(threadRef, image);
-      }
-      if (
-        submission === "send" &&
-        readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
-      ) {
-        onSendAnnotation?.(annotation, image);
-      }
+      await acceptAnnotation(result);
     }).then(finishPick);
   };
 
@@ -949,6 +1126,7 @@ export function PreviewView({
         <PreviewFindBar
           key={find.tabId}
           tabId={find.tabId}
+          stream={isServerTab ? serverSurfaceRef : undefined}
           focusRequestId={find.requestId}
           onClose={closeFind}
         />
@@ -985,16 +1163,20 @@ export function PreviewView({
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
-        onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
-        captureDisabled={!desktopOverlay || isUnreachable}
-        recording={recordingRuntimeTabId !== null}
+        onCapture={tabId && (isServerTab || previewBridge) ? handleCapture : undefined}
+        captureDisabled={
+          isServerTab ? !streamReady && !streamRecording : !desktopOverlay || isUnreachable
+        }
+        recording={isServerTab ? !!streamRecording : recordingRuntimeTabId !== null}
         onPictureInPicture={
           tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
         }
         pictureInPictureDisabled={
           isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
-        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
+        onPickElement={
+          tabId && (isServerTab ? streamTools : previewBridge) ? handlePickElement : undefined
+        }
         pickActive={pickActive}
         pickDisabled={!tabId || isUnreachable}
         pickDisabledReason={
@@ -1013,7 +1195,7 @@ export function PreviewView({
           ) : null
         }
         trailingActions={
-          moreMenuActions ? (
+          moreMenuActions !== null ? (
             <PreviewMoreMenu
               enabled={
                 runtimeTabId !== null &&
@@ -1037,7 +1219,9 @@ export function PreviewView({
               }
               deviceToolbarVisible={viewport._tag !== "fill"}
               onToggleDeviceToolbar={handleToggleDeviceToolbar}
-              nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
+              nativePictureInPicture={
+                isServerTab ? !!serverPip : (desktopOverlay?.pictureInPicture ?? false)
+              }
             />
           ) : null
         }
@@ -1076,21 +1260,51 @@ export function PreviewView({
                 environmentId={threadRef.environmentId}
                 threadId={threadRef.threadId}
                 tabId={snapshot.tabId}
-                pdfUrl={
-                  navStatus._tag === "Success"
-                    ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
-                    : null
-                }
+                pdfUrl={pdfUrl}
+                onViewport={setStreamViewport}
                 visible={visible}
-                onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
-                onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                onControl={(control) =>
-                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                }
+                onFirstFrame={() => setStreamFrame({ tabId: runtimeTabId, painted: true })}
+                onNoFrames={() => setStreamFrame({ tabId: runtimeTabId, painted: false })}
+                onControl={(control) => {
+                  if (!control) setStreamFrame(null);
+                  const owns = control?.controller === "you" && control.canOperate;
+                  setServerControlledTabId(owns ? runtimeTabId : null);
+                  setToolsTabId(owns && control.tools && !control.dialog ? runtimeTabId : null);
+                  if (!owns || control.dialog) {
+                    setFind(null);
+                    setPickActive(false);
+                    setInspecting(false);
+                  }
+                }}
                 onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
                 // Stays connected under the empty state so a URL picked there reaches the page.
                 className="absolute inset-0 h-full w-full"
-              />
+              >
+                {pageOverlays}
+                {streamTools && (pickActive || inspecting) ? (
+                  <StreamPreviewOverlay
+                    key={JSON.stringify([
+                      runtimeTabId,
+                      url,
+                      inspecting,
+                      streamViewport.width,
+                      streamViewport.height,
+                    ])}
+                    surface={serverSurfaceRef}
+                    viewport={streamViewport}
+                    threadRef={threadRef}
+                    pageUrl={url}
+                    pageTitle={navStatus.title}
+                    inspect={inspecting}
+                    canSend={canSendAnnotation}
+                    onClose={closeStreamOverlay}
+                    onSubmit={(result) => {
+                      closeStreamOverlay();
+                      void acceptAnnotation(result);
+                    }}
+                  />
+                ) : null}
+              </ServerBrowserSurface>
             </div>
           </>
         ) : runtimeTabId && snapshot && !showEmptyState ? (
@@ -1124,7 +1338,7 @@ export function PreviewView({
         {snapshot && desktopOverlay ? (
           <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
         ) : null}
-        {desktopSlotShown ? null : pageOverlays}
+        {desktopSlotShown || isServerTab ? null : pageOverlays}
         {navStatus._tag === "LoadFailed" && navStatus.download ? (
           <div className="absolute inset-0 z-10 bg-background">
             <ServerTabFileNotShown

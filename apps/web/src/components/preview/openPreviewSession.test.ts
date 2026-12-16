@@ -15,16 +15,12 @@ import {
 } from "~/browser/openFileInPreview";
 import * as previewRuntime from "~/browser/previewRuntime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import * as previewState from "~/previewStateStore";
 import {
   hostRightPanel,
   selectActiveRightPanelSurface,
   useRightPanelStore,
 } from "~/rightPanelStore";
-import {
-  applyPreviewServerSnapshot,
-  readThreadPreviewState,
-  resetPreviewStateForTests,
-} from "~/previewStateStore";
 
 import { addBrowserSurface } from "./addBrowserSurface";
 import { openPreviewSession } from "./openPreviewSession";
@@ -48,7 +44,7 @@ const snapshot: PreviewSessionSnapshot = {
 };
 
 beforeEach(() => {
-  resetPreviewStateForTests();
+  previewState.resetPreviewStateForTests();
   useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
 });
@@ -106,6 +102,14 @@ describe("openPreviewSession", () => {
 
     vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
     const clientRendered = { ...source, runtime: undefined };
+    const native = vi.spyOn(previewState, "isPreviewSupportedInRuntime").mockReturnValue(false);
+    await addBrowserSurface({ threadRef, openPreview, duplicateFrom: clientRendered });
+    expect(openPreview).toHaveBeenLastCalledWith({
+      environmentId: threadRef.environmentId,
+      input: expect.objectContaining({ runtime: "server" }),
+    });
+
+    native.mockReturnValue(true);
     await addBrowserSurface({ threadRef, openPreview, duplicateFrom: clientRendered });
     expect(openPreview).toHaveBeenLastCalledWith({
       environmentId: threadRef.environmentId,
@@ -137,8 +141,8 @@ describe("openPreviewSession", () => {
         expect(Cause.squash(result.cause)).toMatchObject({ cause: failure });
       }
       expect(openPreview).not.toHaveBeenCalled();
-      expect(readThreadPreviewState(threadRef).snapshot).toBeNull();
-      expect(readThreadPreviewState(threadRef).recentlySeenUrls).toEqual([]);
+      expect(previewState.readThreadPreviewState(threadRef).snapshot).toBeNull();
+      expect(previewState.readThreadPreviewState(threadRef).recentlySeenUrls).toEqual([]);
 
       await expect(open(input)).resolves.toMatchObject({ _tag: "Success" });
       expect(openPreview).toHaveBeenCalledExactlyOnceWith({
@@ -188,8 +192,8 @@ describe("openUrlInPreview from a link", () => {
           input: expect.objectContaining({ threadId: threadRef.threadId }),
         }),
       );
-      expect(readThreadPreviewState(threadRef).activeTabId).toBe(snapshot.tabId);
-      expect(readThreadPreviewState(sideChatRef).sessions).toEqual({});
+      expect(previewState.readThreadPreviewState(threadRef).activeTabId).toBe(snapshot.tabId);
+      expect(previewState.readThreadPreviewState(sideChatRef).sessions).toEqual({});
       expect(
         selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.kind,
       ).toBe("preview");
@@ -198,7 +202,7 @@ describe("openUrlInPreview from a link", () => {
 
   // regression: #16961 a background link open switched the active preview tab
   it("keeps the current tab active for a background open", async () => {
-    applyPreviewServerSnapshot(threadRef, { ...snapshot, tabId: "tab-current" });
+    previewState.applyPreviewServerSnapshot(threadRef, { ...snapshot, tabId: "tab-current" });
 
     await openUrlInPreview({
       openPreview: async () => AsyncResult.success(snapshot),
@@ -207,7 +211,7 @@ describe("openUrlInPreview from a link", () => {
       background: true,
     });
 
-    const state = readThreadPreviewState(threadRef);
+    const state = previewState.readThreadPreviewState(threadRef);
     expect(state.activeTabId).toBe("tab-current");
     expect(Object.keys(state.sessions).toSorted()).toEqual(["tab-1", "tab-current"]);
   });

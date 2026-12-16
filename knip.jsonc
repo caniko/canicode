@@ -72,6 +72,7 @@
       // against a built web app, and evidence fixtures run under Node.
       "entry": [
         "src/epubPreviewMain.tsx!",
+        "public/preview-player.js!",
         "scripts/verify-built-boot.ts",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",

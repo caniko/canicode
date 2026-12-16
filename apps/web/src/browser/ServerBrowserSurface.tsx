@@ -16,10 +16,14 @@ import {
   previewStreamHostSetupMessage,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
 import type {
+  DesktopPreviewRecordingInput,
+  PreviewStreamTool,
   EnvironmentId,
   PreviewStreamHostSetup,
   PreviewViewportSetting,
 } from "@t3tools/contracts";
+import { PreviewStreamToolResult } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -27,6 +31,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type Ref,
+  type ReactNode,
   useEffect,
   useEffectEvent,
   useImperativeHandle,
@@ -44,7 +49,7 @@ import { toastManager } from "~/components/ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
 
@@ -55,8 +60,16 @@ export interface ServerBrowserHandle {
   readonly stopLoading: () => void;
   readonly viewport: (setting: PreviewViewportSetting) => void;
   readonly canvas: () => HTMLCanvasElement | null;
+  readonly tool: (tool: PreviewStreamTool) => Promise<PreviewStreamToolResult | null>;
+  readonly pagePoint: (clientX: number, clientY: number, clamp: boolean) => PagePoint | null;
+  readonly focus: () => void;
+  readonly subscribeInput: (
+    listener: (input: DesktopPreviewRecordingInput) => void,
+    showKeys: boolean,
+  ) => () => void;
 }
 
+const isToolResult = Schema.is(PreviewStreamToolResult);
 const RESIZE_THROTTLE_MS = 150;
 // Reuse nearby probes when a slow link would return the tap's answer after it ends.
 const PROBE_REUSE_PX = 24;
@@ -162,6 +175,7 @@ export function ServerBrowserSurface(props: {
   readonly onPopup?: (tabId: string) => void;
   readonly className?: string;
   readonly pdfUrl?: string | null;
+  readonly children?: ReactNode;
   readonly ref?: Ref<ServerBrowserHandle>;
 }) {
   const {
@@ -190,6 +204,9 @@ export function ServerBrowserSurface(props: {
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
+  const pendingTools = useRef(new Map<string, (result: PreviewStreamToolResult | null) => void>());
+  const recordingInput = useRef<((input: DesktopPreviewRecordingInput) => void) | null>(null);
+  const recordKeys = useRef(false);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const [promptText, setPromptText] = useState("");
   const [password, setPassword] = useState("");
@@ -238,12 +255,68 @@ export function ServerBrowserSurface(props: {
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
   const [cap, setCap] = useState<{ width: number; height: number } | null>(null);
 
+  const requestTool = useStableCallback((tool: PreviewStreamTool) => {
+    const id = randomUUID();
+    if (!controlRef.current?.tools || !clientRef.current?.send({ type: "tool", id, tool })) {
+      return Promise.resolve(null);
+    }
+    const { promise, resolve } = Promise.withResolvers<PreviewStreamToolResult | null>();
+    const timer = window.setTimeout(() => pendingTools.current.get(id)?.(null), 3000);
+    pendingTools.current.set(id, (result) => {
+      window.clearTimeout(timer);
+      pendingTools.current.delete(id);
+      resolve(result);
+    });
+    return promise;
+  });
+
   // Keep clearInput stable: a new identity reconnects the stream.
   const send = (input: PreviewStreamInput) => {
-    clientRef.current?.send(input);
+    const listener = recordingInput.current;
+    // Queue the focus check before the keystroke can move focus (e.g. Tab).
+    const visibility =
+      listener &&
+      recordKeys.current &&
+      input.type === "key" &&
+      input.action === "down" &&
+      (input.key.length > 1 || input.modifiers & 6)
+        ? requestTool({ type: "keyVisibility" })
+        : null;
+    if (!clientRef.current?.send(input) || !listener || !viewportRef.current) return;
+    const { width, height } = viewportRef.current;
+    if (input.type === "mouse" && (input.action !== "move" || input.buttons)) {
+      listener({
+        type: "pointer",
+        phase: input.action,
+        x: input.x,
+        y: input.y,
+        width,
+        height,
+      });
+    } else if (input.type === "key" && visibility) {
+      const label = [
+        input.modifiers & 2 && "Ctrl",
+        input.modifiers & 4 && "Meta",
+        input.modifiers & 1 && "Alt",
+        input.modifiers & 8 && "Shift",
+        input.key,
+      ]
+        .filter(Boolean)
+        .join("+");
+      void visibility.then((result) => {
+        if (
+          result?.type === "keyVisibility" &&
+          result.allowed &&
+          listener === recordingInput.current
+        ) {
+          listener({ type: "key", label, held: false, width });
+        }
+      });
+    }
   };
 
   const clearInput = () => {
+    for (const resolve of pendingTools.current.values()) resolve(null);
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
     inputFrameRef.current = null;
     pendingMoveRef.current = pendingWheelRef.current = null;
@@ -336,8 +409,18 @@ export function ServerBrowserSurface(props: {
       stopLoading: () => send({ type: "stopLoading" }),
       viewport: (setting) => send({ type: "viewport", setting }),
       canvas: () => (!pdfUrl && hasFrameRef.current ? canvasRef.current : null),
+      focus: focusInput,
+      pagePoint,
+      subscribeInput: (listener, showKeys) => {
+        recordKeys.current = showKeys;
+        recordingInput.current = listener;
+        return () => {
+          if (recordingInput.current === listener) recordingInput.current = null;
+        };
+      },
+      tool: requestTool,
     }),
-    [pdfUrl, send],
+    [pdfUrl, send, focusInput, pagePoint, requestTool],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the canvas container's size, sends resizes to the stream and grows the frame cap
@@ -410,6 +493,8 @@ export function ServerBrowserSurface(props: {
           unauthorizedRef.current = 0;
           painter.paint(jpeg);
         },
+        onTool: (id, result) =>
+          pendingTools.current.get(id)?.(isToolResult(result) ? result : null),
         onProbe: (result) => {
           if (controlRef.current?.controller !== "you") return;
           lastProbeRef.current = { ...result, at: performance.now() };
@@ -468,6 +553,7 @@ export function ServerBrowserSurface(props: {
             return;
           }
           setFileChooser(null);
+          hasFrameRef.current = false;
           controlRef.current = null;
           setControl(null);
           controlChanged(null);
@@ -495,6 +581,7 @@ export function ServerBrowserSurface(props: {
       if (refreshTimer !== null) clearTimeout(refreshTimer);
       client.stop();
       if (clientRef.current === client) clientRef.current = null;
+      hasFrameRef.current = false;
       controlRef.current = null;
       setControl(null);
       controlChanged(null);
@@ -793,7 +880,7 @@ export function ServerBrowserSurface(props: {
     >
       <div
         className={cn(
-          "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
+          "visible relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-border bg-background px-2 py-1",
           controlPosition === "bottom" ? "order-last border-t" : "border-b",
         )}
       >
@@ -832,6 +919,7 @@ export function ServerBrowserSurface(props: {
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
         />
+        {!pdfUrl && control?.controller === "you" ? props.children : null}
         {!pdfUrl && agentCursor && control?.controller !== "you" ? (
           <AgentCursorMark
             {...agentCursor}

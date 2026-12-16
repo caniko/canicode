@@ -595,7 +595,7 @@ function BrowserAppearanceSetting({ disabled }: { readonly disabled: boolean }) 
   );
 }
 
-function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolean }) {
+function BrowserRecordingInputSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const showKeys = useClientSettings((settings) => settings.browserRecordingShowKeyPresses);
@@ -609,7 +609,6 @@ function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolea
         description={gt`Show pressed keys and shortcuts in new recordings. Password fields are excluded.`}
         control={
           <Switch
-            disabled={disabled}
             checked={showKeys}
             aria-label={gt`Show key presses in recordings`}
             onCheckedChange={(checked) =>
@@ -624,7 +623,6 @@ function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolea
         description={gt`Highlight mouse presses and held buttons in new recordings.`}
         control={
           <Switch
-            disabled={disabled}
             checked={showMouse}
             aria-label={gt`Show mouse presses in recordings`}
             onCheckedChange={(checked) =>
@@ -637,7 +635,7 @@ function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolea
   );
 }
 
-function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boolean }) {
+function BrowserRecordingFrameRateSetting() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const frameRate = useClientSettings((settings) => settings.browserRecordingFrameRate);
@@ -649,7 +647,7 @@ function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boo
       devicePreference
       description={gt`Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.`}
       resetAction={
-        !disabled && frameRate !== DEFAULT_BROWSER_RECORDING_FRAME_RATE ? (
+        frameRate !== DEFAULT_BROWSER_RECORDING_FRAME_RATE ? (
           <SettingResetButton
             ariaLabel={gt`Reset browser recording frame rate to default`}
             onClick={() =>
@@ -660,7 +658,6 @@ function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boo
       }
       control={
         <Select
-          disabled={disabled}
           value={String(frameRate)}
           onValueChange={(value) => {
             const next = BROWSER_RECORDING_FRAME_RATES.find((rate) => String(rate) === value);
@@ -1703,10 +1700,8 @@ export function BrowserSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       <SettingsSection id="browser-recordings" title={gt`Recordings`}>
-        <SettingsUnavailableGroup message={desktopOnlyMessage}>
-          <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
-          <BrowserRecordingInputSettings disabled={desktopOnly} />
-        </SettingsUnavailableGroup>
+        <BrowserRecordingFrameRateSetting />
+        <BrowserRecordingInputSettings />
       </SettingsSection>
     </SettingsPageContainer>
   );

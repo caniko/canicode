@@ -9,36 +9,42 @@ interface RecordingDecorationOptions {
 }
 
 export async function createRecordingCompositor(
-  source: MediaStream,
+  source: MediaStream | HTMLCanvasElement,
   options: RecordingDecorationOptions,
   subscribe: (listener: (input: DesktopPreviewRecordingInput) => void) => () => void,
 ) {
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new Error("Recording canvas is unavailable.");
-  const video = document.createElement("video");
-  video.muted = true;
-  video.playsInline = true;
-  video.srcObject = source;
-  const settings = source.getVideoTracks()[0]?.getSettings();
-  canvas.width = settings?.width ?? 1920;
-  canvas.height = settings?.height ?? 1080;
+  const video = source instanceof HTMLCanvasElement ? null : document.createElement("video");
+  if (source instanceof HTMLCanvasElement) {
+    canvas.width = source.width;
+    canvas.height = source.height;
+  } else if (video) {
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = source;
+    const settings = source.getVideoTracks()[0]?.getSettings();
+    canvas.width = settings?.width ?? 1920;
+    canvas.height = settings?.height ?? 1080;
+  }
   const decorations = new RecordingDecorations(options, readPreviewAnnotationTheme().primary);
   let disposed = false;
   let sized = false;
   let frameId: number | undefined;
   let timer: number | undefined;
   const draw = () => {
-    if (disposed || video.readyState < 2) return;
+    if (disposed || (video && video.readyState < 2)) return;
     // The encoded size stays at the first frame's: avc1 MP4 stores one set of decoder
     // parameters, so a resized source is letterboxed instead of changing the stream size.
-    if (!sized) {
+    if (!sized && video) {
       canvas.width = video.videoWidth || canvas.width;
       canvas.height = video.videoHeight || canvas.height;
       sized = true;
     }
-    const sourceWidth = video.videoWidth || canvas.width;
-    const sourceHeight = video.videoHeight || canvas.height;
+    const image = source instanceof HTMLCanvasElement ? source : video!;
+    const sourceWidth = (video ? video.videoWidth : image.width) || canvas.width;
+    const sourceHeight = (video ? video.videoHeight : image.height) || canvas.height;
     const fit = Math.min(canvas.width / sourceWidth, canvas.height / sourceHeight);
     const width = Math.round(sourceWidth * fit);
     const height = Math.round(sourceHeight * fit);
@@ -48,7 +54,7 @@ export async function createRecordingCompositor(
       context.fillStyle = "#000";
       context.fillRect(0, 0, canvas.width, canvas.height);
     }
-    context.drawImage(video, left, top, width, height);
+    context.drawImage(image, left, top, width, height);
     const now = performance.now();
     context.save();
     context.translate(left, top);
@@ -62,7 +68,7 @@ export async function createRecordingCompositor(
   const frame = () => {
     if (disposed) return;
     draw();
-    frameId = video.requestVideoFrameCallback(frame);
+    frameId = video?.requestVideoFrameCallback(frame);
   };
   const output = canvas.captureStream(options.frameRate);
   let unsubscribe: (() => void) | undefined;
@@ -71,9 +77,11 @@ export async function createRecordingCompositor(
     disposed = true;
     unsubscribe?.();
     window.clearTimeout(timer);
-    if (frameId !== undefined) video.cancelVideoFrameCallback(frameId);
-    video.pause();
-    video.srcObject = null;
+    if (video) {
+      if (frameId !== undefined) video.cancelVideoFrameCallback(frameId);
+      video.pause();
+      video.srcObject = null;
+    }
     for (const track of output.getTracks()) track.stop();
   };
   try {
@@ -81,8 +89,10 @@ export async function createRecordingCompositor(
       decorations.apply(input, performance.now());
       draw();
     });
-    frameId = video.requestVideoFrameCallback(frame);
-    await video.play();
+    if (video) {
+      frameId = video.requestVideoFrameCallback(frame);
+      await video.play();
+    }
     draw();
     return { stream: output, dispose };
   } catch (error) {
