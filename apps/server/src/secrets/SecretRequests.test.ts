@@ -980,53 +980,68 @@ it.effect(
         );
       }
 
-      // 5. Simultaneous submissions across two devices execute the CLI exactly once.
+      // 5. Simultaneous submissions across two devices execute the runner exactly once.
       {
-        const sub = path.join(dir, "race");
-        yield* fs.makeDirectory(sub, { recursive: true });
-        const { scriptPath, capturePath } = yield* makeDisposableCanixCli(
-          fs,
-          path,
-          sub,
-          'await new Promise((resolve) => setTimeout(resolve, 60)); console.log(JSON.stringify({ path: "age/secrets/root/hosts/atlas/app/db_pass.age", committed_sha: "dddddddddddddddddddddddddddddddddddddddd", verify: "skipped", rekey: "queued", ops_id: "ops-race" }));',
-        );
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let runCount = 0;
         yield* withCanixService(
           ({ service }) =>
             Effect.gen(function* () {
-              const [first, second] = yield* Effect.all(
-                [
-                  service
-                    .answer({
-                      threadId,
-                      turnItemId: canixItemId,
-                      answer: { type: "registerCanix", secret: Redacted.make("first-device") },
-                    })
-                    .pipe(Effect.result),
-                  service
-                    .answer({
-                      threadId,
-                      turnItemId: canixItemId,
-                      answer: { type: "registerCanix", secret: Redacted.make("second-device") },
-                    })
-                    .pipe(Effect.result),
-                ],
-                { concurrency: "unbounded" },
+              const firstFiber = yield* Effect.forkChild(
+                service.answer({
+                  threadId,
+                  turnItemId: canixItemId,
+                  answer: { type: "registerCanix", secret: Redacted.make("first-device") },
+                }),
               );
-              const successes = [first, second].filter((entry) => entry._tag === "Success");
-              const failures = [first, second].filter((entry) => entry._tag === "Failure");
-              assert.equal(successes.length, 1);
-              assert.equal(failures.length, 1);
-              if (failures[0]?._tag === "Failure") {
-                assert.include(
-                  ["canix_in_progress", "already_answered"],
-                  failures[0].failure.reason,
-                );
-              }
+              yield* Deferred.await(started);
+              const secondErr = yield* service
+                .answer({
+                  threadId,
+                  turnItemId: canixItemId,
+                  answer: { type: "registerCanix", secret: Redacted.make("second-device") },
+                })
+                .pipe(Effect.flip);
+              assert.equal(secondErr.reason, "canix_in_progress");
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.join(firstFiber);
             }),
-          { bin: scriptPath, repoRoot, target: bareHostTarget },
+          {
+            bin: "/usr/bin/canix-admin",
+            repoRoot,
+            target: bareHostTarget,
+            runnerLayer: Layer.succeed(
+              ProcessRunner.ProcessRunner,
+              ProcessRunner.ProcessRunner.of({
+                run: (input) =>
+                  Effect.gen(function* () {
+                    runCount += 1;
+                    input.onSpawn?.();
+                    yield* Deferred.succeed(started, undefined);
+                    yield* Deferred.await(release);
+                    return {
+                      stdout: JSON.stringify({
+                        path: "age/secrets/root/hosts/atlas/app/db_pass.age",
+                        committed_sha: "dddddddddddddddddddddddddddddddddddddddd",
+                        verify: "skipped",
+                        rekey: "queued",
+                        ops_id: "ops-race",
+                      }),
+                      stderr: "",
+                      code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                      timedOut: false,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    };
+                  }),
+              }),
+            ),
+          },
         );
-        const captured = JSON.parse(yield* fs.readFileString(capturePath)) as { count: number };
-        assert.equal(captured.count, 1);
+        assert.equal(runCount, 1);
       }
     }).pipe(Effect.provide(NodeServices.layer)),
 );
