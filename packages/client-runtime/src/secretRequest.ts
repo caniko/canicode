@@ -1,7 +1,10 @@
 import { errorDisplayMessage } from "./errors/translatable.ts";
 import {
+  canixSecretPath,
   SecretReference,
   secretRequestPageUrl,
+  validateCanixSecretValue,
+  type CanixSecretRegistrationReceipt,
   type OrchestrationV2TurnItem,
   type SecretProviderId,
   type SecretRequestAnswerInput,
@@ -10,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { builtInSecretProviderDefinitions } from "@t3tools/secret-provider-definitions/registry";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { mFallback, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -18,6 +22,192 @@ export type SecretRequestItem = Extract<
   OrchestrationV2TurnItem,
   { readonly type: "secret_request" }
 >;
+
+export type CanixSecretRequestItem = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "canix_secret_request" }
+>;
+
+export const canixSecretRequestPrivacyNote = (resolve: M = mFallback) =>
+  resolve(
+    msg(
+      "Encrypts in Canix, commits encrypted files, and queues rekeying; never shown to the agent",
+    ),
+  );
+
+export interface CanixSecretMetadataRow {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly mono?: boolean;
+}
+
+export function canixSecretRequestMetadataRows(
+  item: Pick<CanixSecretRequestItem, "canix" | "environmentLabel">,
+  environmentLabel: string | undefined,
+  resolve: M = mFallback,
+): ReadonlyArray<CanixSecretMetadataRow> {
+  const rows: Array<CanixSecretMetadataRow> = [];
+  const resolvedEnv = environmentLabel?.trim() || item.environmentLabel?.trim();
+  if (resolvedEnv) {
+    rows.push({ id: "environment", label: resolve(msg("Environment")), value: resolvedEnv });
+  }
+  rows.push({
+    id: "path",
+    label: resolve(msg("Destination")),
+    value: canixSecretPath(item.canix),
+    mono: true,
+  });
+  if (item.canix.user !== undefined) {
+    rows.push({
+      id: "owner",
+      label: resolve(msg("Home Manager user")),
+      value: item.canix.user,
+      mono: true,
+    });
+  } else if (item.canix.host !== undefined) {
+    rows.push({
+      id: "owner",
+      label: resolve(msg("NixOS host")),
+      value: item.canix.host,
+      mono: true,
+    });
+  } else if (item.canix.rootModule !== undefined) {
+    rows.push({
+      id: "owner",
+      label: resolve(msg("Root module")),
+      value: item.canix.rootModule,
+      mono: true,
+    });
+  }
+  rows.push({
+    id: "category",
+    label: resolve(msg("Category")),
+    value: item.canix.category,
+    mono: true,
+  });
+  if (item.canix.env !== undefined && item.canix.env.length > 0) {
+    rows.push({
+      id: "env",
+      label: resolve(msg("Environment exports")),
+      value: item.canix.env.join(", "),
+      mono: true,
+    });
+  }
+  if (item.canix.expires !== undefined) {
+    rows.push({
+      id: "expires",
+      label: resolve(msg("Expires")),
+      value: item.canix.expires,
+      mono: true,
+    });
+  }
+  if (item.canix.custodian !== undefined) {
+    rows.push({
+      id: "custodian",
+      label: resolve(msg("Custodian")),
+      value: item.canix.custodian,
+    });
+  }
+  if (item.canix.project !== undefined) {
+    rows.push({
+      id: "project",
+      label: resolve(msg("Project")),
+      value: item.canix.project,
+    });
+  }
+  return rows;
+}
+
+export type CanixSecretRequestDisplay =
+  | { readonly kind: "pending" }
+  | { readonly kind: "pending-elsewhere"; readonly label: string }
+  | {
+      readonly kind: "answered";
+      readonly outcome: "registered" | "commit_failed" | "uncertain" | "declined" | "cancelled";
+      readonly label: string;
+      readonly receipt?: CanixSecretRegistrationReceipt;
+    };
+
+const PENDING_CANIX_DISPLAY: CanixSecretRequestDisplay = { kind: "pending" };
+
+export function canixSecretRequestDisplay(
+  item: Pick<CanixSecretRequestItem, "canixStatus" | "receipt">,
+  visibility: "local" | "inherited" | "synthetic",
+  resolve: M = mFallback,
+): CanixSecretRequestDisplay {
+  if (item.canixStatus === "pending") {
+    return visibility === "local"
+      ? PENDING_CANIX_DISPLAY
+      : {
+          kind: "pending-elsewhere",
+          label: resolve(msg("Waiting in the original thread")),
+        };
+  }
+  if (item.canixStatus === "registered") {
+    const rekeyPending = item.receipt?.outcome === "registered" && item.receipt.rekey === "pending";
+    return {
+      kind: "answered",
+      outcome: "registered",
+      label: rekeyPending
+        ? resolve(msg("Registered in Canix (rekey pending)"))
+        : resolve(msg("Registered in Canix")),
+      ...(item.receipt === undefined ? {} : { receipt: item.receipt }),
+    };
+  }
+  if (item.canixStatus === "failed") {
+    if (item.receipt?.outcome === "commit_failed") {
+      return {
+        kind: "answered",
+        outcome: "commit_failed",
+        label: resolve(msg("Written in Canix, commit failed")),
+        receipt: item.receipt,
+      };
+    }
+    return {
+      kind: "answered",
+      outcome: "uncertain",
+      label: resolve(msg("Registration interrupted. Inspect before retrying.")),
+      ...(item.receipt === undefined ? {} : { receipt: item.receipt }),
+    };
+  }
+  return {
+    kind: "answered",
+    outcome: item.canixStatus,
+    label: item.canixStatus === "declined" ? resolve(msg("Declined")) : resolve(msg("Cancelled")),
+  };
+}
+
+export type CanixSecretRequestReply =
+  | {
+      readonly type: "registerCanix";
+      readonly secret: string;
+      readonly confirmedVerifyUrl?: string;
+    }
+  | { readonly type: "decline" };
+
+/** Preserves leading and trailing spaces in the secret; requires exact verifyUrl confirmation. */
+export function canixSecretRequestAnswerInput(
+  item: Pick<CanixSecretRequestItem, "id" | "threadId" | "canix">,
+  reply: CanixSecretRequestReply,
+): SecretRequestAnswerInput | null {
+  const base = { threadId: item.threadId, turnItemId: item.id };
+  if (reply.type === "decline") {
+    return { ...base, answer: { type: "decline" } };
+  }
+  if (validateCanixSecretValue(reply.secret) !== null) return null;
+  if (reply.confirmedVerifyUrl !== item.canix.verifyUrl) return null;
+  return {
+    ...base,
+    answer: {
+      type: "registerCanix",
+      secret: Redacted.make(reply.secret),
+      ...(reply.confirmedVerifyUrl === undefined
+        ? {}
+        : { confirmedVerifyUrl: reply.confirmedVerifyUrl }),
+    },
+  };
+}
 
 /** A `file` request lets the agent's commands read the value, so its card must not promise more. */
 export const secretRequestPrivacyNote = (

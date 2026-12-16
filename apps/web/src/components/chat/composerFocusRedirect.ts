@@ -48,7 +48,7 @@ export function eventPathContainsSelector(event: Event, selector: string): boole
 }
 
 const REQUEST_CARD_SELECTOR =
-  '[data-v2-item-type="secret_request"],[data-v2-item-type="operator_request"]';
+  '[data-v2-item-type="secret_request"],[data-v2-item-type="canix_secret_request"],[data-v2-item-type="operator_request"]';
 const SURFACE_LAUNCHER_KEYS_ATTRIBUTE = "data-surface-launcher-keys";
 
 // The right-panel launcher registers its own window capture listener when it

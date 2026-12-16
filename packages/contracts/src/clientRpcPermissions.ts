@@ -177,6 +177,27 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
+  if (
+    method === WS_METHODS.secretsAnswerRequest &&
+    input !== undefined &&
+    typeof input === "object" &&
+    input !== null &&
+    "answer" in input &&
+    typeof input.answer === "object" &&
+    input.answer !== null &&
+    "type" in input.answer
+  ) {
+    if (input.answer.type === "registerCanix") {
+      return [
+        AuthOrchestrationOperateScope,
+        AuthProvidersManageScope,
+        AuthEnvironmentMaintainScope,
+      ];
+    }
+    if (input.answer.type === "reference") {
+      return [AuthOrchestrationOperateScope, AuthProvidersManageScope];
+    }
+  }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
     : [];
