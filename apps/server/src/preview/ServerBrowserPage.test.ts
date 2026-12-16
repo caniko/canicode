@@ -163,6 +163,15 @@ describe("server browser element refs", () => {
     expect(await find("match", true, false)).toEqual({ type: "find", active: 1, matches: 2 });
     await find("", true, true);
     expect(await page.evaluate("String(getSelection())")).toBe("");
+    await page.setContent(`<p>Hello <strong>world</strong></p>
+      <p>Hello </p><p>world</p><p>Hello <br>world</p><p hidden>Hello world</p>
+      <p>Say <em>HEL</em>LO
+        <span>wo<b>rld!</b></span></p>`);
+    expect(await find("Hello world", true, true)).toEqual({ type: "find", active: 1, matches: 2 });
+    expect(await page.evaluate("String(getSelection())")).toBe("Hello world");
+    expect(await find("Hello world", false, false)).toEqual({ type: "find", active: 2, matches: 2 });
+    expect(await page.evaluate("String(getSelection())")).toBe("HELLO world");
+    expect(await find("Hello world", true, false)).toEqual({ type: "find", active: 1, matches: 2 });
     await page.setContent(`<input type="password"><pre>İ${"\n".repeat(300)}last line</pre>`);
     const keyVisibility = () => runPreviewTool(cdp, { type: "keyVisibility" }, tab);
     expect(await keyVisibility()).toEqual({ type: "keyVisibility", allowed: true });

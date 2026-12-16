@@ -55,29 +55,67 @@ const keyVisibility = `() => {
   return {type: 'keyVisibility', allowed};
 }`;
 
-const find = `({text, forward, newSession}) => {
+const find = String.raw`({text, forward, newSession}) => {
   const selection = getSelection();
   const previous = globalThis.activePreviewMatch;
   if (previous && selection.rangeCount && selection.getRangeAt(0) === previous) selection.removeAllRanges();
   globalThis.activePreviewMatch = null;
   const empty = {type: 'find', matches: 0, active: 0};
   if (!text || !document.body) return empty;
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const matches = [];
   const query = new RegExp(RegExp.escape(text), 'giu');
+  const collapsedQuery = text.includes(' ')
+    ? new RegExp(text.split(/ +/).map(RegExp.escape).join('[\\t\\n\\f\\r ]+'), 'giu')
+    : query;
   let current = -1;
-  for (let node; (node = walker.nextNode()) && matches.length < 5000;) {
-    if (!node.parentElement.checkVisibility({visibilityProperty: true})) continue;
-    for (const {index: start} of node.data.matchAll(query)) {
+  let run = '';
+  let pattern = query;
+  const parts = [];
+  // Search one inline run at a time. Both DOM offsets and regex indices count UTF-16 units.
+  const flush = () => {
+    if (!run) return;
+    let i = 0;
+    for (const {index: start, 0: hit} of run.matchAll(pattern)) {
       if (matches.length >= 5000) break;
+      const end = start + hit.length;
+      while (i + 1 < parts.length && parts[i + 1].start <= start) i++;
+      const first = parts[i];
+      while (i + 1 < parts.length && parts[i + 1].start < end) i++;
+      const last = parts[i];
       const range = new Range();
-      range.setStart(node, start);
-      range.setEnd(node, start + text.length);
+      range.setStart(first.node, start - first.start);
+      range.setEnd(last.node, end - last.start);
       if (!range.getClientRects().length) continue;
-      if (!newSession && previous?.startContainer === node && previous.startOffset === start) current = matches.length;
+      if (!newSession && previous?.startContainer === range.startContainer && previous.startOffset === range.startOffset) {
+        current = matches.length;
+      }
       matches.push(range);
     }
-  }
+    parts.length = 0;
+    run = '';
+  };
+  const visit = el => {
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.contentVisibility === 'hidden') return;
+    const boundary = style.visibility !== 'visible' ||
+      (style.display !== 'inline' && style.display !== 'contents') ||
+      el.matches('br, img, input, select, textarea, iframe, canvas, video');
+    if (boundary) flush();
+    for (let node = el.firstChild; node && matches.length < 5000; node = node.nextSibling) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        visit(node);
+      } else if (node.nodeType === Node.TEXT_NODE && node.length && style.visibility === 'visible') {
+        const next = style.whiteSpaceCollapse === 'collapse' ? collapsedQuery : query;
+        if (next !== pattern) flush();
+        pattern = next;
+        parts.push({node, start: run.length});
+        run += node.data;
+      }
+    }
+    if (boundary) flush();
+  };
+  visit(document.body);
+  flush();
   if (!matches.length) return empty;
   const index = ((current < 0 && !forward ? 0 : current) + (forward ? 1 : -1) + matches.length) % matches.length;
   const match = matches[index];
