@@ -250,11 +250,7 @@ class MjpegImage extends EventTarget {
   }
 }
 
-function recoveryFixture(
-  platform: "ios" | "android" = "ios",
-  preferMjpeg = true,
-  serveSimOnly = false,
-) {
+function recoveryFixture(options: { serveSimOnly?: boolean; preferAvcc?: boolean } = {}) {
   vi.useFakeTimers();
   const sockets: Socket[] = [];
   class Socket {
@@ -296,7 +292,8 @@ function recoveryFixture(
     }
   }
   vi.stubGlobal("VideoDecoder", Decoder);
-  vi.stubGlobal("EncodedVideoChunk", vi.fn());
+  const chunks = vi.fn();
+  vi.stubGlobal("EncodedVideoChunk", chunks);
   const videoBodies: ReadableStreamDefaultController<Uint8Array>[] = [];
   const signals: AbortSignal[] = [];
   const fetch = vi.fn((url: string, init: RequestInit) => {
@@ -329,9 +326,8 @@ function recoveryFixture(
   const image = new MjpegImage();
   const client = createDeviceStreamClient(
     {
-      platform,
-      preferMjpeg,
-      serveSimOnly,
+      platform: "android",
+      ...options,
       deviceId: "test-device",
       access: {
         httpBase: "https://test/api/device-hub",
@@ -358,7 +354,10 @@ function recoveryFixture(
     } as unknown as VideoFrame);
     return close;
   };
-  const sps = new Uint8Array([0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 1, 0x65]).buffer;
+  const sps = [0x67, 0x64, 0, 0x1f];
+  const pps = [0x68, 0xee];
+  const idr = [0x65, 0xaa];
+  const keyframe = Uint8Array.of(0, 0, 0, 1, ...sps, 0, 0, 0, 1, ...pps, 0, 0, 1, ...idr).buffer;
   return {
     client,
     events,
@@ -372,7 +371,10 @@ function recoveryFixture(
     Decoder,
     drawImage,
     decodedFrame,
-    sps,
+    keyframe,
+    pps,
+    idr,
+    chunks,
   };
 }
 
@@ -382,12 +384,115 @@ describe("shared device stream readiness and recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it("plays the first Android keyframe and queued deltas without resetting the encoder", async () => {
+    const { client, sockets, keyframe, chunks, decoders } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = sockets[0]!;
+    ws.onmessage?.({ data: keyframe });
+    ws.onmessage?.({ data: Uint8Array.of(0, 0, 1, 0x41, 1).buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(decoders[0]!.decode).toHaveBeenCalledTimes(2);
+    expect(chunks).toHaveBeenNthCalledWith(1, {
+      type: "key",
+      timestamp: 0,
+      data: new Uint8Array(keyframe),
+    });
+    expect(chunks).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: "delta" }));
+    expect(ws.send).not.toHaveBeenCalled();
+    client.stop();
+  });
+
+  it("reframes mixed Annex-B start codes for VA decode and drops pre-rotation frames", async () => {
+    const { client, sockets, keyframe, Decoder, chunks, pps, idr } = recoveryFixture({
+      preferAvcc: true,
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = sockets[0]!;
+    ws.onmessage?.({ data: keyframe });
+    ws.onmessage?.({ data: '{"type":"video-session"}' });
+    ws.onmessage?.({ data: Uint8Array.of(0, 0, 1, 0x41, 1).buffer });
+    const sps = [0x67, 0x42, 0, 0x1f];
+    const rotated = new Uint8Array(keyframe.slice(0));
+    rotated.set(sps, 4);
+    ws.onmessage?.({ data: rotated.buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Decoder.isConfigSupported).toHaveBeenLastCalledWith({
+      codec: "avc1.42001f",
+      optimizeForLatency: true,
+      description: Uint8Array.of(1, 0x42, 0, 0x1f, 255, 225, 0, 4, ...sps, 1, 0, 2, ...pps),
+    });
+    expect(chunks).toHaveBeenCalledExactlyOnceWith({
+      type: "key",
+      timestamp: 0,
+      data: Uint8Array.of(0, 0, 0, 4, ...sps, 0, 0, 0, 2, ...pps, 0, 0, 0, 2, ...idr),
+    });
+    const delta = new Uint8Array(22);
+    delta.set([0x53, 0x45, 0x4d, 0x55, 1]);
+    new DataView(delta.buffer).setBigUint64(8, 999n);
+    delta.set([0, 0, 0, 1, 0x41, 0xab], 16);
+    ws.onmessage?.({ data: delta.buffer });
+    expect(chunks).toHaveBeenLastCalledWith({
+      type: "delta",
+      timestamp: 999,
+      data: Uint8Array.of(0, 0, 0, 2, 0x41, 0xab),
+    });
+    expect(ws.send).not.toHaveBeenCalled();
+    client.stop();
+  });
+
+  it("releases a lone buffered VA picture without asking an idle phone to encode again", async () => {
+    const { client, sockets, keyframe, decoders } = recoveryFixture({ preferAvcc: true });
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = sockets[0]!;
+    ws.onmessage?.({ data: keyframe });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const { decode } = decoders[0]!;
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(decode.mock.calls[1]![0]).toBe(decode.mock.calls[0]![0]);
+    expect(ws.send).not.toHaveBeenCalled();
+    client.stop();
+  });
+
+  it("requests one fresh keyframe instead of playing deltas across a startup gap", async () => {
+    const { client, sockets, keyframe, chunks } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = sockets[0]!;
+    ws.onmessage?.({ data: keyframe });
+    const delta = Uint8Array.of(0, 0, 1, 0x41, 1).buffer;
+    for (let i = 0; i < 20; i++) ws.onmessage?.({ data: delta });
+    await vi.advanceTimersByTimeAsync(0);
+    ws.onmessage?.({ data: delta });
+    expect(chunks).not.toHaveBeenCalled();
+    expect(ws.send).toHaveBeenCalledExactlyOnceWith('{"type":"reset-video","ack":false}');
+    ws.onmessage?.({ data: keyframe });
+    expect(chunks).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "key" }));
+    client.stop();
+  });
+
+  it("ignores in-flight deltas while the phone recovers from a decoder error", async () => {
+    const { client, sockets, keyframe, decoders } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = sockets[0]!;
+    ws.onmessage?.({ data: keyframe });
+    await vi.advanceTimersByTimeAsync(0);
+    decoders[0]!.callbacks.error();
+    for (let i = 0; i < 3; i++) ws.onmessage?.({ data: Uint8Array.of(0, 0, 1, 0x41, i).buffer });
+    ws.onmessage?.({ data: keyframe });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.send).toHaveBeenCalledExactlyOnceWith('{"type":"reset-video","ack":false}');
+    expect(decoders[1]!.decode).toHaveBeenCalledOnce();
+    client.stop();
+  });
+
   it("streams and drives a serve-sim-only Android device over serve-sim's AVCC and input socket", async () => {
-    const { client, events, fetch, sockets, videoBodies, decoders } = recoveryFixture(
-      "android",
-      false,
-      true,
-    );
+    const { client, events, fetch, sockets, videoBodies, decoders } = recoveryFixture({
+      serveSimOnly: true,
+    });
     client.start();
     await vi.advanceTimersByTimeAsync(0);
     // No MJPEG priming: Simlock serves only the AVCC stream and the input socket.

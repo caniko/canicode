@@ -123,6 +123,8 @@ export interface DeviceStreamTarget {
   readonly access: DeviceHubAccess;
   /** Native iOS WebViews can use MJPEG without cross-origin fetch or secure-context support. */
   readonly preferMjpeg?: boolean;
+  /** WebKitGTK's VA decoder requires an AVC configuration record and length-prefixed NALs. */
+  readonly preferAvcc?: boolean;
   readonly panelId?: 1 | 3;
   readonly videoOnly?: boolean;
   /** The host speaks only serve-sim's AVCC stream and input socket, on both platforms (Simlock). */
@@ -206,11 +208,13 @@ export function avcCodecString(bytes: Uint8Array): string {
   return `avc1.${hex(bytes[1]!)}${hex(bytes[2]!)}${hex(bytes[3]!)}`;
 }
 
-export function parseSemuPacket(raw: ArrayBuffer): {
+interface SemuPacket {
   readonly data: Uint8Array;
   readonly isKey: boolean | null;
   readonly timestamp: number | null;
-} {
+}
+
+export function parseSemuPacket(raw: ArrayBuffer): SemuPacket {
   const bytes = new Uint8Array(raw);
   if (bytes.byteLength > SEMU_HEADER_BYTES) {
     const view = new DataView(raw, 0, SEMU_HEADER_BYTES);
@@ -235,27 +239,67 @@ const isVideoSessionMessage = (text: string) => {
   }
 };
 
-export function scanAccessUnit(buf: Uint8Array): { isKey: boolean; sps: Uint8Array | null } {
+function nextStartCode(data: Uint8Array, from: number) {
+  for (let i = data.indexOf(1, from + 2); i !== -1; i = data.indexOf(1, i + 1)) {
+    if (data[i - 1] === 0 && data[i - 2] === 0)
+      return i >= from + 3 && data[i - 3] === 0 ? i - 3 : i - 2;
+  }
+  return data.length;
+}
+
+export function scanAccessUnit(buf: Uint8Array) {
   let isKey = false;
   let sps: Uint8Array | null = null;
-  const len = buf.length;
-  let i = 0;
-  while (i + 2 < len) {
-    if (buf[i] === 0 && buf[i + 1] === 0) {
-      let codeLen = 0;
-      if (buf[i + 2] === 1) codeLen = 3;
-      else if (i + 3 < len && buf[i + 2] === 0 && buf[i + 3] === 1) codeLen = 4;
-      if (codeLen) {
-        const nalType = buf[i + codeLen]! & 0x1f;
-        if (nalType === 7 && !sps) sps = buf.subarray(i + codeLen);
-        if (nalType === 5) isKey = true;
-        i += codeLen + 1;
-        continue;
-      }
-    }
-    i++;
+  let pps: Uint8Array | null = null;
+  let start = nextStartCode(buf, 0);
+  while (start < buf.length) {
+    const header = start + (buf[start + 2] === 1 ? 3 : 4);
+    start = nextStartCode(buf, header);
+    const type = buf[header]! & 0x1f;
+    if (type === 7) sps ??= buf.subarray(header, start);
+    if (type === 8) pps ??= buf.subarray(header, start);
+    if (type === 5) isKey = true;
   }
-  return { isKey, sps };
+  return { isKey, sps, pps };
+}
+
+function avcDescription(sps: Uint8Array, pps: Uint8Array) {
+  const record = new Uint8Array(11 + sps.length + pps.length);
+  record.set([1, sps[1]!, sps[2]!, sps[3]!, 0xff, 0xe1, sps.length >> 8, sps.length]);
+  record.set(sps, 8);
+  record.set([1, pps.length >> 8, pps.length], 8 + sps.length);
+  record.set(pps, 11 + sps.length);
+  return record;
+}
+
+// WebSocket owns this packet exclusively. Replace four-byte start codes in place;
+// only three-byte codes need extra space for the AVC length.
+function lengthPrefixNals(data: Uint8Array) {
+  let out = data;
+  let offset = 0;
+  let start = nextStartCode(data, 0);
+  while (start < data.length) {
+    const header = start + (data[start + 2] === 1 ? 3 : 4);
+    start = nextStartCode(data, header);
+    if (out === data && header !== offset + 4) {
+      let size = offset + 4 + data.length - header;
+      for (let i = start; i < data.length;) {
+        const short = data[i + 2] === 1;
+        if (short) size++;
+        i = nextStartCode(data, i + (short ? 3 : 4));
+      }
+      out = new Uint8Array(size);
+      out.set(data.subarray(0, offset));
+    }
+    const length = start - header;
+    out[offset] = length >>> 24;
+    out[offset + 1] = length >>> 16;
+    out[offset + 2] = length >>> 8;
+    out[offset + 3] = length;
+    if (out !== data) out.set(data.subarray(header, start), offset + 4);
+    offset += length + 4;
+  }
+  return out;
 }
 
 export type AvccChunk = {
@@ -444,7 +488,6 @@ export function createDeviceStreamClient(
   let awaitingKeyframe = true;
   let screen: DeviceScreenSize | null = null;
   let firstFrame = false;
-  let configuring = false;
   let mjpeg = false;
   // Without WebCodecs an iOS feed tries WebRTC before MJPEG and drops to MJPEG once if a
   // first-frame window passes without video. Cleared then, so MJPEG errors cannot bounce it.
@@ -452,6 +495,7 @@ export function createDeviceStreamClient(
   let generation = 0;
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleKeyframeTimer: ReturnType<typeof setTimeout> | undefined;
   let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
@@ -528,9 +572,15 @@ export function createDeviceStreamClient(
     setStatus("connecting", detail);
   };
 
+  const cancelIdleKeyframe = () => {
+    clearTimeout(idleKeyframeTimer);
+    idleKeyframeTimer = undefined;
+  };
+
   const frameReceived = () => {
     if (firstFrame) return;
     firstFrame = true;
+    cancelIdleKeyframe();
     clearFrameTimer();
     setStatus("streaming");
   };
@@ -606,6 +656,7 @@ export function createDeviceStreamClient(
 
   const closeDecoder = () => {
     decoderEpoch++;
+    cancelIdleKeyframe();
     try {
       videoDecoder?.close();
     } catch {}
@@ -690,13 +741,25 @@ export function createDeviceStreamClient(
       return;
     }
     try {
-      videoDecoder.decode(
-        new EncodedVideoChunk({
-          type: isKey ? "key" : "delta",
-          timestamp: pts ?? timestamp,
-          data,
-        }),
-      );
+      const chunk = new EncodedVideoChunk({
+        type: isKey ? "key" : "delta",
+        timestamp: pts ?? timestamp,
+        data,
+      });
+      videoDecoder.decode(chunk);
+      if (idleKeyframeTimer !== undefined) cancelIdleKeyframe();
+      if (isKey && !firstFrame && !avcc && target.preferAvcc) {
+        // VA can hold the first picture until the next decode. An idle phone
+        // sends no deltas, so replay that IDR once locally instead of resetting it.
+        idleKeyframeTimer = setTimeout(() => {
+          idleKeyframeTimer = undefined;
+          try {
+            videoDecoder?.decode(chunk);
+          } catch {
+            recoverDecoder();
+          }
+        }, 200);
+      }
       timestamp += FRAME_DURATION_US;
     } catch {
       recoverDecoder();
@@ -1281,6 +1344,12 @@ export function createDeviceStreamClient(
     );
     ws.binaryType = "arraybuffer";
     socket = ws;
+    let pending: SemuPacket[] | null = null;
+    let lengthPrefixed = false;
+    const decodePacket = (packet: SemuPacket) => {
+      const key = packet.isKey ?? scanAccessUnit(packet.data).isKey;
+      decode(key, lengthPrefixed ? lengthPrefixNals(packet.data) : packet.data, packet.timestamp);
+    };
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
       if (!inputOnly) connecting();
@@ -1293,39 +1362,40 @@ export function createDeviceStreamClient(
         // next keyframe carries a fresh SPS, so the decoder is rebuilt from it.
         if (isVideoSessionMessage(event.data)) {
           closeDecoder();
-          configuring = false;
+          pending = null;
           connecting();
-          requestKeyframe();
         }
         return;
       }
       if (!(event.data instanceof ArrayBuffer)) return;
       const packet = parseSemuPacket(event.data);
-      const needsScan =
-        packet.isKey === null ||
-        (packet.isKey && (!videoDecoder || videoDecoder.state !== "configured"));
-      const scanned = needsScan ? scanAccessUnit(packet.data) : null;
-      const isKey = packet.isKey ?? scanned?.isKey ?? false;
-      if (scanned?.sps && (!videoDecoder || videoDecoder.state !== "configured")) {
-        if (configuring) return;
-        configuring = true;
-        const epoch = decoderEpoch;
-        const isCurrent = () => !stopped && socket === ws;
-        void configureDecoder({ codec: avcCodecString(scanned.sps) }, isCurrent).then(
-          (configured) => {
-            if (!isCurrent() || epoch !== decoderEpoch) return;
-            configuring = false;
-            awaitingKeyframe = true;
-            if (configured) requestKeyframe();
-          },
-        );
+      if (pending) {
+        // Keep dependent frames in order while WebCodecs checks support. One
+        // extra entry marks a gap, after which we need a fresh keyframe.
+        if (pending.length <= SOFT_DECODE_QUEUE) pending.push(packet);
         return;
       }
-      if (!videoDecoder || videoDecoder.state !== "configured") {
-        if (!isKey) requestKeyframe();
-        return;
-      }
-      decode(isKey, packet.data, packet.timestamp);
+      if (videoDecoder?.state === "configured") return decodePacket(packet);
+      const scanned = packet.isKey === false ? null : scanAccessUnit(packet.data);
+      // The hub requests a keyframe on attach and encoder changes; recovery
+      // requests its own. In-flight deltas must not reset the encoder again.
+      if (!scanned?.sps) return;
+      const { sps, pps } = scanned;
+      const description = target.preferAvcc && pps ? avcDescription(sps, pps) : null;
+      const queue = [packet];
+      pending = queue;
+      const isCurrent = () => !stopped && socket === ws && pending === queue;
+      void configureDecoder(
+        { codec: avcCodecString(sps), ...(description ? { description } : {}) },
+        isCurrent,
+      ).then((configured) => {
+        if (!isCurrent()) return;
+        pending = null;
+        if (!configured) return;
+        lengthPrefixed = description !== null;
+        if (!scanned.isKey || queue.length > SOFT_DECODE_QUEUE) return requestKeyframe();
+        for (const frame of queue) decodePacket(frame);
+      });
     };
     ws.onclose = (event) => {
       if (socket !== ws) return;
@@ -1339,10 +1409,7 @@ export function createDeviceStreamClient(
         (event.code === 1006 && access.query.wsTicket)
       )
         return handleUnauthorized();
-      if (!inputOnly) {
-        configuring = false;
-        connecting(event.reason || undefined);
-      }
+      if (!inputOnly) connecting(event.reason || undefined);
       // A full socket re-probes, so one failed /api read does not pin SEMU on a WebRTC host.
       scheduleRetry("input", () => (inputOnly ? connectAndroid(true) : void startAndroid()));
     };
@@ -1367,7 +1434,6 @@ export function createDeviceStreamClient(
     if (!stopped) return;
     stopped = false;
     generation++;
-    configuring = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
     connecting();
