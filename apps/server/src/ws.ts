@@ -2429,6 +2429,7 @@ export const layerWsRpc = (
           secretProviderSettings: true,
           secretReferences: true,
           secretRequestReferences: true,
+          canixSecretStore: (yield* secretRequests.canixStatus()).configured,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },

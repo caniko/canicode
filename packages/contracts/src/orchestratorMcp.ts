@@ -33,7 +33,13 @@ import {
   ThreadPullRequestKey,
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
-import { secretRequestPageUrl } from "./secretRequest.ts";
+import {
+  CanixSecretRekeyStatus,
+  CanixSecretTarget,
+  CanixSecretUncertainCode,
+  CanixSecretVerifyStatus,
+  secretRequestPageUrl,
+} from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
@@ -1015,8 +1021,13 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
     description: "Sign-in or setup page for the value. Shown as a button.",
   }),
   placeholder: Schema.optional(TrimmedNonEmptyString),
-  delivery: Schema.optional(Schema.Literals(["secretRef", "file"])).annotate({
-    description: "secretRef (default) for a T3 tool; file for a command.",
+  delivery: Schema.optional(Schema.Literals(["secretRef", "file", "canix"])).annotate({
+    description:
+      "secretRef (default) for a T3 tool; file for a command; canix to register a new secret directly in Canix + agenix (requires `canix`).",
+  }),
+  canix: Schema.optional(CanixSecretTarget).annotate({
+    description:
+      'Destination and metadata for `delivery: "canix"`. Returns only a value-free registration receipt.',
   }),
   fields: Schema.optional(RequestSecretFields).annotate({
     description:
@@ -1053,6 +1064,37 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     status: Schema.Literal("saved"),
     files: Schema.Record(Schema.String, Schema.String).annotate({
       description: "One file per field name, used like `file`.",
+    }),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("registered"),
+    path: TrimmedNonEmptyString.annotate({
+      description: "Repository-relative encrypted `.age` path registered in Canix.",
+    }),
+    committedSha: TrimmedNonEmptyString.annotate({
+      description: "Git commit SHA containing the encrypted files.",
+    }),
+    verify: CanixSecretVerifyStatus,
+    rekey: CanixSecretRekeyStatus,
+    opsId: Schema.optional(TrimmedNonEmptyString).annotate({
+      description: "Queued rekey operation ID when `rekey` is `queued`.",
+    }),
+    note: Schema.optional(Schema.String).annotate({ description: "What to do next." }),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("commit_failed"),
+    path: TrimmedNonEmptyString,
+    code: Schema.Literal("commit_failed"),
+    note: Schema.String.annotate({
+      description: "Encrypted files were written but not committed. Inspect before retrying.",
+    }),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("uncertain"),
+    path: TrimmedNonEmptyString,
+    code: CanixSecretUncertainCode,
+    note: Schema.String.annotate({
+      description: "Registration ended with an uncertain outcome. Inspect before retrying.",
     }),
   }),
   Schema.Struct({
