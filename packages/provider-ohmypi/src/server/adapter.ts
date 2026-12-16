@@ -219,10 +219,15 @@ function makeOmpRuntime(
               ...(options.instanceEnv === undefined ? {} : { instanceEnv: options.instanceEnv }),
               ...(processEnvironment === undefined ? {} : { bridgeEnv: processEnvironment }),
             }).env;
-      if (!wire && options.stopExtension !== undefined) {
-        env[T3_OMP_STOP_DIR_ENV] = options.stopExtension.stopDir;
+      if (!wire) {
+        // Antigravity caps headless OMP turns at 20 minutes even during progress.
+        // Zero disables only the overall timer, not the inactivity guard.
+        setOmpEnvironmentValue(env, "AGY_TURN_TIMEOUT_MIN", "0", windows);
+        if (options.stopExtension !== undefined) {
+          env[T3_OMP_STOP_DIR_ENV] = options.stopExtension.stopDir;
+        }
+        yield* applyOmpPinnedProfileEffect(env, pinnedProfile, path, fileSystem, windows);
       }
-      if (!wire) yield* applyOmpPinnedProfileEffect(env, pinnedProfile, path, fileSystem, windows);
       if (!wire && options.autoCompactionOff !== undefined) {
         const { configPath, platform } = options.autoCompactionOff;
         const windows = platform === "win32";

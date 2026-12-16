@@ -152,6 +152,8 @@ it.live.each(["linux", "win32"] as const)(
                 PATH: "/workspace/tools",
                 WORKSPACE_REMOVE: null,
                 INSTANCE_SETTING: "workspace",
+                [windows ? "agy_turn_timeout_min" : "AGY_TURN_TIMEOUT_MIN"]: "20",
+                AGY_INACTIVITY_TIMEOUT_MIN: "8",
                 [windows ? "pi_config_files" : "PI_CONFIG_FILES"]: workspaceConfigPath,
                 [windows ? "home" : "HOME"]: path.join(cwd, "workspace-home"),
                 [windows ? "pi_coding_agent_dir" : "PI_CODING_AGENT_DIR"]: path.join(
@@ -207,6 +209,8 @@ it.live.each(["linux", "win32"] as const)(
       expect(child.options.env).toMatchObject({
         PATH: "/workspace/tools",
         INSTANCE_SETTING: "instance",
+        AGY_TURN_TIMEOUT_MIN: "0",
+        AGY_INACTIVITY_TIMEOUT_MIN: "8",
         [T3_OMP_STOP_DIR_ENV]: stopDir,
         PI_CONFIG_FILES: `${workspaceConfigPath}${windows ? ";" : ":"}${configPath}`,
         [windows ? "USERPROFILE" : "HOME"]: home,
@@ -214,6 +218,7 @@ it.live.each(["linux", "win32"] as const)(
         T3CODE_THREAD_ID: threadId,
       });
       expect(child.options.env).not.toHaveProperty("WORKSPACE_REMOVE");
+      expect(child.options.env).not.toHaveProperty("agy_turn_timeout_min");
       expect(child.options.env).not.toHaveProperty("pi_config_files");
       expect(child.options.env).not.toHaveProperty("PI_CODING_AGENT_DIR");
       expect(child.options.env).not.toHaveProperty("pi_coding_agent_dir");
@@ -336,6 +341,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       if (child?._tag !== "StandardCommand") return yield* Effect.die("omp did not spawn");
       expect(child.options.env).toMatchObject({
         HOME: hostHome,
+        AGY_TURN_TIMEOUT_MIN: "0",
         PATH: "/host/refreshed:/usr/bin",
         LD_LIBRARY_PATH: "/usr/lib",
         INSTANCE_ONLY: "1",
