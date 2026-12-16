@@ -3,6 +3,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  CommandId,
+  NodeId,
+  RunId,
   ProjectId,
   type OrchestrationV2ServerCommand,
   SecretProviderId,
@@ -10,6 +13,7 @@ import {
   SecretRef,
   ThreadId,
   TurnItemId,
+  type CanixSecretTarget,
 } from "@t3tools/contracts";
 import { defineSecretProviderDriver } from "@t3tools/secret-provider-core/server/driver";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -22,11 +26,15 @@ import * as Tracer from "effect/Tracer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as SecretRequests from "./SecretRequests.ts";
 
 const threadId = ThreadId.make("thread-orchestrator");
@@ -565,4 +573,671 @@ it.effect("a pasted secret goes straight to an owner-only file, with no card", (
     yield* withService(() => Effect.void, { directory });
     assert.isFalse(yield* fs.exists(file));
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const canixTarget: CanixSecretTarget = {
+  name: "github-token",
+  category: "forge",
+  user: "can",
+  env: ["GITHUB_TOKEN"],
+  expires: "2027-01-01",
+  custodian: "can",
+  project: "canicode",
+  verifyUrl: "https://api.github.com/user",
+};
+const canixItemId = TurnItemId.make("turn-item:canix-secret-request:1");
+
+const withCanixService = <A, E>(
+  body: (input: {
+    readonly service: SecretRequests.SecretRequests["Service"];
+    readonly stored: Map<string, Uint8Array>;
+    readonly dispatched: Array<OrchestrationV2ServerCommand>;
+  }) => Effect.Effect<A, E>,
+  options: {
+    readonly bin?: string;
+    readonly repoRoot?: string;
+    readonly target?: CanixSecretTarget;
+    readonly runStatus?: string;
+    readonly runnerLayer?: Layer.Layer<ProcessRunner.ProcessRunner>;
+    readonly failDispatchCount?: number;
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const stored = new Map<string, Uint8Array>();
+    const dispatched: Array<OrchestrationV2ServerCommand> = [];
+    let canixStatus: "pending" | "registered" | "declined" | "cancelled" | "failed" = "pending";
+    let remainingDispatchFailures = options.failDispatchCount ?? 0;
+    const target = options.target ?? canixTarget;
+    const env: Record<string, string | undefined> = {
+      ...(options.bin === undefined ? {} : { CANICODE_CANIX_SECRET_STORE_BIN: options.bin }),
+      ...(options.repoRoot === undefined ? {} : { CANICODE_CANIX_REPO_ROOT: options.repoRoot }),
+    };
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      NodeServices.layer,
+      fakeVault().layer,
+      options.runnerLayer ?? ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+      Layer.succeed(HostProcess.Environment, env),
+      Layer.succeed(HostProcess.Hostname, "atlas"),
+      Layer.succeed(
+        ServerSecretStore.ServerSecretStore,
+        ServerSecretStore.ServerSecretStore.of({
+          get: (name) => Effect.yieldNow.pipe(Effect.as(Option.fromNullishOr(stored.get(name)))),
+          set: (name, value) => Effect.sync(() => void stored.set(name, value)),
+          create: (name, value) => Effect.sync(() => void stored.set(name, value)),
+          getOrCreateRandom: (name, bytes) =>
+            Effect.sync(() => {
+              const existing = stored.get(name);
+              if (existing) return existing;
+              const value = new Uint8Array(bytes).fill(7);
+              stored.set(name, value);
+              return value;
+            }),
+          remove: (name) => Effect.sync(() => void stored.delete(name)),
+        }),
+      ),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadRecords: () =>
+          Effect.yieldNow.pipe(
+            Effect.as({
+              thread: { projectId },
+              runs: [{ id: "run-1", status: options.runStatus ?? "running" }],
+              turnItems: [
+                {
+                  id: canixItemId,
+                  threadId,
+                  runId: "run-1",
+                  nodeId: "node-root",
+                  type: "canix_secret_request",
+                  label: "GitHub token",
+                  reason: "Register token in Canix.",
+                  canix: target,
+                  environmentLabel: "atlas",
+                  canixStatus,
+                },
+              ],
+            } as never),
+          ),
+        dispatch: (command) =>
+          Effect.suspend(() => {
+            if (remainingDispatchFailures > 0) {
+              remainingDispatchFailures -= 1;
+              return Effect.fail(new Error("transient persistence error") as never);
+            }
+            dispatched.push(command);
+            if (
+              command.type === "canix_secret_request.record" &&
+              (canixStatus === "pending" ||
+                (canixStatus === "cancelled" && command.receipt !== undefined))
+            ) {
+              canixStatus = command.canixStatus;
+            }
+            return Effect.succeed({} as never);
+          }),
+      }),
+    );
+    return yield* Effect.gen(function* () {
+      const service = yield* SecretRequests.SecretRequests;
+      return yield* body({ service, stored, dispatched });
+    }).pipe(Effect.provide(SecretRequests.layer.pipe(Layer.provide(layerDependencies))));
+  });
+
+/** Disposable CLI fixture recording exact stdin bytes, argv, cwd, and env to a JSON file. */
+const makeDisposableCanixCli = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  dir: string,
+  modeScript: string,
+) =>
+  Effect.gen(function* () {
+    const scriptPath = path.join(dir, "fake-canix.mjs");
+    const capturePath = path.join(dir, "capture.json");
+    const script = [
+      `#!${process.execPath}`,
+      'import * as fs from "node:fs";',
+      "const chunks = [];",
+      "for await (const chunk of process.stdin) chunks.push(chunk);",
+      'const stdin = Buffer.concat(chunks).toString("utf8");',
+      `const capturePath = ${JSON.stringify(capturePath)};`,
+      "let count = 0;",
+      'try { count = JSON.parse(fs.readFileSync(capturePath, "utf8")).count ?? 0; } catch {}',
+      "fs.writeFileSync(capturePath, JSON.stringify({ count: count + 1, argv: process.argv.slice(2), cwd: process.cwd(), flakeRoot: process.env.CANIX_FLAKE_ROOT, stdin }));",
+      modeScript,
+    ].join("\n");
+    yield* fs.writeFileString(scriptPath, script);
+    yield* fs.chmod(scriptPath, 0o755);
+    return { scriptPath, capturePath };
+  });
+
+it.effect(
+  "Canix registration pipes exact bytes over stdin, enforces allowlisted flags, bypasses T3 store, and records value-free receipts",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canix-cli-" });
+      const repoRoot = path.join(dir, "repo");
+      yield* fs.makeDirectory(repoRoot, { recursive: true });
+      const secretValue = "  ghp_exact_spaces_98765  ";
+      const { scriptPath, capturePath } = yield* makeDisposableCanixCli(
+        fs,
+        path,
+        dir,
+        'console.log(JSON.stringify({ path: "age/secrets/home/can/forge/github_token.age", committed_sha: "0123456789abcdef0123456789abcdef01234567", verify: "pass", rekey: "queued", ops_id: "ops-rekey-42" }));',
+      );
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+
+      yield* withCanixService(
+        ({ service, stored, dispatched }) =>
+          Effect.gen(function* () {
+            assert.deepEqual(yield* service.canixStatus(), {
+              configured: true,
+              environmentLabel: "atlas",
+            });
+            yield* service.answer({
+              threadId,
+              turnItemId: canixItemId,
+              answer: {
+                type: "registerCanix",
+                secret: Redacted.make(secretValue),
+                confirmedVerifyUrl: "https://api.github.com/user",
+              },
+            });
+            assert.deepEqual(valuesOf(stored), []);
+            assert.equal(dispatched.length, 1);
+            assert.deepEqual(dispatched[0], {
+              type: "canix_secret_request.record",
+              commandId: CommandId.make(`canix-secret-request:${canixItemId}:registered`),
+              threadId,
+              runId: RunId.make("run-1"),
+              nodeId: NodeId.make("node-root"),
+              turnItemId: canixItemId,
+              label: "GitHub token",
+              reason: "Register token in Canix.",
+              canix: canixTarget,
+              environmentLabel: "atlas",
+              canixStatus: "registered",
+              receipt: {
+                outcome: "registered",
+                path: "age/secrets/home/can/forge/github_token.age",
+                committedSha: "0123456789abcdef0123456789abcdef01234567",
+                verify: "pass",
+                rekey: "queued",
+                opsId: "ops-rekey-42",
+              },
+            });
+            // Secret value never leaks into dispatched commands or tracing spans.
+            assert.isFalse(JSON.stringify(dispatched).includes("ghp_exact_spaces"));
+            // Second submission fails closed with already_answered.
+            const dup = yield* service
+              .answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: {
+                  type: "registerCanix",
+                  secret: Redacted.make("other"),
+                  confirmedVerifyUrl: "https://api.github.com/user",
+                },
+              })
+              .pipe(Effect.flip);
+            assert.equal(dup.reason, "already_answered");
+          }).pipe(Effect.withTracer(tracer)),
+        { bin: scriptPath, repoRoot },
+      );
+
+      const captured = JSON.parse(yield* fs.readFileString(capturePath)) as {
+        count: number;
+        argv: Array<string>;
+        cwd: string;
+        flakeRoot: string;
+        stdin: string;
+      };
+      assert.equal(captured.count, 1);
+      assert.equal(captured.stdin, secretValue);
+      assert.equal(captured.cwd, repoRoot);
+      assert.equal(captured.flakeRoot, repoRoot);
+      assert.deepEqual(captured.argv, [
+        "secret",
+        "store",
+        "--user",
+        "can",
+        "--env",
+        "GITHUB_TOKEN",
+        "--category",
+        "forge",
+        "--name",
+        "github-token",
+        "--expires",
+        "2027-01-01",
+        "--custodian",
+        "can",
+        "--project",
+        "canicode",
+        "--verify-url",
+        "https://api.github.com/user",
+      ]);
+      const recordedSpans = spans.flatMap((span) => [
+        span.name,
+        ...Array.from(span.attributes.values(), String),
+      ]);
+      assert.isFalse(recordedSpans.some((entry) => entry.includes("ghp_exact_spaces")));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Canix registration handles rekey pending, commit_failed, pre-write rejections, uncertain outputs, and simultaneous submissions",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canix-outcomes-" });
+      const repoRoot = path.join(dir, "repo");
+      yield* fs.makeDirectory(repoRoot, { recursive: true });
+      const bareHostTarget: CanixSecretTarget = {
+        name: "db-pass",
+        category: "app",
+        host: "atlas",
+      };
+
+      // 1. Rekey pending succeeds with terminal registered receipt.
+      {
+        const sub = path.join(dir, "pending");
+        yield* fs.makeDirectory(sub, { recursive: true });
+        const { scriptPath } = yield* makeDisposableCanixCli(
+          fs,
+          path,
+          sub,
+          'console.log(JSON.stringify({ path: "age/secrets/root/hosts/atlas/app/db_pass.age", committed_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", verify: "skipped", rekey: "pending" }));',
+        );
+        yield* withCanixService(
+          ({ service, dispatched }) =>
+            Effect.gen(function* () {
+              yield* service.answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: { type: "registerCanix", secret: Redacted.make("pw-1") },
+              });
+              assert.equal(dispatched.length, 1);
+              const record = dispatched[0];
+              assert.equal(record?.type, "canix_secret_request.record");
+              if (record?.type === "canix_secret_request.record") {
+                assert.equal(record.canixStatus, "registered");
+                assert.deepEqual(record.receipt, {
+                  outcome: "registered",
+                  path: "age/secrets/root/hosts/atlas/app/db_pass.age",
+                  committedSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  verify: "skipped",
+                  rekey: "pending",
+                });
+              }
+            }),
+          { bin: scriptPath, repoRoot, target: bareHostTarget },
+        );
+      }
+
+      // 2. commit_failed closes the card terminally (files were written) and blocks retries.
+      {
+        const sub = path.join(dir, "commit-failed");
+        yield* fs.makeDirectory(sub, { recursive: true });
+        const { scriptPath } = yield* makeDisposableCanixCli(
+          fs,
+          path,
+          sub,
+          'console.log(JSON.stringify({ error: { code: "commit_failed", message: "git failed", path: "age/secrets/root/hosts/atlas/app/db_pass.age" } })); process.exit(1);',
+        );
+        yield* withCanixService(
+          ({ service, dispatched }) =>
+            Effect.gen(function* () {
+              yield* service.answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: { type: "registerCanix", secret: Redacted.make("pw-2") },
+              });
+              const record = dispatched[0];
+              assert.equal(record?.type, "canix_secret_request.record");
+              if (record?.type === "canix_secret_request.record") {
+                assert.equal(record.canixStatus, "failed");
+                assert.equal(record.receipt?.outcome, "commit_failed");
+              }
+            }),
+          { bin: scriptPath, repoRoot, target: bareHostTarget },
+        );
+      }
+
+      // 3. Pre-write rejection (verify_failed) returns safe error without closing card, allowing retry.
+      {
+        const sub = path.join(dir, "verify-failed");
+        yield* fs.makeDirectory(sub, { recursive: true });
+        const { scriptPath } = yield* makeDisposableCanixCli(
+          fs,
+          path,
+          sub,
+          'if (stdin === "bad-token") { console.log(JSON.stringify({ error: { code: "verify_failed", message: "rejected bad-token" } })); process.exit(1); } console.log(JSON.stringify({ path: "age/secrets/root/hosts/atlas/app/db_pass.age", committed_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", verify: "pass", rekey: "queued", ops_id: "ops-9" }));',
+        );
+        yield* withCanixService(
+          ({ service, dispatched }) =>
+            Effect.gen(function* () {
+              const rejected = yield* service
+                .answer({
+                  threadId,
+                  turnItemId: canixItemId,
+                  answer: { type: "registerCanix", secret: Redacted.make("bad-token") },
+                })
+                .pipe(Effect.flip);
+              assert.equal(rejected.reason, "canix_verify_failed");
+              assert.isFalse(rejected.message.includes("bad-token"));
+              assert.deepEqual(dispatched, []);
+              // Retry with valid token succeeds.
+              yield* service.answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: { type: "registerCanix", secret: Redacted.make("good-token") },
+              });
+              assert.equal(dispatched.length, 1);
+              if (dispatched[0]?.type === "canix_secret_request.record") {
+                assert.equal(dispatched[0].canixStatus, "registered");
+              }
+            }),
+          { bin: scriptPath, repoRoot, target: bareHostTarget },
+        );
+      }
+
+      // 4. Malformed / path-mismatch stdout closes card terminally with uncertain receipt.
+      {
+        const sub = path.join(dir, "uncertain");
+        yield* fs.makeDirectory(sub, { recursive: true });
+        const { scriptPath } = yield* makeDisposableCanixCli(
+          fs,
+          path,
+          sub,
+          'console.log(JSON.stringify({ path: "age/secrets/wrong.age", committed_sha: "cccc", verify: "skipped", rekey: "pending" }));',
+        );
+        yield* withCanixService(
+          ({ service, dispatched }) =>
+            Effect.gen(function* () {
+              yield* service.answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: { type: "registerCanix", secret: Redacted.make("pw-3") },
+              });
+              const record = dispatched[0];
+              if (record?.type === "canix_secret_request.record") {
+                assert.equal(record.canixStatus, "failed");
+                assert.equal(record.receipt?.outcome, "uncertain");
+                if (record.receipt?.outcome === "uncertain") {
+                  assert.equal(record.receipt.code, "invalid_output");
+                }
+              }
+            }),
+          { bin: scriptPath, repoRoot, target: bareHostTarget },
+        );
+      }
+
+      // 5. Simultaneous submissions across two devices execute the runner exactly once.
+      {
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let runCount = 0;
+        yield* withCanixService(
+          ({ service }) =>
+            Effect.gen(function* () {
+              const firstFiber = yield* Effect.forkChild(
+                service.answer({
+                  threadId,
+                  turnItemId: canixItemId,
+                  answer: { type: "registerCanix", secret: Redacted.make("first-device") },
+                }),
+              );
+              yield* Deferred.await(started);
+              const secondErr = yield* service
+                .answer({
+                  threadId,
+                  turnItemId: canixItemId,
+                  answer: { type: "registerCanix", secret: Redacted.make("second-device") },
+                })
+                .pipe(Effect.flip);
+              assert.equal(secondErr.reason, "canix_in_progress");
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.join(firstFiber);
+            }),
+          {
+            bin: "/usr/bin/canix-admin",
+            repoRoot,
+            target: bareHostTarget,
+            runnerLayer: Layer.succeed(
+              ProcessRunner.ProcessRunner,
+              ProcessRunner.ProcessRunner.of({
+                run: (input) =>
+                  Effect.gen(function* () {
+                    runCount += 1;
+                    input.onSpawn?.();
+                    yield* Deferred.succeed(started, undefined);
+                    yield* Deferred.await(release);
+                    return {
+                      stdout: JSON.stringify({
+                        path: "age/secrets/root/hosts/atlas/app/db_pass.age",
+                        committed_sha: "dddddddddddddddddddddddddddddddddddddddd",
+                        verify: "skipped",
+                        rekey: "queued",
+                        ops_id: "ops-race",
+                      }),
+                      stderr: "",
+                      code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                      timedOut: false,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    };
+                  }),
+              }),
+            ),
+          },
+        );
+        assert.equal(runCount, 1);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Canix registration fails closed on mismatched answer types, missing verifyUrl consent, bad values, unconfigured servers, and mid-flight interrupts",
+  () =>
+    Effect.gen(function* () {
+      // Unconfigured server rejects registerCanix with canix_not_configured.
+      yield* withCanixService(({ service }) =>
+        Effect.gen(function* () {
+          assert.equal((yield* service.canixStatus()).configured, false);
+          const err = yield* service
+            .answer({
+              threadId,
+              turnItemId: canixItemId,
+              answer: {
+                type: "registerCanix",
+                secret: Redacted.make("tok"),
+                confirmedVerifyUrl: "https://api.github.com/user",
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(err.reason, "canix_not_configured");
+        }),
+      );
+
+      // Ordinary save / reference answers fail closed with fields_mismatch on a Canix card.
+      yield* withCanixService(
+        ({ service, stored }) =>
+          Effect.gen(function* () {
+            for (const badAnswer of [
+              { type: "save" as const, secret: "tok" },
+              {
+                type: "reference" as const,
+                reference: { provider: vault, reference: "fake://github/token" },
+              },
+            ]) {
+              const err = yield* service
+                .answer({ threadId, turnItemId: canixItemId, answer: badAnswer })
+                .pipe(Effect.flip);
+              assert.equal(err.reason, "fields_mismatch");
+            }
+            const badConsent = yield* service
+              .answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: { type: "registerCanix", secret: Redacted.make("tok") },
+              })
+              .pipe(Effect.flip);
+            assert.equal(badConsent.reason, "canix_verify_consent_mismatch");
+            const multiline = yield* service
+              .answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: {
+                  type: "registerCanix",
+                  secret: Redacted.make("line1\nline2"),
+                  confirmedVerifyUrl: "https://api.github.com/user",
+                },
+              })
+              .pipe(Effect.flip);
+            assert.equal(multiline.reason, "invalid_secret_value");
+            assert.isFalse(multiline.message.includes("line1"));
+            assert.deepEqual(valuesOf(stored), []);
+          }),
+        { bin: "/usr/bin/canix-admin", repoRoot: "/repo" },
+      );
+
+      // registerCanix on an ordinary secret_request card fails closed with fields_mismatch.
+      yield* withService(({ service, stored }) =>
+        Effect.gen(function* () {
+          const err = yield* service
+            .answer({
+              threadId,
+              turnItemId,
+              answer: { type: "registerCanix", secret: Redacted.make("tok") },
+            })
+            .pipe(Effect.flip);
+          assert.equal(err.reason, "fields_mismatch");
+          assert.deepEqual(valuesOf(stored), []);
+        }),
+      );
+
+      // Interrupting after spawn records an uncertain outcome and prevents retries.
+      const spawnedDeferred = yield* Deferred.make<void>();
+      yield* withCanixService(
+        ({ service, dispatched }) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(
+              service.answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: {
+                  type: "registerCanix",
+                  secret: Redacted.make("tok-int"),
+                  confirmedVerifyUrl: "https://api.github.com/user",
+                },
+              }),
+            );
+            yield* Deferred.await(spawnedDeferred);
+            yield* Fiber.interrupt(fiber);
+            assert.equal(dispatched.length, 1);
+            if (dispatched[0]?.type === "canix_secret_request.record") {
+              assert.equal(dispatched[0].canixStatus, "failed");
+              assert.equal(dispatched[0].receipt?.outcome, "uncertain");
+              if (dispatched[0].receipt?.outcome === "uncertain") {
+                assert.equal(dispatched[0].receipt.code, "interrupted");
+              }
+            }
+          }),
+        {
+          bin: "/usr/bin/canix-admin",
+          repoRoot: "/repo",
+          runnerLayer: Layer.succeed(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                Effect.sync(() => {
+                  input.onSpawn?.();
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(spawnedDeferred, undefined)),
+                  Effect.andThen(Effect.never),
+                ),
+            }),
+          ),
+        },
+      );
+
+      // Failed receipt persistence retains the value-free outcome so a retry records it without running Canix again.
+      let retryRunCount = 0;
+      yield* withCanixService(
+        ({ service, dispatched }) =>
+          Effect.gen(function* () {
+            const firstErr = yield* service
+              .answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: {
+                  type: "registerCanix",
+                  secret: Redacted.make("tok-retry"),
+                  confirmedVerifyUrl: "https://api.github.com/user",
+                },
+              })
+              .pipe(Effect.flip);
+            assert.equal(firstErr.reason, "record_failed");
+            assert.equal(retryRunCount, 1);
+            assert.equal(dispatched.length, 0);
+
+            yield* service.answer({
+              threadId,
+              turnItemId: canixItemId,
+              answer: {
+                type: "registerCanix",
+                secret: Redacted.make("tok-retry"),
+                confirmedVerifyUrl: "https://api.github.com/user",
+              },
+            });
+            assert.equal(retryRunCount, 1);
+            assert.equal(dispatched.length, 1);
+            if (dispatched[0]?.type === "canix_secret_request.record") {
+              assert.equal(dispatched[0].canixStatus, "registered");
+              assert.equal(dispatched[0].receipt?.outcome, "registered");
+            }
+          }),
+        {
+          bin: "/usr/bin/canix-admin",
+          repoRoot: "/repo",
+          failDispatchCount: 1,
+          runnerLayer: Layer.succeed(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                Effect.sync(() => {
+                  retryRunCount += 1;
+                  input.onSpawn?.();
+                  return {
+                    stdout: JSON.stringify({
+                      path: "age/secrets/home/can/forge/github_token.age",
+                      committed_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      verify: "pass",
+                      rekey: "queued",
+                      ops_id: "ops-retry-1",
+                    }),
+                    stderr: "",
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  };
+                }),
+            }),
+          ),
+        },
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

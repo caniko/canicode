@@ -25,6 +25,8 @@ export interface ProcessRunInput {
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly extendEnv?: boolean | undefined;
   readonly stdin?: string | undefined;
+  /** Collect stdout/stderr even if the child exits non-zero before reading all of `stdin`. */
+  readonly ignoreStdinErrorOnNonZeroExit?: boolean | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
   /** Runs after successful spawn, before cancellation can interrupt acquisition. */
@@ -323,8 +325,9 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const onStdoutChunk = input.onStdoutChunk;
   const writeStdin =
     stdin === undefined
-      ? Effect.void
+      ? Effect.succeedNone
       : Stream.run(Stream.encodeText(Stream.make(stdin)), child.stdin).pipe(
+          Effect.as(Option.none<ProcessStdinError>()),
           Effect.mapError(
             (cause) =>
               new ProcessStdinError({
@@ -336,9 +339,12 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
                 cause,
               }),
           ),
+          input.ignoreStdinErrorOnNonZeroExit
+            ? Effect.catch((error) => Effect.succeedSome(error))
+            : (effect) => effect,
         );
 
-  const [stdout, stderr] = yield* Effect.all(
+  const [stdout, stderr, stdinError] = yield* Effect.all(
     [
       collectText({
         command: input.command,
@@ -382,6 +388,9 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
         }),
     ),
   );
+  if (exitCode === 0 && Option.isSome(stdinError)) {
+    return yield* stdinError.value;
+  }
 
   return {
     stdout: stdout.text,

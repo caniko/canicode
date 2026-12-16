@@ -3,19 +3,26 @@
 // A `file` request instead moves its value to an owner-only file for the agent's own shell.
 // A secret the user pasted in chat goes straight to such a file, with no card.
 import {
+  canixSecretPath,
   CommandId,
   SecretRef,
   SecretRequestError,
+  validateCanixSecretValue,
+  type CanixSecretRegistrationReceipt,
+  type OrchestrationV2CanixSecretRequestStatus,
   type OrchestrationV2TurnItem,
   type ProjectId,
   type SecretReference,
   type SecretRequestAnswerInput,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -23,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -30,6 +38,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { resolveCanixSecretStoreConfig, runCanixSecretStore } from "./CanixSecretStore.ts";
 
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
@@ -45,6 +55,10 @@ const encodeStored = Schema.encodeEffect(StoredSecret);
 const decodeStored = Schema.decodeUnknownOption(StoredSecret);
 
 type SecretRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>;
+type CanixSecretRequestItem = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "canix_secret_request" }
+>;
 /** `undefined` names the value of a request without fields. */
 type FieldName = string | undefined;
 const fieldNames = (item: SecretRequestItem): ReadonlyArray<FieldName> =>
@@ -53,7 +67,7 @@ const fieldNames = (item: SecretRequestItem): ReadonlyArray<FieldName> =>
 /** The answer's value per field, or undefined when it does not answer exactly those fields. */
 function answerValues(
   item: SecretRequestItem,
-  answer: Exclude<SecretRequestAnswerInput["answer"], { readonly type: "decline" }>,
+  answer: Extract<SecretRequestAnswerInput["answer"], { readonly type: "save" }>,
 ): ReadonlyArray<readonly [FieldName, string]> | undefined {
   if (item.fields === undefined)
     return "secret" in answer ? [[undefined, answer.secret]] : undefined;
@@ -72,6 +86,14 @@ function answerValues(
 export class SecretRequests extends Context.Service<
   SecretRequests,
   {
+    readonly canixStatus: () => Effect.Effect<{
+      readonly configured: boolean;
+      readonly environmentLabel: string | undefined;
+    }>;
+    readonly awaitCanixInFlight: (input: {
+      readonly threadId: ThreadId;
+      readonly turnItemId: TurnItemId;
+    }) => Effect.Effect<void>;
     readonly answer: (input: SecretRequestAnswerInput) => Effect.Effect<void, SecretRequestError>;
     readonly savedRef: (input: {
       readonly threadId: ThreadId;
@@ -106,6 +128,15 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const resolver = yield* SecretResolver.SecretResolver;
+  const runnerOption = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+  const hostEnvOption = yield* Effect.serviceOption(HostProcess.Environment);
+  const runner = Option.getOrUndefined(runnerOption);
+  const canixConfig =
+    runner === undefined || Option.isNone(hostEnvOption)
+      ? undefined
+      : resolveCanixSecretStoreConfig(hostEnvOption.value, path);
+  const hostnameOption = yield* Effect.serviceOption(HostProcess.Hostname);
+  const canixEnvironmentLabel = Option.getOrUndefined(hostnameOption)?.trim() || undefined;
   // Beside the store's own files so the same owner-only directory and cleanup rules apply.
   const filesDir = store.directory === undefined ? undefined : path.join(store.directory, "files");
 
@@ -151,72 +182,39 @@ const make = Effect.gen(function* () {
     return value;
   });
 
-  // One answer at a time: fields are stored one by one, so two racing answers could otherwise
-  // each keep some of their values on one card.
+  // One ordinary answer at a time: fields are stored one by one, so two racing answers could
+  // otherwise each keep some of their values on one card.
   const answerLock = yield* Semaphore.make(1);
-  const answer: SecretRequests["Service"]["answer"] = Effect.fn("SecretRequests.answer")(function* (
-    input,
-  ) {
-    yield* Effect.annotateCurrentSpan({
-      "orchestration_v2.thread_id": input.threadId,
-      "secret_request.answer": input.answer.type,
-    });
-    const records = yield* threadManagement
-      .getThreadRecords(input.threadId, ["runs", "turnItems"], {
-        turnItemTypes: ["secret_request"],
-        messageRoles: [],
-      })
-      .pipe(Effect.mapError((cause) => new SecretRequestError({ reason: "load_failed", cause })));
-    const item = records.turnItems.find((candidate) => candidate.id === input.turnItemId);
-    if (item?.type !== "secret_request" || item.runId === null || item.nodeId === null) {
-      return yield* new SecretRequestError({ reason: "not_found" });
-    }
-    if (item.secretStatus !== "pending") {
-      return yield* new SecretRequestError({ reason: "already_answered" });
-    }
-    const run = records.runs.find((candidate) => candidate.id === item.runId);
-    if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
-      return yield* new SecretRequestError({ reason: "agent_stopped" });
-    }
-    // Create before recording so racing answers cannot overwrite values or show saved before storage.
-    // Existing values on pending cards finish earlier saves whose recording failed.
-    const values =
-      input.answer.type === "decline"
-        ? undefined
-        : input.answer.type === "reference" && item.fields === undefined
-          ? [[undefined, yield* readReference(input.answer.reference)] as const]
-          : (answerValues(item, input.answer) ??
-            (yield* new SecretRequestError({ reason: "fields_mismatch" })));
-    if (values !== undefined) {
-      const savedAt = yield* Clock.currentTimeMillis;
-      // Cleared when interrupted too, or a retry would keep these values beside its own.
-      yield* Effect.forEach(values, ([field, value]) =>
-        Effect.gen(function* () {
-          const encoded = yield* encodeStored({
-            projectId: records.thread.projectId,
-            value,
-            savedAt,
-          }).pipe(Effect.orDie);
-          yield* store
-            .create(
-              storeName(yield* refFor(input.threadId, item.id, field)),
-              new TextEncoder().encode(encoded),
-            )
-            .pipe(
-              Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void),
-              Effect.mapError(
-                (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
-              ),
-            );
-        }),
-      ).pipe(Effect.onError(() => removeAnswered(input.threadId, item)));
-    }
-    const secretStatus = values === undefined ? "declined" : "saved";
-    yield* threadManagement
+  // Canix registration runs an external process; claim per card so simultaneous devices cannot
+  // double-submit without blocking unrelated secret cards.
+  const canixClaimLock = yield* Semaphore.make(1);
+  type ClaimedCanixItem = CanixSecretRequestItem & {
+    readonly runId: NonNullable<CanixSecretRequestItem["runId"]>;
+    readonly nodeId: NonNullable<CanixSecretRequestItem["nodeId"]>;
+  };
+  type PendingCanixRecord = {
+    readonly item: ClaimedCanixItem;
+    readonly canixStatus: "registered" | "failed";
+    readonly receipt: CanixSecretRegistrationReceipt;
+  };
+  const inFlightCanixCards = new Map<string, Deferred.Deferred<void>>();
+  const unrecordedCanixOutcomes = new Map<string, PendingCanixRecord>();
+
+  const releaseInFlightCanix = (cardKey: string, done: Deferred.Deferred<void>) =>
+    Effect.sync(() => {
+      inFlightCanixCards.delete(cardKey);
+    }).pipe(Effect.andThen(Deferred.succeed(done, undefined)), Effect.asVoid);
+
+  const recordCanixCard = (
+    item: ClaimedCanixItem,
+    canixStatus: Exclude<OrchestrationV2CanixSecretRequestStatus, "pending">,
+    receipt?: CanixSecretRegistrationReceipt,
+  ) =>
+    threadManagement
       .dispatch({
-        type: "secret_request.record",
-        commandId: CommandId.make(`secret-request:${item.id}:${secretStatus}`),
-        threadId: input.threadId,
+        type: "canix_secret_request.record",
+        commandId: CommandId.make(`canix-secret-request:${item.id}:${canixStatus}`),
+        threadId: item.threadId,
         runId: item.runId,
         nodeId: item.nodeId,
         turnItemId: item.id,
@@ -224,31 +222,289 @@ const make = Effect.gen(function* () {
         reason: item.reason,
         ...(item.url === undefined ? {} : { url: item.url }),
         ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
-        ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
-        ...(item.fields === undefined ? {} : { fields: item.fields }),
-        secretStatus,
-      })
-      .pipe(
-        Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })),
-        // Clear failed saves so the pending card can be answered again.
-        Effect.tapError(() =>
-          values !== undefined ? removeAnswered(input.threadId, item) : Effect.void,
-        ),
-      );
-    if (values === undefined) return;
-    // The wait may have closed the card; delete unrecorded answers because no one receives their refs.
-    const recorded = yield* threadManagement
-      .getThreadRecords(input.threadId, ["turnItems"], {
-        turnItemTypes: ["secret_request"],
-        messageRoles: [],
+        canix: item.canix,
+        ...(item.environmentLabel === undefined ? {} : { environmentLabel: item.environmentLabel }),
+        canixStatus,
+        ...(receipt === undefined ? {} : { receipt }),
       })
       .pipe(Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })));
-    const card = recorded.turnItems.find((candidate) => candidate.id === item.id);
-    if (card?.type === "secret_request" && card.secretStatus !== "saved") {
-      yield* removeAnswered(input.threadId, item);
-      return yield* new SecretRequestError({ reason: "agent_stopped" });
+
+  const loadSecretCards = (threadId: ThreadId) =>
+    threadManagement
+      .getThreadRecords(threadId, ["runs", "turnItems"], {
+        turnItemTypes: ["secret_request", "canix_secret_request"],
+        messageRoles: [],
+      })
+      .pipe(Effect.mapError((cause) => new SecretRequestError({ reason: "load_failed", cause })));
+
+  const answerOrdinary: (
+    input: SecretRequestAnswerInput,
+  ) => Effect.Effect<void, SecretRequestError> = Effect.fn("SecretRequests.answerOrdinary")(
+    function* (input) {
+      const records = yield* loadSecretCards(input.threadId);
+      const item = records.turnItems.find((candidate) => candidate.id === input.turnItemId);
+      if (item?.type !== "secret_request" || item.runId === null || item.nodeId === null) {
+        return yield* new SecretRequestError({ reason: "not_found" });
+      }
+      if (input.answer.type === "registerCanix") {
+        return yield* new SecretRequestError({ reason: "fields_mismatch" });
+      }
+      if (item.secretStatus !== "pending") {
+        return yield* new SecretRequestError({ reason: "already_answered" });
+      }
+      const run = records.runs.find((candidate) => candidate.id === item.runId);
+      if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
+        return yield* new SecretRequestError({ reason: "agent_stopped" });
+      }
+      // Create before recording so racing answers cannot overwrite values or show saved before storage.
+      // Existing values on pending cards finish earlier saves whose recording failed.
+      const values =
+        input.answer.type === "decline"
+          ? undefined
+          : input.answer.type === "reference"
+            ? item.fields === undefined
+              ? [[undefined, yield* readReference(input.answer.reference)] as const]
+              : yield* new SecretRequestError({ reason: "fields_mismatch" })
+            : (answerValues(item, input.answer) ??
+              (yield* new SecretRequestError({ reason: "fields_mismatch" })));
+      if (values !== undefined) {
+        const savedAt = yield* Clock.currentTimeMillis;
+        // Cleared when interrupted too, or a retry would keep these values beside its own.
+        yield* Effect.forEach(values, ([field, value]) =>
+          Effect.gen(function* () {
+            const encoded = yield* encodeStored({
+              projectId: records.thread.projectId,
+              value,
+              savedAt,
+            }).pipe(Effect.orDie);
+            yield* store
+              .create(
+                storeName(yield* refFor(input.threadId, item.id, field)),
+                new TextEncoder().encode(encoded),
+              )
+              .pipe(
+                Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void),
+                Effect.mapError(
+                  (error) => new SecretRequestError({ reason: "store_failed", cause: error }),
+                ),
+              );
+          }),
+        ).pipe(Effect.onError(() => removeAnswered(input.threadId, item)));
+      }
+      const secretStatus = values === undefined ? "declined" : "saved";
+      yield* threadManagement
+        .dispatch({
+          type: "secret_request.record",
+          commandId: CommandId.make(`secret-request:${item.id}:${secretStatus}`),
+          threadId: input.threadId,
+          runId: item.runId,
+          nodeId: item.nodeId,
+          turnItemId: item.id,
+          label: item.label,
+          reason: item.reason,
+          ...(item.url === undefined ? {} : { url: item.url }),
+          ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
+          ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
+          ...(item.fields === undefined ? {} : { fields: item.fields }),
+          secretStatus,
+        })
+        .pipe(
+          Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })),
+          // Clear failed saves so the pending card can be answered again.
+          Effect.tapError(() =>
+            values !== undefined ? removeAnswered(input.threadId, item) : Effect.void,
+          ),
+        );
+      if (values === undefined) return;
+      // The wait may have closed the card; delete unrecorded answers because no one receives their refs.
+      const recorded = yield* threadManagement
+        .getThreadRecords(input.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request"],
+          messageRoles: [],
+        })
+        .pipe(
+          Effect.mapError((cause) => new SecretRequestError({ reason: "record_failed", cause })),
+        );
+      const card = recorded.turnItems.find((candidate) => candidate.id === item.id);
+      if (card?.type === "secret_request" && card.secretStatus !== "saved") {
+        yield* removeAnswered(input.threadId, item);
+        return yield* new SecretRequestError({ reason: "agent_stopped" });
+      }
+    },
+    answerLock.withPermits(1),
+  );
+
+  const answerCanix = Effect.fn("SecretRequests.answerCanix")(function* (
+    input: SecretRequestAnswerInput,
+  ) {
+    const answer = input.answer;
+    if (answer.type !== "decline" && answer.type !== "registerCanix") {
+      return yield* new SecretRequestError({ reason: "fields_mismatch" });
     }
-  }, answerLock.withPermits(1));
+    const cardKey = `${input.threadId}\u0000${input.turnItemId}`;
+    const claimed = yield* Effect.gen(function* () {
+      const records = yield* loadSecretCards(input.threadId);
+      const item = records.turnItems.find((candidate) => candidate.id === input.turnItemId);
+      if (item?.type !== "canix_secret_request" || item.runId === null || item.nodeId === null) {
+        return yield* new SecretRequestError({ reason: "not_found" });
+      }
+      const pendingOutcome = unrecordedCanixOutcomes.get(cardKey);
+      if (pendingOutcome !== undefined) {
+        if (item.canixStatus !== "pending" && item.canixStatus !== "cancelled") {
+          unrecordedCanixOutcomes.delete(cardKey);
+          return yield* new SecretRequestError({ reason: "already_answered" });
+        }
+        if (inFlightCanixCards.has(cardKey)) {
+          return yield* new SecretRequestError({ reason: "canix_in_progress" });
+        }
+        const done = yield* Deferred.make<void>();
+        inFlightCanixCards.set(cardKey, done);
+        return { kind: "retryRecord" as const, pendingOutcome, done };
+      }
+      if (item.canixStatus !== "pending") {
+        return yield* new SecretRequestError({ reason: "already_answered" });
+      }
+      const run = records.runs.find((candidate) => candidate.id === item.runId);
+      if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
+        return yield* new SecretRequestError({ reason: "agent_stopped" });
+      }
+      if (input.answer.type === "registerCanix") {
+        if (canixConfig === undefined || runner === undefined) {
+          return yield* new SecretRequestError({ reason: "canix_not_configured" });
+        }
+        if (input.answer.confirmedVerifyUrl !== item.canix.verifyUrl) {
+          return yield* new SecretRequestError({ reason: "canix_verify_consent_mismatch" });
+        }
+        if (validateCanixSecretValue(Redacted.value(input.answer.secret)) !== null) {
+          return yield* new SecretRequestError({ reason: "invalid_secret_value" });
+        }
+      }
+      if (inFlightCanixCards.has(cardKey)) {
+        return yield* new SecretRequestError({ reason: "canix_in_progress" });
+      }
+      const done = yield* Deferred.make<void>();
+      inFlightCanixCards.set(cardKey, done);
+      return {
+        kind: "execute" as const,
+        item: { ...item, runId: item.runId, nodeId: item.nodeId },
+        done,
+      };
+    }).pipe(canixClaimLock.withPermits(1));
+
+    const persistOutcome = Effect.fnUntraced(function* (pending: PendingCanixRecord) {
+      unrecordedCanixOutcomes.set(cardKey, pending);
+      yield* recordCanixCard(pending.item, pending.canixStatus, pending.receipt);
+      unrecordedCanixOutcomes.delete(cardKey);
+    });
+
+    yield* Effect.gen(function* () {
+      if (claimed.kind === "retryRecord") {
+        yield* persistOutcome(claimed.pendingOutcome);
+        return;
+      }
+      if (answer.type === "decline") {
+        yield* recordCanixCard(claimed.item, "declined");
+        return;
+      }
+
+      const config = canixConfig;
+      if (config === undefined || runner === undefined) {
+        return yield* new SecretRequestError({ reason: "canix_not_configured" });
+      }
+      const secret = answer.secret;
+      const expectedPath = canixSecretPath(claimed.item.canix);
+      let spawned = false;
+      yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const outcome = yield* restore(
+            runCanixSecretStore({
+              runner,
+              config,
+              target: claimed.item.canix,
+              secret,
+              onSpawn: () => {
+                spawned = true;
+              },
+            }),
+          ).pipe(
+            Effect.onInterrupt(() =>
+              !spawned
+                ? Effect.void
+                : persistOutcome({
+                    item: claimed.item,
+                    canixStatus: "failed",
+                    receipt: {
+                      outcome: "uncertain",
+                      path: expectedPath,
+                      code: "interrupted",
+                      message:
+                        "Canix secret registration was interrupted. Inspect the repository before retrying.",
+                    },
+                  }).pipe(Effect.ignore),
+            ),
+          );
+          if (outcome.kind === "rejected") {
+            return yield* new SecretRequestError({ reason: outcome.reason });
+          }
+          yield* persistOutcome({
+            item: claimed.item,
+            canixStatus: outcome.kind === "registered" ? "registered" : "failed",
+            receipt: outcome.receipt,
+          });
+        }),
+      );
+    }).pipe(Effect.ensuring(releaseInFlightCanix(cardKey, claimed.done)));
+  });
+
+  const awaitCanixInFlight: SecretRequests["Service"]["awaitCanixInFlight"] = Effect.fn(
+    "SecretRequests.awaitCanixInFlight",
+  )(function* (input) {
+    const cardKey = `${input.threadId}\u0000${input.turnItemId}`;
+    const inFlight = inFlightCanixCards.get(cardKey);
+    if (inFlight !== undefined) {
+      yield* Deferred.await(inFlight);
+    }
+    // Retry persisting an unrecorded outcome once before the caller cancels or times out the card.
+    const retryPending = yield* Effect.gen(function* () {
+      if (inFlightCanixCards.has(cardKey)) return undefined;
+      const pending = unrecordedCanixOutcomes.get(cardKey);
+      if (pending === undefined) return undefined;
+      const done = yield* Deferred.make<void>();
+      inFlightCanixCards.set(cardKey, done);
+      return { pending, done };
+    }).pipe(canixClaimLock.withPermits(1));
+    if (retryPending !== undefined) {
+      yield* Effect.gen(function* () {
+        yield* recordCanixCard(
+          retryPending.pending.item,
+          retryPending.pending.canixStatus,
+          retryPending.pending.receipt,
+        );
+        unrecordedCanixOutcomes.delete(cardKey);
+      }).pipe(Effect.ignore, Effect.ensuring(releaseInFlightCanix(cardKey, retryPending.done)));
+    }
+  });
+
+  const answer: SecretRequests["Service"]["answer"] = Effect.fn("SecretRequests.answer")(
+    function* (input) {
+      yield* Effect.annotateCurrentSpan({
+        "orchestration_v2.thread_id": input.threadId,
+        "secret_request.answer": input.answer.type,
+      });
+      const records = yield* loadSecretCards(input.threadId);
+      const item = records.turnItems.find((candidate) => candidate.id === input.turnItemId);
+      if (item?.type === "canix_secret_request") {
+        return yield* answerCanix(input);
+      }
+      if (item?.type === "secret_request") {
+        if (input.answer.type === "registerCanix") {
+          return yield* new SecretRequestError({ reason: "fields_mismatch" });
+        }
+        return yield* answerOrdinary(input);
+      }
+      return yield* new SecretRequestError({ reason: "not_found" });
+    },
+  );
 
   const savedRef: SecretRequests["Service"]["savedRef"] = Effect.fn("SecretRequests.savedRef")(
     function* (input) {
@@ -444,7 +700,21 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  return SecretRequests.of({ answer, savedRef, consume, saveToFile, savePasted });
+  const canixStatus: SecretRequests["Service"]["canixStatus"] = () =>
+    Effect.succeed({
+      configured: canixConfig !== undefined && runner !== undefined,
+      environmentLabel: canixEnvironmentLabel,
+    });
+
+  return SecretRequests.of({
+    canixStatus,
+    awaitCanixInFlight,
+    answer,
+    savedRef,
+    consume,
+    saveToFile,
+    savePasted,
+  });
 });
 
 export const layer = Layer.effect(SecretRequests, make);

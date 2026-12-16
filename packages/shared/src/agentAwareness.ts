@@ -38,6 +38,7 @@ export interface SubagentRequestAwareness {
  */
 export const turnItemCanChangeUserWait = (item: { readonly type: string }) =>
   item.type === "secret_request" ||
+  item.type === "canix_secret_request" ||
   item.type === "link_request" ||
   item.type === "operator_request" ||
   item.type === "user_message";
