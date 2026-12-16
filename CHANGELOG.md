@@ -10,6 +10,7 @@
 - Configure policy packs and managed Oh My Pi sessions to check model selection, effort, and usage. Paperclip can bind an implementation run to a signed task snapshot.
 - Install a Linux desktop launcher and icons through Nix. In managed mode, the desktop leaves server startup and shutdown to the service.
 - Linux servers can now start on demand with systemd socket activation and stop after five idle minutes. Active terminals and background work keep the server running.
+- Android phone streams now use AV1 or HEVC when the phone has a hardware encoder and the viewer supports it. Otherwise they use H.264.
 
 ### Changed
 

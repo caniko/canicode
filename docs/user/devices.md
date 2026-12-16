@@ -21,6 +21,10 @@ Devices run on the environment's server machine (or an SSH/Simlock device host):
 
 Restart the environment server after installing SDK tools or changing `PATH` / `SERVE_EMU_FFMPEG`.
 
+For physical Android phones, the viewer tries hardware AV1, then hardware HEVC, then H.264. Viewers sharing one phone use a common codec. Emulators default to H.264.
+
+To allow software AV1 on phones without an AV1 hardware encoder, set `CANICODE_ANDROID_SOFTWARE_AV1=1` on the device host and restart the hub. Software AV1 can use a full CPU core or more on the phone. Unset the variable and restart the hub to restore automatic hardware selection.
+
 ## Agents and devices
 
 Enable **Settings → Devices → Agents can use devices** so agents can drive devices through `agent-device` (restart existing agent sessions after enabling). First iOS tap builds a small test runner once per server (~2 minutes).
