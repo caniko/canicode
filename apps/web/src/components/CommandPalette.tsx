@@ -92,7 +92,6 @@ import {
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
-import { previewBridge } from "./preview/previewBridge";
 import {
   useDeferredValue,
   useEffect,
@@ -1544,7 +1543,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThreadPreviewOpen && previewBridge) {
+  if (activeThreadPreviewOpen) {
     actionItems.push({
       kind: "action",
       value: "find-in-browser-page",

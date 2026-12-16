@@ -36,6 +36,7 @@ const threadRef = {
 const snapshot: PreviewSessionSnapshot = {
   threadId: threadRef.threadId,
   tabId: "tab-1",
+  runtime: "server",
   navStatus: {
     _tag: "Success",
     url: "http://localhost:3000/",
@@ -60,7 +61,8 @@ beforeEach(() => {
 });
 
 describe("closePreviewSession", () => {
-  it("suppresses stale server snapshots while the close is in flight", async () => {
+  it("suppresses stale primary server tabs during close on desktop without native webviews", async () => {
+    setPrimaryEnvironment(threadRef.environmentId);
     applyPreviewServerSnapshot(threadRef, snapshot);
     let finishClose: (() => void) | undefined;
     const closePreview = vi.fn(

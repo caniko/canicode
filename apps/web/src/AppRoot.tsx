@@ -3,6 +3,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
 import { I18nProvider } from "./i18n/I18nProvider";
+import { isPreviewSupportedInRuntime } from "./previewStateStore";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
 import type { AppRouter } from "./router";
 
@@ -12,7 +13,7 @@ export function AppRoot({ router }: { readonly router: AppRouter }) {
     <I18nProvider>
       <AppAtomRegistryProvider>
         <RouterProvider router={router} />
-        <ElectronBrowserHost />
+        {isPreviewSupportedInRuntime() ? <ElectronBrowserHost /> : null}
         <QuitHoldOverlay />
       </AppAtomRegistryProvider>
     </I18nProvider>

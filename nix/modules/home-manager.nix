@@ -12,6 +12,20 @@
     executable = lib.getExe' cfg.desktopPackage "canicode-desktop";
   };
   privacyEnvironment = {DO_NOT_TRACK = "1";};
+  preview = cfg.previewBrowser;
+  previewEnvironment = lib.optionalAttrs (preview.package != null) {
+    CANICODE_PREVIEW_BROWSER_BIN = let
+      executable = lib.getExe preview.package;
+      # Only Chromium should see these libraries, not the server or its agents.
+      wrapped = pkgs.runCommand "canicode-preview-browser" {nativeBuildInputs = [pkgs.makeWrapper];} ''
+        makeWrapper ${executable} "$out/bin/chromium" \
+          --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath preview.dynamicLibraries}
+      '';
+    in
+      if preview.dynamicLibraries == []
+      then executable
+      else "${wrapped}/bin/chromium";
+  };
   serviceHome =
     if cfg.homeDir != null
     then cfg.homeDir
@@ -81,6 +95,23 @@ in {
       default = packages.canicode-desktop;
       defaultText = lib.literalExpression "canicode.packages.\${pkgs.stdenv.hostPlatform.system}.canicode-desktop";
       description = "Desktop package installed when installDesktop is enabled.";
+    };
+    previewBrowser = {
+      package = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default =
+          if isLinux && cfg.installDesktop
+          then pkgs.ungoogled-chromium
+          else null;
+        defaultText = lib.literalExpression "if pkgs.stdenv.hostPlatform.isLinux && config.programs.canicode.installDesktop then pkgs.ungoogled-chromium else null";
+        description = "Chromium package for embedded previews and HTML renders. Null leaves browser selection to the launcher.";
+      };
+      dynamicLibraries = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [];
+        example = lib.literalExpression "[ pkgs.libglvnd ]";
+        description = "Additional shared libraries for the preview browser's dynamic linker on Linux.";
+      };
     };
     homeDir = lib.mkOption {
       type = lib.types.nullOr (lib.types.strMatching "/[^%\n\r]+");
@@ -186,6 +217,10 @@ in {
     {
       assertions = [
         {
+          assertion = preview.dynamicLibraries == [] || (isLinux && preview.package != null);
+          message = "programs.canicode.previewBrowser.dynamicLibraries requires Linux and a previewBrowser.package.";
+        }
+        {
           assertion = !socketActivation || (cfg.service.enable && isLinux && cfg.port > 0 && !edgeEnabled && !tlsEnabled && cfg.wireguard.interface == null && cfg.edge.url == null);
           message = "Canicode socket activation requires a Linux user service, a nonzero port and direct LAN serving without an edge, WireGuard interface or TLS.";
         }
@@ -225,6 +260,7 @@ in {
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;
       home.sessionVariables =
         privacyEnvironment
+        // previewEnvironment
         // workspaceEnvironment
         // placementEnvironment
         // lib.optionalAttrs (cfg.homeDir != null) {CANICODE_HOME = cfg.homeDir;}
@@ -273,6 +309,7 @@ in {
           ExecStart = "${lib.getExe cfg.package} serve ${bindFlags} --no-startup-pairing --port ${toString cfg.port}";
           Environment = systemdEnvironment (
             privacyEnvironment
+            // previewEnvironment
             // {CANICODE_HOME = serviceHome;}
             // lib.optionalAttrs socketActivation {CANICODE_SYSTEMD_SOCKET = "1";}
             // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) workspaceEnvironment

@@ -19,6 +19,7 @@ import {
 
 import { browserGpuArgs } from "./PreviewBrowserHost.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import { runPreviewTool } from "./ServerBrowserTools.ts";
 import { SessionControl } from "./SessionControl.ts";
 
 describe("snapshot deadline diagnostics", () => {
@@ -141,6 +142,39 @@ describe("server browser element refs", () => {
   });
   afterEach(async () => {
     await context.close();
+  });
+
+  it("inspects without clicking or copying input values and wraps visible search results", async () => {
+    await page.setContent(`<input id="name" value="private" style="width: 200px; height: 50px" onclick="this.remove()">
+      <p>Match one</p><p hidden>match hidden</p><p>match two</p>`);
+    const tab = { consoleEntries: [], networkEntries: [] };
+    const result = await runPreviewTool(cdp, { type: "inspect", x: 25, y: 25 }, tab);
+    expect(result).toMatchObject({
+      type: "inspect",
+      target: { element: { selector: "#name", tagName: "input" } },
+    });
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(await page.locator("#name").inputValue()).toBe("private");
+    const find = (text: string, forward: boolean, newSession: boolean) =>
+      runPreviewTool(cdp, { type: "find", text, forward, newSession }, tab);
+    expect(await find("match", true, true)).toEqual({ type: "find", active: 1, matches: 2 });
+    expect(await find("match", false, false)).toEqual({ type: "find", active: 2, matches: 2 });
+    expect(await page.evaluate("String(getSelection())")).toBe("match");
+    expect(await find("match", true, false)).toEqual({ type: "find", active: 1, matches: 2 });
+    await find("", true, true);
+    expect(await page.evaluate("String(getSelection())")).toBe("");
+    await page.setContent(`<input type="password"><pre>İ${"\n".repeat(300)}last line</pre>`);
+    const keyVisibility = () => runPreviewTool(cdp, { type: "keyVisibility" }, tab);
+    expect(await keyVisibility()).toEqual({ type: "keyVisibility", allowed: true });
+    await page.locator("input").focus();
+    expect(await keyVisibility()).toEqual({ type: "keyVisibility", allowed: false });
+    await find("last line", true, true);
+    expect(await page.evaluate("String(getSelection())")).toBe("last line");
+    expect(
+      await page.evaluate(
+        "getSelection().getRangeAt(0).getBoundingClientRect().bottom <= innerHeight",
+      ),
+    ).toBe(true);
   });
 
   const takeSnapshot = () =>

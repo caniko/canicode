@@ -151,11 +151,35 @@ fn create_window(app: &AppHandle) -> Result<()> {
     let builder = builder.decorations(false);
     #[cfg(target_os = "linux")]
     let main_origin = origin.clone();
+    let player_url = origin.join("preview-player.html")?;
+    let blank = Url::parse("about:blank")?;
     let window = builder
         .initialization_script(script)
         .disable_drag_drop_handler()
         .on_navigation(move |url| allow_navigation(url, &origin))
-        .on_new_window(move |url, _| {
+        .on_new_window(move |url, features| {
+            if url == player_url {
+                let player = player_url.clone();
+                let builder = WebviewWindowBuilder::new(
+                    &opener,
+                    "preview-player",
+                    tauri::WebviewUrl::External(blank.clone()),
+                )
+                .window_features(features)
+                .title("Canicode")
+                .inner_size(480.0, 320.0)
+                .always_on_top(true)
+                .disable_drag_drop_handler()
+                .on_navigation(move |next| next == &player || next.as_str() == "about:blank")
+                .on_new_window(|_, _| NewWindowResponse::Deny);
+                return match builder.build() {
+                    Ok(window) => NewWindowResponse::Create { window },
+                    Err(error) => {
+                        tracing::warn!(%error, "Cannot open the preview player");
+                        NewWindowResponse::Deny
+                    }
+                };
+            }
             if let Ok(url) = bridge::external_url(url.as_str())
                 && !bridge::open_url(&opener, &url)
             {
@@ -165,6 +189,9 @@ fn create_window(app: &AppHandle) -> Result<()> {
         })
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Started {
+                if let Some(player) = window.get_webview_window("preview-player") {
+                    let _ = player.destroy();
+                }
                 window
                     .state::<bridge::State>()
                     .reset_renderer(window.app_handle());
@@ -316,6 +343,7 @@ fn main() -> Result<()> {
             bridge::open_external,
             bridge::reveal_window,
             bridge::window_action,
+            bridge::save_preview_capture,
             bridge::clipboard_text,
             bridge::set_clipboard_text,
             bridge::show_notification,

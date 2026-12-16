@@ -3,6 +3,7 @@ import { type DeviceHubAccess, withDeviceHubQuery } from "../device/hubAccess.ts
 import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
   type PreviewStreamHostSetup,
+  type PreviewStreamTool,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
@@ -18,6 +19,7 @@ export interface PreviewStreamViewport {
 export type PreviewStreamMouseButton = "none" | "left" | "middle" | "right";
 
 export interface PreviewStreamControl {
+  readonly tools?: boolean;
   readonly canOperate: boolean;
   readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
   readonly generation: number;
@@ -58,6 +60,7 @@ const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["d
 
 /** Coordinates are page CSS px. */
 export type PreviewStreamInput =
+  | { readonly type: "tool"; readonly id: string; readonly tool: PreviewStreamTool }
   | { readonly type: "takeControl" }
   | { readonly type: "releaseControl" }
   | {
@@ -223,6 +226,7 @@ export interface PreviewStreamEvents {
   readonly onFrame: (jpeg: ArrayBuffer) => void;
   readonly onViewport: (viewport: PreviewStreamViewport) => void;
   readonly onProbe?: (probe: PreviewStreamProbe) => void;
+  readonly onTool?: (id: string, result: unknown) => void;
   readonly onPointer?: (pointer: PreviewStreamPointer) => void;
   readonly onControl?: (control: PreviewStreamControl) => void;
   readonly onClipboard?: (text: string) => void;
@@ -317,6 +321,8 @@ export function createPreviewStreamClient(
         controller,
         generation,
         dialog,
+        tools,
+        result,
         text,
         id,
         fileName,
@@ -395,6 +401,8 @@ export function createPreviewStreamClient(
         typeof editable === "boolean"
       ) {
         events.onProbe?.({ x, y, editable });
+      } else if (type === "tool" && typeof id === "string") {
+        events.onTool?.(id, result);
       } else if (
         type === "control" &&
         typeof canOperate === "boolean" &&
@@ -406,6 +414,7 @@ export function createPreviewStreamClient(
         isPreviewStreamDialog(dialog)
       ) {
         const nextControl: PreviewStreamControl = {
+          ...(tools === true ? { tools } : {}),
           canOperate,
           controller,
           generation,

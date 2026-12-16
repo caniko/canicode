@@ -1,10 +1,13 @@
 {
   description = "Canicode: WireGuard-first coding agent workspace";
   inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/canicode-helpers&rev=198818eea03ed3d8817c0534fbc706bdc834ecbd&submodules=1";
+  # Match PreviewBrowser's Chromium release without changing Harbor's build toolchain.
+  inputs.preview-nixpkgs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
 
   outputs = {
     self,
     harbor,
+    preview-nixpkgs,
   }: let
     inherit (harbor.inputs) nixpkgs nixpkgs-darwin treefmt-nix git-hooks;
     inherit (harbor.lib) core rust;
@@ -97,6 +100,7 @@
     in {
       packages = import ./nix/packages.nix {
         inherit pkgs system self harbor craneLib cross extraTauriLibraries gstPluginPath androidEnv androidSdk androidSdkArgs nodejs pnpm;
+        previewBrowser = preview-nixpkgs.legacyPackages.${system}.ungoogled-chromium;
       };
       devShells = {
         default = core.devShell.mkShell {

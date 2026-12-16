@@ -81,6 +81,7 @@ const makeHarness = Effect.fn("test.makePreviewBrowser")(function* (
     readonly body?: Stream.Stream<Uint8Array>;
     readonly wait?: Duration.Input;
     readonly unsupported?: boolean;
+    readonly executable?: string;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -104,6 +105,9 @@ const makeHarness = Effect.fn("test.makePreviewBrowser")(function* (
         },
     ...(options.wait === undefined ? {} : { wait: options.wait }),
   }).pipe(
+    Effect.provideService(HostProcess.Environment, {
+      CANICODE_PREVIEW_BROWSER_BIN: options.executable,
+    }),
     Effect.provideService(HostProcess.Platform, hostPlatform),
     Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provideService(
@@ -124,6 +128,29 @@ const makeHarness = Effect.fn("test.makePreviewBrowser")(function* (
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PreviewBrowser", (it) => {
+  it.effect("uses the configured browser for tabs and HTML even without a release", () =>
+    Effect.gen(function* () {
+      const executable = yield* HostProcess.ExecutablePath;
+      const { browser, requests } = yield* makeHarness({ executable, unsupported: true });
+      expect(yield* browser.installed).toEqual(Option.some(executable));
+      expect(yield* browser.executable).toBe(executable);
+      expect(requests).toEqual([]);
+    }),
+  );
+
+  it.effect("never downloads a substitute when the configured browser is missing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const executable = path.join(yield* fs.makeTempDirectoryScoped(), "chromium");
+      const { browser, requests } = yield* makeHarness({ executable });
+      expect(yield* browser.installed).toEqual(Option.none());
+      const error = yield* browser.executable.pipe(Effect.flip);
+      expect(error.message).toContain("CANICODE_PREVIEW_BROWSER_BIN");
+      expect(requests).toEqual([]);
+    }),
+  );
+
   it.effect.each(["1.2.3"])("retains another version when installing %s", (current) =>
     Effect.gen(function* () {
       const { browser, fs, path, installRoot, requests } = yield* makeHarness({ version: current });

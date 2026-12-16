@@ -52,8 +52,8 @@ In the desktop app, open **Settings → Environments → Add environment → SSH
 
 Browser tabs belong to the host environment so you and your agents share them from any device.
 
-- **Streaming & local loading**: Web and mobile stream tabs from the host. In the desktop app, tabs you open for a remote environment load locally while routing `localhost` requests to the host over the **preview tunnel** (so element picker and annotations work locally).
-- **Port forwarding (desktop)**: Forward any remote host port to your local `localhost` via the thread's **Servers** list or **Forwarded ports** in the command palette (`Cmd/Ctrl-click` forwards and opens in your browser).
+- **Streaming & local loading**: Canicode Desktop (Tauri), web and mobile stream tabs from the host. Electron can load tabs locally while routing `localhost` requests to the host over the **preview tunnel** (so element picker and annotations work locally).
+- **Port forwarding (Electron)**: Forward any remote host port to your local `localhost` via the thread's **Servers** list or **Forwarded ports** in the command palette (`Cmd/Ctrl-click` forwards and opens in your browser).
 - **Open on this device (mobile)**: Tap **Open on this device** on a streamed `localhost` tab or long-press a `localhost` link in chat for native touch scrolling.
 - **Disable preview tunnel**: Turn off **Settings → Sharing & access → Preview tunnel** on the host (or via [managed policy](./managed-policy.md#other-capabilities)) to disable port forwarding and **Open on this device** (streamed tabs continue working).
 - **Take control**: Click **Take control** before typing into an agent's tab, and release control when done.
@@ -61,7 +61,18 @@ Browser tabs belong to the host environment so you and your agents share them fr
 
 ### Browser host setup
 
-The first server browser tab downloads ~120 MB headless Chromium (shared with [HTML renders](./html-renders.md)). On Ubuntu 23.10+ or minimal Linux containers, run the one-time setup command on the host:
+The Linux Nix desktop package starts its local server with ungoogled Chromium. For a separate server, configure the browser on the machine that runs it. For example, in Home Manager:
+
+```nix
+programs.canicode.previewBrowser = {
+  package = pkgs.ungoogled-chromium;
+  dynamicLibraries = [ pkgs.libglvnd ]; # Optional, for the browser only.
+};
+```
+
+Outside Home Manager, set `CANICODE_PREVIEW_BROWSER_BIN` to the absolute path of a Chromium executable and restart the server. An invalid path stops previews instead of downloading a different browser. Without a configured browser, the first server tab downloads ~120 MB of headless Chromium (shared with [HTML renders](./html-renders.md)).
+
+For the downloaded browser on Ubuntu 23.10+ or minimal Linux containers, run the one-time setup command on the host:
 
 ```sh
 sudo t3 browser setup

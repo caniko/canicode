@@ -1,7 +1,8 @@
 (() => {
   const state = globalThis.__CANICODE_BOOTSTRAP__;
   delete globalThis.__CANICODE_BOOTSTRAP__;
-  if (!state || window.top !== window) return;
+  // WebKitGTK also runs the main window's initialization scripts in its related player.
+  if (!state || window.top !== window || window.opener) return;
 
   const native = window.__TAURI_INTERNALS__;
   const invoke = (command, args) => native.invoke(command, args);
@@ -78,11 +79,6 @@
   const writeSetting = (setting, value) => invoke("write_setting", { setting, value });
   const changeWindow = (action, value) => invoke("window_action", { action, value });
   const unsupported = "This feature is unavailable in the Canicode desktop shell.";
-  const captureFailure = (stage) => ({
-    _tag: "PreviewCaptureFailure",
-    reason: "capture-unavailable",
-    stage,
-  });
   const updateState = {
     enabled: false,
     status: "disabled",
@@ -365,66 +361,6 @@
     modal.showModal();
   }
 
-  const previewUnavailable = async () => {
-    throw new Error("Embedded browser preview is unavailable in Canicode Desktop (Tauri)");
-  };
-
-  const preview = {
-    setForwardedShortcuts: previewUnavailable,
-    createTab: previewUnavailable,
-    closeTab: previewUnavailable,
-    registerWebview: previewUnavailable,
-    navigate: previewUnavailable,
-    goBack: previewUnavailable,
-    goForward: previewUnavailable,
-    refresh: previewUnavailable,
-    stopLoading: previewUnavailable,
-    zoomIn: previewUnavailable,
-    zoomOut: previewUnavailable,
-    resetZoom: previewUnavailable,
-    setZoomFactor: previewUnavailable,
-    hardReload: previewUnavailable,
-    setColorScheme: previewUnavailable,
-    setAudioMuted: previewUnavailable,
-    findInPage: previewUnavailable,
-    stopFindInPage: previewUnavailable,
-    setShown: previewUnavailable,
-    setCaptureDrawn: previewUnavailable,
-    openDevTools: previewUnavailable,
-    clearCookies: previewUnavailable,
-    clearCache: previewUnavailable,
-    getPreviewConfig: unavailable({ partition: "", webPreferences: "", preloadUrl: null }),
-    onTunnelAccessRequest: noSubscription,
-    resolveTunnelAccess: previewUnavailable,
-    forwardPort: previewUnavailable,
-    stopPortForward: previewUnavailable,
-    listPortForwards: noItems,
-    sharesLoopback: async (environmentId) => environmentId === (await getHostEnvironmentId()),
-    onPortForwards: noSubscription,
-    listBrowserImportSources: noItems,
-    importBrowserCookies: unavailable({ imported: 0, skipped: 0, skippedDomains: [] }),
-    setAnnotationTheme: previewUnavailable,
-    setAnnotationSendEnabled: previewUnavailable,
-    annotationVoice: { onEvent: noSubscription, update: previewUnavailable },
-    pickElement: previewUnavailable,
-    cancelPickElement: previewUnavailable,
-    captureScreenshot: async () => captureFailure("screenshot"),
-    revealArtifact: previewUnavailable,
-    copyArtifactToClipboard: previewUnavailable,
-    readArtifact: noResult,
-    pictureInPicture: { open: previewUnavailable, close: previewUnavailable },
-    recording: {
-      onInput: noSubscription,
-      startScreencast: async () => captureFailure("recording-start"),
-      stopScreencast: previewUnavailable,
-      save: previewUnavailable,
-    },
-    onStateChange: noSubscription,
-    onPointerEvent: noSubscription,
-    onOpenLink: noSubscription,
-    onFindResult: noSubscription,
-  };
-
   const desktopBridge = {
     getAppBranding: constant(state.branding),
     getDatabaseMigrationProgress: noResult,
@@ -553,7 +489,6 @@
       complete: (response) => invoke("app_activation_complete", { response }),
       onRequest: activationEvents.subscribe,
     },
-    preview,
     appleSpeech: {
       supportedLocales: noItems,
       prepare: speechUnavailable,
@@ -566,6 +501,8 @@
     canicodeDesktop: {
       value: Object.freeze({
         windowControlsOverlay: overlay,
+        openPreviewPlayer: () => window.open("/preview-player.html", "_blank", "popup"),
+        savePreviewCapture: (bytes) => invoke("save_preview_capture", bytes),
         minimize: () => changeWindow("minimize"),
         toggleMaximize: () => changeWindow("toggle-maximize"),
         closeWindow: () => changeWindow("hide"),

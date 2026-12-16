@@ -7,6 +7,7 @@
   cross,
   extraTauriLibraries,
   gstPluginPath,
+  previewBrowser,
   androidEnv,
   androidSdk,
   androidSdkArgs,
@@ -174,6 +175,7 @@
             ''
               wrapProgram "$out/bin/canicode-desktop" \
                 --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server} ${xdgWrapperArgs} \
+                ${lib.optionalString isLinux "--set-default CANICODE_PREVIEW_BROWSER_BIN ${lib.getExe previewBrowser}"} \
                 ${lib.optionalString isLinux "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"}
             ''
             + lib.optionalString isLinux ''

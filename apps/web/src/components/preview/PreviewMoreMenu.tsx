@@ -40,6 +40,7 @@ export interface PreviewMoreMenuActions {
   readonly openDevTools?: () => void;
   readonly toggleNativePictureInPicture?: () => void;
   readonly find?: () => void;
+  readonly record?: () => void;
 }
 
 interface Props {
@@ -101,6 +102,11 @@ export function PreviewMoreMenu({
           <MenuItem onClick={actions.find} disabled={disabled}>
             <T>Find on page</T>
             {findShortcutLabel ? <MenuShortcut>{findShortcutLabel}</MenuShortcut> : null}
+          </MenuItem>
+        ) : null}
+        {actions.record ? (
+          <MenuItem onClick={actions.record} disabled={disabled}>
+            {gt`Record`}
           </MenuItem>
         ) : null}
         <MenuItem onClick={actions.hardReload} disabled={disabled}>
