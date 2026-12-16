@@ -402,5 +402,76 @@ it.effect("keeps canix_secret_request destination immutable and terminal once se
       assert.equal(card.status, "completed");
       assert.equal(card.receipt?.outcome, "registered");
     }
+
+    // A cancelled card still accepts a late registration receipt from an in-flight Canix run,
+    // while ignoring receipt-less settlements such as declined.
+    const cancelledCardId = TurnItemId.make("turn-item:canix-secret-request:late-receipt");
+    yield* orchestrator.dispatch({
+      type: "canix_secret_request.record",
+      commandId: CommandId.make("canix-card-2:open"),
+      threadId: canixThreadId,
+      runId: canixRunId,
+      nodeId: canixRoot,
+      turnItemId: cancelledCardId,
+      label: "GitHub key",
+      reason: "Register in Canix.",
+      canix: originalTarget,
+      environmentLabel: "atlas",
+      canixStatus: "pending",
+    });
+    yield* orchestrator.dispatch({
+      type: "canix_secret_request.record",
+      commandId: CommandId.make("canix-card-2:cancel"),
+      threadId: canixThreadId,
+      runId: canixRunId,
+      nodeId: canixRoot,
+      turnItemId: cancelledCardId,
+      label: "GitHub key",
+      reason: "Register in Canix.",
+      canix: originalTarget,
+      canixStatus: "cancelled",
+    });
+    yield* orchestrator.dispatch({
+      type: "canix_secret_request.record",
+      commandId: CommandId.make("canix-card-2:decline-ignored"),
+      threadId: canixThreadId,
+      runId: canixRunId,
+      nodeId: canixRoot,
+      turnItemId: cancelledCardId,
+      label: "GitHub key",
+      reason: "Register in Canix.",
+      canix: originalTarget,
+      canixStatus: "declined",
+    });
+    yield* orchestrator.dispatch({
+      type: "canix_secret_request.record",
+      commandId: CommandId.make("canix-card-2:late-register"),
+      threadId: canixThreadId,
+      runId: canixRunId,
+      nodeId: canixRoot,
+      turnItemId: cancelledCardId,
+      label: "GitHub key",
+      reason: "Register in Canix.",
+      canix: originalTarget,
+      canixStatus: "registered",
+      receipt: {
+        outcome: "registered",
+        path: "age/secrets/home/can/ai/api_key.age",
+        committedSha: "fedcba0987654321",
+        verify: "pass",
+        rekey: "queued",
+        opsId: "ops-2",
+      },
+    });
+    const afterLateReceipt = yield* projections.getThreadRecords(canixThreadId, ["turnItems"], {
+      turnItemTypes: ["canix_secret_request"],
+    });
+    const lateCard = afterLateReceipt.turnItems.find((item) => item.id === cancelledCardId);
+    assert.equal(lateCard?.type, "canix_secret_request");
+    if (lateCard?.type === "canix_secret_request") {
+      assert.equal(lateCard.canixStatus, "registered");
+      assert.equal(lateCard.status, "completed");
+      assert.equal(lateCard.receipt?.outcome, "registered");
+    }
   }).pipe(Effect.provide(layerTest)),
 );

@@ -3573,71 +3573,82 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
+        const readSettledCanixCard = () =>
+          threadManagement
+            .getThreadRecords(threadId, ["turnItems"], {
+              turnItemTypes: ["canix_secret_request"],
+              messageRoles: [],
+            })
+            .pipe(
+              Effect.map((records) => {
+                const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
+                return item?.type === "canix_secret_request" &&
+                  (item.canixStatus === "registered" ||
+                    item.canixStatus === "declined" ||
+                    item.canixStatus === "failed")
+                  ? item
+                  : undefined;
+              }),
+              Effect.orElseSucceed(() => undefined),
+            );
         const answered = yield* Effect.acquireUseRelease(
           recordCanix("pending"),
           () =>
             Effect.gen(function* () {
-              while (true) {
-                const projection = yield* threadManagement
-                  .getThreadRecords(threadId, ["runs", "turnItems"], {
-                    turnItemTypes: ["canix_secret_request"],
-                    messageRoles: [],
-                  })
-                  .pipe(
-                    Effect.mapError((error) =>
-                      failure(
-                        "orchestration_error",
-                        `Unable to read the Canix secret request: ${errorMessage(error)}`,
+              const waited = yield* Effect.gen(function* () {
+                while (true) {
+                  const projection = yield* threadManagement
+                    .getThreadRecords(threadId, ["runs", "turnItems"], {
+                      turnItemTypes: ["canix_secret_request"],
+                      messageRoles: [],
+                    })
+                    .pipe(
+                      Effect.mapError((error) =>
+                        failure(
+                          "orchestration_error",
+                          `Unable to read the Canix secret request: ${errorMessage(error)}`,
+                        ),
                       ),
-                    ),
+                    );
+                  const item = projection.turnItems.find(
+                    (candidate) => candidate.id === turnItemId,
                   );
-                const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
-                if (item?.type === "canix_secret_request" && item.canixStatus !== "pending") {
-                  return item;
+                  if (item?.type === "canix_secret_request" && item.canixStatus !== "pending") {
+                    return item;
+                  }
+                  const current = projection.runs.find((candidate) => candidate.id === runId);
+                  if (
+                    current === undefined ||
+                    ThreadManagementService.isTerminalRunStatus(current.status) ||
+                    current.rootNodeId !== nodeId
+                  ) {
+                    yield* recordCanix("cancelled");
+                    return undefined;
+                  }
+                  yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
                 }
-                const current = projection.runs.find((candidate) => candidate.id === runId);
-                if (
-                  current === undefined ||
-                  ThreadManagementService.isTerminalRunStatus(current.status) ||
-                  current.rootNodeId !== nodeId
-                ) {
-                  yield* recordCanix("cancelled");
-                  return undefined;
-                }
-                yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
-              }
-            }).pipe(
-              Effect.timeoutOption(
-                Duration.millis(
-                  Math.min(
-                    input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
-                    MAX_SECRET_REQUEST_TIMEOUT_MS,
+              }).pipe(
+                Effect.timeoutOption(
+                  Duration.millis(
+                    Math.min(
+                      input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
+                      MAX_SECRET_REQUEST_TIMEOUT_MS,
+                    ),
                   ),
                 ),
-              ),
-            ),
+              );
+              if (Option.isSome(waited)) return waited;
+              // Let a registration already in flight finish before cancelling on timeout.
+              yield* secretRequests.awaitCanixInFlight({ threadId, turnItemId });
+              const settled = yield* readSettledCanixCard();
+              return settled === undefined ? Option.none() : Option.some(settled);
+            }),
           (_, exit) =>
             Exit.isSuccess(exit) && Option.isSome(exit.value) ? Effect.void : closeCard,
         );
         const settledItem = Option.isSome(answered)
           ? answered.value
-          : yield* threadManagement
-              .getThreadRecords(threadId, ["turnItems"], {
-                turnItemTypes: ["canix_secret_request"],
-                messageRoles: [],
-              })
-              .pipe(
-                Effect.map((records) => {
-                  const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
-                  return item?.type === "canix_secret_request" &&
-                    (item.canixStatus === "registered" ||
-                      item.canixStatus === "declined" ||
-                      item.canixStatus === "failed")
-                    ? item
-                    : undefined;
-                }),
-                Effect.orElseSucceed(() => undefined),
-              );
+          : yield* readSettledCanixCard();
         const status =
           settledItem === undefined
             ? Option.isSome(answered)
