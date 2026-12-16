@@ -4472,12 +4472,17 @@ describe("OrchestratorMcpService provider resolution", () => {
               });
               assert.equal(commands.length, 2);
               for (const [i, command] of commands.entries()) {
-                const { commandId } = command as { commandId: CommandId };
+                const { commandId, runtimeMode } = command as {
+                  commandId: CommandId;
+                  runtimeMode: string;
+                };
+                assert.equal(runtimeMode, "full-access");
                 const id = derive.delegatedTaskThread({ commandId });
                 yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key=${`launch:${id}`}`;
                 const binding = yield* (yield* core).checkDelegatedRuntime(id);
                 assert.equal(binding?.projectId, projects[i]!.id);
                 assert.equal(binding?.effort, "xhigh");
+                assert.equal(binding?.runtimeMode, "full-access");
                 assert.equal(binding?.scope?.role, "coordinator");
                 assert.deepEqual(
                   binding?.scope?.mounts.map((m) => m.path),
@@ -4566,12 +4571,15 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.deepEqual((yield* (yield* core).ledger.blockers(parentThreadId)).work, []);
               for (const role of ["research", "review"] as const) {
                 const options = role === "research" ? {} : { options: { thinking: "high" } };
+                const expectedRuntimeMode =
+                  role === "research" ? "full-access" : "approval-required";
                 yield* service.delegateTask(scope, {
                   clientRequestId: `local-neon-${role}`,
                   task: "Inspect",
                   role,
                   target: yield* decodeTarget({ ...target, ...options }),
                   writeScope: readOnly,
+                  ...(role === "review" ? { runtimeMode: "approval-required" as const } : {}),
                 });
                 const command = commands.pop() as Extract<
                   OrchestrationV2ServerCommand,
@@ -4579,7 +4587,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 >;
                 assert.deepInclude(command, {
                   projectId: targetProject,
-                  runtimeMode: "approval-required",
+                  runtimeMode: expectedRuntimeMode,
                   modelSelection: {
                     instanceId: ompId,
                     model: neon,
@@ -4599,6 +4607,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                   cwd: root,
                   launcher: profile.launcher,
                   effort: "high",
+                  runtimeMode: expectedRuntimeMode,
                 });
                 if (role === "research") {
                   yield* sql`UPDATE core_work_item SET write_scope_json=${JSON.stringify(whole)} WHERE active_task_id=${id}`;

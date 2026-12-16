@@ -1,5 +1,12 @@
-import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3tools/contracts";
-import { IsolatedDelegation } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  isRuntimeModeAbove,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2StoredEvent,
+} from "@t3tools/contracts";
+import {
+  IsolatedDelegation,
+  isolatedDelegationRuntimeMode,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
@@ -117,6 +124,10 @@ function withinParent(parent: IsolatedDelegation, child: Child) {
     worker.instanceId === parent.instanceId &&
     worker.model === parent.model &&
     worker.launcher === parent.launcher &&
+    !isRuntimeModeAbove(
+      isolatedDelegationRuntimeMode(worker),
+      isolatedDelegationRuntimeMode(parent),
+    ) &&
     worker.scope.mounts.every(({ path }) =>
       scope.mounts.some((root) => path === root.path || path.startsWith(`${root.path}/`)),
     )

@@ -656,7 +656,9 @@ function makeLocalCommandHarness(input: {
       id: threadId,
       activeProviderThreadId: providerThreadId,
       projectId: ProjectId.make("project-native-account-command"),
-      runtimeMode: input.worker ? "approval-required" : "full-access",
+      runtimeMode: input.worker
+        ? ProviderAdapter.isolatedDelegationRuntimeMode(input.worker)
+        : "full-access",
       modelSelection: run.modelSelection,
       interactionMode: "default",
       branch: input.worktreePath === undefined ? null : "feature/restore",
@@ -1592,44 +1594,54 @@ function makeLocalCommandHarness(input: {
   };
 }
 
-effectIt.effect("rebuilds read-only history without resuming an expired worker session", () =>
+effectIt.effect("rebuilds isolated worker history without resuming an expired worker session", () =>
   Effect.gen(function* () {
     const rootThreadId = ThreadId.make("worker-parent");
-    const worker: ProviderAdapter.ReadOnlyDelegation = {
-      version: 1,
-      threadId: "thread-native-account-command",
-      projectId: "project-native-account-command",
-      cwd: "/tmp/native-account-project",
-      directoryId: "1:2",
-      launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
-      instanceId: "ohmypi",
-      model: "antigravity/gemini-4-neon",
-      effort: "high",
-      interactionMode: "default",
-    };
-    const harness = makeLocalCommandHarness({
-      worker,
-      text: "Continue the review",
-      previousTurn: { runStatus: "completed", turnStatus: "completed", liveSession: false },
-    });
-    const projection = harness.projection();
-    harness.setProjection({
-      ...projection,
-      thread: {
-        ...projection.thread,
-        lineage: { parentThreadId: rootThreadId, rootThreadId, relationshipToParent: "subagent" },
-      },
-      providerThreads: projection.providerThreads.map((thread) => ({ ...thread, status: "idle" })),
-    });
-    yield* harness.start;
-    expect(harness.open).toHaveBeenCalledOnce();
-    const [opened] = harness.open.mock.calls[0]!;
-    expect(opened).not.toHaveProperty("initialNativeThreadId");
-    expect(opened).not.toHaveProperty("resumeFromSession");
-    expect(harness.prepareProviderHandoff).toHaveBeenCalledOnce();
-    expect(harness.startRootRun.mock.calls[0]?.[0].providerThread.nativeThreadRef?.nativeId).toBe(
-      "new-worker",
-    );
+    for (const [runtimeMode, expectedMode] of [
+      [undefined, "approval-required"],
+      ["full-access", "full-access"],
+    ] as const) {
+      const worker: ProviderAdapter.ReadOnlyDelegation = {
+        version: 1,
+        threadId: "thread-native-account-command",
+        projectId: "project-native-account-command",
+        cwd: "/tmp/native-account-project",
+        directoryId: "1:2",
+        launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
+        instanceId: "ohmypi",
+        model: "antigravity/gemini-4-neon",
+        effort: "high",
+        interactionMode: "default",
+        ...(runtimeMode === undefined ? {} : { runtimeMode }),
+      };
+      const harness = makeLocalCommandHarness({
+        worker,
+        text: "Continue the review",
+        previousTurn: { runStatus: "completed", turnStatus: "completed", liveSession: false },
+      });
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        thread: {
+          ...projection.thread,
+          lineage: { parentThreadId: rootThreadId, rootThreadId, relationshipToParent: "subagent" },
+        },
+        providerThreads: projection.providerThreads.map((thread) => ({
+          ...thread,
+          status: "idle",
+        })),
+      });
+      yield* harness.start;
+      expect(harness.open).toHaveBeenCalledOnce();
+      const [opened] = harness.open.mock.calls[0]!;
+      expect(opened).not.toHaveProperty("initialNativeThreadId");
+      expect(opened).not.toHaveProperty("resumeFromSession");
+      expect(opened?.runtimePolicy.runtimeMode).toBe(expectedMode);
+      expect(harness.prepareProviderHandoff).toHaveBeenCalledOnce();
+      expect(harness.startRootRun.mock.calls[0]?.[0].providerThread.nativeThreadRef?.nativeId).toBe(
+        "new-worker",
+      );
+    }
   }),
 );
 

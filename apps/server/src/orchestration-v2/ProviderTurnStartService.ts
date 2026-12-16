@@ -918,7 +918,8 @@ export const layer: Layer.Layer<
             project.value.workspaceRoot !== worker.cwd ||
             projection.thread.projectId !== worker.projectId ||
             projection.thread.worktreePath !== null ||
-            projection.thread.runtimeMode !== "approval-required" ||
+            projection.thread.runtimeMode !==
+              ProviderAdapter.isolatedDelegationRuntimeMode(worker) ||
             projection.thread.interactionMode !== worker.interactionMode ||
             providerThread.driver !== "ohmypi" ||
             run.providerInstanceId !== worker.instanceId ||

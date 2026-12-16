@@ -185,9 +185,10 @@ export const layerFromProjectStore: Layer.Layer<
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         if (input.isolatedDelegation) {
           return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-            runtimeMode: "approval-required",
+            runtimeMode: ProviderAdapter.isolatedDelegationRuntimeMode(input.isolatedDelegation),
             interactionMode: input.thread.interactionMode,
             cwd: input.isolatedDelegation.cwd,
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
             isolatedDelegation: input.isolatedDelegation,
             disableNativeSubagents: true,
             requireExactModelSelection: true,

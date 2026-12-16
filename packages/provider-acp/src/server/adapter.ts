@@ -12568,7 +12568,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   worker.effort !==
                     turnInput.modelSelection.options?.find(({ id }) => id === "thinking")?.value ||
                   worker.interactionMode !== turnInput.runtimePolicy.interactionMode ||
-                  turnInput.runtimePolicy.runtimeMode !== "approval-required")) ||
+                  turnInput.runtimePolicy.runtimeMode !==
+                    ProviderAdapter.isolatedDelegationRuntimeMode(worker))) ||
               (isolated && turnInput.runtimePolicy.cwd !== sessionCwd)
             ) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({

@@ -4427,7 +4427,8 @@ export const layerWithOptions = (
                   !worker ||
                   !requested ||
                   digest(worker) !== digest(requested) ||
-                  input.runtimePolicy.runtimeMode !== "approval-required" ||
+                  input.runtimePolicy.runtimeMode !==
+                    ProviderAdapter.isolatedDelegationRuntimeMode(worker) ||
                   input.runtimePolicy.interactionMode !== worker.interactionMode ||
                   input.runtimePolicy.disableNativeSubagents !== true ||
                   input.runtimePolicy.requireExactModelSelection !== true ||
