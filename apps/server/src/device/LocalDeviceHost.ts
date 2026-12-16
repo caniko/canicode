@@ -489,7 +489,31 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
             step: "waiting for the device hub to answer",
             cause: info.cause,
           }),
-      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.raceFirst(
+          child.exitCode.pipe(
+            Effect.matchEffect({
+              onFailure: (cause) =>
+                Effect.fail(
+                  new DeviceHost.DeviceHostError({
+                    hostId,
+                    step: "monitoring device hub startup",
+                    cause,
+                  }),
+                ),
+              onSuccess: (code) =>
+                Effect.fail(
+                  new DeviceHost.DeviceHostError({
+                    hostId,
+                    step: `starting the device hub (exit ${code})`,
+                    cause: code,
+                  }),
+                ),
+            }),
+          ),
+        ),
+      );
       const token = yield* Deferred.await(announcedToken).pipe(
         Effect.timeoutOrElse({
           duration: Duration.millis(HUB_READY_TIMEOUT_MS),
@@ -531,16 +555,29 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       Stream.filter((line) => line.length > 0),
       Stream.runForEach((line) => {
         const token = HUB_TOKEN_PATTERN.exec(line)?.[1];
-        return (token === undefined ? Effect.void : Deferred.succeed(announcedToken, token)).pipe(
-          Effect.andThen(
-            Effect.logDebug("Device hub output", {
-              pid: Number(child.pid),
-              output: line.replace(HUB_TOKEN_PATTERN, "token=<redacted>"),
-            }),
-          ),
-        );
+        if (token !== undefined) return Deferred.succeed(announcedToken, token).pipe(Effect.asVoid);
+        const pid = Number(child.pid);
+        const video = /^\[serve-emu\] Video (av1|h265|h264) ([\w.-]+)$/.exec(line);
+        if (video)
+          return Effect.logInfo("Android video encoder", {
+            pid,
+            codec: video[1],
+            encoder: video[2],
+          });
+        if (/^\[serve-emu\] (?:Encoder |Android |scrcpy )[a-zA-Z0-9 .;]+$/.test(line)) {
+          return Effect.logWarning("Device hub video", { pid, output: line.slice(0, 120) });
+        }
+        if (/\berror\b|failed|unexpected expo-device-hub/i.test(line)) {
+          return Effect.logWarning("Device hub reported an error", {
+            pid,
+            component: /^\[([\w-]+)\]/.exec(line)?.[1] ?? "hub",
+          });
+        }
+        return Effect.void;
       }),
-      Effect.ignoreCause,
+      Effect.catch(() =>
+        Effect.logWarning("Could not read device hub output", { pid: Number(child.pid) }),
+      ),
     );
 
   // Waits for the hub's lifetime and re-forks on restart; a span would nest across restarts.

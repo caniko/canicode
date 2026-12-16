@@ -1,3 +1,5 @@
+import { deviceHubVideoPreload } from "./deviceHubVideo.ts";
+
 // expo-device-hub detaches emulators without hiding their Windows console. Closing that
 // console terminates the emulator; keep the workaround scoped to the hub process.
 const WINDOWS_EMULATOR_PRELOAD = `
@@ -15,11 +17,11 @@ childProcess.spawn = function(command, ...args) {
 syncBuiltinESMExports();
 `;
 
-export const deviceHubNodeArgs = (entryPath: string, platform: NodeJS.Platform): string[] =>
-  platform === "win32"
-    ? [
-        "--import",
-        `data:text/javascript,${encodeURIComponent(WINDOWS_EMULATOR_PRELOAD)}`,
-        entryPath,
-      ]
-    : [entryPath];
+export const deviceHubNodeArgs = (entryPath: string, platform: NodeJS.Platform): string[] => [
+  "--import",
+  deviceHubVideoPreload,
+  ...(platform === "win32"
+    ? ["--import", `data:text/javascript,${encodeURIComponent(WINDOWS_EMULATOR_PRELOAD)}`]
+    : []),
+  entryPath,
+];

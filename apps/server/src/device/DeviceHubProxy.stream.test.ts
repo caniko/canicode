@@ -37,7 +37,11 @@ it.effect("preserves binary input and admission frames through the real socket p
     const address = hub.address();
     if (typeof address !== "object" || !address) throw new Error("Missing hub port");
     const upstreamClosed = Promise.withResolvers<void>();
-    hub.on("connection", (socket) => {
+    hub.on("connection", (socket, request) => {
+      if (request.url?.includes("device=offline")) {
+        socket.close(1011, "Android device offline");
+        return;
+      }
       socket.once("close", upstreamClosed.resolve);
       socket.send(Uint8Array.of(0x83));
       socket.on("message", (data, binary) => socket.send(data, { binary }));
@@ -78,6 +82,12 @@ it.effect("preserves binary input and admission frames through the real socket p
     const origin = HttpServer.formatAddress(
       Context.get(services, HttpServer.HttpServer).address,
     ).replace(/^http/, "ws");
+    const failure = Promise.withResolvers<{ code: number; reason: string }>();
+    const offline = new WebSocket(`${origin}/api/device-hub/vendor/serve-emu/ws?device=offline`);
+    offline.addEventListener("close", failure.resolve, { once: true });
+    const failed = yield* Effect.promise(() => failure.promise);
+    expect([failed.code, failed.reason]).toEqual([1011, "Android device offline"]);
+
     const client = yield* Effect.acquireRelease(
       Effect.sync(
         () =>

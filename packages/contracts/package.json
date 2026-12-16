@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./androidVideo": {
+      "types": "./src/androidVideo.ts",
+      "import": "./src/androidVideo.ts"
+    },
     "./canicode_policy/v1": {
       "types": "./src/generated/canicode_policy/v1/types.ts",
       "import": "./src/generated/canicode_policy/v1/types.ts"

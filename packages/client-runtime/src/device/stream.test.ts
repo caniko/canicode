@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { scanAv1Unit } from "./androidVideo.ts";
 
 import {
   createDeviceStreamClient,
@@ -213,7 +214,23 @@ describe("iOS keypad protocol", () => {
   });
 });
 
+// Scrcpy 4.0 sequence headers from a Tensor G5 and Snapdragon 865.
+const av1Key = Uint8Array.fromHex("12000a170400000004000000f30000084d47d3fc42181010101140320110");
+const hevcKey = Uint8Array.fromHex("00000001420101016000000300b000000300000300780000012601af");
+function semu(codec: number, data: Uint8Array) {
+  return Uint8Array.of(0x53, 0x45, 0x4d, 0x55, 1, 1, 0, codec, 0, 0, 0, 0, 0, 0, 0, 42, ...data)
+    .buffer;
+}
+
 describe("serve-emu frames", () => {
+  it("reads AV1 timing and operating points, extended OBUs, and frame headers", () => {
+    expect(scanAv1Unit(av1Key)).toEqual({ codec: "av01.0.08M.08", isKey: true });
+    expect(scanAv1Unit(Uint8Array.of(0x1e, 0, 0x81, 0, 0x30)).isKey).toBe(false);
+    expect(scanAv1Unit(Uint8Array.of(0x1a, 1, 0x80)).isKey).toBe(false);
+    expect(() => scanAv1Unit(av1Key.subarray(0, 12))).toThrow(/Truncated/);
+    expect(() => scanAv1Unit(Uint8Array.of(0x0a, 0x80))).toThrow(/size/);
+  });
+
   it("strips the SEMU header and reads the keyframe flag and timestamp", () => {
     const buffer = new ArrayBuffer(16 + 3);
     const view = new DataView(buffer);
@@ -271,7 +288,7 @@ function recoveryFixture(options: { serveSimOnly?: boolean; preferAvcc?: boolean
   vi.stubGlobal("WebSocket", Socket);
   const decoders: Decoder[] = [];
   class Decoder {
-    static isConfigSupported = vi.fn(async () => ({ supported: true }));
+    static isConfigSupported = vi.fn(async (_config: VideoDecoderConfig) => ({ supported: true }));
     state = "unconfigured";
     decodeQueueSize = 0;
     configure() {
@@ -285,8 +302,8 @@ function recoveryFixture(options: { serveSimOnly?: boolean; preferAvcc?: boolean
       this.state = "closed";
     }
     decode = vi.fn();
-    readonly callbacks: { output: (frame: VideoFrame) => void; error: () => void };
-    constructor(callbacks: { output: (frame: VideoFrame) => void; error: () => void }) {
+    readonly callbacks: VideoDecoderInit;
+    constructor(callbacks: VideoDecoderInit) {
       this.callbacks = callbacks;
       decoders.push(this);
     }
@@ -384,6 +401,95 @@ describe("shared device stream readiness and recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it("offers only supported hardware profiles, keeping H.264 as the portable fallback", async () => {
+    const { client, sockets, Decoder } = recoveryFixture();
+    Decoder.isConfigSupported.mockImplementation(async (config) => ({
+      supported:
+        config.codec.startsWith("hvc1") && config.hardwareAcceleration === "prefer-hardware",
+    }));
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(new URL(sockets[0]!.url).searchParams.get("video-codecs")).toBe("h265,h264");
+    client.stop();
+  });
+
+  it("keeps AV1 OBUs in-band, skips AVC replay, and renegotiates HEVC then AVC after actual decode failures", async () => {
+    const { client, sockets, Decoder, decoders, chunks, keyframe } = recoveryFixture({
+      preferAvcc: true,
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets[0]!.url).toContain("video-codecs=av1,h265,h264");
+    sockets[0]!.onmessage?.({ data: semu(2, Uint8Array.of(0x81, 8, 12, 0, ...av1Key)) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(Decoder.isConfigSupported).toHaveBeenLastCalledWith({
+      codec: "av01.0.08M.08",
+      optimizeForLatency: true,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    expect(chunks).toHaveBeenCalledExactlyOnceWith({ data: av1Key, type: "key", timestamp: 42 });
+    expect(decoders[0]!.decode).toHaveBeenCalledOnce();
+    decoders[0]!.callbacks.error(new DOMException("AV1 negotiation failed"));
+    expect(sockets[1]!.url).toContain("video-codecs=h265,h264");
+    sockets[1]!.onmessage?.({ data: semu(1, hevcKey) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Decoder.isConfigSupported).toHaveBeenLastCalledWith(
+      expect.objectContaining({ codec: "hvc1.1.6.L120.B0" }),
+    );
+    expect(chunks).toHaveBeenLastCalledWith({ data: hevcKey, type: "key", timestamp: 42 });
+    decoders[1]!.callbacks.error(new DOMException("HEVC failed"));
+    expect(sockets[2]!.url).toContain("video-codecs=h264");
+    sockets[2]!.onmessage?.({ data: keyframe });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Decoder.isConfigSupported).toHaveBeenLastCalledWith(
+      expect.objectContaining({ codec: "avc1.64001f", description: expect.any(Uint8Array) }),
+    );
+    client.stop();
+  });
+
+  it("keeps the hub diagnostic across retries without extending the startup deadline", async () => {
+    const { client, fetch, events, sockets } = recoveryFixture();
+    fetch.mockImplementation(async () =>
+      Response.json({ error: "scrcpy startup timed out" }, { status: 503 }),
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.onStatus).toHaveBeenLastCalledWith("connecting", "scrcpy startup timed out");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(events.onStatus).toHaveBeenLastCalledWith("error", "scrcpy startup timed out");
+    expect(sockets).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reconnects after a transient hub outage and waits for attachment before allowing input", async () => {
+    const { client, sockets, events, fetch, keyframe } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    fetch.mockResolvedValueOnce(new Response("Device hub is not running", { status: 503 }));
+    sockets[0]!.onclose?.({ code: 1001, reason: "going away" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events.onStatus).toHaveBeenLastCalledWith("connecting", "Device hub: HTTP 503");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = sockets[1]!;
+    next.onopen?.();
+    expect(events.onInputConnected).not.toHaveBeenCalledWith(true);
+    next.onmessage?.({ data: keyframe });
+    expect(events.onInputConnected).toHaveBeenLastCalledWith(true);
+    client.stop();
+  });
+
+  it("reports capture rejection during fallback instead of the previous decoder error", async () => {
+    const { client, sockets, events, decoders } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]!.onmessage?.({ data: semu(2, av1Key) });
+    await vi.advanceTimersByTimeAsync(0);
+    decoders[0]!.callbacks.error(new DOMException("AV1 negotiation failed"));
+    sockets[1]!.onclose?.({ code: 1011, reason: "Android device offline" });
+    expect(events.onStatus).toHaveBeenLastCalledWith("error", "Android device offline");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("plays the first Android keyframe and queued deltas without resetting the encoder", async () => {
     const { client, sockets, keyframe, chunks, decoders } = recoveryFixture();
     client.start();
@@ -473,6 +579,23 @@ describe("shared device stream readiness and recovery", () => {
     client.stop();
   });
 
+  it("requests a new keyframe if recovery overflow discards the requested one", async () => {
+    const { client, sockets, keyframe, decoders } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = sockets[0]!;
+    ws.onmessage?.({ data: keyframe });
+    await vi.advanceTimersByTimeAsync(0);
+    decoders[0]!.callbacks.error(new DOMException("decode interrupted"));
+    ws.onmessage?.({ data: keyframe });
+    for (let i = 0; i < 10; i++) ws.onmessage?.({ data: Uint8Array.of(0, 0, 1, 0x41, i).buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.send).toHaveBeenCalledTimes(2);
+    ws.onmessage?.({ data: keyframe });
+    expect(decoders[1]!.decode).toHaveBeenCalledOnce();
+    client.stop();
+  });
+
   it("ignores in-flight deltas while the phone recovers from a decoder error", async () => {
     const { client, sockets, keyframe, decoders } = recoveryFixture();
     client.start();
@@ -480,12 +603,14 @@ describe("shared device stream readiness and recovery", () => {
     const ws = sockets[0]!;
     ws.onmessage?.({ data: keyframe });
     await vi.advanceTimersByTimeAsync(0);
-    decoders[0]!.callbacks.error();
+    decoders[0]!.callbacks.error(new DOMException("decode interrupted"));
     for (let i = 0; i < 3; i++) ws.onmessage?.({ data: Uint8Array.of(0, 0, 1, 0x41, i).buffer });
     ws.onmessage?.({ data: keyframe });
     await vi.advanceTimersByTimeAsync(0);
     expect(ws.send).toHaveBeenCalledExactlyOnceWith('{"type":"reset-video","ack":false}');
     expect(decoders[1]!.decode).toHaveBeenCalledOnce();
+    decoders[1]!.callbacks.error(new DOMException("H.264 output failed"));
+    expect(ws.send).toHaveBeenCalledOnce();
     client.stop();
   });
 
