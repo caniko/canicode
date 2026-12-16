@@ -1737,14 +1737,18 @@ it("requestSecret handles delivery: 'canix' validation, authorization, verifyUrl
         },
       };
     };
-    const inFlightSettled = yield* service.requestSecret(makeScope(), {
-      label: "GitHub token",
-      reason: "Register in Canix.",
-      delivery: "canix",
-      canix: target,
-      clientRequestId: "canix-reg-3",
-      timeoutMs: 1,
-    });
+    const inFlightRequest = yield* service
+      .requestSecret(makeScope(), {
+        label: "GitHub token",
+        reason: "Register in Canix.",
+        delivery: "canix",
+        canix: target,
+        clientRequestId: "canix-reg-3",
+        timeoutMs: 1_000,
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("2 seconds");
+    const inFlightSettled = yield* Fiber.join(inFlightRequest);
     onAwaitCanixInFlight = undefined;
     expect(inFlightSettled).toEqual({
       status: "registered",
@@ -1761,5 +1765,5 @@ it("requestSecret handles delivery: 'canix' validation, authorization, verifyUrl
           (command as { canixStatus?: string }).canixStatus === "cancelled",
       ),
     ).toEqual([]);
-  }).pipe(Effect.provide(layer), Effect.runPromise);
+  }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())), Effect.runPromise);
 });
