@@ -54,6 +54,7 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
+import { CanixSecretRegistrationReceipt, CanixSecretTarget } from "./secretRequest.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -2009,6 +2010,29 @@ const OrchestrationV2SecretRequestFields = {
   secretStatus: OrchestrationV2SecretRequestStatus,
 } as const;
 
+export const OrchestrationV2CanixSecretRequestStatus = Schema.Literals([
+  "pending",
+  "registered",
+  "declined",
+  "cancelled",
+  "failed",
+]);
+export type OrchestrationV2CanixSecretRequestStatus =
+  typeof OrchestrationV2CanixSecretRequestStatus.Type;
+
+/** Distinct item type so older clients drop it via ForwardCompatibleUnion instead of showing ordinary secret consent. */
+const OrchestrationV2CanixSecretRequestFields = {
+  type: Schema.Literal("canix_secret_request"),
+  label: TrimmedNonEmptyString,
+  reason: Schema.String,
+  url: Schema.optional(Schema.String),
+  placeholder: Schema.optional(Schema.String),
+  canix: CanixSecretTarget,
+  environmentLabel: Schema.optional(TrimmedNonEmptyString),
+  canixStatus: OrchestrationV2CanixSecretRequestStatus,
+  receipt: Schema.optional(CanixSecretRegistrationReceipt),
+} as const;
+
 export const OrchestrationV2LinkRequestStatus = Schema.Literals([
   "pending",
   "linked",
@@ -2300,6 +2324,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2SecretRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemBaseFields,
+    ...OrchestrationV2CanixSecretRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3219,6 +3247,10 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     ...OrchestrationV2SecretRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemJsonBaseFields,
+    ...OrchestrationV2CanixSecretRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -4340,6 +4372,23 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
+  }),
+  /** Internal so no client can mark a Canix registration finished without running Canix. */
+  Schema.Struct({
+    type: Schema.Literal("canix_secret_request.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    label: TrimmedNonEmptyString,
+    reason: Schema.String,
+    url: Schema.optional(Schema.String),
+    placeholder: Schema.optional(Schema.String),
+    canix: CanixSecretTarget,
+    environmentLabel: Schema.optional(TrimmedNonEmptyString),
+    canixStatus: OrchestrationV2CanixSecretRequestStatus,
+    receipt: Schema.optional(CanixSecretRegistrationReceipt),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

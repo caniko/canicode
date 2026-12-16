@@ -10,6 +10,10 @@ import {
   feedbackTraceSummary,
 } from "@t3tools/client-runtime/feedback-request";
 import {
+  canixSecretRequestAnswerInput,
+  canixSecretRequestDisplay,
+  canixSecretRequestMetadataRows,
+  canixSecretRequestPrivacyNote,
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
@@ -18,6 +22,8 @@ import {
   secretRequestPrivacyNote,
   secretRequestReference,
   secretRequestSources,
+  type CanixSecretRequestItem,
+  type CanixSecretRequestReply,
   type SecretRequestItem,
   type SecretRequestReply,
   type SecretRequestSource,
@@ -33,16 +39,21 @@ import {
   isHandoffRequestActivityGroup,
   isLinkRequestActivityGroup,
   isSecretRequestActivityGroup,
+  isCanixSecretRequestActivityGroup,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   type AgentFeedbackPreview,
+  AuthEnvironmentMaintainScope,
+  AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
+  canixSecretPath,
   type EnvironmentId,
   isOperatorRequestTerminalStatus,
   type OperatorRequestRecord,
   type OrchestrationV2ProjectedTurnItem,
   type SecretProviderId,
+  validateCanixSecretValue,
 } from "@t3tools/contracts";
 import { msg, select } from "gt-i18n";
 import { useRef, useState } from "react";
@@ -75,6 +86,7 @@ type ActivityGroup = Extract<ThreadFeedEntry, { type: "activity-group" }>;
 /** The feed entries apps/mobile draws as an agent's request card instead of work rows. */
 export const isAgentRequestActivityGroup = (entry: ActivityGroup) =>
   isSecretRequestActivityGroup(entry) ||
+  isCanixSecretRequestActivityGroup(entry) ||
   isFeedbackRequestActivityGroup(entry) ||
   isHandoffRequestActivityGroup(entry) ||
   isLinkRequestActivityGroup(entry) ||
@@ -89,6 +101,8 @@ export function AgentRequestCard(props: {
   const content =
     projectedItem.item.type === "secret_request" ? (
       <SecretRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
+    ) : projectedItem.item.type === "canix_secret_request" ? (
+      <CanixSecretRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "feedback_request" ? (
       <FeedbackRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "handoff_request" ? (
@@ -428,6 +442,235 @@ function PendingSecretRequest(props: {
           tone="text"
           compact
           disabled={submitting}
+          onPress={() => void guarded(() => send({ type: "decline" }))}
+        />
+      </View>
+    </Card>
+  );
+}
+
+function CanixSecretRequestCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { item, visibility } = props.projectedItem;
+  if (item.type !== "canix_secret_request") return null;
+  const display = canixSecretRequestDisplay(item, visibility, m);
+  if (display.kind === "pending") {
+    return <PendingCanixSecretRequest environmentId={props.environmentId} item={item} />;
+  }
+  return (
+    <View layout={{ gap: 6 }}>
+      <RequestOutcome
+        icon={
+          display.kind === "pending-elsewhere"
+            ? "lock"
+            : display.outcome === "registered"
+              ? "checkmark"
+              : display.outcome === "commit_failed" || display.outcome === "uncertain"
+                ? "exclamationmark.triangle"
+                : "minus"
+        }
+        label={`${item.label} · ${display.label}`}
+      />
+      {display.kind === "answered" && display.receipt !== undefined ? (
+        <View layout={{ paddingLeft: 4, paddingRight: 4, gap: 2 }}>
+          <Text fontSize={12} color={theme.foreground}>
+            {display.receipt.path}
+          </Text>
+          {display.receipt.outcome === "registered" ? (
+            <Text fontSize={12} color={theme.muted}>
+              {display.receipt.rekey === "queued" && display.receipt.opsId !== undefined
+                ? m(
+                    msg`Commit ${{ sha: display.receipt.committedSha.slice(0, 12) }} · Rekey queued (${{ opsId: display.receipt.opsId }})`,
+                  )
+                : m(
+                    msg`Commit ${{ sha: display.receipt.committedSha.slice(0, 12) }} · Rekey pending`,
+                  )}
+            </Text>
+          ) : (
+            <Text fontSize={12} color={theme.danger}>
+              {display.receipt.message}
+            </Text>
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function PendingCanixSecretRequest(props: {
+  readonly environmentId: EnvironmentId;
+  readonly item: CanixSecretRequestItem;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { item } = props;
+  const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const canManageProviders = useEnvironmentScope(props.environmentId, AuthProvidersManageScope);
+  const canMaintainEnvironment = useEnvironmentScope(
+    props.environmentId,
+    AuthEnvironmentMaintainScope,
+  );
+  const canRegister = canOperate && canManageProviders && canMaintainEnvironment;
+  const [verifyConsented, setVerifyConsented] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const verifyUrl = item.canix.verifyUrl;
+  const confirmedVerifyUrl =
+    verifyUrl === undefined ? undefined : verifyConsented ? verifyUrl : undefined;
+  const environmentLabel = config?.environment.label ?? config?.hostname ?? item.environmentLabel;
+  const metadataRows = canixSecretRequestMetadataRows(item, environmentLabel, m);
+  const privacyNote = canixSecretRequestPrivacyNote(m);
+  const link = secretRequestLink(item);
+  const canOpenPrompt = canRegister && !submitting && (verifyUrl === undefined || verifyConsented);
+
+  const send = async (reply: CanixSecretRequestReply) => {
+    const input = canixSecretRequestAnswerInput(item, reply);
+    if (input === null) return;
+    setSubmitting(true);
+    setError(null);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.answerSecretRequest,
+      { environmentId: props.environmentId, input },
+      answerOptions,
+    );
+    setSubmitting(false);
+    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
+      setError(secretRequestFailureMessage(squashAtomCommandFailure(result), mNow));
+    }
+  };
+  const guarded = async (run: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      await run();
+    } finally {
+      inFlight.current = false;
+    }
+  };
+  const registerSecret = () =>
+    guarded(async () => {
+      if (!canOpenPrompt) return;
+      const typed = await promptSecrets({
+        title: item.label,
+        message: `${canixSecretPath(item.canix)}\n\n${privacyNote}`,
+        fields: [
+          {
+            label: item.label,
+            placeholder: item.placeholder?.trim() || mNow(msg("Paste the secret")),
+            secure: true,
+          },
+        ],
+        confirmText: mNow(msg("Register in Canix")),
+      });
+      if (typed === undefined) return;
+      const raw = typed[0] ?? "";
+      if (validateCanixSecretValue(raw) !== null) {
+        setError(mNow(msg("Enter a non-empty single-line secret value.")));
+        return;
+      }
+      await send({
+        type: "registerCanix",
+        secret: raw,
+        ...(confirmedVerifyUrl === undefined ? {} : { confirmedVerifyUrl }),
+      });
+    });
+
+  return (
+    <Card>
+      <RequestTitle title={item.label} detail={item.reason} />
+      <View
+        layout={{ gap: 6, padding: 10, borderWidth: 1 }}
+        style={{ background: theme.inputBackground, borderColor: theme.border, cornerRadius: 12 }}
+      >
+        {metadataRows.map((row) => (
+          <View key={row.id} layout={{ gap: 2 }}>
+            <Text fontSize={11} color={theme.muted}>
+              {row.label}
+            </Text>
+            <Text fontSize={12} color={theme.foreground}>
+              {row.value}
+            </Text>
+          </View>
+        ))}
+      </View>
+      {link !== null ? (
+        <View layout={{ gap: 6 }}>
+          <Button
+            label={m(msg`Open ${{ host: link.host }}`)}
+            tone="secondary"
+            fullWidth
+            onPress={() => openUrl(link.href)}
+          />
+          {item.url !== undefined ? (
+            <Text fontSize={12} color={theme.muted}>
+              {item.url}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {verifyUrl !== undefined ? (
+        <View
+          layout={{ gap: 8, padding: 10, borderWidth: 1 }}
+          style={{ background: theme.inputBackground, borderColor: theme.border, cornerRadius: 12 }}
+        >
+          <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+            {m(msg("HTTPS Bearer verification requested"))}
+          </Text>
+          <Text fontSize={12} color={theme.muted}>
+            {verifyUrl}
+          </Text>
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Text fontSize={12} color={theme.foreground} layout={{ flex: 1 }}>
+              {m(
+                msg(
+                  "Send this secret as a Bearer token to this HTTPS endpoint to verify it before encrypting",
+                ),
+              )}
+            </Text>
+            <Switch
+              value={verifyConsented}
+              disabled={submitting || !canRegister}
+              onChange={(next) => {
+                setVerifyConsented(next);
+                setError(null);
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
+      {!canRegister ? (
+        <RequestNote>
+          {m(msg("This session does not have permission to register secrets in Canix."))}
+        </RequestNote>
+      ) : null}
+      <RequestError message={error} />
+      <Button
+        label={m(msg("Register in Canix"))}
+        icon="lock"
+        tone="primary"
+        fullWidth
+        disabled={!canOpenPrompt}
+        onPress={() => void registerSecret()}
+      />
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name="checkmark.shield" size={13} color={theme.iconSubtle} />
+          <Text fontSize={12} color={theme.muted} layout={{ flex: 1 }}>
+            {privacyNote}
+          </Text>
+        </View>
+        <Button
+          label={m(msg({ context: "verb, refuses the secret request" })`Decline`)}
+          tone="text"
+          compact
+          disabled={submitting || !canOperate}
           onPress={() => void guarded(() => send({ type: "decline" }))}
         />
       </View>

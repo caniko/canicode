@@ -1718,6 +1718,26 @@ export const t3Default = (
       const home =
         /^\/(?:home|Users)\/[^/]+/.exec(sample.base.environment.cwd)?.[0] ?? "/home/user";
       const fileFor = (key: string) => `${home}/.t3/userdata/secrets/files/${key}`;
+      if (input.delivery === "canix" && isRecord(input.canix)) {
+        const target = input.canix;
+        const fileName =
+          typeof target.name === "string" ? target.name.replaceAll("-", "_") : "secret";
+        const category = typeof target.category === "string" ? target.category : "app";
+        const secretPath =
+          typeof target.user === "string"
+            ? `age/secrets/home/${target.user}/${category}/${fileName}.age`
+            : typeof target.host === "string"
+              ? `age/secrets/root/hosts/${target.host}/${category}/${fileName}.age`
+              : `age/secrets/root/modules/${category}/${fileName}.age`;
+        return {
+          status: "registered",
+          path: secretPath,
+          committedSha: `${id}01234567`,
+          verify: typeof target.verifyUrl === "string" ? "pass" : "skipped",
+          rekey: "queued",
+          opsId: `ops-rekey-${id.slice(0, 8)}`,
+        };
+      }
       // A card with `fields` saves one file per field name.
       if (Array.isArray(input.fields) && !pastedSecret(name, input)) {
         const names = input.fields.flatMap((field) =>

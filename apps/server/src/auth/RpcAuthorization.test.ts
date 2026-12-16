@@ -30,6 +30,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 
@@ -752,6 +753,31 @@ it.effect("answering a secret request with a reference needs provider management
         Effect.flip,
       ),
     ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+    const registerCanix = {
+      type: "registerCanix" as const,
+      secret: Redacted.make("  canix-secret-value  "),
+      confirmedVerifyUrl: "https://api.example.com/verify",
+    };
+    expect(
+      yield* operate[WS_METHODS.secretsAnswerRequest]({ ...request, answer: registerCanix }).pipe(
+        Effect.flip,
+      ),
+    ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+    expect(
+      yield* manage[WS_METHODS.secretsAnswerRequest]({ ...request, answer: registerCanix }).pipe(
+        Effect.flip,
+      ),
+    ).toMatchObject({ requiredPermission: AuthEnvironmentMaintainScope });
+    const maintainer = yield* clientWith(
+      AuthOrchestrationOperateScope,
+      AuthProvidersManageScope,
+      AuthEnvironmentMaintainScope,
+    );
+    yield* maintainer[WS_METHODS.secretsAnswerRequest]({ ...request, answer: registerCanix });
+    expect(handled).toEqual(["save", "save", "reference", "registerCanix"]);
+    // Declining a Canix card still requires only orchestration:operate.
+    yield* operate[WS_METHODS.secretsAnswerRequest]({ ...request, answer: { type: "decline" } });
+    expect(handled).toEqual(["save", "save", "reference", "registerCanix", "decline"]);
   }),
 );
 

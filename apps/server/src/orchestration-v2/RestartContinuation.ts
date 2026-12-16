@@ -82,13 +82,19 @@ export function restartContinuationBlocked(
   if (waitingRequest) return true;
   return projection.turnItems.some(
     (item) =>
-      item.type === "secret_request" &&
-      item.runId === source.id &&
-      (item.secretStatus === "pending" ||
-        (item.secretStatus === "cancelled" &&
-          item.completedAt !== null &&
-          source.completedAt !== null &&
-          DateTime.Equivalence(item.completedAt, source.completedAt))),
+      ((item.type === "secret_request" &&
+        (item.secretStatus === "pending" ||
+          (item.secretStatus === "cancelled" &&
+            item.completedAt !== null &&
+            source.completedAt !== null &&
+            DateTime.Equivalence(item.completedAt, source.completedAt)))) ||
+        (item.type === "canix_secret_request" &&
+          (item.canixStatus === "pending" ||
+            (item.canixStatus === "cancelled" &&
+              item.completedAt !== null &&
+              source.completedAt !== null &&
+              DateTime.Equivalence(item.completedAt, source.completedAt))))) &&
+      item.runId === source.id,
   );
 }
 
@@ -258,7 +264,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const projection = yield* threads.getThreadRecords(
       input.threadId,
       ["messages", "runs", "providerTurns", "attempts", "runtimeRequests", "turnItems"],
-      { messageIds: [messageId], turnItemTypes: ["secret_request"] },
+      { messageIds: [messageId], turnItemTypes: ["secret_request", "canix_secret_request"] },
     );
     if (
       !resolveProjectSettings(enabled, projection.thread.projectId).settings

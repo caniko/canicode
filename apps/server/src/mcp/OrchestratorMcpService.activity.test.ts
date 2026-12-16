@@ -1526,3 +1526,193 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     });
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
+
+it("requestSecret handles delivery: 'canix' validation, authorization, verifyUrl canonicalization, and receipts", async () => {
+  const dispatched: Array<{
+    readonly type: string;
+    readonly turnItemId?: string;
+    readonly canix?: unknown;
+  }> = [];
+  let canixConfigured = true;
+  let runtimeMode: "full-access" | "approval-required" = "full-access";
+  let settled:
+    | {
+        readonly canixStatus: "registered" | "declined" | "failed";
+        readonly receipt?: Record<string, unknown>;
+      }
+    | undefined;
+  const projection = () => {
+    const card = dispatched.findLast((command) => command.type === "canix_secret_request.record");
+    return {
+      thread: {
+        id: parentThreadId,
+        projectId,
+        providerInstanceId: "codex",
+        runtimeMode,
+        interactionMode: "default",
+        archivedAt: null,
+      },
+      runs: [
+        {
+          id: "run-parent",
+          rootNodeId: "node-parent",
+          providerInstanceId: "codex",
+          status: "running",
+        },
+      ],
+      turnItems:
+        card === undefined || settled === undefined
+          ? []
+          : [
+              {
+                type: "canix_secret_request",
+                id: card.turnItemId,
+                canix: card.canix,
+                canixStatus: settled.canixStatus,
+                ...(settled.receipt === undefined ? {} : { receipt: settled.receipt }),
+              },
+            ],
+    } as unknown as OrchestrationV2ThreadProjection;
+  };
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.sync(projection),
+          getThreadShell: () =>
+            Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
+          dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({
+          canixStatus: () =>
+            Effect.succeed({ configured: canixConfigured, environmentLabel: "atlas" }),
+        }),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  const target = {
+    name: "github-token",
+    category: "forge" as const,
+    user: "can",
+    env: ["GITHUB_TOKEN"],
+    verifyUrl: "https://API.GitHub.com:443/user",
+  };
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    // Rejects mismatches and value/fields BEFORE pasted-value handling.
+    for (const bad of [
+      { delivery: "canix" as const },
+      { delivery: "file" as const, canix: target },
+      { delivery: "canix" as const, canix: target, value: "leaked" },
+      {
+        delivery: "canix" as const,
+        canix: target,
+        fields: [{ name: "tok", label: "Token" }],
+      },
+    ]) {
+      const err = yield* service
+        .requestSecret(makeScope(), {
+          label: "GitHub token",
+          reason: "Register in Canix.",
+          ...bad,
+        })
+        .pipe(Effect.flip);
+      expect(err.code).toBe("invalid_request");
+    }
+    expect(dispatched).toEqual([]);
+
+    // Non-full-access caller is refused.
+    runtimeMode = "approval-required";
+    const nonFull = yield* service
+      .requestSecret(makeScope(), {
+        label: "GitHub token",
+        reason: "Register in Canix.",
+        delivery: "canix",
+        canix: target,
+      })
+      .pipe(Effect.flip);
+    expect(nonFull.code).toBe("capability_denied");
+    runtimeMode = "full-access";
+
+    // Unconfigured server is refused.
+    canixConfigured = false;
+    const unconfigured = yield* service
+      .requestSecret(makeScope(), {
+        label: "GitHub token",
+        reason: "Register in Canix.",
+        delivery: "canix",
+        canix: target,
+      })
+      .pipe(Effect.flip);
+    expect(unconfigured.code).toBe("capability_denied");
+    canixConfigured = true;
+
+    // Registered receipt (rekey pending) + canonicalized verifyUrl.
+    settled = {
+      canixStatus: "registered",
+      receipt: {
+        outcome: "registered",
+        path: "age/secrets/home/can/forge/github_token.age",
+        committedSha: "1111111111111111111111111111111111111111",
+        verify: "pass",
+        rekey: "pending",
+      },
+    };
+    const registered = yield* service.requestSecret(makeScope(), {
+      label: "GitHub token",
+      reason: "Register in Canix.",
+      delivery: "canix",
+      canix: target,
+      clientRequestId: "canix-reg-1",
+    });
+    expect(registered).toEqual({
+      status: "registered",
+      path: "age/secrets/home/can/forge/github_token.age",
+      committedSha: "1111111111111111111111111111111111111111",
+      verify: "pass",
+      rekey: "pending",
+      note: "Committed successfully; rekey is still required.",
+    });
+    expect(dispatched[0]).toMatchObject({
+      type: "canix_secret_request.record",
+      canixStatus: "pending",
+      environmentLabel: "atlas",
+      canix: { ...target, verifyUrl: "https://api.github.com/user" },
+    });
+
+    // commit_failed receipt surfaces path and code without retrying.
+    settled = {
+      canixStatus: "failed",
+      receipt: {
+        outcome: "commit_failed",
+        path: "age/secrets/home/can/forge/github_token.age",
+        code: "commit_failed",
+        message: "Encrypted files were written but not committed.",
+      },
+    };
+    const commitFailed = yield* service.requestSecret(makeScope(), {
+      label: "GitHub token",
+      reason: "Register in Canix.",
+      delivery: "canix",
+      canix: target,
+      clientRequestId: "canix-reg-2",
+    });
+    expect(commitFailed).toEqual({
+      status: "commit_failed",
+      path: "age/secrets/home/can/forge/github_token.age",
+      code: "commit_failed",
+      note: "Encrypted files were written but not committed.",
+    });
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});

@@ -450,6 +450,18 @@ it.effect(
           reason: "Used as GH_TOKEN.",
         },
         {
+          id: "turn-item:canix-secret-request:recovery",
+          threadId,
+          runId,
+          nodeId: null,
+          type: "canix_secret_request",
+          status: "waiting",
+          canixStatus: "pending",
+          label: "Canix API key",
+          reason: "Register in Canix.",
+          canix: { name: "api-key", category: "ai", user: "can" },
+        },
+        {
           id: "turn-item:link-request:recovery",
           threadId,
           runId,
@@ -515,6 +527,12 @@ it.effect(
       const secret = cards.find((card) => card.type === "secret_request");
       assert.equal(secret?.status, "cancelled");
       assert.equal(secret?.type === "secret_request" ? secret.secretStatus : null, "cancelled");
+      const canixSecret = cards.find((card) => card.type === "canix_secret_request");
+      assert.equal(canixSecret?.status, "cancelled");
+      assert.equal(
+        canixSecret?.type === "canix_secret_request" ? canixSecret.canixStatus : null,
+        "cancelled",
+      );
       // Nothing in memory waits on a link or feedback card; the user can still answer it.
       // Claude never reported reading the steer, so the orchestrator queues it.
       assert.deepEqual(

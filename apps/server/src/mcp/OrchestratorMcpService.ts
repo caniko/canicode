@@ -5,6 +5,8 @@ import {
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   CommandId,
+  canixSecretPath,
+  canonicalizeCanixVerifyUrl,
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
@@ -1507,6 +1509,8 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return `Created thread ${item.targetThreadId} with ${item.targetProviderInstanceId} (${item.targetModel}).`;
     case "secret_request":
       return `Asked the user for ${item.label}: ${item.secretStatus}.`;
+    case "canix_secret_request":
+      return `Asked the user to register ${item.label} in Canix (${canixSecretPath(item.canix)}): ${item.canixStatus}.`;
     case "feedback_request":
       return `Asked the user to approve a ${item.preview.kind} report about ${item.preview.subject} for the T3 team: ${item.feedbackStatus}.`;
     case "handoff_request":
@@ -3498,6 +3502,204 @@ const make = Effect.gen(function* () {
           "parent_not_active",
           "Asking for a secret requires an active run owned by this MCP provider session.",
         );
+      }
+      if (input.delivery === "canix" || input.canix !== undefined) {
+        if (input.delivery !== "canix" || input.canix === undefined) {
+          return yield* failure(
+            "invalid_request",
+            'delivery: "canix" and `canix` must be given together.',
+          );
+        }
+        if (input.fields !== undefined || input.value !== undefined) {
+          return yield* failure(
+            "invalid_request",
+            'delivery: "canix" takes one user-entered secret and cannot be combined with `fields` or `value`.',
+          );
+        }
+        if (
+          parent.thread.runtimeMode !== "full-access" ||
+          parent.thread.interactionMode !== "default"
+        ) {
+          return yield* failure(
+            "capability_denied",
+            "Registering a Canix secret requires a full-access, default-mode thread.",
+          );
+        }
+        const canixStatus = yield* secretRequests.canixStatus();
+        if (!canixStatus.configured) {
+          return yield* failure(
+            "capability_denied",
+            "Canix secret registration is not configured on this server.",
+          );
+        }
+        let canonicalCanix = input.canix;
+        if (input.canix.verifyUrl !== undefined) {
+          const canonicalVerifyUrl = canonicalizeCanixVerifyUrl(input.canix.verifyUrl);
+          if (canonicalVerifyUrl === null) {
+            return yield* failure(
+              "invalid_request",
+              "verifyUrl must be a valid https:// URL without credentials, query, fragment, whitespace, or backslashes.",
+            );
+          }
+          canonicalCanix = { ...input.canix, verifyUrl: canonicalVerifyUrl };
+        }
+        const runId = run.id;
+        const nodeId = run.rootNodeId;
+        const key = `${runId}:${yield* requestKey(input.clientRequestId)}`;
+        const turnItemId = TurnItemId.make(
+          `turn-item:canix-secret-request:${stablePart(threadId)}:${stablePart(key)}`,
+        );
+        const environmentLabel = canixStatus.environmentLabel;
+        const recordCanix = (canixStatus: "pending" | "cancelled") =>
+          threadManagement
+            .dispatch({
+              type: "canix_secret_request.record",
+              commandId: stableCommandId({
+                scope,
+                requestKey: key,
+                operation: `canix-secret-${canixStatus}`,
+              }),
+              threadId,
+              runId,
+              nodeId,
+              turnItemId,
+              label: input.label,
+              reason: input.reason,
+              ...(input.url === undefined ? {} : { url: input.url }),
+              ...(input.placeholder === undefined ? {} : { placeholder: input.placeholder }),
+              canix: canonicalCanix,
+              ...(environmentLabel === undefined ? {} : { environmentLabel }),
+              canixStatus,
+            })
+            .pipe(
+              Effect.mapError((error) =>
+                failure(
+                  "orchestration_error",
+                  `Could not record the Canix secret request: ${errorMessage(error)}`,
+                ),
+              ),
+            );
+        const closeCard = recordCanix("cancelled").pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not close a Canix secret request card", {
+              error: error.message,
+            }),
+          ),
+        );
+        const answered = yield* Effect.acquireUseRelease(
+          recordCanix("pending"),
+          () =>
+            Effect.gen(function* () {
+              while (true) {
+                const projection = yield* threadManagement
+                  .getThreadRecords(threadId, ["runs", "turnItems"], {
+                    turnItemTypes: ["canix_secret_request"],
+                    messageRoles: [],
+                  })
+                  .pipe(
+                    Effect.mapError((error) =>
+                      failure(
+                        "orchestration_error",
+                        `Unable to read the Canix secret request: ${errorMessage(error)}`,
+                      ),
+                    ),
+                  );
+                const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
+                if (item?.type === "canix_secret_request" && item.canixStatus !== "pending") {
+                  return item;
+                }
+                const current = projection.runs.find((candidate) => candidate.id === runId);
+                if (
+                  current === undefined ||
+                  ThreadManagementService.isTerminalRunStatus(current.status) ||
+                  current.rootNodeId !== nodeId
+                ) {
+                  yield* recordCanix("cancelled");
+                  return undefined;
+                }
+                yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
+              }
+            }).pipe(
+              Effect.timeoutOption(
+                Duration.millis(
+                  Math.min(
+                    input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
+                    MAX_SECRET_REQUEST_TIMEOUT_MS,
+                  ),
+                ),
+              ),
+            ),
+          (_, exit) =>
+            Exit.isSuccess(exit) && Option.isSome(exit.value) ? Effect.void : closeCard,
+        );
+        const settledItem = Option.isSome(answered)
+          ? answered.value
+          : yield* threadManagement
+              .getThreadRecords(threadId, ["turnItems"], {
+                turnItemTypes: ["canix_secret_request"],
+                messageRoles: [],
+              })
+              .pipe(
+                Effect.map((records) => {
+                  const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
+                  return item?.type === "canix_secret_request" &&
+                    (item.canixStatus === "registered" ||
+                      item.canixStatus === "declined" ||
+                      item.canixStatus === "failed")
+                    ? item
+                    : undefined;
+                }),
+                Effect.orElseSucceed(() => undefined),
+              );
+        const status =
+          settledItem === undefined
+            ? Option.isSome(answered)
+              ? ("cancelled" as const)
+              : ("timed_out" as const)
+            : settledItem.canixStatus === "pending"
+              ? ("timed_out" as const)
+              : settledItem.canixStatus;
+        yield* Effect.annotateCurrentSpan({ "secret_request.status": `canix_${status}` });
+        yield* Metrics.increment(Metrics.secretRequestsTotal, { status: `canix_${status}` });
+        if (status === "registered" && settledItem?.receipt?.outcome === "registered") {
+          const { receipt } = settledItem;
+          return {
+            status: "registered" as const,
+            path: receipt.path,
+            committedSha: receipt.committedSha,
+            verify: receipt.verify,
+            rekey: receipt.rekey,
+            ...(receipt.opsId === undefined ? {} : { opsId: receipt.opsId }),
+            ...(receipt.rekey === "pending"
+              ? { note: "Committed successfully; rekey is still required." }
+              : {}),
+          };
+        }
+        if (status === "failed" && settledItem?.receipt?.outcome === "commit_failed") {
+          return {
+            status: "commit_failed" as const,
+            path: settledItem.receipt.path,
+            code: "commit_failed" as const,
+            note: settledItem.receipt.message,
+          };
+        }
+        if (status === "failed" && settledItem?.receipt?.outcome === "uncertain") {
+          return {
+            status: "uncertain" as const,
+            path: settledItem.receipt.path,
+            code: settledItem.receipt.code,
+            note: settledItem.receipt.message,
+          };
+        }
+        if (status === "failed" || status === "registered") {
+          return {
+            status: "uncertain" as const,
+            path: canixSecretPath(canonicalCanix),
+            code: "invalid_output" as const,
+            note: "Registration finished without a durable receipt. Inspect the repository before retrying.",
+          };
+        }
+        return { status, note: SECRET_REQUEST_UNSAVED_NOTE[status] };
       }
       if (
         input.fields !== undefined &&
