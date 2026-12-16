@@ -599,12 +599,14 @@ const withCanixService = <A, E>(
     readonly target?: CanixSecretTarget;
     readonly runStatus?: string;
     readonly runnerLayer?: Layer.Layer<ProcessRunner.ProcessRunner>;
+    readonly failDispatchCount?: number;
   } = {},
 ) =>
   Effect.gen(function* () {
     const stored = new Map<string, Uint8Array>();
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     let canixStatus: "pending" | "registered" | "declined" | "cancelled" | "failed" = "pending";
+    let remainingDispatchFailures = options.failDispatchCount ?? 0;
     const target = options.target ?? canixTarget;
     const env: Record<string, string | undefined> = {
       ...(options.bin === undefined ? {} : { CANICODE_CANIX_SECRET_STORE_BIN: options.bin }),
@@ -657,12 +659,20 @@ const withCanixService = <A, E>(
             } as never),
           ),
         dispatch: (command) =>
-          Effect.sync(() => {
+          Effect.suspend(() => {
+            if (remainingDispatchFailures > 0) {
+              remainingDispatchFailures -= 1;
+              return Effect.fail(new Error("transient persistence error") as never);
+            }
             dispatched.push(command);
-            if (command.type === "canix_secret_request.record" && canixStatus === "pending") {
+            if (
+              command.type === "canix_secret_request.record" &&
+              (canixStatus === "pending" ||
+                (canixStatus === "cancelled" && command.receipt !== undefined))
+            ) {
               canixStatus = command.canixStatus;
             }
-            return {} as never;
+            return Effect.succeed({} as never);
           }),
       }),
     );
@@ -1141,6 +1151,75 @@ it.effect(
                   Effect.andThen(Deferred.succeed(spawnedDeferred, undefined)),
                   Effect.andThen(Effect.never),
                 ),
+            }),
+          ),
+        },
+      );
+
+      // Failed receipt persistence retains the value-free outcome so a retry records it without running Canix again.
+      let retryRunCount = 0;
+      yield* withCanixService(
+        ({ service, dispatched }) =>
+          Effect.gen(function* () {
+            const firstErr = yield* service
+              .answer({
+                threadId,
+                turnItemId: canixItemId,
+                answer: {
+                  type: "registerCanix",
+                  secret: Redacted.make("tok-retry"),
+                  confirmedVerifyUrl: "https://api.github.com/user",
+                },
+              })
+              .pipe(Effect.flip);
+            assert.equal(firstErr.reason, "record_failed");
+            assert.equal(retryRunCount, 1);
+            assert.equal(dispatched.length, 0);
+
+            yield* service.answer({
+              threadId,
+              turnItemId: canixItemId,
+              answer: {
+                type: "registerCanix",
+                secret: Redacted.make("tok-retry"),
+                confirmedVerifyUrl: "https://api.github.com/user",
+              },
+            });
+            assert.equal(retryRunCount, 1);
+            assert.equal(dispatched.length, 1);
+            if (dispatched[0]?.type === "canix_secret_request.record") {
+              assert.equal(dispatched[0].canixStatus, "registered");
+              assert.equal(dispatched[0].receipt?.outcome, "registered");
+            }
+          }),
+        {
+          bin: "/usr/bin/canix-admin",
+          repoRoot: "/repo",
+          failDispatchCount: 1,
+          runnerLayer: Layer.succeed(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                Effect.sync(() => {
+                  retryRunCount += 1;
+                  input.onSpawn?.();
+                  return {
+                    stdout: JSON.stringify({
+                      path: "age/secrets/home/can/forge/github_token.age",
+                      committed_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      verify: "pass",
+                      rekey: "queued",
+                      ops_id: "ops-retry-1",
+                    }),
+                    stderr: "",
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  };
+                }),
             }),
           ),
         },

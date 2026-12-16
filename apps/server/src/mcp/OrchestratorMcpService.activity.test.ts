@@ -1541,6 +1541,7 @@ it("requestSecret handles delivery: 'canix' validation, authorization, verifyUrl
         readonly receipt?: Record<string, unknown>;
       }
     | undefined;
+  let onAwaitCanixInFlight: (() => void) | undefined;
   const projection = () => {
     const card = dispatched.findLast((command) => command.type === "canix_secret_request.record");
     return {
@@ -1591,6 +1592,12 @@ it("requestSecret handles delivery: 'canix' validation, authorization, verifyUrl
         Layer.mock(SecretRequests.SecretRequests)({
           canixStatus: () =>
             Effect.succeed({ configured: canixConfigured, environmentLabel: "atlas" }),
+          awaitCanixInFlight: () => {
+            if (onAwaitCanixInFlight !== undefined) {
+              onAwaitCanixInFlight();
+            }
+            return Effect.void;
+          },
         }),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -1714,5 +1721,45 @@ it("requestSecret handles delivery: 'canix' validation, authorization, verifyUrl
       code: "commit_failed",
       note: "Encrypted files were written but not committed.",
     });
+
+    // Timeout while a registration is in flight awaits it and returns its receipt without cancelling.
+    settled = undefined;
+    onAwaitCanixInFlight = () => {
+      settled = {
+        canixStatus: "registered",
+        receipt: {
+          outcome: "registered",
+          path: "age/secrets/home/can/forge/github_token.age",
+          committedSha: "2222222222222222222222222222222222222222",
+          verify: "pass",
+          rekey: "queued",
+          opsId: "ops-inflight-1",
+        },
+      };
+    };
+    const inFlightSettled = yield* service.requestSecret(makeScope(), {
+      label: "GitHub token",
+      reason: "Register in Canix.",
+      delivery: "canix",
+      canix: target,
+      clientRequestId: "canix-reg-3",
+      timeoutMs: 1,
+    });
+    onAwaitCanixInFlight = undefined;
+    expect(inFlightSettled).toEqual({
+      status: "registered",
+      path: "age/secrets/home/can/forge/github_token.age",
+      committedSha: "2222222222222222222222222222222222222222",
+      verify: "pass",
+      rekey: "queued",
+      opsId: "ops-inflight-1",
+    });
+    expect(
+      dispatched.filter(
+        (command) =>
+          command.type === "canix_secret_request.record" &&
+          (command as { canixStatus?: string }).canixStatus === "cancelled",
+      ),
+    ).toEqual([]);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });

@@ -12268,8 +12268,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const nodeId = existing?.nodeId ?? command.nodeId;
     const now = yield* DateTime.now;
+    const settlesCancelledWithReceipt =
+      existing !== undefined &&
+      existing.canixStatus === "cancelled" &&
+      (command.canixStatus === "registered" || command.canixStatus === "failed") &&
+      command.receipt !== undefined;
     const unchanged =
       existing !== undefined &&
+      !settlesCancelledWithReceipt &&
       (existing.canixStatus !== "pending" || command.canixStatus === "pending");
     const pending = command.canixStatus === "pending";
     // Target proposal is immutable once created; answering or cancelling only settles status and receipt.
