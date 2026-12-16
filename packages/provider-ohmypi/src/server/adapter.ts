@@ -2,7 +2,10 @@ import { readCustomModelEntries } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { ThreadId } from "@t3tools/contracts";
-import type { IsolationProfile } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  isolatedDelegationRuntimeMode,
+  type IsolationProfile,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import { coordinatorRelay } from "./coordinatorRelay.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -232,7 +235,8 @@ function makeOmpRuntime(
           !launcher ||
           input.resumeSessionId !== undefined ||
           input.cwd !== input.runtimePolicy.cwd ||
-          input.runtimePolicy.runtimeMode !== "approval-required" ||
+          input.runtimePolicy.runtimeMode !==
+            (binding ? isolatedDelegationRuntimeMode(binding) : "approval-required") ||
           input.runtimePolicy.disableNativeSubagents !== true ||
           input.runtimePolicy.requireExactModelSelection !== true ||
           input.extraRoots?.length ||

@@ -1,5 +1,8 @@
 import { digest, isUnrestrictedWriteScope, type Child } from "../orchestration-v2/CoreLedger.ts";
-import type { IsolationProfile } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  isolatedDelegationRuntimeMode,
+  type IsolationProfile,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   CommandId,
   ProviderDriverKind,
@@ -3903,9 +3906,6 @@ const make = Effect.gen(function* () {
                   writeScope.isolation !== "shared_workspace" ||
                   !writeScope.paths.length ||
                   writeScope.paths.length > 128) ||
-              (input.runtimeMode &&
-                input.runtimeMode !== "inherit" &&
-                input.runtimeMode !== "approval-required") ||
               (input.target?.options?.length ?? 0) > 1 ||
               input.target?.options?.some(({ id }) => id !== "thinking"))
           )
@@ -4141,6 +4141,18 @@ const make = Effect.gen(function* () {
                 return yield* cannotEnforce();
               mounts.push({ path, identity: `${entry.dev}:${entry.ino.value}` });
             }
+            const providers = yield* loadProviders;
+            const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+            const workerRuntimeMode = yield* resolveRuntimeMode(
+              parent.thread.runtimeMode,
+              input.runtimeMode,
+              provider
+                ? {
+                    modelSelection: { instanceId, model: profile.model },
+                    supportedRuntimeModes: provider.supportedRuntimeModes,
+                  }
+                : undefined,
+            );
             return {
               version: 1 as const,
               threadId: childId,
@@ -4152,6 +4164,7 @@ const make = Effect.gen(function* () {
               instanceId,
               model: profile.model,
               effort,
+              runtimeMode: workerRuntimeMode,
               interactionMode: yield* resolveInteractionMode(
                 parent.thread.interactionMode,
                 input.interactionMode,
@@ -4238,7 +4251,7 @@ const make = Effect.gen(function* () {
             ? parent.thread.runtimeMode
             : yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,
-                worker ? "approval-required" : input.runtimeMode,
+                worker ? isolatedDelegationRuntimeMode(worker) : input.runtimeMode,
                 target,
               );
           const interactionMode = isRetryOfAcceptedDelegation
@@ -4329,7 +4342,8 @@ const make = Effect.gen(function* () {
               selection.model !== worker.model ||
               selection.options?.length !== 1 ||
               selection.options[0]?.id !== "thinking" ||
-              effort !== worker.effort)
+              effort !== worker.effort ||
+              runtimeMode !== isolatedDelegationRuntimeMode(worker))
           )
             return yield* cannotEnforce();
           if (

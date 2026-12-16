@@ -75,6 +75,8 @@ export const ReadOnlyDelegation = Schema.Struct({
   model: Schema.String,
   effort: Schema.String,
   interactionMode: ProviderInteractionMode,
+  // Absent on older persisted admissions (which ran in approval-required).
+  runtimeMode: Schema.optionalKey(RuntimeMode),
 });
 export type ReadOnlyDelegation = typeof ReadOnlyDelegation.Type;
 
@@ -89,6 +91,10 @@ export const IsolatedDelegation = Schema.Struct({
   ),
 });
 export type IsolatedDelegation = typeof IsolatedDelegation.Type;
+
+export const isolatedDelegationRuntimeMode = (
+  worker: Pick<IsolatedDelegation, "runtimeMode">,
+): RuntimeMode => worker.runtimeMode ?? "approval-required";
 
 export interface IsolationProfile {
   readonly launcher: string;
