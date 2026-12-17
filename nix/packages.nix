@@ -1,5 +1,6 @@
 {
   pkgs,
+  desktopPkgs,
   system,
   self,
   harbor,
@@ -7,6 +8,7 @@
   cross,
   extraTauriLibraries,
   gstPluginPath,
+  gstDmabufFormats,
   androidEnv,
   androidSdk,
   androidSdkArgs,
@@ -155,7 +157,8 @@
     then unavailable "canicode-desktop" "canicode-desktop" "the root Cargo workspace and apps/desktop/src-tauri/Cargo.toml are required"
     else
       (rust.mkTauriPackage {
-        inherit pkgs craneLib version src;
+        pkgs = desktopPkgs;
+        inherit craneLib version src;
         pname = "canicode-desktop";
         cargoExtraArgs = "--locked --package canicode-desktop --features custom-protocol";
         commonArgs = cargoArgs;
@@ -174,6 +177,8 @@
             ''
               wrapProgram "$out/bin/canicode-desktop" \
                 --set-default CANICODE_SERVER_BIN ${lib.getExe canicode-server} ${xdgWrapperArgs} \
+                ${lib.optionalString isLinux "--set-default CANICODE_PREVIEW_BROWSER_BIN ${lib.getExe desktopPkgs.ungoogled-chromium}"} \
+                ${lib.optionalString isLinux "--set-default WEBKIT_GST_DMABUF_FORMATS ${gstDmabufFormats}"} \
                 ${lib.optionalString isLinux "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"}
             ''
             + lib.optionalString isLinux ''

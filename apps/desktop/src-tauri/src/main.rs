@@ -100,12 +100,18 @@ fn guard_main_frame(webview: &webkit2gtk::WebView, origin: Url) {
 fn emit_window_state(
     window: &tauri::WebviewWindow,
     state: gtk::gdk::WindowState,
+    scale_factor: i32,
 ) -> tauri::Result<()> {
     use gtk::gdk::WindowState;
+    // Wry intercepts presses within 5 × the GTK scale factor of an undecorated
+    // window's edge before WebKit sees them. Leave two more units for aiming.
+    let maximized = state.contains(WindowState::MAXIMIZED);
+    let right_resize_inset = if maximized { 0 } else { 5 * scale_factor + 2 };
     window.emit(
         "canicode:window-state",
         serde_json::json!({
-            "maximized": state.contains(WindowState::MAXIMIZED),
+            "maximized": maximized,
+            "rightResizeInset": right_resize_inset,
             "fullscreen": state.contains(WindowState::FULLSCREEN),
         }),
     )
@@ -145,11 +151,35 @@ fn create_window(app: &AppHandle) -> Result<()> {
     let builder = builder.decorations(false);
     #[cfg(target_os = "linux")]
     let main_origin = origin.clone();
+    let player_url = origin.join("preview-player.html")?;
+    let blank = Url::parse("about:blank")?;
     let window = builder
         .initialization_script(script)
         .disable_drag_drop_handler()
         .on_navigation(move |url| allow_navigation(url, &origin))
-        .on_new_window(move |url, _| {
+        .on_new_window(move |url, features| {
+            if url == player_url {
+                let player = player_url.clone();
+                let builder = WebviewWindowBuilder::new(
+                    &opener,
+                    "preview-player",
+                    tauri::WebviewUrl::External(blank.clone()),
+                )
+                .window_features(features)
+                .title("Canicode")
+                .inner_size(480.0, 320.0)
+                .always_on_top(true)
+                .disable_drag_drop_handler()
+                .on_navigation(move |next| next == &player || next.as_str() == "about:blank")
+                .on_new_window(|_, _| NewWindowResponse::Deny);
+                return match builder.build() {
+                    Ok(window) => NewWindowResponse::Create { window },
+                    Err(error) => {
+                        tracing::warn!(%error, "Cannot open the preview player");
+                        NewWindowResponse::Deny
+                    }
+                };
+            }
             if let Ok(url) = bridge::external_url(url.as_str())
                 && !bridge::open_url(&opener, &url)
             {
@@ -159,6 +189,9 @@ fn create_window(app: &AppHandle) -> Result<()> {
         })
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Started {
+                if let Some(player) = window.get_webview_window("preview-player") {
+                    let _ = player.destroy();
+                }
                 window
                     .state::<bridge::State>()
                     .reset_renderer(window.app_handle());
@@ -169,18 +202,23 @@ fn create_window(app: &AppHandle) -> Result<()> {
     {
         use gtk::{gdk::WindowState, prelude::WidgetExt};
         window.with_webview(move |webview| guard_main_frame(&webview.inner(), main_origin))?;
+        let gtk_window = window.gtk_window()?;
         let frame = window.clone();
-        window
-            .gtk_window()?
-            .connect_window_state_event(move |_, event| {
-                if event
-                    .changed_mask()
-                    .intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN)
-                {
-                    let _ = emit_window_state(&frame, event.new_window_state());
-                }
-                gtk::glib::Propagation::Proceed
-            });
+        gtk_window.connect_window_state_event(move |widget, event| {
+            if event
+                .changed_mask()
+                .intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN)
+            {
+                let _ = emit_window_state(&frame, event.new_window_state(), widget.scale_factor());
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        let frame = window.clone();
+        gtk_window.connect_scale_factor_notify(move |widget| {
+            if let Some(surface) = widget.window() {
+                let _ = emit_window_state(&frame, surface.state(), surface.scale_factor());
+            }
+        });
     }
     let badge_clear = window.clone();
     window.on_window_event(move |event| match event {
@@ -305,6 +343,7 @@ fn main() -> Result<()> {
             bridge::open_external,
             bridge::reveal_window,
             bridge::window_action,
+            bridge::save_preview_capture,
             bridge::clipboard_text,
             bridge::set_clipboard_text,
             bridge::show_notification,

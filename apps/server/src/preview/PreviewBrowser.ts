@@ -162,10 +162,38 @@ export const makePreviewBrowser = Effect.fn("PreviewBrowser.make")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const checkExecutable = (executable: string) =>
+    fs.stat(executable).pipe(
+      Effect.map((info) =>
+        info.type === "File" && (platform === "win32" || (info.mode & 0o111) !== 0)
+          ? Option.some(executable)
+          : Option.none<string>(),
+      ),
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+
+  const configured = (yield* HostProcess.Environment).CANICODE_PREVIEW_BROWSER_BIN;
+  if (configured !== undefined) {
+    // Never switch a managed installation to a downloaded browser, even on launch failure.
+    const installed = path.isAbsolute(configured)
+      ? checkExecutable(configured)
+      : Effect.succeedNone;
+    return PreviewBrowser.of({
+      installed,
+      executable: Effect.gen(function* () {
+        const found = yield* installed;
+        if (Option.isSome(found)) return found.value;
+        return yield* new PreviewBrowserInstallError({
+          detail: "Set CANICODE_PREVIEW_BROWSER_BIN to an absolute Chromium executable path.",
+        });
+      }),
+    });
+  }
+
   const http = yield* HttpClient.HttpClient;
   // Installs belong to the service, so they finish even when no caller is still waiting.
   const serviceScope = yield* Effect.scope;
-  const platform = yield* HostProcess.Platform;
   const arch = yield* HostProcess.Architecture;
   const release =
     options.release === undefined ? previewBrowserRelease(platform, arch) : options.release;
@@ -182,17 +210,10 @@ export const makePreviewBrowser = Effect.fn("PreviewBrowser.make")(function* (
   let state: InstallState = { _tag: "idle" };
   const progress = { downloadedBytes: 0, unpacking: false };
 
-  const installedExecutable = (release: PreviewBrowserRelease) => {
-    const executable = path.join(installRoot, release.version, executableName);
-    return fs.stat(executable).pipe(
-      Effect.map((info) =>
-        info.type === "File" && (platform === "win32" || (info.mode & 0o111) !== 0)
-          ? Option.some(executable)
-          : Option.none<string>(),
-      ),
-      Effect.orElseSucceed(() => Option.none<string>()),
-    );
-  };
+  const installed =
+    release === null
+      ? Effect.succeedNone
+      : checkExecutable(path.join(installRoot, release.version, executableName));
 
   const download = Effect.fn("PreviewBrowser.download")(
     function* (release: PreviewBrowserRelease, archivePath: string) {
@@ -362,9 +383,9 @@ export const makePreviewBrowser = Effect.fn("PreviewBrowser.make")(function* (
           state = { _tag: "idle" };
           return failed;
         }
-        const installed = yield* installedExecutable(release);
-        if (Option.isSome(installed)) {
-          state = { _tag: "installed", executable: installed.value };
+        const found = yield* installed;
+        if (Option.isSome(found)) {
+          state = { _tag: "installed", executable: found.value };
           return state;
         }
         const done = yield* Deferred.make<string, PreviewBrowserInstallError>();
@@ -432,8 +453,6 @@ export const makePreviewBrowser = Effect.fn("PreviewBrowser.make")(function* (
         );
     }
   }).pipe(Effect.withSpan("PreviewBrowser.executable"));
-
-  const installed = release === null ? Effect.succeedNone : installedExecutable(release);
 
   return PreviewBrowser.of({ executable, installed });
 });

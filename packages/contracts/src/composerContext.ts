@@ -45,6 +45,7 @@ const COMPOSER_CONTEXT_ELEMENT_STYLES_MAX_CHARS = 8_000;
 export const COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS = 16_000;
 export const COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS = 32_000;
 export const COMPOSER_CONTEXT_PREVIEW_COMMENT_MAX_CHARS = 8_000;
+export const COMPOSER_CONTEXT_PREVIEW_MAX_ELEMENTS = 50;
 export const COMPOSER_CONTEXT_PAGE_URL_MAX_CHARS = 2_048;
 export const COMPOSER_CONTEXT_PAGE_TITLE_MAX_CHARS = 2_048;
 export const COMPOSER_CONTEXT_SHORT_STRING_MAX_CHARS = 2_048;
@@ -166,8 +167,14 @@ export const PreviewAnnotationContextRecord = Schema.Struct({
   comment: BoundedString(COMPOSER_CONTEXT_PREVIEW_COMMENT_MAX_CHARS),
   targetSummary: ShortString,
   styleChanges: Schema.Array(ShortString).check(Schema.isMaxLength(200)),
-  elements: Schema.optionalKey(Schema.Array(ElementContextDetails).check(Schema.isMaxLength(50))),
-  elementIds: Schema.optionalKey(Schema.Array(ShortString).check(Schema.isMaxLength(50))),
+  elements: Schema.optionalKey(
+    Schema.Array(ElementContextDetails).check(
+      Schema.isMaxLength(COMPOSER_CONTEXT_PREVIEW_MAX_ELEMENTS),
+    ),
+  ),
+  elementIds: Schema.optionalKey(
+    Schema.Array(ShortString).check(Schema.isMaxLength(COMPOSER_CONTEXT_PREVIEW_MAX_ELEMENTS)),
+  ),
   regionCount: Schema.optionalKey(NonNegativeInt),
   strokeCount: Schema.optionalKey(NonNegativeInt),
   styleChangeDetails: Schema.optionalKey(

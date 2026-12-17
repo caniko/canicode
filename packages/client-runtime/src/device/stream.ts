@@ -10,7 +10,13 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
+import {
+  ANDROID_VIDEO_OFFER,
+  AndroidVideoCodecId,
+  type AndroidVideoCodec,
+} from "@t3tools/contracts/androidVideo";
 import type { DevicePlatform } from "@t3tools/contracts";
+import { androidVideoOffer, hevcCodecString, scanAv1Unit } from "./androidVideo.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -58,6 +64,7 @@ const controlReplySchema = Schema.Struct({
 });
 const decodeScreenConfig = Schema.decodeUnknownOption(screenConfigSchema);
 const decodeControlReply = Schema.decodeUnknownOption(controlReplySchema);
+const decodeHubError = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 const iceServerSchema = Schema.Struct({
   urls: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
   username: Schema.optionalKey(Schema.String),
@@ -123,6 +130,8 @@ export interface DeviceStreamTarget {
   readonly access: DeviceHubAccess;
   /** Native iOS WebViews can use MJPEG without cross-origin fetch or secure-context support. */
   readonly preferMjpeg?: boolean;
+  /** WebKitGTK's VA decoder requires an AVC configuration record and length-prefixed NALs. */
+  readonly preferAvcc?: boolean;
   readonly panelId?: 1 | 3;
   readonly videoOnly?: boolean;
   /** The host speaks only serve-sim's AVCC stream and input socket, on both platforms (Simlock). */
@@ -206,24 +215,34 @@ export function avcCodecString(bytes: Uint8Array): string {
   return `avc1.${hex(bytes[1]!)}${hex(bytes[2]!)}${hex(bytes[3]!)}`;
 }
 
-export function parseSemuPacket(raw: ArrayBuffer): {
+interface SemuPacket {
+  readonly codec: AndroidVideoCodec;
   readonly data: Uint8Array;
   readonly isKey: boolean | null;
   readonly timestamp: number | null;
-} {
+}
+
+export function parseSemuPacket(raw: ArrayBuffer): SemuPacket {
   const bytes = new Uint8Array(raw);
   if (bytes.byteLength > SEMU_HEADER_BYTES) {
     const view = new DataView(raw, 0, SEMU_HEADER_BYTES);
     if (view.getUint32(0, false) === SEMU_MAGIC && view.getUint8(4) === 1) {
       const pts = view.getBigUint64(8, false);
+      const id = view.getUint16(6);
+      const codec =
+        id === AndroidVideoCodecId.av1 ? "av1" : id === AndroidVideoCodecId.h265 ? "h265" : "h264";
+      // MediaCodec prepends the four fixed av1C bytes to its config OBUs.
+      // WebCodecs needs the sequence header in-band, not the record prefix.
+      const offset = codec === "av1" && bytes[SEMU_HEADER_BYTES] === 0x81 ? 4 : 0;
       return {
-        data: bytes.subarray(SEMU_HEADER_BYTES),
+        codec,
+        data: bytes.subarray(SEMU_HEADER_BYTES + offset),
         isKey: (view.getUint8(5) & SEMU_FLAG_KEY) !== 0,
         timestamp: pts <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(pts) : null,
       };
     }
   }
-  return { data: bytes, isKey: null, timestamp: null };
+  return { codec: "h264", data: bytes, isKey: null, timestamp: null };
 }
 
 const isVideoSessionMessage = (text: string) => {
@@ -235,27 +254,84 @@ const isVideoSessionMessage = (text: string) => {
   }
 };
 
-export function scanAccessUnit(buf: Uint8Array): { isKey: boolean; sps: Uint8Array | null } {
+function nextStartCode(data: Uint8Array, from: number) {
+  for (let i = data.indexOf(1, from + 2); i !== -1; i = data.indexOf(1, i + 1)) {
+    if (data[i - 1] === 0 && data[i - 2] === 0)
+      return i >= from + 3 && data[i - 3] === 0 ? i - 3 : i - 2;
+  }
+  return data.length;
+}
+
+export function scanAccessUnit(buf: Uint8Array, hevc = false) {
   let isKey = false;
   let sps: Uint8Array | null = null;
-  const len = buf.length;
-  let i = 0;
-  while (i + 2 < len) {
-    if (buf[i] === 0 && buf[i + 1] === 0) {
-      let codeLen = 0;
-      if (buf[i + 2] === 1) codeLen = 3;
-      else if (i + 3 < len && buf[i + 2] === 0 && buf[i + 3] === 1) codeLen = 4;
-      if (codeLen) {
-        const nalType = buf[i + codeLen]! & 0x1f;
-        if (nalType === 7 && !sps) sps = buf.subarray(i + codeLen);
-        if (nalType === 5) isKey = true;
-        i += codeLen + 1;
-        continue;
-      }
-    }
-    i++;
+  let pps: Uint8Array | null = null;
+  let start = nextStartCode(buf, 0);
+  while (start < buf.length) {
+    const header = start + (buf[start + 2] === 1 ? 3 : 4);
+    start = nextStartCode(buf, header);
+    const type = hevc ? (buf[header]! >> 1) & 63 : buf[header]! & 31;
+    if (type === (hevc ? 33 : 7)) sps ??= buf.subarray(header, start);
+    if (!hevc && type === 8) pps ??= buf.subarray(header, start);
+    if (hevc ? type >= 16 && type <= 21 : type === 5) isKey = true;
   }
-  return { isKey, sps };
+  return { isKey, sps, pps };
+}
+
+function androidConfig(packet: SemuPacket, preferAvcc: boolean): VideoDecoderConfig | null {
+  if (packet.codec === "av1") {
+    const { codec, isKey } = scanAv1Unit(packet.data);
+    if (!codec || !isKey) throw new RangeError("AV1: missing sequence header or keyframe");
+    return { codec, hardwareAcceleration: "prefer-hardware" };
+  }
+  const { sps, pps, isKey } = scanAccessUnit(packet.data, packet.codec === "h265");
+  if (!sps || !isKey) return null;
+  if (packet.codec === "h265") {
+    return { codec: hevcCodecString(sps), hardwareAcceleration: "prefer-hardware" };
+  }
+  return {
+    codec: avcCodecString(sps),
+    ...(preferAvcc && pps ? { description: avcDescription(sps, pps) } : {}),
+  };
+}
+
+function avcDescription(sps: Uint8Array, pps: Uint8Array) {
+  const record = new Uint8Array(11 + sps.length + pps.length);
+  record.set([1, sps[1]!, sps[2]!, sps[3]!, 0xff, 0xe1, sps.length >> 8, sps.length]);
+  record.set(sps, 8);
+  record.set([1, pps.length >> 8, pps.length], 8 + sps.length);
+  record.set(pps, 11 + sps.length);
+  return record;
+}
+
+// WebSocket owns this packet exclusively. Replace four-byte start codes in place;
+// only three-byte codes need extra space for the AVC length.
+function lengthPrefixNals(data: Uint8Array) {
+  let out = data;
+  let offset = 0;
+  let start = nextStartCode(data, 0);
+  while (start < data.length) {
+    const header = start + (data[start + 2] === 1 ? 3 : 4);
+    start = nextStartCode(data, header);
+    if (out === data && header !== offset + 4) {
+      let size = offset + 4 + data.length - header;
+      for (let i = start; i < data.length;) {
+        const short = data[i + 2] === 1;
+        if (short) size++;
+        i = nextStartCode(data, i + (short ? 3 : 4));
+      }
+      out = new Uint8Array(size);
+      out.set(data.subarray(0, offset));
+    }
+    const length = start - header;
+    out[offset] = length >>> 24;
+    out[offset + 1] = length >>> 16;
+    out[offset + 2] = length >>> 8;
+    out[offset + 3] = length;
+    if (out !== data) out.set(data.subarray(header, start), offset + 4);
+    offset += length + 4;
+  }
+  return out;
 }
 
 export type AvccChunk = {
@@ -440,11 +516,16 @@ export function createDeviceStreamClient(
   let decodedVideoGeneration: number | null = null;
   let iosInputAdmitted = false;
   let iosInputUnavailable = false;
+  let androidInputReady = false;
   let timestamp = 0;
   let awaitingKeyframe = true;
+  let keyframeRequested = false;
+  let androidCodec: AndroidVideoCodec = "h264";
+  let androidOffer: AndroidVideoCodec[] = [];
+  let decoderRetried = false;
+  let startupFailure: string | undefined;
   let screen: DeviceScreenSize | null = null;
   let firstFrame = false;
-  let configuring = false;
   let mjpeg = false;
   // Without WebCodecs an iOS feed tries WebRTC before MJPEG and drops to MJPEG once if a
   // first-frame window passes without video. Cleared then, so MJPEG errors cannot bounce it.
@@ -452,6 +533,7 @@ export function createDeviceStreamClient(
   let generation = 0;
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleKeyframeTimer: ReturnType<typeof setTimeout> | undefined;
   let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
@@ -516,21 +598,27 @@ export function createDeviceStreamClient(
 
   const connecting = (detail?: string) => {
     firstFrame = false;
+    if (!avcc && detail) startupFailure = detail;
     if (frameTimer === null) {
       frameTimer = setTimeout(
-        () =>
-          mjpegIfWebRtcStalls
-            ? webRtcToMjpeg()
-            : fail(resolve(msg("No video received from the device. Reconnect to try again."))),
+        () => (mjpegIfWebRtcStalls ? webRtcToMjpeg() : startupTimedOut()),
         mjpegIfWebRtcStalls ? IOS_WEBRTC_TRIAL_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS,
       );
     }
-    setStatus("connecting", detail);
+    setStatus("connecting", detail ?? startupFailure);
+  };
+
+  const cancelIdleKeyframe = () => {
+    clearTimeout(idleKeyframeTimer);
+    idleKeyframeTimer = undefined;
   };
 
   const frameReceived = () => {
     if (firstFrame) return;
     firstFrame = true;
+    startupFailure = undefined;
+    decoderRetried = false;
+    cancelIdleKeyframe();
     clearFrameTimer();
     setStatus("streaming");
   };
@@ -606,6 +694,7 @@ export function createDeviceStreamClient(
 
   const closeDecoder = () => {
     decoderEpoch++;
+    cancelIdleKeyframe();
     try {
       videoDecoder?.close();
     } catch {}
@@ -613,15 +702,43 @@ export function createDeviceStreamClient(
     awaitingKeyframe = true;
   };
 
-  const recoverDecoder = () => {
+  const retryCodec = (detail: string) => {
+    const index = androidOffer.indexOf(androidCodec);
+    if (index < 0 || index + 1 >= androidOffer.length) return fail(detail);
+    androidOffer = androidOffer.slice(index + 1);
+    const previous = socket;
+    socket = null;
+    previous?.close();
+    closeDecoder();
+    clearFrameTimer();
+    connecting(detail);
+    events.onInputConnected(false, detail);
+    connectAndroid();
+  };
+
+  const startupTimedOut = () => {
+    const detail =
+      startupFailure ?? resolve(msg("No video received from the device. Reconnect to try again."));
+    if (!avcc && socket && androidCodec !== "h264") retryCodec(detail);
+    else fail(detail);
+  };
+
+  const recoverDecoder = (error?: DOMException | Error) => {
     if (serveSimOnly) {
       // A new AVCC request starts a fresh capture with a keyframe; there is no MJPEG.
       closeDecoder();
       controller?.abort();
     } else if (platform === "ios") fallBackToMjpeg();
     else {
+      const detail = error
+        ? resolve(
+            msg`Video decoder: ${{ message: `${androidCodec}: ${error.message || error.name}` }}`,
+          )
+        : resolve(msg("Video decoder restarted."));
+      if (error && (androidCodec !== "h264" || decoderRetried)) return retryCodec(detail);
+      if (error) decoderRetried = true;
       closeDecoder();
-      connecting(resolve(msg("Video decoder restarted.")));
+      connecting(detail);
       requestKeyframe();
     }
   };
@@ -639,10 +756,10 @@ export function createDeviceStreamClient(
           frame.close();
         }
       },
-      error: () => {
+      error: (error) => {
         if (stopped || videoDecoder !== decoder || (avcc && feedGeneration !== videoGeneration))
           return;
-        recoverDecoder();
+        recoverDecoder(error);
       },
     });
     return decoder;
@@ -657,8 +774,9 @@ export function createDeviceStreamClient(
     const support = await VideoDecoder.isConfigSupported(full).catch(() => ({ supported: false }));
     if (!isCurrent() || epoch !== decoderEpoch) return false;
     if (!support.supported) {
-      if (platform === "android")
-        fail(resolve(msg`This browser cannot decode ${{ codec: config.codec }}.`));
+      const detail = resolve(msg`This browser cannot decode ${{ codec: config.codec }}.`);
+      if (!avcc) retryCodec(detail);
+      else if (platform === "android") fail(detail);
       return false;
     }
     try {
@@ -666,8 +784,9 @@ export function createDeviceStreamClient(
       videoDecoder.configure(full);
       return true;
     } catch (cause) {
-      if (platform === "android")
-        fail(resolve(msg`Video decoder: ${{ message: (cause as Error).message }}`));
+      const detail = resolve(msg`Video decoder: ${{ message: (cause as Error).message }}`);
+      if (!avcc) retryCodec(detail);
+      else if (platform === "android") fail(detail);
       return false;
     }
   };
@@ -677,6 +796,7 @@ export function createDeviceStreamClient(
     if (awaitingKeyframe) {
       if (!isKey) return;
       awaitingKeyframe = false;
+      keyframeRequested = false;
     }
     if (videoDecoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
       if (!avcc) {
@@ -690,21 +810,34 @@ export function createDeviceStreamClient(
       return;
     }
     try {
-      videoDecoder.decode(
-        new EncodedVideoChunk({
-          type: isKey ? "key" : "delta",
-          timestamp: pts ?? timestamp,
-          data,
-        }),
-      );
+      const chunk = new EncodedVideoChunk({
+        type: isKey ? "key" : "delta",
+        timestamp: pts ?? timestamp,
+        data,
+      });
+      videoDecoder.decode(chunk);
+      if (idleKeyframeTimer !== undefined) cancelIdleKeyframe();
+      if (isKey && !firstFrame && !avcc && androidCodec === "h264" && target.preferAvcc) {
+        // VA can hold the first picture until the next decode. An idle phone
+        // sends no deltas, so replay that IDR once locally instead of resetting it.
+        idleKeyframeTimer = setTimeout(() => {
+          idleKeyframeTimer = undefined;
+          try {
+            videoDecoder?.decode(chunk);
+          } catch (error) {
+            recoverDecoder(error as Error);
+          }
+        }, 200);
+      }
       timestamp += FRAME_DURATION_US;
-    } catch {
-      recoverDecoder();
+    } catch (error) {
+      recoverDecoder(error as Error);
     }
   };
 
   const requestKeyframe = () => {
-    if (platform === "android" && socket?.readyState === WebSocket.OPEN) {
+    if (!keyframeRequested && platform === "android" && socket?.readyState === WebSocket.OPEN) {
+      keyframeRequested = true;
       socket.send(JSON.stringify({ type: "reset-video", ack: false }));
     }
   };
@@ -889,15 +1022,29 @@ export function createDeviceStreamClient(
     }
   };
 
-  const probeStreamSettings = async (): Promise<WebRtcSettings | null> => {
+  const probeStreamSettings = async (): Promise<(WebRtcSettings & { retry?: string }) | null> => {
+    const lifecycle = generation;
     const probe = new AbortController();
     const timeout = setTimeout(() => probe.abort(), TRANSPORT_PROBE_TIMEOUT_MS);
     try {
-      const response = await fetch(httpUrl(`/api?device=${device}`), {
+      const probeOnly = !avcc && useWebCodecs ? `&${ANDROID_VIDEO_OFFER}=probe` : "";
+      const response = await fetch(httpUrl(`/api?device=${device}${probeOnly}`), {
         signal: probe.signal,
         credentials: access.credentials ? "include" : "same-origin",
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        if (stopped || lifecycle !== generation) return null;
+        if (!avcc && (response.status === 401 || response.status === 403)) handleUnauthorized();
+        else if (!avcc && response.status >= 500) {
+          const body = decodeHubError(await response.json().catch(() => null));
+          return {
+            retry: Option.isSome(body)
+              ? body.value.error.slice(0, 300)
+              : `Device hub: HTTP ${response.status}`,
+          };
+        }
+        return null;
+      }
       const api = decodeServeSimApi(await response.json());
       if (Option.isNone(api)) return null;
       const settings = decodeWebRtcSettings(api.value.streamSettings ?? api.value.stream);
@@ -1276,56 +1423,89 @@ export function createDeviceStreamClient(
   /** `inputOnly` keeps a socket for input beside a WebRTC feed, so its reconnects leave video alone. */
   const connectAndroid = (inputOnly = false) => {
     if (stopped) return;
-    const ws = new WebSocket(
-      wsUrl(`/ws?device=${device}&${inputOnly ? "video=0" : "frame-meta=1"}`),
-    );
+    const query = inputOnly
+      ? "video=0"
+      : `frame-meta=1&${ANDROID_VIDEO_OFFER}=${androidOffer.join(",")}`;
+    const ws = new WebSocket(wsUrl(`/ws?device=${device}&${query}`));
+    keyframeRequested = false;
+    androidInputReady = false;
+    androidCodec = "h264";
     ws.binaryType = "arraybuffer";
     socket = ws;
+    let pending: SemuPacket[] | null = null;
+    let lengthPrefixed = false;
+    const decodePacket = (packet: SemuPacket) => {
+      const key = packet.isKey ?? scanAccessUnit(packet.data).isKey;
+      decode(key, lengthPrefixed ? lengthPrefixNals(packet.data) : packet.data, packet.timestamp);
+    };
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
       if (!inputOnly) connecting();
-      events.onInputConnected(true);
+      else {
+        androidInputReady = true;
+        events.onInputConnected(true);
+      }
     };
     ws.onmessage = (event) => {
       if (stopped || socket !== ws || inputOnly) return;
       if (typeof event.data === "string") {
-        // The encoder restarts at a new size when the device rotates; the
-        // next keyframe carries a fresh SPS, so the decoder is rebuilt from it.
+        // Rotation and shared encoder changes invalidate any in-flight configuration.
         if (isVideoSessionMessage(event.data)) {
           closeDecoder();
-          configuring = false;
+          pending = null;
+          keyframeRequested = false;
           connecting();
-          requestKeyframe();
         }
         return;
       }
       if (!(event.data instanceof ArrayBuffer)) return;
+      // The hub upgrades before starting scrcpy. Its input handler is attached by
+      // the first frame, not necessarily when the WebSocket opens.
+      if (!androidInputReady) {
+        androidInputReady = true;
+        events.onInputConnected(true);
+      }
       const packet = parseSemuPacket(event.data);
-      const needsScan =
-        packet.isKey === null ||
-        (packet.isKey && (!videoDecoder || videoDecoder.state !== "configured"));
-      const scanned = needsScan ? scanAccessUnit(packet.data) : null;
-      const isKey = packet.isKey ?? scanned?.isKey ?? false;
-      if (scanned?.sps && (!videoDecoder || videoDecoder.state !== "configured")) {
-        if (configuring) return;
-        configuring = true;
-        const epoch = decoderEpoch;
-        const isCurrent = () => !stopped && socket === ws;
-        void configureDecoder({ codec: avcCodecString(scanned.sps) }, isCurrent).then(
-          (configured) => {
-            if (!isCurrent() || epoch !== decoderEpoch) return;
-            configuring = false;
-            awaitingKeyframe = true;
-            if (configured) requestKeyframe();
-          },
-        );
+      if (androidCodec !== packet.codec) {
+        closeDecoder();
+        pending = null;
+        androidCodec = packet.codec;
+        connecting();
+      }
+      if (pending) {
+        // Keep dependent frames in order while WebCodecs checks support. One
+        // extra entry marks a gap, after which we need a fresh keyframe.
+        if (pending.length <= SOFT_DECODE_QUEUE) pending.push(packet);
         return;
       }
-      if (!videoDecoder || videoDecoder.state !== "configured") {
-        if (!isKey) requestKeyframe();
+      if (videoDecoder?.state === "configured") return decodePacket(packet);
+      if (packet.isKey === false) return;
+      let config: VideoDecoderConfig | null;
+      try {
+        config = androidConfig(packet, !!target.preferAvcc);
+      } catch (error) {
+        return retryCodec(resolve(msg`Video decoder: ${{ message: (error as Error).message }}`));
+      }
+      if (!config) {
+        if (packet.isKey)
+          return retryCodec(resolve(msg`This browser cannot decode ${{ codec: packet.codec }}.`));
         return;
       }
-      decode(isKey, packet.data, packet.timestamp);
+      keyframeRequested = false;
+      const queue = [packet];
+      pending = queue;
+      const isCurrent = () => !stopped && socket === ws && pending === queue;
+      void configureDecoder(config, isCurrent).then((configured) => {
+        if (!isCurrent()) return;
+        pending = null;
+        if (!configured) return;
+        lengthPrefixed = config.description !== undefined;
+        if (queue.length > SOFT_DECODE_QUEUE) return requestKeyframe();
+        for (const frame of queue) {
+          if (socket !== ws || !videoDecoder) break;
+          decodePacket(frame);
+        }
+      });
     };
     ws.onclose = (event) => {
       if (socket !== ws) return;
@@ -1340,8 +1520,10 @@ export function createDeviceStreamClient(
       )
         return handleUnauthorized();
       if (!inputOnly) {
-        configuring = false;
-        connecting(event.reason || undefined);
+        const detail = event.reason || `WebSocket ${event.code}`;
+        if (event.code === 1011 && !firstFrame && !detail.startsWith("Device hub:"))
+          return fail(detail);
+        connecting(detail);
       }
       // A full socket re-probes, so one failed /api read does not pin SEMU on a WebRTC host.
       scheduleRetry("input", () => (inputOnly ? connectAndroid(true) : void startAndroid()));
@@ -1351,15 +1533,25 @@ export function createDeviceStreamClient(
 
   const startAndroid = async () => {
     const session = generation;
-    const settings = await probeWebRtc();
+    const settings = await probeStreamSettings();
     if (stopped || generation !== session) return;
-    if (settings) {
+    if (settings?.retry) {
+      connecting(settings.retry);
+      return scheduleRetry("input", () => void startAndroid());
+    }
+    if (settings?.transport === "webrtc") {
       if (typeof RTCPeerConnection === "undefined")
         return fail(resolve(msg("This browser cannot receive the device's WebRTC stream.")));
       if (!target.videoOnly) connectAndroid(true);
       void readWebRtc(settings);
-    } else if (useWebCodecs) connectAndroid();
-    else
+    } else if (useWebCodecs) {
+      if (!androidOffer.length) {
+        const offer = await androidVideoOffer();
+        if (stopped || generation !== session) return;
+        androidOffer = offer;
+      }
+      connectAndroid();
+    } else
       fail(resolve(msg("This browser cannot decode the Android stream (WebCodecs unavailable).")));
   };
 
@@ -1367,7 +1559,9 @@ export function createDeviceStreamClient(
     if (!stopped) return;
     stopped = false;
     generation++;
-    configuring = false;
+    androidOffer = [];
+    decoderRetried = false;
+    startupFailure = undefined;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
     connecting();
@@ -1419,7 +1613,7 @@ export function createDeviceStreamClient(
   const send = (payload: Uint8Array<ArrayBuffer> | string) => {
     if (
       !stopped &&
-      (!avcc || (iosInputAdmitted && !iosInputUnavailable)) &&
+      (avcc ? iosInputAdmitted && !iosInputUnavailable : androidInputReady) &&
       socket?.readyState === WebSocket.OPEN
     )
       socket.send(payload);

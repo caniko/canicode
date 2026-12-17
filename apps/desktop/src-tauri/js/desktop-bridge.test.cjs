@@ -33,11 +33,10 @@ function checkMembers(value, source, indent, label) {
       )?.[1];
       assert.ok(nested, `${label}.${name}`);
       checkMembers(value[name], nested, indent + 2, `${label}.${name}`);
-    } else if (name !== "preview") {
+    } else {
       assert.equal(typeof value[name], "function", `${label}.${name}`);
     }
   }
-  return members.length;
 }
 
 function preload() {
@@ -97,18 +96,10 @@ function preload() {
   };
 }
 
-test("matches every bridge and preview contract key and nested method", (t) => {
+test("matches the desktop bridge contract without advertising native guest webviews", () => {
   const { bridge } = preload();
-  const bridgeCount = checkMembers(bridge, interfaceBody("DesktopBridge"), 2, "DesktopBridge");
-  const previewCount = checkMembers(
-    bridge.preview,
-    interfaceBody("DesktopPreviewBridge"),
-    2,
-    "DesktopPreviewBridge",
-  );
-  t.diagnostic(
-    `${bridgeCount} DesktopBridge keys; ${previewCount} DesktopPreviewBridge keys (excluding nested members)`,
-  );
+  checkMembers(bridge, interfaceBody("DesktopBridge"), 2, "DesktopBridge");
+  assert.equal(bridge.preview, undefined);
 });
 
 test("passes localhost OAuth receipt and cancellation to the native listener", async () => {
@@ -136,18 +127,6 @@ test("connection catalog reloads are scoped to active subscriptions", async () =
   assert.equal(reloads, 1);
 });
 
-test("embedded preview creation and navigation report unavailable", async () => {
-  const {
-    bridge: { preview },
-  } = preload();
-  const unavailable = {
-    name: "Error",
-    message: "Embedded browser preview is unavailable in Canicode Desktop (Tauri)",
-  };
-  await assert.rejects(preview.createTab("fixture"), unavailable);
-  await assert.rejects(preview.navigate("fixture", "https://example.com"), unavailable);
-});
-
 test("renderer bootstraps synchronously and setting updates the corresponding getter", async () => {
   const { bridge } = preload();
   assert.equal(bridge.getSystemLocale(), "en-GB");
@@ -159,8 +138,7 @@ test("renderer bootstraps synchronously and setting updates the corresponding ge
   await bridge.setLocalEnvironmentEnabled(false);
   assert.equal(bridge.getLocalEnvironmentEnabled(), false);
   assert.equal(bridge.getLocalEnvironmentBootstraps().length, 0);
-  assert.equal(await bridge.preview.sharesLoopback("service"), true);
-  assert.equal(await bridge.preview.sharesLoopback("other"), false);
+  assert.equal(await bridge.getHostEnvironmentId(), "service");
 });
 
 test("web link readiness waits for subscription and unsubscribe is immediate and idempotent", async () => {

@@ -96,6 +96,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         platform: key.platform,
         deviceId: key.deviceId,
         access: key.access,
+        preferAvcc: window.desktopBridge?.getClientPlatform?.() === "linux",
         serveSimOnly: key.serveSimOnly,
       },
       createCanvasFrameSink(canvas, () => frameListener?.()),

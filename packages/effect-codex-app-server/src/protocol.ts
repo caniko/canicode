@@ -62,6 +62,7 @@ export interface CodexAppServerPatchedProtocol {
   readonly request: (
     method: string,
     payload?: unknown,
+    onRejected?: Effect.Effect<void>,
   ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
   readonly notify: (
     method: string,
@@ -80,6 +81,7 @@ export interface CodexAppServerPatchedProtocol {
 interface CodexAppServerPendingRequest {
   readonly deferred: Deferred.Deferred<unknown, CodexError.CodexAppServerError>;
   readonly method: string;
+  readonly onRejected: Effect.Effect<void> | undefined;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -312,16 +314,16 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       const requestId = String(response.id);
       const protocolError = response.error;
       if (protocolError !== undefined) {
-        return resolvePending(requestId, ({ deferred, method }) =>
-          Deferred.fail(
-            deferred,
-            CodexError.CodexAppServerRequestError.fromProtocolError(
-              protocolError,
-              method,
-              requestId,
-            ),
-          ),
-        );
+        return resolvePending(requestId, ({ deferred, method, onRejected }) => {
+          const error = CodexError.CodexAppServerRequestError.fromProtocolError(
+            protocolError,
+            method,
+            requestId,
+          );
+          // A notification in the same read can run before the waiting fiber resumes.
+          const fail = Deferred.fail(deferred, error);
+          return onRejected ? Effect.andThen(onRejected, fail) : fail;
+        });
       }
       return resolvePending(requestId, ({ deferred }) =>
         Deferred.succeed(deferred, response.result),
@@ -536,6 +538,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const request = Effect.fn("CodexAppServerProtocol.request")(function* (
       method: string,
       payload?: unknown,
+      onRejected?: Effect.Effect<void>,
     ) {
       const requestId = yield* Ref.modify(
         nextRequestId,
@@ -550,7 +553,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       const deferred = yield* Deferred.make<unknown, CodexError.CodexAppServerError>();
       return yield* Effect.acquireUseRelease(
         Ref.update(pending, (current) =>
-          new Map(current).set(String(requestId), { deferred, method }),
+          new Map(current).set(String(requestId), { deferred, method, onRejected }),
         ),
         () =>
           Effect.gen(function* () {

@@ -1163,12 +1163,14 @@ it.effect(
         for (const message of [
           { type: "takeControl" },
           { type: "key", action: "down", key: "a", text: "a" },
+          { type: "tool", id: "reader", tool: { type: "inspect", x: 1, y: 1 } },
           { type: "resize", width: 390, height: 844 },
           { type: "viewport", setting: { _tag: "freeform", width: 390, height: 844 } },
         ])
           yield* viewer.input(message);
         expect(page.setViewportSize).not.toHaveBeenCalled();
         expect(session.send.mock.calls.some(([method]) => method.startsWith("Input."))).toBe(false);
+        expect(session.send).not.toHaveBeenCalledWith("Page.getFrameTree");
         const outputs = yield* Stream.fromQueue(viewer.output).pipe(
           Stream.takeUntil((output) => output._tag === "frame"),
           Stream.runCollect,
@@ -1181,7 +1183,20 @@ it.effect(
           expect.objectContaining({ _tag: "control", canOperate: false, controller: "agent" }),
         );
         const operator = yield* browser.attachViewer(viewerInput(tabId, true));
+        const request = { type: "tool", id: "mine", tool: { type: "diagnostics" } };
+        yield* operator.input(request);
+        const beforeControl = yield* Queue.clear(operator.output);
+        expect(beforeControl).not.toContainEqual(expect.objectContaining({ _tag: "tool" }));
         yield* operator.input({ type: "takeControl" });
+        yield* operator.input(request);
+        expect(yield* Queue.clear(operator.output)).toContainEqual({
+          _tag: "tool",
+          id: "mine",
+          result: expect.objectContaining({ type: "diagnostics" }),
+        });
+        expect(yield* Queue.clear(viewer.output)).not.toContainEqual(
+          expect.objectContaining({ _tag: "tool" }),
+        );
         yield* operator.input({ type: "text", text: "typed" });
         yield* operator.input({ type: "resize", width: 390, height: 844 });
         expect(contexts[0]!.sessions.at(-1)!.send).toHaveBeenCalledWith("Input.insertText", {

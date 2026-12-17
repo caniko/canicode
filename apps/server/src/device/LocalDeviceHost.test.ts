@@ -13,6 +13,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
+import { androidEncoderCandidates } from "./deviceHubVideo.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -159,6 +160,43 @@ const agentFixture = Effect.fn("agentFixture")(function* (
   );
   yield* host.ensureReady(() => Effect.void);
   return { host, fs, baseDir, stateDir, hub, daemonHealthy, daemonStopRequested, runs };
+});
+
+describe("scrcpy encoder selection", () => {
+  const listing = `--video-codec=av1 --video-encoder=c2.android.av1.encoder (sw)
+    --video-codec=h265 --video-encoder=OMX.qcom.video.encoder.hevc.cq (hw)
+    --video-codec=h264 --video-encoder=OMX.qcom.video.encoder.avc (hw)
+    --video-codec=h265 --video-encoder=OMX.qcom.video.encoder.hevc (hw)`;
+
+  it("skips software AV1 and limited HEVC encoders and retains the AVC fallback", () => {
+    expect(androidEncoderCandidates(listing, "av1,h265,h264", false)).toEqual([
+      { codec: "h265", name: "OMX.qcom.video.encoder.hevc" },
+      { codec: "h264", name: "OMX.qcom.video.encoder.avc" },
+      { codec: "h264" },
+    ]);
+    expect(androidEncoderCandidates(listing, "av1,h265,h264", true)[0]).toEqual({
+      codec: "av1",
+      name: "c2.android.av1.encoder",
+    });
+  });
+
+  it("requires a viewer offer even for a hardware AV1 encoder", () => {
+    const pixel = listing + "\n--video-codec=av1 --video-encoder=c2.google.av1.encoder (hw)";
+    expect(androidEncoderCandidates(pixel, "av1,h265,h264", true)[0]?.name).toBe(
+      "c2.google.av1.encoder",
+    );
+    expect(androidEncoderCandidates(pixel, "h264", false)[0]?.codec).toBe("h264");
+  });
+
+  it("uses software AVC on an AVD, without opting into software AV1", () => {
+    const avd =
+      "--video-codec=av1 --video-encoder=c2.android.av1.encoder (sw)\n--video-codec=h264 --video-encoder=c2.android.avc.encoder (sw)";
+    expect(androidEncoderCandidates(avd, "av1,h265,h264", false)[0]).toEqual({
+      codec: "h264",
+      name: "c2.android.avc.encoder",
+    });
+    expect(androidEncoderCandidates("", "av1,h265,h264", false)).toEqual([{ codec: "h264" }]);
+  });
 });
 
 describe("AgentDevice startup", () => {

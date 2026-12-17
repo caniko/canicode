@@ -116,13 +116,32 @@ const proxyWebSocket = Effect.fn("DeviceHubProxy.proxyWebSocket")(function* (
       const writeToClient = yield* client.writer;
       const writeToUpstream = yield* upstream.writer;
       return yield* Effect.raceFirst(
-        pumpFrames(upstream, writeToClient),
+        pumpFrames(upstream, writeToClient).pipe(
+          Effect.catch(({ reason }) => {
+            const close = reason._tag === "SocketCloseError" ? reason : undefined;
+            if (close && (close.code === 1000 || close.code === 1001)) return Effect.void;
+            // Hub errors may include full commands or authenticated URLs. Forward only
+            // bounded capture diagnostics, never the underlying socket error.
+            const detail =
+              close?.closeReason && /^(?:Android |scrcpy )[a-zA-Z ]{1,80}$/.test(close.closeReason)
+                ? close.closeReason
+                : `Device hub: ${reason._tag}${close ? ` (${close.code})` : ""}`;
+            return Effect.logWarning("Device hub WebSocket failed", {
+              reason: reason._tag,
+              code: close?.code,
+            }).pipe(Effect.andThen(writeToClient.write(new Socket.CloseEvent(1011, detail))));
+          }),
+        ),
         pumpFrames(client, writeToUpstream),
       );
     }),
   ).pipe(
     Effect.onInterrupt(() => Effect.sync(() => transport.destroy())),
-    Effect.ignoreCause,
+    Effect.catch(({ reason }) =>
+      reason._tag === "SocketCloseError"
+        ? Effect.void
+        : Effect.logWarning("Device client WebSocket failed", { reason: reason._tag }),
+    ),
   );
   return HttpServerResponse.empty();
 });

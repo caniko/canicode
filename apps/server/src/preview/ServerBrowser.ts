@@ -15,6 +15,8 @@ import {
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  PreviewStreamTool,
+  type PreviewStreamToolResult,
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationActionEvent,
@@ -93,6 +95,7 @@ import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import { runPreviewTool } from "./ServerBrowserTools.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
@@ -123,6 +126,7 @@ const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame: 1 } a
 const RECORDING_BINARY_EXPORT_MIN_BYTES = 8 * 1024 * 1024;
 const RECORDING_DOWNLOAD_TIMEOUT_MS = 5_000;
 const decodeViewportSetting = Schema.decodeUnknownSync(PreviewViewportSettingSchema);
+const isStreamTool = Schema.is(PreviewStreamTool);
 const AGENT_CURSOR_MOVE_MS = 160;
 const AGENT_CURSOR_CLICK_LEAD_MS = 40;
 /** A dialog blocks page script, so a desktop size read gives up after this. */
@@ -314,6 +318,7 @@ export class ServerBrowserLaunchError extends Schema.TaggedError<ServerBrowserLa
 }
 
 export type ServerBrowserViewerOutput =
+  | { readonly _tag: "tool"; readonly id: string; readonly result: PreviewStreamToolResult | null }
   | {
       readonly _tag: "frame";
       readonly data: Uint8Array;
@@ -322,6 +327,7 @@ export type ServerBrowserViewerOutput =
   | { readonly _tag: "viewport"; readonly width: number; readonly height: number }
   | {
       readonly _tag: "control";
+      readonly tools: boolean;
       readonly canOperate: boolean;
       readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
       readonly generation: number;
@@ -421,6 +427,7 @@ export class ServerBrowser extends Context.Service<
 interface ViewerState {
   readonly id: string;
   readonly canOperate: boolean;
+  finding: boolean;
   readonly pressedKeys: Map<string, { key: string; code: string }>;
   readonly pressedButtons: Map<"left" | "middle" | "right", { x: number; y: number }>;
   /** Handle for the guarded select under a held left press; its release offers the menu. */
@@ -878,6 +885,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     for (const viewer of tab.viewers)
       viewer.push({
         _tag: "control",
+        tools: true,
         canOperate: viewer.canOperate,
         controller:
           tab.control.controller === viewer.id
@@ -3389,7 +3397,15 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
       }
     });
 
-  const releaseViewerInput = async (viewer: ViewerState, session: CDPSession) => {
+  const releaseViewerInput = async (viewer: ViewerState, session: CDPSession, tab: ServerTab) => {
+    if (viewer.finding && !dialogStatus(tab)) {
+      await runPreviewTool(
+        session,
+        { type: "find", text: "", forward: true, newSession: true },
+        tab,
+      ).catch(constVoid);
+      viewer.finding = false;
+    }
     for (const { key, code } of viewer.pressedKeys.values()) {
       await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(constVoid);
     }
@@ -3665,6 +3681,16 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
         releaseSelectHandle(viewer, session, offer.objectId);
         return;
       }
+      case "tool": {
+        const { id, tool } = message;
+        if (typeof id !== "string" || id.length > 64 || !isStreamTool(tool)) return;
+        const result = dialogStatus(tab)
+          ? null
+          : await runPreviewTool(session, tool, tab).catch(() => null);
+        if (result?.type === "find") viewer.finding = result.matches > 0;
+        if (tab.control.controller === viewer.id) viewer.push({ _tag: "tool", id, result });
+        return;
+      }
       case "probe": {
         const x = num(message.x);
         const y = num(message.y);
@@ -3733,6 +3759,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     const viewer: ViewerState = {
       id: NodeCrypto.randomUUID(),
       canOperate: input.canOperate,
+      finding: false,
       pressedKeys: new Map(),
       pressedButtons: new Map(),
       selectPress: null,
@@ -3748,6 +3775,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
             "gone",
             "reconnect",
             "control",
+            "tool",
             "viewport",
             "fileChooser",
             "selectMenu",
@@ -3789,7 +3817,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
       }),
       () =>
         Effect.promise(async () => {
-          await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session));
+          await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session, tab));
           tab.viewers.delete(viewer);
           if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
           broadcastControl(tab);
@@ -3888,7 +3916,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
               const releasing = tab.control.release(viewer.id, async () => {
-                await releaseViewerInput(viewer, session);
+                await releaseViewerInput(viewer, session, tab);
                 // The released viewer's size no longer applies to a hidden desktop tab.
                 if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
               });

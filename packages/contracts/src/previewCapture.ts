@@ -1,4 +1,37 @@
 import * as Schema from "effect/Schema";
+import { PreviewAnnotationElementTargetSchema } from "./ipc.ts";
+import {
+  PreviewAutomationConsoleEntry,
+  PreviewAutomationNetworkEntry,
+} from "./previewAutomation.ts";
+
+export const PreviewStreamTool = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("inspect"), x: Schema.Finite, y: Schema.Finite }),
+  Schema.Struct({
+    type: Schema.Literal("find"),
+    text: Schema.String.check(Schema.isMaxLength(256)),
+    forward: Schema.Boolean,
+    newSession: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literal("diagnostics") }),
+  Schema.Struct({ type: Schema.Literal("keyVisibility") }),
+]);
+export type PreviewStreamTool = typeof PreviewStreamTool.Type;
+
+export const PreviewStreamToolResult = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("inspect"),
+    target: Schema.NullOr(PreviewAnnotationElementTargetSchema),
+  }),
+  Schema.Struct({ type: Schema.Literal("find"), active: Schema.Int, matches: Schema.Int }),
+  Schema.Struct({ type: Schema.Literal("keyVisibility"), allowed: Schema.Boolean }),
+  Schema.Struct({
+    type: Schema.Literal("diagnostics"),
+    consoleEntries: Schema.Array(PreviewAutomationConsoleEntry),
+    networkEntries: Schema.Array(PreviewAutomationNetworkEntry),
+  }),
+]);
+export type PreviewStreamToolResult = typeof PreviewStreamToolResult.Type;
 
 /** A plain encoded failure crosses IPC and contextBridge without an arbitrary Error or stack. */
 export class PreviewCaptureFailure extends Schema.TaggedError<PreviewCaptureFailure>()(

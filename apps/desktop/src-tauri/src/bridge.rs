@@ -286,7 +286,7 @@ pub(crate) fn window_action(
                 .map_err(err)?
                 .window()
                 .ok_or("Window not realized")?;
-            crate::emit_window_state(&window, surface.state()).map_err(err)
+            crate::emit_window_state(&window, surface.state(), surface.scale_factor()).map_err(err)
         }
         WindowAction::Minimize => window.minimize().map_err(err),
         WindowAction::ToggleMaximize => {
@@ -540,6 +540,47 @@ pub(crate) struct FolderOptions {
 
 fn path(file: FilePath) -> Option<PathBuf> {
     file.into_path().ok()
+}
+
+#[tauri::command]
+pub(crate) async fn save_preview_capture(
+    window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Ipc<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected binary preview data".into());
+    };
+    if window.label() != "main" || bytes.len() > MAX_MEDIA_BYTES {
+        return Err("Invalid preview capture".into());
+    }
+    let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+        "webm"
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        "mp4"
+    } else {
+        return Err("Unsupported preview capture format".into());
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(format!(
+            "preview-{}.{extension}",
+            chrono::Utc::now().timestamp_millis()
+        ))
+        .add_filter(extension, &[extension])
+        .save_file(move |file| {
+            let _ = send.send(file);
+        });
+    if let Some(file) = receive.await.map_err(err)? {
+        tokio::fs::write(file.into_path().map_err(err)?, bytes)
+            .await
+            .map_err(err)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

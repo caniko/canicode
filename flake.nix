@@ -1,10 +1,13 @@
 {
   description = "Canicode: WireGuard-first coding agent workspace";
   inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/canicode-helpers&rev=198818eea03ed3d8817c0534fbc706bdc834ecbd&submodules=1";
+  # Pin the Linux desktop runtime independently of Harbor's build toolchain.
+  inputs.preview-nixpkgs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
 
   outputs = {
     self,
     harbor,
+    preview-nixpkgs,
   }: let
     inherit (harbor.inputs) nixpkgs nixpkgs-darwin treefmt-nix git-hooks;
     inherit (harbor.lib) core rust;
@@ -37,20 +40,32 @@
         inherit pkgs nodejs pnpm packageJson;
         opencodeLsp.enable = false;
       };
+      # WebKitGTK 2.54.2+ inserts av1parse to supply vaav1dec's required profile.
+      desktopPkgs =
+        if isLinux
+        then preview-nixpkgs.legacyPackages.${system}
+        else pkgs;
       extraTauriLibraries =
         if isLinux
-        then [pkgs.at-spi2-atk]
+        then [desktopPkgs.at-spi2-atk]
         else [pkgs.openssl];
+      # Use the cached plugin build without loading unrelated Rust plugins into WebKit.
+      gstDav1d = desktopPkgs.runCommand "gst-plugin-dav1d" {} ''
+        install -Dm755 ${desktopPkgs.gst_all_1.gst-plugins-rs}/lib/gstreamer-1.0/libgstdav1d.so -t "$out/lib/gstreamer-1.0"
+      '';
       # WebKitGTK aborts its web process without the appsink and autoaudiosink plugins.
-      gstPluginPath = lib.optionalString isLinux (lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+      gstPluginPath = lib.optionalString isLinux (lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with desktopPkgs.gst_all_1; [
         gstreamer
         gst-plugins-base
         gst-plugins-good
         gst-plugins-bad
         gst-libav
+        gstDav1d
       ]));
+      # WebKitGTK cannot draw VA-decoded external OES textures into the device canvas.
+      gstDmabufFormats = "NV12";
       nativeLibraries = rust.mkTauriNativeLibraries {
-        inherit pkgs;
+        pkgs = desktopPkgs;
         extraLibraries = extraTauriLibraries;
       };
       rustShell =
@@ -96,20 +111,25 @@
       };
     in {
       packages = import ./nix/packages.nix {
-        inherit pkgs system self harbor craneLib cross extraTauriLibraries gstPluginPath androidEnv androidSdk androidSdkArgs nodejs pnpm;
+        inherit pkgs desktopPkgs system self harbor craneLib cross extraTauriLibraries gstPluginPath gstDmabufFormats androidEnv androidSdk androidSdkArgs nodejs pnpm;
       };
       devShells = {
         default = core.devShell.mkShell {
           inherit pkgs;
           shells = [rustShell nodeShell];
           packages =
-            [pkgs.jdk17 pkgs.librsvg pkgs.wireguard-tools]
+            [pkgs.jdk17 desktopPkgs.librsvg pkgs.wireguard-tools]
             ++ lib.optional (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.android-tools) pkgs.android-tools
             ++ lib.optional useAndroidSdk androidSdk.androidsdk;
           mkShellArgs = {
             buildInputs = nativeLibraries;
           };
-          env = androidEnv // lib.optionalAttrs isLinux {GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;};
+          env =
+            androidEnv
+            // lib.optionalAttrs isLinux {
+              GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
+              WEBKIT_GST_DMABUF_FORMATS = gstDmabufFormats;
+            };
           extraShellHook = ''
             unset NIX_CFLAGS_COMPILE NIX_CFLAGS_COMPILE_FOR_BUILD NIX_LDFLAGS NIX_LDFLAGS_FOR_BUILD
             ${preCommit.shellHook}
