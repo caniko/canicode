@@ -238,6 +238,7 @@ import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
+import { AutopilotThreadView } from "./AutopilotThreadView";
 
 export interface ThreadDetailScreenProps {
   readonly draftMode?: {
@@ -564,6 +565,7 @@ function ThreadDetailBody(
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
   const isProviderSubagent = isProviderNativeSubagentThread(props.selectedThread.source);
+  const isAutopilot = !props.draftMode && props.selectedThread.threadKind === "autopilot";
   const editingRunId = props.queuedRunEdit?.runId ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the composer editor on the next animation frame when a queued run edit starts
   useEffect(() => {
@@ -1568,6 +1570,19 @@ function ThreadDetailBody(
           liveKeyboardHeight + estimatedOverlayHeight + 24,
           draftViewportHeight,
         )
+      ) : isAutopilot && showContent ? (
+        <AutopilotThreadView
+          environmentId={props.environmentId}
+          topInset={navigationHeaderHeight}
+          bottomInset={composerBottomInset}
+          contentMaxWidth={contentMaxWidth}
+          onOpenThread={(threadId) =>
+            openLinkedThread({
+              environmentId: String(props.environmentId),
+              threadId: String(threadId),
+            })
+          }
+        />
       ) : showContent ? (
         <View
           style={{ flex: 1 }}
@@ -1681,7 +1696,7 @@ function ThreadDetailBody(
         <View className="flex-1" />
       )}
 
-      {showContent ? (
+      {showContent && !isAutopilot ? (
         <ThreadBrowserFloat
           key={selectedThreadKey}
           environmentId={props.environmentId}
@@ -1692,7 +1707,7 @@ function ThreadDetailBody(
         />
       ) : null}
 
-      {showContent ? (
+      {showContent && !isAutopilot ? (
         <KeyboardStickyView
           enabled={keyboardStickyEnabled}
           pointerEvents="box-none"

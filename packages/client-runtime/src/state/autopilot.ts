@@ -1,16 +1,49 @@
 import {
   WS_METHODS,
+  type AutopilotMember,
   type AutopilotReviewUpdate,
+  type AutopilotSnapshot,
   type EnvironmentId,
   type ServerConfig,
 } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg, type M } from "gt-i18n";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
+
+export function autopilotShiftStatusLabel(status: AutopilotSnapshot["status"], m: M) {
+  switch (status) {
+    case "running":
+      return m(msg("Running"));
+    case "paused":
+      return m(msg("Paused"));
+    case "draining":
+      return m(msg("Stopping…"));
+    case "finished":
+      return m(msg("Finished"));
+  }
+}
+
+export function autopilotMemberStatusLabel(status: AutopilotMember["status"], m: M) {
+  switch (status) {
+    case "ready":
+      return m(msg("Queued"));
+    case "running":
+      return m(msg("Running"));
+    case "waiting":
+      return m(msg("Waiting"));
+    case "done":
+      return m(msg("Done"));
+    case "blocked":
+      return m(msg("Blocked"));
+    case "stopped":
+      return m(msg("Stopped"));
+  }
+}
 
 export function createAutopilotAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,

@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -10970,6 +10971,105 @@ it.effect("Autopilot reviews every unsettled thread independently without starti
       ),
     ),
   ),
+);
+
+it.effect(
+  "Autopilot background review holds ServerActivity during model work and releases before retention sleep",
+  () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("review-activity");
+      const advisor = ThreadId.make("review-activity-advisor");
+      const target = ThreadId.make("review-activity-target");
+      yield* projects.create({
+        commandId: CommandId.make("create-review-activity"),
+        projectId,
+        title: "Activity",
+        workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+      });
+      for (const threadId of [advisor, target]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("create:" + threadId),
+          threadId,
+          projectId,
+          title: threadId,
+          ...(threadId === advisor ? { threadKind: "autopilot" as const } : {}),
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      yield* sink.write({ events: [autopilotRequest(target, yield* DateTime.now)] });
+
+      const activity = yield* ServerActivity.make;
+      let stops = 0;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const controller = AutopilotService.layer.pipe(
+        Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
+        Layer.provide(
+          Layer.mock(TextGeneration)({
+            generateSettlementAdvice: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(release);
+                return {
+                  decisions: [
+                    { index: 0, action: "continue", reason: "Pending", next: "Finish task" },
+                  ],
+                };
+              }),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* AutopilotService.AutopilotService;
+        const idle = yield* activity.awaitIdle(() => stops++).pipe(Effect.forkScoped);
+        // Advance near the 5m idle deadline before the review starts so a 60s model call crosses it.
+        yield* TestClock.adjust("270 seconds");
+        assert.equal(stops, 0);
+
+        yield* service.review({ action: "start", threadId: advisor });
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("60 seconds");
+        assert.equal(stops, 0);
+
+        const done = yield* collectReview(service).pipe(Effect.forkScoped);
+        yield* Deferred.succeed(release, undefined);
+        const rows = yield* Fiber.join(done);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0]?.action, "continue");
+
+        // Retention sleep (30m) must not keep the server alive past the 5m idle window.
+        yield* TestClock.adjust("299 seconds");
+        assert.equal(stops, 0);
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(idle);
+        assert.equal(stops, 1);
+      }).pipe(
+        Effect.provide(controller),
+        Effect.provideService(ServerActivity.ServerActivity, activity),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProjectionStore.layer,
+          ServerSettings.layerTest({ textGenerationModelSelection: modelSelection }),
+        ).pipe(
+          Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+          Layer.provideMerge(layerPlatformTest),
+        ),
+      ),
+    ),
 );
 
 it.effect(

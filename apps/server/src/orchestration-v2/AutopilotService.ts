@@ -41,6 +41,7 @@ import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerActivity from "../background/ServerActivity.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import { Scheduler } from "../scheduling/Scheduler.ts";
@@ -524,6 +525,7 @@ export const layer = Layer.effect(
       removed: Set<ThreadId>;
       revision: number;
     } | null = null;
+    yield* ServerActivity.register(Effect.sync(() => activeReview?.status === "running"));
     const review = Effect.fn("Autopilot.review")(function* (input: AutopilotReviewCommand) {
       if (input.action === "cancel") {
         if (input.reviewId !== activeReview?.reviewId || activeReview.status !== "running") return;
@@ -548,7 +550,7 @@ export const layer = Layer.effect(
         const outcome = yield* Stream.runForEach(batches, (batch) => {
           for (const row of batch) if (!job.removed.has(row.threadId)) job.rows.push(row);
           return notifyReview;
-        }).pipe(Effect.exit);
+        }).pipe(ServerActivity.track, Effect.exit);
         job.status = outcome._tag === "Success" ? "complete" : "failed";
         yield* notifyReview;
         yield* Effect.sleep("30 minutes");

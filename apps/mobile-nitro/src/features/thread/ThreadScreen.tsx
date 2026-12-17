@@ -98,6 +98,7 @@ import { ThreadReviewScreen } from "../review/ThreadReviewScreen.tsx";
 import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
+import { AutopilotThreadView } from "./AutopilotThreadView.tsx";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -387,6 +388,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   const projection = thread?.projection ?? null;
   const isProviderSubagent = shell !== null && isProviderNativeSubagentThread(shell.source);
+  const isAutopilot = shell?.threadKind === "autopilot";
   const handoffClosesComposer = shell !== null && threadHandoffClosesComposer(shell.handoff);
   const canMoveThreads = useCanMoveThreads(environmentId);
   const canMoveWorkspace =
@@ -1322,145 +1324,163 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   },
                 })}
           />
-          {timeline}
-          {items.length === 0 &&
-          !preparingWorktree &&
-          worktreeSetupProps === null &&
-          activeWorkStartedAt === null &&
-          pendingGuestMessages.length === 0 &&
-          !historyLoading &&
-          !hasMoreHistory ? (
-            <EmptyThreadPlaceholder left={contentSides.left} right={contentSides.right} />
-          ) : null}
-          {inspectorPreview === undefined ? (
-            <ThreadBrowserFloat
+          {isAutopilot ? (
+            <AutopilotThreadView
               environmentId={environmentId}
-              threadId={threadId}
-              enabled={serverBrowserEnabled}
-              onOpen={openBrowserPreview}
-            />
-          ) : null}
-          {isProviderSubagent && shell ? (
-            <View
-              layout={{
-                position: "absolute",
-                left: contentSides.left + 12,
-                right: contentSides.right + 12,
-                bottom: insets.bottom + 8,
-                gap: 6,
-              }}
-            >
-              {workspaceEnvironmentNotice}
-              <ThreadHandoffCard thread={shell} />
-              <ChildThreadApprovals threadRef={threadRef} />
-              <ProviderSubagentBar
-                provider={providerSubagentProvider}
-                modelLabel={
-                  providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
-                }
-                effortLabel={formatModelSelectionEffort(
-                  shell.modelSelection,
-                  providerSubagentProvider?.models,
-                )}
-                status={providerSubagentStatus}
-                inspect={
-                  providerSubagentProvider?.driver === "antigravity"
-                    ? { environmentId, threadId }
-                    : null
-                }
-                onOpenParent={
-                  shell.lineage.parentThreadId === null
-                    ? null
-                    : () =>
-                        navigation.push("Thread", {
-                          environmentId,
-                          threadId: shell.lineage.parentThreadId!,
-                          title: "",
-                          subtitle: "",
-                        })
-                }
-              />
-              {transcriptCopyButton}
-            </View>
-          ) : handoffClosesComposer && shell ? (
-            <View
-              layout={{
-                position: "absolute",
-                left: contentSides.left + 12,
-                right: contentSides.right + 12,
-                bottom: insets.bottom + 8,
-                gap: 6,
-              }}
-            >
-              {workspaceEnvironmentNotice}
-              <ThreadHandoffCard thread={shell} />
-              {transcriptCopyButton}
-            </View>
-          ) : (
-            <Composer
-              threadRef={threadRef}
               bottomInset={insets.bottom}
-              workspaceMissing={missingWorkspace !== null}
-              run={{
-                controls: runControls,
-                approvals: userInput === null ? (requests?.approvals ?? []) : [],
-                onStop: stop,
-                onResume: resume,
-              }}
-              accessory={
-                <>
-                  {shell && missingWorkspace ? (
-                    <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
-                  ) : null}
-                  {workspaceEnvironmentNotice}
-                  {shell ? <ThreadHandoffCard thread={shell} /> : null}
-                  {shell ? (
-                    <UsageLimitRecoveryCard
-                      key={shell.latestRun?.runId}
-                      thread={shell}
-                      environmentId={environmentId}
-                    />
-                  ) : null}
-                  <ChildThreadApprovals threadRef={threadRef} />
-                  <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
-                  <ThreadSideChatsRow environmentId={environmentId} threadId={threadId} />
-                  <BackgroundWorkLine threadRef={threadRef} canOperate={canOperate} />
-                  <ThreadInlineWorkflowCards threadRef={threadRef} />
-                  <ThreadStatusPills
-                    threadRef={threadRef}
-                    queuedCount={runControls.queuedCount}
-                    onOpenAgents={
-                      canUseInspectorColumn ? () => toggleInspectorMode("agents") : undefined
-                    }
-                  />
-                  <PendingReviewComments
-                    threadRef={threadRef}
-                    onOpenReview={() =>
-                      canUseInspectorColumn
-                        ? openInspectorMode("review")
-                        : navigation.push("ThreadReview", { environmentId, threadId })
-                    }
-                  />
-                  {approval ? (
-                    <PendingApprovalCard
-                      key={approval.requestId}
-                      threadRef={threadRef}
-                      approval={approval}
-                      canOperate={canOperate}
-                    />
-                  ) : userInput ? (
-                    <PendingUserInputCard
-                      key={userInput.requestId}
-                      threadRef={threadRef}
-                      request={userInput}
-                      canOperate={canOperate}
-                      onStop={runControls.interruptibleRunId === null ? null : stop}
-                    />
-                  ) : null}
-                  {transcriptCopyButton}
-                </>
+              sideInset={contentSides.left}
+              onOpenThread={(targetThreadId) =>
+                navigation.push("Thread", {
+                  environmentId,
+                  threadId: targetThreadId,
+                  title: "",
+                  subtitle: "",
+                })
               }
             />
+          ) : (
+            <>
+              {timeline}
+              {items.length === 0 &&
+              !preparingWorktree &&
+              worktreeSetupProps === null &&
+              activeWorkStartedAt === null &&
+              pendingGuestMessages.length === 0 &&
+              !historyLoading &&
+              !hasMoreHistory ? (
+                <EmptyThreadPlaceholder left={contentSides.left} right={contentSides.right} />
+              ) : null}
+              {inspectorPreview === undefined ? (
+                <ThreadBrowserFloat
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  enabled={serverBrowserEnabled}
+                  onOpen={openBrowserPreview}
+                />
+              ) : null}
+              {isProviderSubagent && shell ? (
+                <View
+                  layout={{
+                    position: "absolute",
+                    left: contentSides.left + 12,
+                    right: contentSides.right + 12,
+                    bottom: insets.bottom + 8,
+                    gap: 6,
+                  }}
+                >
+                  {workspaceEnvironmentNotice}
+                  <ThreadHandoffCard thread={shell} />
+                  <ChildThreadApprovals threadRef={threadRef} />
+                  <ProviderSubagentBar
+                    provider={providerSubagentProvider}
+                    modelLabel={
+                      providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
+                    }
+                    effortLabel={formatModelSelectionEffort(
+                      shell.modelSelection,
+                      providerSubagentProvider?.models,
+                    )}
+                    status={providerSubagentStatus}
+                    inspect={
+                      providerSubagentProvider?.driver === "antigravity"
+                        ? { environmentId, threadId }
+                        : null
+                    }
+                    onOpenParent={
+                      shell.lineage.parentThreadId === null
+                        ? null
+                        : () =>
+                            navigation.push("Thread", {
+                              environmentId,
+                              threadId: shell.lineage.parentThreadId!,
+                              title: "",
+                              subtitle: "",
+                            })
+                    }
+                  />
+                  {transcriptCopyButton}
+                </View>
+              ) : handoffClosesComposer && shell ? (
+                <View
+                  layout={{
+                    position: "absolute",
+                    left: contentSides.left + 12,
+                    right: contentSides.right + 12,
+                    bottom: insets.bottom + 8,
+                    gap: 6,
+                  }}
+                >
+                  {workspaceEnvironmentNotice}
+                  <ThreadHandoffCard thread={shell} />
+                  {transcriptCopyButton}
+                </View>
+              ) : (
+                <Composer
+                  threadRef={threadRef}
+                  bottomInset={insets.bottom}
+                  workspaceMissing={missingWorkspace !== null}
+                  run={{
+                    controls: runControls,
+                    approvals: userInput === null ? (requests?.approvals ?? []) : [],
+                    onStop: stop,
+                    onResume: resume,
+                  }}
+                  accessory={
+                    <>
+                      {shell && missingWorkspace ? (
+                        <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
+                      ) : null}
+                      {workspaceEnvironmentNotice}
+                      {shell ? <ThreadHandoffCard thread={shell} /> : null}
+                      {shell ? (
+                        <UsageLimitRecoveryCard
+                          key={shell.latestRun?.runId}
+                          thread={shell}
+                          environmentId={environmentId}
+                        />
+                      ) : null}
+                      <ChildThreadApprovals threadRef={threadRef} />
+                      <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
+                      <ThreadSideChatsRow environmentId={environmentId} threadId={threadId} />
+                      <BackgroundWorkLine threadRef={threadRef} canOperate={canOperate} />
+                      <ThreadInlineWorkflowCards threadRef={threadRef} />
+                      <ThreadStatusPills
+                        threadRef={threadRef}
+                        queuedCount={runControls.queuedCount}
+                        onOpenAgents={
+                          canUseInspectorColumn ? () => toggleInspectorMode("agents") : undefined
+                        }
+                      />
+                      <PendingReviewComments
+                        threadRef={threadRef}
+                        onOpenReview={() =>
+                          canUseInspectorColumn
+                            ? openInspectorMode("review")
+                            : navigation.push("ThreadReview", { environmentId, threadId })
+                        }
+                      />
+                      {approval ? (
+                        <PendingApprovalCard
+                          key={approval.requestId}
+                          threadRef={threadRef}
+                          approval={approval}
+                          canOperate={canOperate}
+                        />
+                      ) : userInput ? (
+                        <PendingUserInputCard
+                          key={userInput.requestId}
+                          threadRef={threadRef}
+                          request={userInput}
+                          canOperate={canOperate}
+                          onStop={runControls.interruptibleRunId === null ? null : stop}
+                        />
+                      ) : null}
+                      {transcriptCopyButton}
+                    </>
+                  }
+                />
+              )}
+            </>
           )}
         </KeyboardInset>
       </TimelineContext.Provider>

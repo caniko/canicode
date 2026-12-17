@@ -254,7 +254,8 @@ it.effect("refreshing the inbox repairs a missed Canix dispatch without deciding
     });
     const marker = Effect.map(
       projection.getShellSnapshot(),
-      (snapshot) => snapshot.threads.find((thread) => thread.id === threadId)?.pendingRuntimeRequest,
+      (snapshot) =>
+        snapshot.threads.find((thread) => thread.id === threadId)?.pendingRuntimeRequest,
     );
     const markerId = RuntimeRequestId.make(card.turnItemId!);
     assert.equal((yield* marker)?.id, markerId);
