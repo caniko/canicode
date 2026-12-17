@@ -21,6 +21,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -81,6 +82,67 @@ it.live("rejects changes to a bound wire selection before ACP reconfiguration", 
       }
       if (managed) expect((yield* plan({ ...current, model: "other" })).type).toBe("reject");
       expect((yield* plan(selection("medium"))).type).toBe("apply_on_next_turn");
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ),
+    ),
+  ),
+);
+
+it.live("only advertises Neon Extra when the host grants it to the read-only launcher", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const info = yield* fs.stat(root);
+    const launcher = `/nix/store/${"a".repeat(32)}-omp-read-only/bin/omp-read-only`;
+    const socket = "/run/user/1000/fleetix-agent-proxy/worker-google.sock";
+    const host = {
+      HOME: root,
+      CANICODE_OMP_READ_ONLY_LAUNCHER: launcher,
+      CANICODE_OMP_READ_ONLY_ROOT: root,
+    };
+    const environment = { ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "low,high,xhigh" };
+    for (const [hostEnvironment, expected] of [
+      [host, ["low", "high"]],
+      [environment, ["low", "high", "xhigh"]],
+      [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "high,max" }, undefined],
+    ] as const) {
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        settings: yield* decodeSettings({}),
+        environment,
+        hostEnvironment,
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.UserId, 1000),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          realPath: (path) =>
+            path === socket || path === launcher ? Effect.succeed(path) : fs.realPath(path),
+          stat: (path) => {
+            if (path === socket)
+              return Effect.succeed({
+                ...info,
+                type: "Socket" as const,
+                uid: Option.some(1000),
+                mode: 0o600,
+              });
+            if (path === launcher)
+              return Effect.succeed({ ...info, type: "File" as const, mode: 0o555 });
+            return fs.stat(path);
+          },
+        }),
+        Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(root))),
+      );
+      const profile = yield* adapter.readOnlyProfile;
+      expect(profile?.efforts).toEqual(expected);
     }
   }).pipe(
     Effect.provide(

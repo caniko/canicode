@@ -23,6 +23,7 @@
 
 ### Fixed
 
+- Read-only Neon 4 reviews can use Extra thinking when the host’s isolated Oh My Pi worker supports it.
 - Scoped Oh My Pi coordinators can discover and call delegation tools when the client uses stateless MCP.
 - On Linux, clicking or dragging the right scrollbar no longer resizes the window.
 - The `OPs` badge clears when Canix starts an operation, even if the operation never reports a result. It returns if Canix queues the operation for approval again.

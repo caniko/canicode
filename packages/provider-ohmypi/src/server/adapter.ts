@@ -157,6 +157,15 @@ function isolationProfile(
     uid === undefined
   )
     return Effect.undefined;
+  // Older launchers only enforce low/high. Never infer worker grants from interactive models.
+  const efforts = scoped
+    ? ["medium", "high", "xhigh"]
+    : (env?.CANICODE_OMP_READ_ONLY_EFFORTS ?? "low,high").split(",");
+  if (
+    !scoped &&
+    (!efforts.includes("high") || efforts.some((e) => !["low", "high", "xhigh"].includes(e)))
+  )
+    return Effect.undefined;
   const socket = `/run/user/${uid}/fleetix-agent-proxy/${scoped ? "paperclip-omp" : "worker-google"}.sock`;
   return Effect.gen(function* () {
     const info = yield* fs.stat(socket);
@@ -177,7 +186,7 @@ function isolationProfile(
       launcher,
       root,
       model: scoped ? "openai-codex/gpt-6.3-astra" : "antigravity/gemini-4-neon",
-      efforts: scoped ? ["medium", "high", "xhigh"] : ["low", "high"],
+      efforts,
       defaultEffort: "high",
     };
   }).pipe(Effect.orElseSucceed(() => undefined));
