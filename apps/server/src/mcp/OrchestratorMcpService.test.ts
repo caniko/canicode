@@ -4074,7 +4074,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           root,
           launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
           model: neon,
-          efforts: ["low", "high"],
+          efforts: ["low", "high", "xhigh"],
           defaultEffort: "high",
         };
         const primary = {
@@ -4528,7 +4528,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.isUndefined(neonModel?.scopedDelegation);
               assert.deepEqual(neonModel?.readOnlyDelegation, {
                 localOnly: true,
-                efforts: ["low", "high"],
+                efforts: ["low", "high", "xhigh"],
                 defaultEffort: "high",
               });
               for (const invalid of [
@@ -4569,10 +4569,13 @@ describe("OrchestratorMcpService provider resolution", () => {
               disabledAtDispatch = false;
               assert.include(refused.message, "disabled");
               assert.deepEqual((yield* (yield* core).ledger.blockers(parentThreadId)).work, []);
-              for (const role of ["research", "review"] as const) {
-                const options = role === "research" ? {} : { options: { thinking: "high" } };
-                const expectedRuntimeMode =
-                  role === "research" ? "full-access" : "approval-required";
+              for (const [role, effort] of [
+                ["research", "high"],
+                ["review", "high"],
+                ["reviewer", "xhigh"],
+              ] as const) {
+                const options = role === "research" ? {} : { options: { thinking: effort } };
+                const expectedRuntimeMode = role === "review" ? "approval-required" : "full-access";
                 yield* service.delegateTask(scope, {
                   clientRequestId: `local-neon-${role}`,
                   task: "Inspect",
@@ -4591,7 +4594,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                   modelSelection: {
                     instanceId: ompId,
                     model: neon,
-                    options: [{ id: "thinking", value: "high" }],
+                    options: [{ id: "thinking", value: effort }],
                   },
                 });
                 const id = derive.delegatedTaskThread({ commandId: command.commandId });
@@ -4606,7 +4609,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                   projectId: targetProject,
                   cwd: root,
                   launcher: profile.launcher,
-                  effort: "high",
+                  effort,
                   runtimeMode: expectedRuntimeMode,
                 });
                 if (role === "research") {
