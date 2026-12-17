@@ -195,6 +195,7 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
+import { AutopilotAdmission } from "./AutopilotStore.ts";
 import * as Paperclip from "./PaperclipDispatchPolicy.ts";
 import {
   applyToProjection,
@@ -4407,6 +4408,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       id: command.threadId,
       projectId: command.projectId,
       title: command.title,
+      ...(command.threadKind ? { threadKind: command.threadKind } : {}),
       ...(command.tags?.length ? { tags: [...new Set(command.tags)] } : {}),
       ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
       providerInstanceId: command.modelSelection.instanceId,
@@ -7881,6 +7883,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (projection.thread.threadKind === "autopilot") {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Autopilot threads review other threads and cannot run chat turns.",
+      });
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -7956,6 +7965,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
+        run.autopilotShiftId !== undefined ||
         failure?.class !== "usage_limit" ||
         threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
         !recovery?.autoResume ||
@@ -7997,6 +8007,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
       if (
         !source ||
+        source.autopilotShiftId !== undefined ||
         !(
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
@@ -8313,7 +8324,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    const output = outputSchema === undefined ? {} : { outputSchema };
+    const admission = outputSchema === undefined ? undefined : yield* AutopilotAdmission;
+    const output =
+      outputSchema === undefined
+        ? {}
+        : {
+            outputSchema,
+            ...(admission?.commandId === command.commandId &&
+            admission.threadId === command.threadId
+              ? { autopilotShiftId: admission.shiftId }
+              : {}),
+          };
     if (
       (freshContext || command.outputSchema !== undefined) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
@@ -18572,6 +18593,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const admission = command.type === "message.dispatch" ? yield* AutopilotAdmission : undefined;
+    const autopilot =
+      admission?.commandId === command.commandId && admission.threadId === commandThreadId(command)
+        ? admission
+        : undefined;
+    if (autopilot) {
+      const sequence = yield* mapDispatchError(command)(
+        eventSink.latestSequence({ threadId: autopilot.threadId }),
+      );
+      if (sequence !== autopilot.sequence || !(yield* autopilot.recheck)) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Autopilot admission changed.",
+        });
+      }
+    }
+
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
@@ -18724,6 +18763,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const commit = eventSink
       .commitCommand({
+        ...(autopilot ? { autopilot } : {}),
         commandId: command.commandId,
         threadId: commandThreadId(command),
         commandType: command.type,

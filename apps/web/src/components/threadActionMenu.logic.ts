@@ -27,6 +27,7 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "autopilot"
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -141,6 +142,7 @@ export interface ThreadActionMenuState {
   readonly canApproveEnvrc?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
+  readonly canAutopilot?: boolean;
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
@@ -272,6 +274,15 @@ export function buildThreadActionMenuItems(
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
+    ...(state.canAutopilot
+      ? [
+          {
+            id: "autopilot" as const,
+            label: resolve(msg("Add to Autopilot…")),
+            disabled: !state.canOperate,
+          },
+        ]
+      : []),
     ...(state.canMoveWorkspace
       ? [
           {
@@ -361,8 +372,16 @@ export function buildThreadActionMenuItems(
           icon: "message-square",
         },
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
-        { id: "copy-transcript-ai", label: resolve(msg("Cleaned thread (AI-friendly)")) },
-        { id: "copy-transcript-human", label: resolve(msg("Cleaned thread (Human-friendly)")) },
+        {
+          id: "copy-transcript-ai",
+          label: resolve(msg("Cleaned thread (AI-friendly)")),
+          icon: "code-xml",
+        },
+        {
+          id: "copy-transcript-human",
+          label: resolve(msg("Cleaned thread (Human-friendly)")),
+          icon: "book-open",
+        },
       ],
     },
     ...(state.canReloadWorkspaceEnvironment

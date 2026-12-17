@@ -64,6 +64,7 @@ type RequestScope = {
   readonly ownerPrincipal?: string | null;
   readonly issuerNamespace?: string | undefined;
   readonly issuerGrantId?: string | undefined;
+  readonly withdrawOwn?: boolean;
   readonly allowThread?: (threadId: ThreadId) => Effect.Effect<boolean, { readonly _tag: string }>;
 };
 type OperatorRequestService = {
@@ -379,7 +380,11 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
           );
     return [
       ...items
-        .filter((item) => allowed === undefined || allowed.has(item.threadId))
+        .filter(
+          (item) =>
+            (allowed === undefined || allowed.has(item.threadId)) &&
+            (!scope?.withdrawOwn || item.request.issuerNamespace === scope.issuerNamespace),
+        )
         .map((item) => ({ ...item.request, threadId: item.threadId, turnItemId: item.id })),
       ...matchingStandalone(input, standaloneOwner(scope)),
     ];
@@ -1197,6 +1202,8 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         {
           ...input,
           status: "cancelled",
+          // A withdrawing agent is already running. Don't queue another turn for its own action.
+          ...(scope?.withdrawOwn && { wakeThread: false }),
           ...(input.reason === undefined ? {} : { summary: input.reason }),
         },
         scope,

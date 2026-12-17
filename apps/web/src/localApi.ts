@@ -1,9 +1,4 @@
-import type {
-  ConfirmDialogOptions,
-  ContextMenuItem,
-  ContextMenuSource,
-  LocalApi,
-} from "@t3tools/contracts";
+import type { ConfirmDialogOptions, LocalApi } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { isWebUrl } from "./browser/webUrl";
@@ -49,21 +44,9 @@ export function createLocalApi(): LocalApi {
       },
     },
     contextMenu: {
-      show: async <T extends string>(
-        items: readonly ContextMenuItem<T>[],
-        position?: { x: number; y: number },
-        source?: ContextMenuSource,
-      ): Promise<T | null> => {
-        if (window.desktopBridge) {
-          return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
-        }
-        return showContextMenuFallback(items, position, source);
-      },
-      // Unlike native menus, the DOM fallback needs dismissal when underlying state disappears.
+      show: showContextMenuFallback,
       close: async () => {
-        if (!window.desktopBridge) {
-          dismissContextMenu();
-        }
+        dismissContextMenu();
       },
     },
     persistence: {

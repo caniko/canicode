@@ -154,6 +154,14 @@ import {
   AuthAccessStreamEvent,
   EnvironmentAuthorizationError,
 } from "./auth.ts";
+import {
+  AutopilotControl,
+  AutopilotError,
+  AutopilotSnapshot,
+  AutopilotStart,
+  AutopilotReviewCommand,
+  AutopilotReviewUpdate,
+} from "./autopilot.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import {
   FilesystemGetMetadataInput,
@@ -162,6 +170,7 @@ import {
   FilesystemBrowseResult,
   FilesystemBrowseError,
 } from "./filesystem.ts";
+import { BackgroundTaskSnapshot } from "./backgroundTasks.ts";
 import {
   WorkspaceEnvironmentApprovalError,
   WorkspaceEnvironmentApproveInput,
@@ -595,6 +604,11 @@ export const WS_METHODS = {
 
   shellOpenInEditor: "shell.openInEditor",
 
+  autopilotSubscribe: "autopilot.subscribe",
+  autopilotReview: "autopilot.review",
+  autopilotReviewSubscribe: "autopilot.reviewSubscribe",
+  autopilotStart: "autopilot.start",
+  autopilotControl: "autopilot.control",
   filesystemBrowse: "filesystem.browse",
   workspaceListFolders: "workspace.listFolders",
   workspaceScanFolders: "workspace.scanFolders",
@@ -602,6 +616,8 @@ export const WS_METHODS = {
   workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
+  subscribeBackgroundTasks: "subscribeBackgroundTasks",
+  backgroundTaskCancel: "backgroundTask.cancel",
   workspaceEnvironmentGetStatus: "workspaceEnvironment.getStatus",
   workspaceEnvironmentReload: "workspaceEnvironment.reload",
   workspaceEnvironmentApprove: "workspaceEnvironment.approve",
@@ -2113,6 +2129,35 @@ const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
 });
 
+const AutopilotRpcError = Schema.Union([AutopilotError, EnvironmentAuthorizationError]);
+const WsAutopilotSubscribeRpc = Rpc.make(WS_METHODS.autopilotSubscribe, {
+  payload: Schema.Struct({}),
+  success: Schema.NullOr(AutopilotSnapshot),
+  error: AutopilotRpcError,
+  stream: true,
+});
+const WsAutopilotReviewRpc = Rpc.make(WS_METHODS.autopilotReview, {
+  payload: AutopilotReviewCommand,
+  success: Schema.Void,
+  error: AutopilotRpcError,
+});
+const WsAutopilotReviewSubscribeRpc = Rpc.make(WS_METHODS.autopilotReviewSubscribe, {
+  payload: Schema.Struct({}),
+  success: Schema.NullOr(AutopilotReviewUpdate),
+  error: AutopilotRpcError,
+  stream: true,
+});
+const WsAutopilotStartRpc = Rpc.make(WS_METHODS.autopilotStart, {
+  payload: AutopilotStart,
+  success: AutopilotSnapshot,
+  error: AutopilotRpcError,
+});
+const WsAutopilotControlRpc = Rpc.make(WS_METHODS.autopilotControl, {
+  payload: AutopilotControl,
+  success: AutopilotSnapshot,
+  error: AutopilotRpcError,
+});
+
 const WsFilesystemGetMetadataRpc = Rpc.make(WS_METHODS.filesystemGetMetadata, {
   payload: FilesystemGetMetadataInput,
   success: FilesystemGetMetadataResult,
@@ -2123,6 +2168,19 @@ const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   payload: FilesystemBrowseInput,
   success: FilesystemBrowseResult,
   error: Schema.Union([FilesystemBrowseError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeBackgroundTasksRpc = Rpc.make(WS_METHODS.subscribeBackgroundTasks, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(BackgroundTaskSnapshot),
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsBackgroundTaskCancelRpc = Rpc.make(WS_METHODS.backgroundTaskCancel, {
+  payload: Schema.Struct({ taskId: Schema.String }),
+  success: Schema.Struct({ applied: Schema.Boolean }),
+  error: EnvironmentAuthorizationError,
 });
 
 const WsWorkspaceEnvironmentGetStatusRpc = Rpc.make(WS_METHODS.workspaceEnvironmentGetStatus, {
@@ -3210,6 +3268,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsMutateRpc,
   WsProjectsImportRpc,
   WsShellOpenInEditorRpc,
+  WsAutopilotSubscribeRpc,
+  WsAutopilotReviewRpc,
+  WsAutopilotReviewSubscribeRpc,
+  WsAutopilotStartRpc,
+  WsAutopilotControlRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,
   WsWorkspaceScanFoldersRpc,
@@ -3217,6 +3280,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceAddTaskFolderRepositoryRpc,
   WsWorkspaceLayoutCommandsRpc,
   WsWorkspaceApproveLayoutCommandsRpc,
+  WsSubscribeBackgroundTasksRpc,
+  WsBackgroundTaskCancelRpc,
   WsWorkspaceEnvironmentGetStatusRpc,
   WsWorkspaceEnvironmentReloadRpc,
   WsWorkspaceEnvironmentApproveRpc,

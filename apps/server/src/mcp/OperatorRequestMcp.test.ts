@@ -512,7 +512,7 @@ it.effect("keeps the operator preview URL in the turn item but out of every MCP 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("agent status by external ID only matches its issuer in the same thread", () =>
+it.effect("lets a live agent withdraw only its thread's own requests, even after a new run", () =>
   Effect.gen(function* () {
     const lookup = { externalId: create.externalId };
     const target = { ...lookup, threadId: ownThread };
@@ -535,6 +535,33 @@ it.effect("agent status by external ID only matches its issuer in the same threa
       const status = yield* call("t3_operator_request_status", selector, caller);
       expect(status.structuredContent).toEqual(agentCard.structuredContent);
     }
+    const requestId = decodeCreated(agentCard.structuredContent).requestId;
+    const operatorId = decodeCreated(operatorCard.structuredContent).requestId;
+    expect(
+      (yield* call("t3_operator_request_cancel", { requestId: operatorId }, caller)).isError,
+    ).toBe(true);
+    const other = { ...caller, thread: { ...caller.thread, threadId: otherThread } };
+    expect(
+      (yield* call("t3_operator_request_cancel", { requestId, threadId: ownThread }, other))
+        .isError,
+    ).toBe(true);
+
+    const nextRun = RunId.make("run:next");
+    const resumed = { ...caller, thread: { ...caller.thread, operatorRequestRunId: nextRun } };
+    const cancel = (scope: McpInvocationScope) =>
+      call("t3_operator_request_cancel", { requestId, reason: "No longer needed" }, scope).pipe(
+        Effect.provideService(ActiveRun, nextRun),
+      );
+    expect((yield* cancel(caller)).isError).toBe(true);
+    expect((yield* cancel(resumed)).structuredContent).toMatchObject({
+      requestId,
+      status: "cancelled",
+      receipt: { status: "cancelled", summary: "No longer needed" },
+    });
+    expect((yield* cancel(resumed)).isError).toBe(true);
+    expect(
+      (yield* call("t3_operator_request_list", { pending: true }, caller)).structuredContent,
+    ).toMatchObject({ requests: [{ requestId: operatorId }] });
   }).pipe(Effect.provide(layerTest)),
 );
 

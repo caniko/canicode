@@ -335,6 +335,7 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { DraftThreadType } from "./chat/DraftThreadType";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -3442,14 +3443,9 @@ export default function ChatView(props: ChatViewProps) {
     latestRunId: activeLatestRun?.runId ?? null,
   });
   const { loop, stopLoop } = useLoopMode({
-    environmentId,
     routeThreadKey,
-    activeThread,
-    isServerThread,
-    latestRun: activeLatestRun,
-    hasPendingRequest: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+    currentRouteThreadKeyRef,
     isSendBusy,
-    isConnecting: phase === "connecting",
     composerRef,
     beginLocalDispatch,
     resetLocalDispatch,
@@ -4159,6 +4155,12 @@ export default function ChatView(props: ChatViewProps) {
                             : undefined
                         }
                       >
+                        {draftId && activeProjectRef && pendingHandoffSelection && (
+                          <DraftThreadType
+                            project={activeProjectRef}
+                            modelSelection={pendingHandoffSelection}
+                          />
+                        )}
                         <DraftHeroHeadline
                           draftId={draftId}
                           activeProjectRef={activeProjectRef}

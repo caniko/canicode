@@ -94,6 +94,123 @@ it.live("rejects changes to a bound wire selection before ACP reconfiguration", 
   ),
 );
 
+it.live(
+  "never falls back to interactive OMP for a missing or instance-supplied read-only launcher",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const instanceId = ProviderInstanceId.make("ohmypi");
+      const threadId = ThreadId.make("isolated");
+      const model = "antigravity/gemini-4-neon";
+      const launcher = `/nix/store/${"a".repeat(32)}-omp-read-only/bin/omp-read-only`;
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId,
+        settings: yield* decodeSettings({}),
+        environment: {
+          HOME: cwd,
+          CANICODE_OMP_READ_ONLY_LAUNCHER: launcher,
+          CANICODE_OMP_READ_ONLY_ROOT: cwd,
+          CANICODE_OMP_SCOPED_LAUNCHER: `/nix/store/${"a".repeat(32)}-omp-scoped/bin/omp-scoped`,
+          CANICODE_OMP_SCOPED_ROOT: cwd,
+        },
+        hostEnvironment: { HOME: cwd },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(cwd))));
+      expect(yield* adapter.readOnlyProfile).toBeUndefined();
+      expect(yield* adapter.scopedProfile).toBeUndefined();
+      const error = yield* Effect.flip(
+        adapter.openSession({
+          providerSessionId: ProviderSessionId.make("isolated-omp"),
+          threadId,
+          modelSelection: { instanceId, model, options: [{ id: "thinking", value: "high" }] },
+          runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd,
+            disableNativeSubagents: true,
+            requireExactModelSelection: true,
+            isolatedDelegation: {
+              version: 1,
+              threadId,
+              projectId: "project",
+              instanceId,
+              cwd,
+              directoryId: "1:2",
+              model,
+              effort: "high",
+              launcher,
+              interactionMode: "default",
+            },
+          }),
+        }),
+      );
+      expect(JSON.stringify(error)).toContain(
+        "Isolated delegation requires a fresh, isolated provider launch",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+);
+
+it.live("refuses Paperclip launches without an isolated launcher or a signed scope", () =>
+  Effect.gen(function* () {
+    const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const instanceId = ProviderInstanceId.make("ohmypi");
+    const sandbox = {
+      permissions: "read_only" as const,
+      authId: "305731b7-89ea-41fc-9ff2-b2f4d3287746",
+    };
+    const launcher = `/nix/store/${"a".repeat(32)}-paperclip-omp/bin/paperclip-omp`;
+    for (const [paperclipSandbox, environment] of [
+      [sandbox, {}],
+      [sandbox, { CANICODE_PAPERCLIP_SANDBOX: "/tmp/paperclip-omp" }],
+      [null, { CANICODE_PAPERCLIP_SANDBOX: launcher }],
+      [sandbox, { CANICODE_PAPERCLIP_SANDBOX: launcher, CANICODE_POLICY_PACK: "pack" }],
+    ] as const) {
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId,
+        settings: yield* decodeSettings({}),
+        environment: { HOME: cwd, ...environment },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(cwd))));
+      const error = yield* Effect.flip(
+        adapter.openSession({
+          providerSessionId: ProviderSessionId.make("omp-paperclip"),
+          threadId: ThreadId.make("omp-paperclip"),
+          modelSelection: { instanceId, model: "openai-codex/gpt-6.3-astra" },
+          runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd,
+            disableNativeSubagents: true,
+            requireExactModelSelection: true,
+            paperclipSandbox,
+          }),
+        }),
+      );
+      expect(JSON.stringify(error)).toContain(
+        "Paperclip requires a fresh, isolated provider launch",
+      );
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ),
+    ),
+  ),
+);
+
 it.live.each(["linux", "win32"] as const)(
   "applies verified borrowed env before private overlays on %s",
   (platform) =>

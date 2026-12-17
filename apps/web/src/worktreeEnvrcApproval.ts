@@ -1,4 +1,7 @@
-import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { msg } from "gt-react";
+import { m } from "./i18n/messages";
+import { toastManager } from "./components/ui/toast";
 import type { WorkspaceEnvironmentSnapshot } from "@t3tools/contracts";
 
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -12,8 +15,7 @@ import {
 type ReviewState =
   | { readonly status: "loading" }
   | { readonly status: "unavailable" }
-  | { readonly status: "review" | "approving"; readonly snapshot: WorkspaceEnvironmentSnapshot }
-  | { readonly status: "approval-failed"; readonly detail: string | null };
+  | { readonly status: "review"; readonly snapshot: WorkspaceEnvironmentSnapshot };
 
 let state: {
   readonly open: boolean;
@@ -41,7 +43,7 @@ export function subscribeWorktreeEnvrcApprovalHost(listener: () => void) {
 }
 
 export function dismissWorktreeEnvrcApproval(id: number) {
-  if (state.open && state.request?.id === id && state.review.status !== "approving") {
+  if (state.open && state.request?.id === id) {
     publish({ ...state, open: false });
   }
 }
@@ -52,7 +54,7 @@ function canReviewAndApprove(target: WorkspaceEnvironmentTarget) {
 }
 
 export async function openWorktreeEnvrcApproval(target: WorkspaceEnvironmentTarget) {
-  if (!canReviewAndApprove(target) || state.review.status === "approving") return;
+  if (!canReviewAndApprove(target)) return;
   const request = { id: ++lastRequestId, target };
   publish({ open: true, request, review: { status: "loading" } });
   const result = await readWorkspaceEnvironmentForReview(target);
@@ -73,7 +75,7 @@ export async function approveReviewedWorktreeEnvrc(id: number) {
   const { target } = request;
   const content = review.snapshot.review;
   if (!content || !canReviewAndApprove(target)) return;
-  publish({ ...state, review: { status: "approving", snapshot: review.snapshot } });
+  dismissWorktreeEnvrcApproval(id);
   const result = await runAtomCommand(
     appAtomRegistry,
     workspaceEnvironment.approveWorkspaceEnvironmentCommand,
@@ -87,13 +89,16 @@ export async function approveReviewedWorktreeEnvrc(id: number) {
     },
     { reportFailure: false },
   );
-  if (result._tag === "Success") {
-    publish({ ...state, open: false, review });
-  } else {
-    const error = squashAtomCommandFailure(result);
-    publish({
-      ...state,
-      review: { status: "approval-failed", detail: error instanceof Error ? error.message : null },
+  if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    toastManager.add({
+      type: "error",
+      title: m(msg("Could not approve .envrc. Review it again before retrying.")),
     });
+  } else if (
+    result._tag === "Success" &&
+    result.value.status === "error" &&
+    !result.value.cancelled
+  ) {
+    toastManager.add({ type: "error", title: m(msg("The workspace environment failed to load.")) });
   }
 }

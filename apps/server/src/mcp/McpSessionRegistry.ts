@@ -23,7 +23,7 @@ export interface McpCredentialRequest {
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
   readonly coordinator?: boolean;
-  readonly toolPolicy?: "wrapped";
+  readonly toolPolicy?: "wrapped" | "scoped-coordinator";
   readonly issueWrappedCredential?: boolean;
   readonly operatorRequestCreateFor?: {
     readonly runId: RunId;
@@ -157,13 +157,16 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         capabilities: new Set<McpInvocationContext.McpCapability>(
           createFor !== undefined
             ? []
-            : [
-                "orchestration",
-                "worktree",
-                "pull-requests",
-                "issues",
-                ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-              ],
+            : request.toolPolicy === "scoped-coordinator"
+              ? ["orchestration"]
+              : [
+                  "orchestration",
+                  "worktree",
+                  "pull-requests",
+                  "issues",
+                  ...(request.capabilities ??
+                    (browserToolsAvailable ? (["preview"] as const) : [])),
+                ],
         ),
         ...(createFor !== undefined
           ? { toolPolicy: "operator-request-create" as const }
@@ -173,7 +176,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         issuedAt: issuedAlive.wallMs,
       };
       const wrappedToken =
-        createFor === undefined && request.issueWrappedCredential
+        createFor === undefined &&
+        request.issueWrappedCredential &&
+        request.toolPolicy !== "scoped-coordinator"
           ? yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie)
           : undefined;
       const wrappedHash = wrappedToken === undefined ? undefined : yield* hashToken(wrappedToken);

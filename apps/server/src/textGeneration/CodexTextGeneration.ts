@@ -74,6 +74,7 @@ const CODEX_THREAD_SOURCE = {
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
+  generateSettlementAdvice: "autopilot_settlement",
   generateTranscriptionPostProcessing: "transcription_post_processing",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
@@ -257,6 +258,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     operation,
     cwd,
     prompt,
+    systemPrompt,
     outputSchema: outputSchemaJson,
     modelSelection,
     attachments,
@@ -355,6 +357,14 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "--skip-git-repo-check",
           "-s",
           "read-only",
+          ...(systemPrompt
+            ? [
+                "--config",
+                `developer_instructions=${yield* encodeJsonForOperation(operation, systemPrompt)}`,
+                "--config",
+                "features.shell_tool=false",
+              ]
+            : []),
           "--model",
           model,
           "--config",

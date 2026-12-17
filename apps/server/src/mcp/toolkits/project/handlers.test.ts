@@ -406,6 +406,19 @@ it.effect("only starts dispatch for a matching, allowed Paperclip admission", ()
     yield* attempt(current, current, {}, undefined, undefined, true);
     const high = { ...current, options: [{ id: "thinking", value: "high" }] };
     const taskSnapshot = "ab".repeat(32);
+    const sandbox = {
+      permissions: "scoped_edit" as const,
+      authId: "9f1a08f2-cf5f-45db-89ab-3b4e18173cb4",
+    };
+    const scoped = yield* attempt(
+      current,
+      current,
+      { taskSnapshot, sandbox },
+      undefined,
+      undefined,
+      true,
+    );
+    expect(scoped.launch?.paperclipPolicy?.sandbox).toEqual(sandbox);
     const implementation = yield* attempt(high, high, { taskSnapshot }, undefined, undefined, true);
     expect(implementation.launch?.paperclipPolicy?.taskSnapshot).toBe(taskSnapshot);
     expect(implementation.launch?.runtimeMode).toBe("approval-required");

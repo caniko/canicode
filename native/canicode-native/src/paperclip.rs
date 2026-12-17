@@ -51,6 +51,7 @@ struct Grant {
     permissions: String,
     receipt: String,
     delegate: bool,
+    effort: Option<String>,
     high_receipt: Option<String>,
 }
 
@@ -110,6 +111,7 @@ struct Route {
     model: String,
     option: String,
     runtime_mode: String,
+    sandbox_efforts: Vec<String>,
     effort: String,
     justified_effort: String,
 }
@@ -138,18 +140,9 @@ impl Policy {
             .options
             .get(&route.option)
             .context("missing effort")?;
-        // A high roster entry is a request, never evidence. It must pass the
-        // same per-run checks as a medium binding with a high exception.
         #[cfg(feature = "policy-openai")]
         let task = self.tasks.get(&request.run_id);
-        #[cfg(feature = "policy-openai")]
-        let requested_high = effort == &route.justified_effort && task.is_some();
-        #[cfg(not(feature = "policy-openai"))]
-        let requested_high = false;
-        ensure!(
-            request.options.len() == 1 && (effort == &route.effort || requested_high),
-            "effort or extra option not admitted by this profile"
-        );
+        ensure!(request.options.len() == 1, "extra option not admitted");
         ensure!(
             request.provider == route.provider || request.provider == "omp",
             "unknown provider"
@@ -185,6 +178,30 @@ impl Policy {
             .iter()
             .filter(|g| g.agent_id == request.agent_id && g.project_id == request.project_id);
         let grant = grants.next().context("project route not commissioned")?;
+        // A sandbox receipt commissions one exact effort. Legacy grants retain their
+        // original profile and separate, task-specific escalation checks.
+        if let Some(commissioned) = &grant.effort {
+            ensure!(
+                !grant.delegate
+                    && route.sandbox_efforts.contains(commissioned)
+                    && effort == commissioned,
+                "effort or delegation not commissioned for this worker"
+            );
+            #[cfg(feature = "policy-openai")]
+            ensure!(
+                task.is_none(),
+                "cannot override a commissioned worker effort"
+            );
+        } else {
+            #[cfg(feature = "policy-openai")]
+            let requested_high = effort == &route.justified_effort && task.is_some();
+            #[cfg(not(feature = "policy-openai"))]
+            let requested_high = false;
+            ensure!(
+                effort == &route.effort || requested_high,
+                "effort not admitted by this profile"
+            );
+        }
         ensure!(
             grants.next().is_none()
                 && !grant.receipt.trim().is_empty()

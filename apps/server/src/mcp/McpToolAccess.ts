@@ -56,6 +56,11 @@ export const isOperatorRequestTool = (name: string): boolean =>
 export function allowsTool(scope: McpInvocationContext.McpInvocationScope, name: string): boolean {
   if (name === "delegate_task" && scope.thread?.subagent && !scope.thread.coordinator) return false;
   switch (scope.toolPolicy) {
+    case "scoped-coordinator":
+      return (
+        scope.thread?.coordinator === true &&
+        ["orchestrator_capabilities", "delegate_task", "task_status", "task_cancel"].includes(name)
+      );
     case "operator-request-create":
       return name === "t3_operator_request";
     case "wrapped":
@@ -207,20 +212,30 @@ export const createsOperatorRequest = <P, A, E, R>(
   );
 
 export const decidesOperatorRequest = <P, A, E, R>(
+  action: "resolve" | "cancel",
   handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
 ) =>
-  createsOperatorRequest<P, A, E | OrchestratorMcpFailure, R>((params, caller) =>
-    caller.scope.thread !== undefined ||
-    caller.scope.client === undefined ||
-    caller.scope.client.linked === true
-      ? Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Deciding an operator request requires a writable operator credential.",
-          }),
-        )
-      : withDispatchModeLimit(caller, handle(params, caller)),
-  );
+  createsOperatorRequest<P, A, E | OrchestratorMcpFailure, R>((params, caller) => {
+    const { thread, client } = caller.scope;
+    if (thread !== undefined) {
+      if (
+        action === "cancel" &&
+        thread.operatorRequestRunId !== undefined &&
+        thread.operatorRequestRunId === caller.caller?.activeRunId
+      ) {
+        return withDispatchModeLimit(caller, handle(params, caller));
+      }
+    } else if (client !== undefined && !client.linked) {
+      return withDispatchModeLimit(caller, handle(params, caller));
+    }
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Only a writable operator can decide requests. Active agents can withdraw their own.",
+      }),
+    );
+  });
 
 const withDispatchModeLimit = Effect.fn("mcp.withDispatchModeLimit")(function* <A, E, R>(
   caller: Caller,

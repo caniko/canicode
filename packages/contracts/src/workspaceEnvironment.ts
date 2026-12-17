@@ -37,6 +37,7 @@ export const WorkspaceEnvironmentSnapshot = Schema.Struct({
   generation: Schema.optional(Schema.String),
   rcPath: Schema.optional(TrimmedNonEmptyString),
   reason: Schema.optional(Schema.String),
+  cancelled: Schema.optional(Schema.Literal(true)),
   resolvedAtMs: Schema.optional(Schema.Int),
   canApprove: Schema.Boolean,
   review: Schema.optional(WorkspaceEnvironmentReview),

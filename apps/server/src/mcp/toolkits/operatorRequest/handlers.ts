@@ -195,6 +195,7 @@ export const layer = Access.toLayer(
         }),
       ),
       t3_operator_request_resolve: Access.decidesOperatorRequest(
+        "resolve",
         (input: typeof OperatorRequestResolveParameters.Type, caller) =>
           requests
             .resolve(
@@ -204,11 +205,12 @@ export const layer = Access.toLayer(
             .pipe(Effect.mapError(requestFailure)),
       ),
       t3_operator_request_cancel: Access.decidesOperatorRequest(
+        "cancel",
         (input: typeof OperatorRequestCancelParameters.Type, caller) =>
           requests
             .cancel(
               { ...input, threadId: input.threadId ?? caller.scope.thread?.threadId },
-              requestScope(caller, "write"),
+              { ...requestScope(caller, "write"), withdrawOwn: caller.scope.thread !== undefined },
             )
             .pipe(Effect.mapError(requestFailure)),
       ),

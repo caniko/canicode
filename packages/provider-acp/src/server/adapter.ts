@@ -2912,7 +2912,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
-  const readMcpContext = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+  const readHostMcpContext = Effect.fnUntraced(function* (threadId: ThreadId | null) {
     const session = threadId === null ? undefined : yield* mcpSessions.read(threadId);
     const commands = yield* resolveCommands(session);
     return acpMcpContext(
@@ -2953,6 +2953,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
+        const sandbox = input.runtimePolicy.paperclipSandbox;
+        const worker = input.runtimePolicy.isolatedDelegation;
+        const isolated = sandbox !== undefined || worker !== undefined;
+        // A worker's private profile advertises only its permitted models, efforts and commands.
+        const {
+          onSessionConfigurationUpdate,
+          onAvailableCommandsUpdate,
+          readChildAgentTranscript,
+          onUrlElicitation,
+        } = isolated ? {} : flavor;
+        const readMcpContext = !isolated
+          ? readHostMcpContext
+          : () => Effect.succeed<AcpMcpContext>({ servers: [], acpServers: [], httpServers: [] });
         const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
         let activeRuntimeCwd = sessionCwd;
         let publishRuntimeCwd: (cwd: string) => Effect.Effect<void> = () => Effect.void;
@@ -3046,6 +3059,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
             ),
           );
+          if (resolution.status === "error" && resolution.cancelled)
+            return yield* EffectAcpErrors.AcpRequestError.internalError(resolution.reason);
           if (resolution.status === "ready") {
             return { baselineGeneration, delta: resolution.delta };
           }
@@ -3127,7 +3142,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         };
         const clientTerminals: AcpClientTerminals | undefined =
-          options.clientTerminals === undefined
+          isolated || options.clientTerminals === undefined
             ? undefined
             : yield* makeAcpClientTerminals({
                 defaultCwd: sessionCwd,
@@ -3320,7 +3335,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const publishSessionConfiguration = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
         ) {
-          const onSessionConfigurationUpdate = flavor.onSessionConfigurationUpdate;
           if (onSessionConfigurationUpdate === undefined) return;
           yield* sessionConfigurationPublishPermit.withPermit(
             Effect.gen(function* () {
@@ -4110,11 +4124,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
               fs: {
-                readTextFile: flavor.clientFileSystem !== undefined,
-                writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
+                readTextFile: !isolated && flavor.clientFileSystem !== undefined,
+                writeTextFile: !isolated && flavor.clientFileSystem?.writeTextFile !== undefined,
               },
               terminal: clientTerminals !== undefined,
-              elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
+              elicitation: { form: {}, ...(onUrlElicitation ? { url: {} } : {}) },
               ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
             },
             clientInfo: { name: "t3-code", version: "0.0.0" },
@@ -5267,7 +5281,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           finalize = false,
           stop?: Deferred.Deferred<void>,
         ) {
-          const read = flavor.readChildAgentTranscript;
+          const read = readChildAgentTranscript;
           if (read === undefined) return;
           yield* subagent.transcriptDrainPermit.withPermit(
             Effect.gen(function* () {
@@ -5668,7 +5682,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           status: OrchestrationV2Subagent["status"],
         ) {
           const incremental =
-            flavor.readChildAgentTranscript !== undefined && subagent.transcriptOffsets.size > 0;
+            readChildAgentTranscript !== undefined && subagent.transcriptOffsets.size > 0;
           const followReplies =
             flavor.readSubagentTranscript !== undefined &&
             (status === "idle" || status === "completed") &&
@@ -5752,7 +5766,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           subagent: ActiveAcpSubagent,
           agentIds: ReadonlyArray<string> | undefined,
         ) {
-          if (agentIds === undefined || flavor.readChildAgentTranscript === undefined) return;
+          if (agentIds === undefined || readChildAgentTranscript === undefined) return;
           let newIds: string[] | undefined;
           for (const id of agentIds) {
             if (!subagent.transcriptOffsets.has(id)) (newIds ??= []).push(id);
@@ -9729,7 +9743,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   return updated;
                 });
-                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
+                yield* onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
               }
               if (
                 notification.update.sessionUpdate === "config_option_update" ||
@@ -9978,7 +9992,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               () => Effect.succeed(request),
               requestContext.requestId,
             );
-          const clientFileSystem = flavor.clientFileSystem;
+          const clientFileSystem = isolated ? undefined : flavor.clientFileSystem;
           if (clientFileSystem !== undefined) {
             const callbackCwd = (policyCwd: string | null) =>
               policyCwd !== null && policyCwd === input.runtimePolicy.cwd
@@ -10000,7 +10014,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               );
             }
           }
-          if (handlerOptions.mcp !== false) {
+          if (!isolated && handlerOptions.mcp !== false) {
             yield* wireAcpRuntimeMcpHandlers(targetRuntime, runtimeMcpBridge);
           }
           if (handlerOptions.terminals !== false) {
@@ -10280,7 +10294,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       nativeResponseAcknowledgement,
                     );
                     const accepted = yield* (
-                      flavor.onUrlElicitation?.({
+                      onUrlElicitation?.({
                         elicitationId,
                         url,
                         message: params.message,
@@ -11651,7 +11665,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             providerTurn: turn,
           });
           const sessionMetadata =
-            flavor.readSessionMetadata === undefined
+            isolated || flavor.readSessionMetadata === undefined
               ? undefined
               : yield* flavor.readSessionMetadata(context.nativeThreadId);
           if (sessionMetadata !== undefined) {
@@ -11743,7 +11757,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     (settledStatus === "completed" || child.task.runId !== context.input.runId) &&
                     (child.awaitingReconciliation ||
                       // A settled result may still be keyed only by a job alias, not a transcript ID.
-                      (flavor.readChildAgentTranscript !== undefined &&
+                      (readChildAgentTranscript !== undefined &&
                         child.childSessionId === null &&
                         child.transcriptOffsets.size === 0)),
                 )
@@ -12049,7 +12063,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           sessionId: string,
         ) {
-          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const mcpSession = isolated ? undefined : yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
@@ -12541,12 +12555,34 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 detail: "The ACP runtime was not opened with native subagents disabled.",
               });
             }
+            const requestedSandbox = turnInput.runtimePolicy.paperclipSandbox;
+            const requestedWorker = turnInput.runtimePolicy.isolatedDelegation;
+            if (
+              sandbox?.authId !== requestedSandbox?.authId ||
+              sandbox?.permissions !== requestedSandbox?.permissions ||
+              requestedSandbox === null ||
+              !Equal.equals(worker, requestedWorker) ||
+              (worker &&
+                (worker.threadId !== turnInput.threadId ||
+                  worker.model !== turnInput.modelSelection.model ||
+                  worker.effort !==
+                    turnInput.modelSelection.options?.find(({ id }) => id === "thinking")?.value ||
+                  worker.interactionMode !== turnInput.runtimePolicy.interactionMode ||
+                  turnInput.runtimePolicy.runtimeMode !==
+                    ProviderAdapter.isolatedDelegationRuntimeMode(worker))) ||
+              (isolated && turnInput.runtimePolicy.cwd !== sessionCwd)
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: "The ACP session does not match the admitted worker.",
+              });
+            }
             useProviderThreadIdentity(turnInput.providerThread);
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
             const refreshMcp =
-              flavor.refreshRunMcpOnTurnStart === true
+              !isolated && flavor.refreshRunMcpOnTurnStart === true
                 ? turnInput.refreshRunMcpCredential
                 : undefined;
             if (refreshMcp !== undefined) yield* refreshMcp;
@@ -13430,7 +13466,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           get providerSession() {
             return providerSession;
           },
-          canResumeAfterRestart: canLoadSession || canResumeSession,
+          // Isolated OMP workers keep their native session store on a private tmpfs.
+          canResumeAfterRestart: worker === undefined && (canLoadSession || canResumeSession),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           ...(flavor.getModelContextWindow === undefined
             ? {}
@@ -13828,7 +13865,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 ),
               ),
           ),
-          ...(flavor.stopSubagent === undefined
+          ...(isolated || flavor.stopSubagent === undefined
             ? {}
             : {
                 stopSubagent: Effect.fn("AcpAdapterV2.stopSubagent")(function* (

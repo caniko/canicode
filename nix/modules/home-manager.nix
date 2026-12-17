@@ -5,6 +5,7 @@
   ...
 }: let
   cfg = config.programs.canicode;
+  autopilot = import ./autopilot.nix {inherit lib;};
   inherit (pkgs.stdenv.hostPlatform) system isLinux;
   packages = self.packages.${system};
   desktopItem = import ../desktop-item.nix {
@@ -53,6 +54,7 @@
   wireguardEnvironment = lib.optionalAttrs (cfg.wireguard.interface != null) {
     CANICODE_WG_INTERFACE = cfg.wireguard.interface;
   };
+  autopilotEnvironment = autopilot.environment cfg.autopilot;
   workspaceEnvironment =
     lib.optionalAttrs (cfg.worktreesDirectory != null) {
       CANICODE_WORKTREES_DIRECTORY = cfg.worktreesDirectory;
@@ -83,6 +85,7 @@ in {
 
   options.programs.canicode = {
     enable = lib.mkEnableOption "Canicode";
+    autopilot = autopilot.options;
     package = lib.mkOption {
       type = lib.types.package;
       default = packages.canicode-cli;
@@ -258,6 +261,8 @@ in {
         }
       ];
       home.packages = [cfg.package] ++ lib.optional cfg.installDesktop cfg.desktopPackage;
+      # The JSON may contain shell syntax, quotes or backslashes from the prompt.
+      home.sessionVariablesExtra = lib.concatStringsSep "\n" (lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") autopilotEnvironment);
       home.sessionVariables =
         privacyEnvironment
         // previewEnvironment
@@ -313,6 +318,7 @@ in {
             // {CANICODE_HOME = serviceHome;}
             // lib.optionalAttrs socketActivation {CANICODE_SYSTEMD_SOCKET = "1";}
             // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) workspaceEnvironment
+            // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) autopilotEnvironment
             // lib.mapAttrs (_: lib.replaceStrings ["%"] ["%%"]) placementEnvironment
             // wireguardEnvironment
             // lib.optionalAttrs (cfg.wireguard.trustedCidrs != []) {

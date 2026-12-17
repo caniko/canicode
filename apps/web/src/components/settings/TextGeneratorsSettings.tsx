@@ -254,6 +254,8 @@ const TASKS = [
     label: msg("Commit messages, pull requests, and branch names"),
   },
   { key: "speechPostProcessingModelSelection", label: msg("Voice transcript cleanup") },
+  { key: "autopilotOrchestratorModelSelection", label: msg("Orchestrator model") },
+  { key: "autopilotSuborchestratorModelSelection", label: msg("Suborchestrator model") },
 ] as const;
 
 /**
@@ -549,8 +551,11 @@ function TextGenerationTaskPicker({
   const settings = useEnvironmentSettings(environmentId);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const own = settings[settingKey];
-  // Source control and voice follow the text generation model until they get their own.
-  const selection = own ?? settings.textGenerationModelSelection;
+  const sub = settingKey === "autopilotSuborchestratorModelSelection";
+  const selection =
+    own ??
+    (sub ? settings.autopilotOrchestratorModelSelection : null) ??
+    settings.textGenerationModelSelection;
   const targets = useTextGenerationTargets({
     environmentId,
     settings,
@@ -593,7 +598,7 @@ function TextGenerationTaskPicker({
           </span>
         ) : own === null ? (
           <span className="text-xs text-muted-foreground">
-            <T>Follows the text generation model</T>
+            {sub ? <T>Same as orchestrator</T> : <T>Follows the text generation model</T>}
           </span>
         ) : null}
       </div>

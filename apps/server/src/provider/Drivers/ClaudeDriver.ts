@@ -1429,6 +1429,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           return { timedOut: true as const };
         }
         const resolution = maybeResolution.value;
+        if (resolution?.status === "error" && resolution.cancelled) {
+          if (mode === "staleCheck") return { timedOut: true as const };
+          return { timedOut: true as const, cancelled: resolution.reason };
+        }
         if (resolution === undefined) {
           direnvStateKey = "error";
         } else if (resolution.status === "ready") {
@@ -1617,7 +1621,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             return yield* new ProviderDriverError({
               driver: DRIVER_KIND,
               instanceId,
-              detail: "Timed out resolving workspace directory for Claude discovery.",
+              detail:
+                "cancelled" in workspaceState
+                  ? workspaceState.cancelled
+                  : "Timed out resolving workspace directory for Claude discovery.",
             });
           }
           if (workspaceState.physicalDrifted) {

@@ -22,6 +22,7 @@ import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+import { ThreadOutstandingInputs } from "./ThreadOutstandingInputs";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
@@ -243,6 +244,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 onUpdateScript={props.onUpdateProjectScript}
                 onDeleteScript={props.onDeleteProjectScript}
               />
+            ) : null,
+          outstandingInputs:
+            visible.outstandingInputs && props.isServerThread && !props.draftId ? (
+              <ThreadOutstandingInputs {...activeThreadRef} />
             ) : null,
           branch:
             show.branch || show.pullRequests ? (

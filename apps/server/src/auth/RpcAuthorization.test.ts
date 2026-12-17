@@ -42,6 +42,24 @@ import {
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
+  it("keeps shift control out of read-only sessions", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.autopilotSubscribe)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.autopilotStart)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.autopilotControl)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.autopilotReview)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.autopilotReviewSubscribe)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("places operator requests behind standard orchestration scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.operatorRequestsListPending)).toBe(
       AuthOrchestrationReadScope,

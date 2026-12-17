@@ -376,6 +376,8 @@ const launchThread = (requiresAdmission: boolean) =>
               (launched.paperclipPolicy.canDelegate === true) !==
                 (admission.canDelegate === true) ||
               launched.paperclipPolicy.taskSnapshot !== admission.taskSnapshot ||
+              launched.paperclipPolicy.sandbox?.permissions !== admission.sandbox?.permissions ||
+              launched.paperclipPolicy.sandbox?.authId !== admission.sandbox?.authId ||
               !Paperclip.matchesPrimary(admission, launched.paperclipPolicy.primary, {
                 driverKind,
               }) ||
@@ -740,6 +742,7 @@ const launchThread = (requiresAdmission: boolean) =>
                   workspaceRoot: admission.workspaceRoot,
                   primary: modelSelection,
                   ...(admission.canDelegate === true ? { canDelegate: true } : {}),
+                  ...(admission.sandbox === undefined ? {} : { sandbox: admission.sandbox }),
                   ...(admission.taskSnapshot === undefined
                     ? {}
                     : { taskSnapshot: admission.taskSnapshot }),

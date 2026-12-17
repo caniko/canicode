@@ -54,6 +54,7 @@ export const makeOhMyPiTextGeneration = Effect.fn("makeOhMyPiTextGeneration")(fu
       const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
       const args = [
         ...OMP_PRINT_ARGS,
+        ...(request.systemPrompt ? ["--system-prompt", request.systemPrompt] : []),
         ...(modelSelection.model === "default" ? [] : ["--model", modelSelection.model]),
         ...(thinking === undefined ? [] : ["--thinking", thinking]),
       ];

@@ -1,4 +1,12 @@
-import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import {
+  isRuntimeModeAbove,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2StoredEvent,
+} from "@t3tools/contracts";
+import {
+  IsolatedDelegation,
+  isolatedDelegationRuntimeMode,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { CanicodeNativeClient } from "../native/CanicodeNativeClient.ts";
@@ -57,6 +65,7 @@ const decodeChild = Schema.decodeEffect(
       effort: Schema.String,
       grant: Schema.NullOr(Schema.String),
       scope: writeScope,
+      worker: Schema.optionalKey(IsolatedDelegation),
       permissions: Schema.String,
       capability: Schema.String,
       request: Schema.Unknown,
@@ -89,18 +98,63 @@ const decodeSetupDispositions = Schema.decodeEffect(
 export const checkpointRequired = (message: string) =>
   /\b(?:HARD_)?CHECKPOINT_REQUIRED\b/.test(message);
 
+function matchesScope(scope: Child["scope"], worker: IsolatedDelegation, role: Role) {
+  const binding = worker.scope;
+  if (binding && binding.role !== role) return false;
+  if (scope.isolation === "read_only")
+    return !scope.paths.length && !binding?.mounts.length && role !== "coordinator";
+  return (
+    scope.isolation === "shared_workspace" &&
+    role !== "reviewer" &&
+    scope.paths.length > 0 &&
+    binding?.mounts.length === scope.paths.length &&
+    binding.mounts.every(({ path }, i) => path === scope.paths[i] && path !== ".")
+  );
+}
+
+function withinParent(parent: IsolatedDelegation, child: Child) {
+  const worker = child.worker;
+  const scope = parent.scope;
+  return (
+    scope?.role === "coordinator" &&
+    worker?.scope !== undefined &&
+    worker.projectId === parent.projectId &&
+    worker.cwd === parent.cwd &&
+    worker.directoryId === parent.directoryId &&
+    worker.instanceId === parent.instanceId &&
+    worker.model === parent.model &&
+    worker.launcher === parent.launcher &&
+    !isRuntimeModeAbove(
+      isolatedDelegationRuntimeMode(worker),
+      isolatedDelegationRuntimeMode(parent),
+    ) &&
+    worker.scope.mounts.every(({ path }) =>
+      scope.mounts.some((root) => path === root.path || path.startsWith(`${root.path}/`)),
+    )
+  );
+}
+
 function validateChildren(role: Role, children: readonly Child[]) {
   if (role !== "main" && role !== "coordinator") return "DELEGATION_DENIED";
   if (!children.length || children.length > 32) return "INVALID_BATCH";
   const keys = new Set<string>();
-  const sharedPaths = new Map<string, string>();
-  let coordinator = role === "coordinator";
+  const sharedPaths: { path: string; owner: Child }[] = [];
   for (const child of children) {
-    if (role === "coordinator" && child.role !== "leaf") return "DELEGATION_DENIED";
+    if (
+      role === "coordinator" &&
+      child.role !== "leaf" &&
+      !(child.role === "reviewer" && child.scope.isolation === "read_only" && child.worker?.scope)
+    )
+      return "DELEGATION_DENIED";
+    if (
+      child.worker &&
+      (!matchesScope(child.scope, child.worker, child.role) ||
+        child.worker.threadId !== child.id ||
+        child.permissions !== digest({ scope: child.scope, worker: child.worker }))
+    )
+      return "WRITE_SCOPE_UNSUPPORTED";
     if (!child.key.trim() || keys.has(child.key)) return "INVALID_CHILD";
     keys.add(child.key);
-    if (child.role === "coordinator" && coordinator) return "DELEGATION_DENIED";
-    coordinator ||= child.role === "coordinator";
     if (
       !child.route.trim() ||
       !["low", "medium", "high", "xhigh", "max", "persistent"].includes(child.effort)
@@ -121,9 +175,17 @@ function validateChildren(role: Role, children: readonly Child[]) {
       )
         return "INVALID_WRITE_SCOPE";
       if (child.scope.isolation !== "shared_workspace") continue;
-      for (const [other, key] of sharedPaths) {
+      for (const { path: other, owner } of sharedPaths) {
+        // An unbound workspace may overlap any checkout. Only a pair of
+        // distinct, pinned directory identities proves the paths are disjoint.
         if (
-          key !== child.key &&
+          owner.worker?.directoryId &&
+          child.worker?.directoryId &&
+          owner.worker.directoryId !== child.worker.directoryId
+        )
+          continue;
+        if (
+          owner.key !== child.key &&
           (path === "." ||
             other === "." ||
             path === other ||
@@ -132,7 +194,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
         )
           return "WRITE_SCOPE_CONFLICT";
       }
-      sharedPaths.set(path, child.key);
+      sharedPaths.push({ path, owner: child });
     }
   }
   return null;
@@ -141,6 +203,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
 export class CoreSink {
   readonly ledger;
   readonly checkDelegatedRuntime;
+  readonly hasRestrictedScope;
   readonly recordUsage;
   readonly policy;
   readonly reserve;
@@ -193,21 +256,55 @@ export class CoreSink {
       );
     const pack = policySink(sql, db, native);
     this.policy = pack;
+    // Completion may release the lease before its checkpoint effect runs.
+    this.hasRestrictedScope = Effect.fn("Core.hasRestrictedScope")(function* (thread: string) {
+      const [row] = yield* sql<{ write_scope_json: string }>`
+        SELECT w.write_scope_json FROM core_task t JOIN core_work_item w USING(work_item_id)
+        WHERE t.task_id=${thread} AND t.role!='main'`;
+      return (
+        row !== undefined &&
+        !isUnrestrictedWriteScope(yield* decodeWriteScope(row.write_scope_json))
+      );
+    });
     // Queued or resumed children may have been admitted by an older server.
     // A fenced task must not be mistaken for an ordinary, unscoped thread.
-    this.checkDelegatedRuntime = Effect.fn("Core.checkDelegatedRuntime")(function* (
-      thread: string,
-    ) {
-      const [binding] = yield* sql<{ current: number; write_scope_json: string }>`
-        SELECT w.write_scope_json,
+    const checkRuntime = Effect.fn("Core.checkDelegatedRuntime")(function* (thread: string) {
+      const [binding] = yield* sql<{
+        current: number;
+        role: Role;
+        write_scope_json: string;
+        payload_json: string | null;
+        has_worker: number;
+        permission_snapshot_ref: string;
+      }>`
+        SELECT w.write_scope_json, t.role, t.permission_snapshot_ref,
+          CASE WHEN o.state='acknowledged' THEN o.payload_json END AS payload_json,
+          (json_type(o.payload_json, '$.worker') IS NOT NULL OR
+           json_type(o.payload_json, '$.readOnly') IS NOT NULL) AS has_worker,
           (w.active_task_id=t.task_id AND w.lease_epoch=t.lease_epoch) AS current
         FROM core_task t JOIN core_work_item w USING(work_item_id)
+        LEFT JOIN core_outbox o ON o.action_key='launch:' || t.task_id
         WHERE t.task_id=${thread} AND t.role!='main'`;
       if (!binding) return;
       if (!binding.current) return yield* denied("STALE_OWNER");
-      if (!isUnrestrictedWriteScope(yield* decodeWriteScope(binding.write_scope_json)))
+      const scope = yield* decodeWriteScope(binding.write_scope_json);
+      if (isUnrestrictedWriteScope(scope) && !binding.has_worker) return;
+      if (!binding.payload_json) return yield* denied("WRITE_SCOPE_UNSUPPORTED");
+      const child = yield* decodeChild(binding.payload_json);
+      const worker = child.worker;
+      if (
+        !worker ||
+        child.role !== binding.role ||
+        !matchesScope(scope, worker, binding.role) ||
+        child.id !== thread ||
+        worker.threadId !== thread ||
+        digest(child.scope) !== digest(scope) ||
+        digest({ scope, worker }) !== binding.permission_snapshot_ref
+      )
         return yield* denied("WRITE_SCOPE_UNSUPPORTED");
+      return worker;
     });
+    this.checkDelegatedRuntime = checkRuntime;
     const context = Effect.fn("Core.context")(function* (thread: string) {
       const task = yield* db.task(thread);
       return {
@@ -224,9 +321,14 @@ export class CoreSink {
       profiles: object = {},
       permissions: object = {},
       admission?: object,
+      checkoutIds?: Readonly<Record<string, string>>,
     ) {
       const { owner, role } = yield* context(thread);
-      const state = { depth: role === "main" ? 0 : role === "coordinator" ? 1 : 2, ...data };
+      const state = {
+        depth: role === "main" ? 0 : role === "coordinator" ? 1 : 2,
+        ...data,
+        ...(checkoutIds && { checkout_ids: checkoutIds }),
+      };
       const snapshots = {
         [digest(profiles)]: profiles,
         [digest(permissions)]: permissions,
@@ -292,6 +394,14 @@ export class CoreSink {
     });
     const reserve = Effect.fn("Core.reserve")(function* (batch: Batch) {
       const { owner, role } = yield* context(batch.parent);
+      const parent = role === "coordinator" ? yield* checkRuntime(batch.parent) : undefined;
+      if (
+        role === "coordinator" &&
+        batch.children.some((c) =>
+          parent ? !withinParent(parent, c) : c.role !== "leaf" || !!c.worker,
+        )
+      )
+        return yield* denied("DELEGATION_DENIED");
       const problem = validateChildren(role, batch.children);
       if (problem) return yield* denied(problem);
       const permissions = batch.children.map((c) => c.permissions);
@@ -301,7 +411,12 @@ export class CoreSink {
           {
             capability_id: c.capability,
             route_id: c.route,
-            allowed_roles: role === "coordinator" ? ["leaf"] : ["leaf", "reviewer", "coordinator"],
+            allowed_roles:
+              role !== "coordinator"
+                ? ["leaf", "reviewer", "coordinator"]
+                : parent
+                  ? ["leaf", "reviewer"]
+                  : ["leaf"],
             allowed_efforts: [c.effort],
             tier_class: "standard",
             requires_grant: ["max", "persistent"].includes(c.effort),
@@ -345,10 +460,19 @@ export class CoreSink {
         batch.children.some((c) => c.admission)
           ? Object.fromEntries(batch.children.map((c) => [c.key, c.admission]))
           : undefined,
+        batch.children.some((c) => c.worker?.scope)
+          ? Object.fromEntries(
+              batch.children.flatMap((c) =>
+                c.worker?.scope ? [[c.key, c.worker.directoryId]] : [],
+              ),
+            )
+          : undefined,
       );
       const outcome = yield* sql.withTransaction(
         Effect.gen(function* () {
           if ((yield* db.root(batch.parent, batch.revision, batch.parent)) !== owner)
+            return "STALE_OWNER";
+          if (parent && digest(yield* checkRuntime(batch.parent)) !== digest(parent))
             return "STALE_OWNER";
           yield* hook.audit;
           if (hook.result.decision !== "allow") return hook.result.code;
@@ -358,12 +482,19 @@ export class CoreSink {
           yield* sql`INSERT INTO core_group(group_id,objective_id,dispatch_key,request_sha256,state,wake_policy,deadline_at)
           VALUES(${batch.id},${owner},${batch.id},${digest(batch)},'reserved',${req.wake_policy},${DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }))})`;
           for (const c of batch.children) {
-            if (
-              c.role === "coordinator" &&
-              (yield* sql`SELECT 1 FROM core_task WHERE parent_task_id=${batch.parent} AND role='coordinator'`)
-                .length
-            )
-              return yield* denied("DELEGATION_DENIED");
+            if (c.role === "coordinator") {
+              // Include reservations made earlier in this transaction as well as prior batches.
+              const prior = yield* sql`
+                SELECT 1 FROM core_task t LEFT JOIN core_outbox o ON o.action_key='launch:' || t.task_id
+                WHERE t.parent_task_id=${batch.parent} AND t.role='coordinator' AND (
+                  ${c.worker?.directoryId ?? null} IS NULL OR
+                  json_extract(o.payload_json, '$.worker.scope.role') IS NOT 'coordinator' OR
+                  (t.state NOT IN ('completed','failed','cancelled','blocked') AND
+                    (json_extract(o.payload_json, '$.worker.directoryId') = ${c.worker?.directoryId ?? null} OR
+                     json_extract(o.payload_json, '$.worker.projectId') = ${c.worker?.projectId ?? null}))
+                ) LIMIT 1`;
+              if (prior.length) return yield* denied("DELEGATION_DENIED");
+            }
             const grant = yield* db.authorize(owner, batch.parent, c);
             yield* sql`INSERT INTO core_work_item(work_item_id,objective_id,group_id,child_key,state,active_task_id,write_scope_json) VALUES(${c.id},${owner},${batch.id},${c.key},'reserved',${c.id},${encode(c.scope)})`;
             yield* sql`INSERT INTO core_task(task_id,work_item_id,parent_task_id,role,model_route,effort_level,effort_grant_id,persistent_run_id,authorization_expiry,tier_class,execution_profile_ref,state,lease_epoch,policy_pack_id,policy_version,capability_snapshot_ref,permission_snapshot_ref)

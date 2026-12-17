@@ -1033,9 +1033,13 @@ function useChatMarkdownState(
         findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
       });
     const isAppBundle = isMacOS && fileLinkMeta.filePath.endsWith(".app");
+    const mediaType = mediaMimeTypeFromExtension(
+      fileLinkMeta.basename.slice(fileLinkMeta.basename.lastIndexOf(".")),
+    );
     const canOpenDefault =
       isLinuxDesktop &&
       canUseShellActions &&
+      !(threadRef && mediaType?.startsWith("image/")) &&
       (isPosixAbsolutePath(fileLinkMeta.filePath) || fileLinkMeta.filePath.startsWith("~/"));
     const openWithSystem =
       environmentId !== null &&
@@ -1055,13 +1059,9 @@ function useChatMarkdownState(
         : undefined;
     const canOpenApp = isAppBundle && openWithSystem !== undefined;
     const mediaPath = mediaSource ?? fileLinkMeta.filePath;
-    const canPreviewMedia =
-      mediaMimeTypeFromExtension(
-        fileLinkMeta.basename.slice(fileLinkMeta.basename.lastIndexOf(".")),
-      ) !== null;
     const panelPath =
       fileLinkMeta.workspaceRelativePath ??
-      (!canPreviewMedia && isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
+      (mediaType === null && isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
 
     return (
       <MarkdownFileLink
@@ -1108,7 +1108,7 @@ function useChatMarkdownState(
         }
         onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
         onOpenMedia={
-          threadRef && canPreviewMedia
+          threadRef && mediaType !== null
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
             : undefined
         }

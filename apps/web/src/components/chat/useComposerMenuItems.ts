@@ -71,6 +71,7 @@ export function useComposerMenuItems({
   linkedEnvironments,
   gitCwd,
   activeThreadId,
+  autopilotOwned,
   pullRequestProjectId,
   pullRequestRepository,
   threadPullRequests,
@@ -91,6 +92,7 @@ export function useComposerMenuItems({
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly gitCwd: string | null;
   readonly activeThreadId: ThreadId | null;
+  readonly autopilotOwned?: boolean;
   readonly pullRequestProjectId: ProjectId | null;
   readonly pullRequestRepository: string | null;
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
@@ -274,13 +276,17 @@ export function useComposerMenuItems({
           label: "/model",
           description: gt`Switch response model for this thread`,
         },
-        {
-          id: "slash:loop",
-          type: "slash-command",
-          command: "loop",
-          label: "/loop",
-          description: gt`Toggle looping or use /loop N to set runs remaining`,
-        },
+        ...(autopilotOwned
+          ? []
+          : ([
+              {
+                id: "slash:loop",
+                type: "slash-command",
+                command: "loop",
+                label: "/loop",
+                description: gt`Toggle looping or use /loop N to set runs remaining`,
+              },
+            ] as const)),
         ...(sideChatAvailable
           ? ([
               {

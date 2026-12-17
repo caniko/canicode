@@ -671,9 +671,15 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
   ) {
-    yield* (yield* eventSink.core)
+    const worker = yield* (yield* eventSink.core)
       .checkDelegatedRuntime(threadId)
       .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+    if (worker)
+      return yield* mapError(
+        input,
+        "provision-worktree",
+        threadId,
+      )("Read-only workers cannot provision workspaces.");
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
       Effect.flatMap(
@@ -1029,7 +1035,7 @@ const make = Effect.gen(function* () {
         const providerRoot =
           taskFolder?.repositories.find((repository) => repository.worktreePath === cwd)
             ?.repositoryPath ?? project.workspaceRoot;
-        yield* (
+        const resolution = yield* (
           createdWorktreePath === cwd ? workspaceEnvironment.invalidate(cwd) : Effect.void
         ).pipe(
           Effect.andThen(
@@ -1047,6 +1053,8 @@ const make = Effect.gen(function* () {
             () => Effect.void,
           ),
         );
+        if (resolution && resolution.status === "error" && resolution.cancelled)
+          return yield* Effect.interrupt;
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
@@ -1875,6 +1883,8 @@ const make = Effect.gen(function* () {
             committedPolicy.projectUpdatedAt !== admission.projectUpdatedAt ||
             committedPolicy.workspaceRoot !== admission.workspaceRoot ||
             committedPolicy.taskSnapshot !== admission.taskSnapshot ||
+            committedPolicy.sandbox?.permissions !== admission.sandbox?.permissions ||
+            committedPolicy.sandbox?.authId !== admission.sandbox?.authId ||
             (committedPolicy.canDelegate === true) !== (admission.canDelegate === true) ||
             !modelSelectionsEqual(committedPolicy.primary, admission.primary) ||
             !Paperclip.allowedThreadSelection(committedThread, input.modelSelection, {

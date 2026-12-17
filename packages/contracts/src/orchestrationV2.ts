@@ -569,6 +569,11 @@ export const PaperclipTaskSnapshot = Schema.String.check(
   Schema.isMaxLength(64),
 );
 
+export const PaperclipSandbox = Schema.Struct({
+  permissions: Schema.Literals(["read_only", "scoped_edit"]),
+  authId: Schema.String.check(Schema.isUUID(4)),
+});
+
 /** Server-stamped provenance retained across retries and restarts. */
 export const OrchestrationV2PaperclipPolicy = Schema.Struct({
   rootThreadId: ThreadId,
@@ -578,6 +583,7 @@ export const OrchestrationV2PaperclipPolicy = Schema.Struct({
   primary: ModelSelection,
   canDelegate: Schema.optional(Schema.Boolean),
   taskSnapshot: Schema.optional(PaperclipTaskSnapshot),
+  sandbox: Schema.optional(PaperclipSandbox),
 });
 export type OrchestrationV2PaperclipPolicy = typeof OrchestrationV2PaperclipPolicy.Type;
 
@@ -586,6 +592,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   id: ThreadId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
+  threadKind: Schema.optional(Schema.Literal("autopilot")),
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -934,6 +941,7 @@ export const OrchestrationV2Run = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
+  autopilotShiftId: Schema.optional(Schema.String),
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -2637,6 +2645,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
+  threadKind: OrchestrationV2AppThread.fields.threadKind,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -3573,6 +3582,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     projectId: ProjectId,
     title: TrimmedNonEmptyString,
+    threadKind: OrchestrationV2AppThread.fields.threadKind,
     tags: Schema.optional(Schema.Array(ThreadTag)),
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,

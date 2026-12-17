@@ -321,6 +321,10 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
         return { timedOut: true as const };
       }
       const resolution = maybeResolution.value;
+      if (resolution?.status === "error" && resolution.cancelled) {
+        if (mode === "staleCheck") return { timedOut: true as const };
+        return { timedOut: true as const, cancelled: resolution.reason };
+      }
       // R56 + R63 + R68: Re-resolve the physical directory snapshot (path + POSIX dev:ino) under a
       // bounded deadline AFTER awaiting direnv so symlink retargets AND same-path directory swaps
       // are detected as drifted without hanging.
@@ -412,7 +416,10 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
                 return yield* new ProviderDriverError({
                   driver: DRIVER_KIND,
                   instanceId,
-                  detail: "Timed out resolving workspace directory for Pi discovery.",
+                  detail:
+                    "cancelled" in workspaceState
+                      ? workspaceState.cancelled
+                      : "Timed out resolving workspace directory for Pi discovery.",
                 });
               }
               if (workspaceState.drifted) {

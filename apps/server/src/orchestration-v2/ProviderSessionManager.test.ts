@@ -2693,6 +2693,43 @@ it.effect(
     }),
 );
 
+it.effect.each(["read_only", "scoped_edit"] as const)(
+  "keeps host MCP credentials out of %s Paperclip sessions",
+  (permissions) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const threadId = ThreadId.make("thread:paperclip");
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: {
+            ...runtimePolicy,
+            runtimeMode: "approval-required",
+            disableNativeSubagents: true,
+            requireExactModelSelection: true,
+            paperclipSandbox: { permissions, authId: "305731b7-89ea-41fc-9ff2-b2f4d3287746" },
+          },
+        });
+        assert.isUndefined(yield* mcpSessions.read(threadId));
+        yield* manager.close(providerSessionId);
+      }).pipe(Effect.provide(layerTest({ state })));
+    }),
+);
+
 it.effect.each([{ relationshipToParent: "subagent", subagent: true }] as const)(
   "ProviderSessionManagerV2 marks MCP credentials of delegated children ($relationshipToParent)",
   ({ relationshipToParent, subagent }) =>

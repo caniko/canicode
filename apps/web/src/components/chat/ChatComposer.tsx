@@ -332,6 +332,7 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { applyLoopSlashCommand } from "./loopModeStore";
+import { useAutopilotOwnership } from "../../state/autopilot";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -714,8 +715,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isEditingQueuedMessage = editingQueuedAttachments !== null;
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
+  const autopilotOwned = useAutopilotOwnership(environmentId, activeThreadId) === "owned";
   const interactionMode = composerDraft?.interactionMode ?? activeThread?.interactionMode;
   const toggleInteractionMode = useStableCallback(() => {
+    if (autopilotOwned) return;
     const store = useComposerDraftStore.getState();
     const mode =
       store.getComposerDraft(composerDraftTarget)?.interactionMode ?? activeThread?.interactionMode;
@@ -1310,6 +1313,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     linkedEnvironments,
     gitCwd,
     activeThreadId,
+    autopilotOwned,
     pullRequestProjectId,
     pullRequestRepository,
     threadPullRequests,
@@ -2220,6 +2224,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.command === "loop") {
+        if (autopilotOwned) return;
         const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
           expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
         });
@@ -2902,7 +2907,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}
         planModeActive={interactionMode === "plan"}
+        autopilotOwned={autopilotOwned}
         onTogglePlanMode={
+          !autopilotOwned &&
           selectedProvider === "ohmypi" &&
           multipleModelSelections === null &&
           !isEditingQueuedMessage

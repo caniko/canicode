@@ -24,6 +24,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { usePendingOperatorRequestCount } from "../../state/operatorRequests";
+import { BackgroundTasksEntry } from "../BackgroundTasksEntry";
 import { CanicodeMark } from "../CanicodeMark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -341,6 +342,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           ) : null}
         </>
       )}
+      <BackgroundTasksEntry />
       {pathname !== "/operator-requests" && <SidebarOperatorRequestsEntry />}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />

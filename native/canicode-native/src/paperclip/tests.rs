@@ -74,6 +74,22 @@ fn grants_never_widen_permissions_or_delegate_a_review() {
 }
 
 #[test]
+fn sandbox_receipts_bind_each_agent_to_one_effort() {
+    let (mut policy, mut req) = fixture();
+    for (index, agent, expected) in [(0, "automation", "xhigh"), (1, "implementation", "high")] {
+        policy.qualifications[index].effort = Some(expected.into());
+        policy.qualifications[index].delegate = false;
+        req.agent_id = agent.into();
+        for effort in ["medium", "high", "xhigh", "max"] {
+            req.options.insert("thinking".into(), effort.into());
+            assert_eq!(policy.decide(&req).is_ok(), effort == expected);
+        }
+        policy.qualifications[index].effort = Some("max".into());
+        assert!(policy.decide(&req).is_err());
+    }
+}
+
+#[test]
 fn rejects_old_models_extra_options_modes_and_unjustified_effort() {
     let (policy, mut req) = fixture();
     for effort in ["xhigh", "max", "extra", "high", "low", "persistent", "off"] {

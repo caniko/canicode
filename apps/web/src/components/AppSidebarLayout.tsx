@@ -43,6 +43,7 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe, SidebarOperatorRequestsEntry } from "./sidebar/SidebarChrome";
+import { BackgroundTasksEntry } from "./BackgroundTasksEntry";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
@@ -414,6 +415,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
           side="bottom"
         />
       ) : null}
+      {showSidebar && !isSidebarVisible && <BackgroundTasksEntry />}
       {showSidebar && !isSidebarVisible && <SidebarOperatorRequestsEntry collapsed />}
     </div>
   );

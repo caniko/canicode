@@ -149,10 +149,25 @@ any file the server's OS user can read (for example, artifacts an agent writes i
 or a folder a worktree links in from outside it). Writes stay inside the workspace root, symlinks
 included; see [`WorkspaceFileSystem.ts`](../../apps/server/src/workspace/WorkspaceFileSystem.ts).
 
-`delegate_task` rejects read-only and path-limited write scopes before dispatch. No current
-adapter enforces those limits across provider tools, subprocesses and MCP. Plan mode and
-approval prompts do not establish read-only access. Recheck stored delegations before workspace
-preparation and session attachment: queued work can outlive the server that admitted it.
+For local projects, `delegate_task` accepts `writeScope: {isolation: "read_only", paths: []}`
+on models that advertise `readOnlyDelegation` or `scopedDelegation`. The host must provide a
+private OMP launcher and an allowed project root. Plan mode, approval prompts and separate
+worktrees do not enforce read-only access.
+
+`scopedDelegation` also accepts `shared_workspace` with existing, project-relative files or
+directories. Only implementation workers can write to the listed paths. Coordinators and
+reviewers see a read-only checkout. A changed checkout, changed mount or unavailable launcher
+stops the task. Select a directory if the editor needs to replace files by renaming them.
+
+Coordinators can run together on distinct projects. Each can delegate implementation within its
+own scope and request read-only verification in the same project. Its private relay exposes only
+capability discovery, delegation, task status and cancellation. Implementers and reviewers get
+no relay. Workers never receive the host's MCP credentials.
+
+Paperclip uses a separate, signed, single-run launch. The signature domain differs so an older
+server cannot silently discard the sandbox scope. The host launcher must enforce checkout access
+for the entire process tree. Never fall back to an interactive provider, reuse its session or pass
+its MCP bridge into the sandbox.
 
 Signed asset URLs are bearer credentials for a single canonical file, rechecked by device/inode
 identity on serve ([`AssetAccess.ts`](../../apps/server/src/assets/AssetAccess.ts)). They never

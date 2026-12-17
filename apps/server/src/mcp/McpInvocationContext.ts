@@ -159,7 +159,7 @@ export interface McpInvocationScope {
   readonly requestNamespace: string;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
-  readonly toolPolicy?: "wrapped" | "operator-request-create";
+  readonly toolPolicy?: "wrapped" | "operator-request-create" | "scoped-coordinator";
   readonly paperclipAdmission?: Admission;
   readonly paperclipAdmissionEnabled?: boolean;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */

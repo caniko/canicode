@@ -61,6 +61,7 @@
   "7ff599ce2f4147af": "Branches et worktrees",
   "32fc3d65c651252d": "Confirmer l’action",
   "ee4d104c54e60bd3": "Agents",
+  "29c6a4518620a3f6": "Tâches en arrière-plan",
   "a3a757da09429992": "Travail en arrière-plan",
   "ee013911cb499b1e": "Pull requests associées",
   "ee6c5844f9bfa854": "Partager avec un invité",
@@ -559,6 +560,11 @@
     ]
   ],
   "1c4e9b198e796a3b": "Liste",
+  "74c2614da2c2445a": ["Tâches en arrière-plan (", ["count"], ")"],
+  "e8b97fdbf7473785": "L’annulation arrête les lancements en attente de cet environnement.",
+  "c72f1ecb54eb9bb4": "Impossible d’annuler la tâche.",
+  "54749e4dbf685fcb": "Reconnexion…",
+  "8822e1bae5c47af8": "Aucune tâche en arrière-plan",
   "9b5fb6b0463a9e37": "Environnement",
   "51bac5d7ec223674": "Tous les environnements",
   "e5680bbaf9f83c44": "Projet",
@@ -3384,6 +3390,22 @@
   "3dd825618f648e2b": "Erreur",
   "d541200967925ba0": "Non démarré",
   "9ce481a7fc9fd402": "Démarrer un autre shell pour ce fil",
+  "9e3d1ecaa26c307f": [
+    [
+      "status",
+      "select",
+      {
+        "cancelled": "Cancelled",
+        "declined": "Declined",
+        "expired": "Expired",
+        "other": "",
+        "submitted": "Submitted"
+      }
+    ]
+  ],
+  "d1b3ebf20b684843": "Could not update the operator request.",
+  "b3b64259d6648e1d": "Decline",
+  "3e643a517d9bc276": "Cancel request",
   "22aa380db6f12f31": "Enregistrer de façon sécurisée",
   "3dc0cbed875782b8": "Valeur",
   "334d39ccc4da3883": "Saisir les valeurs de façon sécurisée",
@@ -3425,6 +3447,34 @@
   "9291d0f6e8eeb956": "Photothèque",
   "bff221736dc3a885": "Choisir des fichiers",
   "cfa7bb72203c70a8": "Ajouter une pièce jointe",
+  "490cb86f422df68e": "Autopilot",
+  "dad0bc40eda0b11c": "Les fils Autopilot examinent et coordonnent d’autres fils au lieu d’exécuter des tours de discussion. Lancez ou configurez des sessions sur ordinateur ou sur le web.",
+  "1424c9a4cffc392a": "Autopilot n’est pas disponible sur cet environnement.",
+  "35d7c3ff964467f3": "Chargement de l’état d’Autopilot…",
+  "767eb09129606d3e": "Aucune session active",
+  "d8ee6ddda7d77978": "Lancez une session ou une revue depuis l’application de bureau ou le web pour la suivre et la contrôler ici.",
+  "d95855c349d15cb6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fil"],
+        "other": [["count"], " fils"]
+      }
+    ]
+  ],
+  "645ef8fb5ad2c5fb": "Impossible de mettre à jour la session Autopilot.",
+  "d7d74ac6a9f96f6a": "Arrêter",
+  "cafa73502ce09dbd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tour"],
+        "other": [["count"], " tours"]
+      }
+    ]
+  ],
   "a1aa5adb2216d8b8": ["Approbation de ", ["title"]],
   "fe3bfcfb45f5b2b3": "Choisissez comment envoyer ce message",
   "58340a699c9ec941": "Discussion annexe",
@@ -3836,10 +3886,10 @@
   "b426cc436e56826c": ".envrc doit être approuvé",
   "b6496eddf6f88481": ".envrc a été refusé",
   "f455b56ca23f38b9": "Échec de l’environnement de l’espace de travail",
+  "b6b1942c5e22db80": "Chargement de direnv…",
   "9c7a08156f0bb00c": "Impossible de lire l’environnement de l’espace de travail.",
   "d69c9bdad8ed4570": "Recharger",
   "7f38b0c042840397": "Recharger l’environnement de l’espace de travail",
-  "5b735cc81293ed65": "Impossible de recharger l’environnement de l’espace de travail.",
   "e7807873a7deb1ba": "Impossible de charger le contenu de .envrc à examiner.",
   "6b497f5fe4841f4b": "Révision examinée",
   "32021d2656e34df1": "L’approbation autorise direnv à exécuter ce fichier comme du code shell.",
@@ -7514,6 +7564,21 @@
     ]
   ],
   "5906e2d9c2a37c35": ["« ", ["name"], " » dépasse la limite de ", ["size"], " par pièce jointe."],
+  "8e87a705b94895b2": "En cours",
+  "93efe2d31392f93f": "En pause",
+  "5274e0fdc6fa45c5": "Arrêt…",
+  "153dca26049e2574": "Terminée",
+  "5fd3e9d8430ef53c": "En file d’attente",
+  "522d9cf03359e241": "En attente",
+  "e2409a74e480d0c1": "Bloqué",
+  "cfc3f175863ddf0f": "Arrêté",
+  "9a2d5cdc73442bbb": "Charger l’environnement de travail",
+  "aebc3b9d304d2bdc": ".envrc approuvé. Rechargement annulé.",
+  "a9085ba0260e7e7b": "Terminé",
+  "34206c8fced24d53": "Le fichier a changé. Vérifiez à nouveau .envrc.",
+  "689f6fd28a84cdc1": "Impossible d’approuver .envrc. Vérifiez le fichier avant de réessayer.",
+  "1c850b8b04d6e5e2": "Une mise à jour de l’environnement de travail est déjà en cours.",
+  "50388f9210157b23": "Impossible de charger l’environnement de travail.",
   "7a852a806bf97a90": "Impossible de joindre cet environnement via T3 Connect avec ce compte.",
   "2cab5cc58b8bf952": "Les versions des outils d’appareil n’ont pas été vérifiées.",
   "faf9a54c3da0cfa0": "Hub d’appareils",
@@ -7909,7 +7974,6 @@
   "8f87dd57633cf866": "Approbation requise",
   "775c4a4f12684201": "Attend votre réponse",
   "7648cd8201317d85": "Échec",
-  "cfc3f175863ddf0f": "Arrêté",
   "914c456caa0095e0": ["Chargement des plugins de ", ["provider"]],
   "51922e4821d3a5fd": ["Démarrage des serveurs MCP de ", ["provider"]],
   "c357fbf49a743a2a": ["Chargement des hooks de ", ["provider"]],
@@ -7919,8 +7983,6 @@
   "050c92d7ab3abe95": ["Démarrage de ", ["provider"]],
   "f000b56920d8deae": "Démarrage",
   "552052a11ae4c14c": "Inactif",
-  "522d9cf03359e241": "En attente",
-  "a9085ba0260e7e7b": "Terminé",
   "8faa4d870b9d92cd": "Interrompu",
   "ca61934875e62c42": "Démarrage",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
@@ -12607,20 +12669,6 @@
   "77953b9f73d1dbbf": [["label"], " (required)"],
   "1576ca9943828f5c": "Yes",
   "8d237c21512045de": "No",
-  "d1b3ebf20b684843": "Could not update the operator request.",
-  "9e3d1ecaa26c307f": [
-    [
-      "status",
-      "select",
-      {
-        "cancelled": "Cancelled",
-        "declined": "Declined",
-        "expired": "Expired",
-        "other": "",
-        "submitted": "Submitted"
-      }
-    ]
-  ],
   "7c7cf298c92e27b2": [
     [
       "via",
@@ -12638,8 +12686,6 @@
   "80419fbac4ab7747": "Note (optional)",
   "eb84517c95dccad2": "Submit",
   "a9b11b52bd5ed41d": ["Enter a value for ", ["field"], "."],
-  "b3b64259d6648e1d": "Decline",
-  "3e643a517d9bc276": "Cancel request",
   "3554fbab5a8480ce": "Approbation requise",
   "a5060e6a344b5097": "Le processus du fournisseur pour cette demande n’est plus disponible. Interrompez ou redémarrez l’exécution pour continuer.",
   "72eea7fa7943b0d7": "Cette connexion ne peut pas répondre aux approbations.",
@@ -12763,7 +12809,6 @@
   "6f1c7414253a4eeb": "Réouverture...",
   "172c38e93cdcebc6": "Fermeture...",
   "f65f3bee24798a3c": "Ne répond pas à Arrêter",
-  "5274e0fdc6fa45c5": "Arrêt…",
   "382039fd6af12147": "Arrêt forcé...",
   "a1af3dde46a1f1f9": "Forcer l’arrêt de l’agent",
   "53fefcb6e5f1ac2f": "Il n’a pas répondu à Arrêter. Forcer l’arrêt termine le tour et tue les processus de l’agent, sauf si d’autres fils en cours les partagent.",
@@ -12969,7 +13014,6 @@
   "ae8b77333f48483d": "Ouvre les messages en file d’attente pour les envoyer maintenant, les modifier ou les supprimer",
   "17b875b68b15c9d7": "Faire défiler jusqu’à la fin",
   "0670e7f30dbecd48": "En attente d’approbation de l’appareil",
-  "54749e4dbf685fcb": "Reconnexion…",
   "20973d6691a119af": "Nouvelle tentative de connexion…",
   "fc316c5cb7f4a88f": [
     "Échec de la connexion à ",

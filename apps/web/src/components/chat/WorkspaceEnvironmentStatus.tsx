@@ -6,10 +6,12 @@ import {
   reloadWorkspaceEnvironment,
   useWorkspaceEnvironmentReviewPermission,
   useWorkspaceEnvironmentStatus,
+  useWorkspaceTasks,
   workspaceEnvironmentReloadPermissionAtom,
   type WorkspaceEnvironmentTarget,
 } from "../../state/workspaceEnvironment";
 import { openWorktreeEnvrcApproval } from "../../worktreeEnvrcApproval";
+import { BackgroundTasksEntry } from "../BackgroundTasksEntry";
 import { Badge } from "../ui/badge";
 import type { WorkspaceEnvironmentSnapshot } from "@t3tools/contracts";
 import { Button } from "../ui/button";
@@ -21,6 +23,8 @@ export function WorkspaceEnvironmentBadge({
   target: WorkspaceEnvironmentTarget | null;
 }) {
   const snapshot = useWorkspaceEnvironmentStatus(target)?.snapshot;
+  const tasks = useWorkspaceTasks(target);
+  if (tasks.active.length) return <BackgroundTasksEntry workspace={tasks.active} />;
   if (!snapshot || snapshot.status === "absent") return null;
   return (
     <Badge
@@ -51,6 +55,8 @@ export function WorkspaceEnvironmentBadge({
 }
 
 export function ReviewEnvrcButton({ target }: { target: WorkspaceEnvironmentTarget }) {
+  const tasks = useWorkspaceTasks(target);
+  if (tasks.active.length) return <BackgroundTasksEntry workspace={tasks.active} />;
   return (
     <Button size="xs" variant="outline" onClick={() => void openWorktreeEnvrcApproval(target)}>
       <T>Review &amp; approve .envrc</T>
@@ -77,6 +83,8 @@ export function WorkspaceEnvironmentBanner({
   const canReview = useWorkspaceEnvironmentReviewPermission(target);
   const canReload = useAtomValue(workspaceEnvironmentReloadPermissionAtom(target));
   const snapshot = state?.snapshot;
+  const tasks = useWorkspaceTasks(target);
+  if (tasks.active.length) return null;
   if (!target || !snapshot || !workspaceEnvironmentNeedsAttention(snapshot)) return null;
   return (
     <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3">

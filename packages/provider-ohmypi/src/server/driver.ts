@@ -76,6 +76,7 @@ import { makeOhMyPiTextGeneration } from "./textGeneration.ts";
 import {
   applyOhMyPiLiveConfiguration,
   buildOhMyPiSnapshot,
+  ompModelCapabilities,
   probeOhMyPiInstall,
   signedInModelProviders,
   type OhMyPiInstall,
@@ -419,7 +420,12 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
         install,
         ...(signedIn === undefined ? {} : { signedIn }),
       });
-      const live = yield* withLiveRuntimeState(provider);
+      const cached = (yield* Ref.get(enrichmentCache)).entry?.provider;
+      const live = yield* withLiveRuntimeState(
+        cached && cached.version === provider.version && provider.auth.status !== "unauthenticated"
+          ? { ...provider, models: cached.models }
+          : provider,
+      );
       const usageLimitAccounts = yield* Ref.get(lastUsageAccounts);
       return usageLimitAccounts === undefined || !live.installed
         ? live
@@ -432,8 +438,24 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
       if (readiness === undefined) {
         return buildOhMyPiSnapshot({ ...identity, settings: effectiveConfig, checkedAt });
       }
+      const modelCapabilities = new Map<string, ReturnType<typeof ompModelCapabilities>>();
       const probed = yield* Effect.result(
-        probeAcpRegistryConfiguration(managementInput(host.paths.cwd)).pipe(
+        probeAcpRegistryConfiguration({
+          ...managementInput(host.paths.cwd),
+          modelDiscovery: {
+            onProbed: ({ probe }) =>
+              Effect.succeed(
+                probe.models
+                  .filter((model) => model.reasoningEffort === undefined)
+                  .map((model) => model.id),
+              ),
+            onDiscovered: ({ currentModelId, configOptions }) =>
+              Effect.sync(() => {
+                if (currentModelId !== null)
+                  modelCapabilities.set(currentModelId, ompModelCapabilities(configOptions));
+              }),
+          },
+        }).pipe(
           Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(SecureRandom.SecureRandom, random),
@@ -447,7 +469,9 @@ export const OhMyPiDriver: ProviderDriver<OhMyPiSettings, OhMyPiDriverEnv, Path.
         checkedAt,
         install: readiness.install,
         ...(readiness.signedIn === undefined ? {} : { signedIn: readiness.signedIn }),
-        ...(probed._tag === "Success" ? { probe: probed.success } : { probeError: probed.failure }),
+        ...(probed._tag === "Success"
+          ? { probe: probed.success, modelCapabilities }
+          : { probeError: probed.failure }),
       });
     });
 

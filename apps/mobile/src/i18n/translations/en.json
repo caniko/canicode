@@ -61,6 +61,7 @@
   "7ff599ce2f4147af": "Branches & worktrees",
   "32fc3d65c651252d": "Confirm action",
   "ee4d104c54e60bd3": "Agents",
+  "29c6a4518620a3f6": "Background tasks",
   "a3a757da09429992": "Background work",
   "ee013911cb499b1e": "Linked pull requests",
   "ee6c5844f9bfa854": "Share with guest",
@@ -548,6 +549,11 @@
     ]
   ],
   "1c4e9b198e796a3b": "List",
+  "74c2614da2c2445a": ["Background tasks (", ["count"], ")"],
+  "e8b97fdbf7473785": "Cancelling stops launches waiting for this environment.",
+  "c72f1ecb54eb9bb4": "Could not cancel task.",
+  "54749e4dbf685fcb": "Reconnecting…",
+  "8822e1bae5c47af8": "No background tasks",
   "9b5fb6b0463a9e37": "Environment",
   "51bac5d7ec223674": "All environments",
   "e5680bbaf9f83c44": "Project",
@@ -3312,6 +3318,22 @@
   "3dd825618f648e2b": "Error",
   "d541200967925ba0": "Not started",
   "9ce481a7fc9fd402": "Start another shell for this thread",
+  "9e3d1ecaa26c307f": [
+    [
+      "status",
+      "select",
+      {
+        "cancelled": "Cancelled",
+        "declined": "Declined",
+        "expired": "Expired",
+        "other": "",
+        "submitted": "Submitted"
+      }
+    ]
+  ],
+  "d1b3ebf20b684843": "Could not update the operator request.",
+  "b3b64259d6648e1d": "Decline",
+  "3e643a517d9bc276": "Cancel request",
   "22aa380db6f12f31": "Save securely",
   "3dc0cbed875782b8": "Value",
   "334d39ccc4da3883": "Enter values securely",
@@ -3353,6 +3375,34 @@
   "9291d0f6e8eeb956": "Photo Library",
   "bff221736dc3a885": "Choose Files",
   "cfa7bb72203c70a8": "Add attachment",
+  "490cb86f422df68e": "Autopilot",
+  "dad0bc40eda0b11c": "Autopilot threads review and coordinate other threads instead of running chat turns. Start or configure shifts on desktop or web.",
+  "1424c9a4cffc392a": "Autopilot is unavailable on this environment.",
+  "35d7c3ff964467f3": "Loading Autopilot status…",
+  "767eb09129606d3e": "No active shift",
+  "d8ee6ddda7d77978": "Start a shift or run a review from desktop or web to monitor and control it here.",
+  "d95855c349d15cb6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ]
+  ],
+  "645ef8fb5ad2c5fb": "Could not update Autopilot shift.",
+  "d7d74ac6a9f96f6a": "Stop",
+  "cafa73502ce09dbd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " turn"],
+        "other": [["count"], " turns"]
+      }
+    ]
+  ],
   "a1aa5adb2216d8b8": ["Approval from ", ["title"]],
   "fe3bfcfb45f5b2b3": "Choose how to send this message",
   "58340a699c9ec941": "Side chat",
@@ -3761,10 +3811,10 @@
   "b426cc436e56826c": ".envrc needs approval",
   "b6496eddf6f88481": ".envrc was denied",
   "f455b56ca23f38b9": "Workspace environment failed",
+  "b6b1942c5e22db80": "Loading direnv…",
   "9c7a08156f0bb00c": "Could not read the workspace environment.",
   "d69c9bdad8ed4570": "Reload",
   "7f38b0c042840397": "Reload workspace environment",
-  "5b735cc81293ed65": "Could not reload the workspace environment.",
   "e7807873a7deb1ba": "Could not load the .envrc review.",
   "6b497f5fe4841f4b": "Reviewed revision",
   "32021d2656e34df1": "Approving allows direnv to run this file as shell code.",
@@ -7340,6 +7390,21 @@
     ]
   ],
   "5906e2d9c2a37c35": ["'", ["name"], "' exceeds the ", ["size"], " attachment limit."],
+  "8e87a705b94895b2": "Running",
+  "93efe2d31392f93f": "Paused",
+  "5274e0fdc6fa45c5": "Stopping…",
+  "153dca26049e2574": "Finished",
+  "5fd3e9d8430ef53c": "Queued",
+  "522d9cf03359e241": "Waiting",
+  "e2409a74e480d0c1": "Blocked",
+  "cfc3f175863ddf0f": "Stopped",
+  "9a2d5cdc73442bbb": "Load workspace environment",
+  "aebc3b9d304d2bdc": ".envrc was approved. Reload cancelled.",
+  "a9085ba0260e7e7b": "Completed",
+  "34206c8fced24d53": "The file changed. Review .envrc again.",
+  "689f6fd28a84cdc1": "Could not approve .envrc. Review it again before retrying.",
+  "1c850b8b04d6e5e2": "Another workspace environment update is running.",
+  "50388f9210157b23": "The workspace environment failed to load.",
   "7a852a806bf97a90": "Could not reach that environment through T3 Connect with this account.",
   "2cab5cc58b8bf952": "Device tool versions have not been checked.",
   "faf9a54c3da0cfa0": "Device hub",
@@ -7723,7 +7788,6 @@
   "8f87dd57633cf866": "Needs approval",
   "775c4a4f12684201": "Needs your input",
   "7648cd8201317d85": "Failed",
-  "cfc3f175863ddf0f": "Stopped",
   "914c456caa0095e0": ["Loading ", ["provider"], " plugins"],
   "51922e4821d3a5fd": ["Starting ", ["provider"], " MCP servers"],
   "c357fbf49a743a2a": ["Loading ", ["provider"], " hooks"],
@@ -7733,8 +7797,6 @@
   "050c92d7ab3abe95": ["Starting ", ["provider"]],
   "f000b56920d8deae": "Starting",
   "552052a11ae4c14c": "Idle",
-  "522d9cf03359e241": "Waiting",
-  "a9085ba0260e7e7b": "Completed",
   "8faa4d870b9d92cd": "Interrupted",
   "ca61934875e62c42": "Starting",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
@@ -12365,20 +12427,6 @@
   "77953b9f73d1dbbf": [["label"], " (required)"],
   "1576ca9943828f5c": "Yes",
   "8d237c21512045de": "No",
-  "d1b3ebf20b684843": "Could not update the operator request.",
-  "9e3d1ecaa26c307f": [
-    [
-      "status",
-      "select",
-      {
-        "cancelled": "Cancelled",
-        "declined": "Declined",
-        "expired": "Expired",
-        "other": "",
-        "submitted": "Submitted"
-      }
-    ]
-  ],
   "7c7cf298c92e27b2": [
     [
       "via",
@@ -12396,8 +12444,6 @@
   "80419fbac4ab7747": "Note (optional)",
   "eb84517c95dccad2": "Submit",
   "a9b11b52bd5ed41d": ["Enter a value for ", ["field"], "."],
-  "b3b64259d6648e1d": "Decline",
-  "3e643a517d9bc276": "Cancel request",
   "3554fbab5a8480ce": "Approval needed",
   "a5060e6a344b5097": "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
   "72eea7fa7943b0d7": "This connection cannot respond to approvals.",
@@ -12520,7 +12566,6 @@
   "6f1c7414253a4eeb": "Un-settling...",
   "172c38e93cdcebc6": "Dismissing...",
   "f65f3bee24798a3c": "Not responding to Stop",
-  "5274e0fdc6fa45c5": "Stopping…",
   "382039fd6af12147": "Force stopping...",
   "a1af3dde46a1f1f9": "Force stop the agent",
   "53fefcb6e5f1ac2f": "It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.",
@@ -12724,7 +12769,6 @@
   "ae8b77333f48483d": "Opens queued messages to send now, edit, or remove",
   "17b875b68b15c9d7": "Scroll to end",
   "0670e7f30dbecd48": "Awaiting device approval",
-  "54749e4dbf685fcb": "Reconnecting…",
   "20973d6691a119af": "Retrying connection…",
   "fc316c5cb7f4a88f": ["Failed to connect to ", ["environmentLabel"], ": ", ["connectionError"]],
   "a30f05c0c2a88f23": ["Failed to connect to ", ["environmentLabel"]],

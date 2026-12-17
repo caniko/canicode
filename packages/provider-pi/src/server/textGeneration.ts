@@ -52,7 +52,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   const runPiJson: TextGenerationOperations.Runner = Effect.fn("PiTextGeneration.runPiJson")(
     function* (request) {
       const currentEnvironment = resolveEnvironment();
-      const { operation, prompt, modelSelection } = request;
+      const { operation, modelSelection } = request;
       const workspace = resolver === undefined ? undefined : yield* resolver(request);
       const cwd = workspace?.cwd ?? request.cwd;
       const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
@@ -155,7 +155,10 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
       }
 
       if (workspace !== undefined) yield* workspace.verify;
-      yield* connection.request({ type: "prompt", message: prompt });
+      yield* connection.request({
+        type: "prompt",
+        message: TextGenerationOperations.textOnlyPrompt(request),
+      });
       // Provider failures (bad key, rate limit, 5xx) arrive on the assistant
       // `message_end`. Keep only the latest, since Pi can retry and still answer.
       let turnError: string | undefined;

@@ -158,6 +158,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { AutopilotService } from "./orchestration-v2/AutopilotService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -258,6 +259,7 @@ import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/Atta
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
+import * as BackgroundTaskTracker from "./background/BackgroundTaskTracker.ts";
 import * as WorkspaceEnvironmentControlService from "./workspace/WorkspaceEnvironmentControlService.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -1719,6 +1721,7 @@ export const layerWsRpc = (
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const autopilot = yield* AutopilotService;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -1779,6 +1782,7 @@ export const layerWsRpc = (
       };
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      const backgroundTasks = yield* BackgroundTaskTracker.BackgroundTaskTracker;
       const repositoryIdentityResolver =
         yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -2418,7 +2422,10 @@ export const layerWsRpc = (
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
+          backgroundTasks: true,
           shellResumeCompletionMarker: true,
+          autopilot: true,
+          autopilotWorkspace: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
@@ -2960,6 +2967,11 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.autopilotSubscribe]: () => autopilot.subscribe(),
+        [WS_METHODS.autopilotReview]: (input) => autopilot.review(input),
+        [WS_METHODS.autopilotReviewSubscribe]: () => autopilot.subscribeReview(),
+        [WS_METHODS.autopilotStart]: (input) => autopilot.start(input),
+        [WS_METHODS.autopilotControl]: (input) => autopilot.control(input),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
@@ -4270,6 +4282,8 @@ export const layerWsRpc = (
                 }),
             ),
           ),
+        [WS_METHODS.subscribeBackgroundTasks]: () => backgroundTasks.stream,
+        [WS_METHODS.backgroundTaskCancel]: backgroundTasks.cancel,
         [WS_METHODS.workspaceEnvironmentGetStatus]: workspaceEnvironment.getStatus,
         [WS_METHODS.workspaceEnvironmentReload]: workspaceEnvironment.reload,
         [WS_METHODS.workspaceEnvironmentApprove]: workspaceEnvironment.approve,
@@ -4949,6 +4963,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const operatorRequests = yield* OperatorRequests.OperatorRequests;
     const workspaceEnvironment = yield* WorkspaceEnvironment.WorkspaceEnvironmentService;
+    const backgroundTasks = yield* BackgroundTaskTracker.BackgroundTaskTracker;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -5030,7 +5045,8 @@ export const layer = Layer.unwrap(
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
               Layer.provide(
-                Layer.merge(
+                Layer.mergeAll(
+                  Layer.succeed(BackgroundTaskTracker.BackgroundTaskTracker, backgroundTasks),
                   Layer.succeed(SqlClient.SqlClient, sql),
                   Layer.succeed(
                     WorkspaceEnvironment.WorkspaceEnvironmentService,

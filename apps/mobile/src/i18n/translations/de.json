@@ -64,6 +64,7 @@
   "7ff599ce2f4147af": "Branches & Worktrees",
   "32fc3d65c651252d": "Aktion bestätigen",
   "ee4d104c54e60bd3": "Agenten",
+  "29c6a4518620a3f6": "Hintergrundaufgaben",
   "a3a757da09429992": "Hintergrundarbeit",
   "ee013911cb499b1e": "Verknüpfte Pull Requests",
   "ee6c5844f9bfa854": "Mit Gast teilen",
@@ -566,6 +567,11 @@
     ]
   ],
   "1c4e9b198e796a3b": "Liste",
+  "74c2614da2c2445a": ["Hintergrundaufgaben (", ["count"], ")"],
+  "e8b97fdbf7473785": "Beim Abbrechen werden Starts gestoppt, die auf diese Umgebung warten.",
+  "c72f1ecb54eb9bb4": "Aufgabe konnte nicht abgebrochen werden.",
+  "54749e4dbf685fcb": "Verbinde neu…",
+  "8822e1bae5c47af8": "Keine Hintergrundaufgaben",
   "9b5fb6b0463a9e37": "Umgebung",
   "51bac5d7ec223674": "Alle Umgebungen",
   "e5680bbaf9f83c44": "Projekt",
@@ -3341,6 +3347,22 @@
   "3dd825618f648e2b": "Fehler",
   "d541200967925ba0": "Nicht gestartet",
   "9ce481a7fc9fd402": "Weitere Shell für diesen Thread starten",
+  "9e3d1ecaa26c307f": [
+    [
+      "status",
+      "select",
+      {
+        "cancelled": "Cancelled",
+        "declined": "Declined",
+        "expired": "Expired",
+        "other": "",
+        "submitted": "Submitted"
+      }
+    ]
+  ],
+  "d1b3ebf20b684843": "Could not update the operator request.",
+  "b3b64259d6648e1d": "Decline",
+  "3e643a517d9bc276": "Cancel request",
   "22aa380db6f12f31": "Sicher speichern",
   "3dc0cbed875782b8": "Wert",
   "334d39ccc4da3883": "Werte sicher eingeben",
@@ -3382,6 +3404,34 @@
   "9291d0f6e8eeb956": "Fotomediathek",
   "bff221736dc3a885": "Dateien auswählen",
   "cfa7bb72203c70a8": "Anhang hinzufügen",
+  "490cb86f422df68e": "Autopilot",
+  "dad0bc40eda0b11c": "Autopilot-Threads prüfen und koordinieren andere Threads, statt Chat-Durchläufe auszuführen. Starte oder konfiguriere Schichten auf dem Desktop oder im Web.",
+  "1424c9a4cffc392a": "Autopilot ist in dieser Umgebung nicht verfügbar.",
+  "35d7c3ff964467f3": "Autopilot-Status wird geladen…",
+  "767eb09129606d3e": "Keine aktive Schicht",
+  "d8ee6ddda7d77978": "Starte eine Schicht oder führe eine Prüfung auf dem Desktop oder im Web aus, um sie hier zu überwachen und zu steuern.",
+  "d95855c349d15cb6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Thread"],
+        "other": [["count"], " Threads"]
+      }
+    ]
+  ],
+  "645ef8fb5ad2c5fb": "Autopilot-Schicht konnte nicht aktualisiert werden.",
+  "d7d74ac6a9f96f6a": "Stoppen",
+  "cafa73502ce09dbd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Durchlauf"],
+        "other": [["count"], " Durchläufe"]
+      }
+    ]
+  ],
   "a1aa5adb2216d8b8": ["Genehmigung von ", ["title"]],
   "fe3bfcfb45f5b2b3": "Wähle, wie diese Nachricht gesendet wird",
   "58340a699c9ec941": "Nebenchat",
@@ -3791,10 +3841,10 @@
   "b426cc436e56826c": ".envrc muss freigegeben werden",
   "b6496eddf6f88481": ".envrc wurde abgelehnt",
   "f455b56ca23f38b9": "Fehler in der Arbeitsbereichsumgebung",
+  "b6b1942c5e22db80": "direnv wird geladen…",
   "9c7a08156f0bb00c": "Die Arbeitsbereichsumgebung konnte nicht gelesen werden.",
   "d69c9bdad8ed4570": "Neu laden",
   "7f38b0c042840397": "Arbeitsbereichsumgebung neu laden",
-  "5b735cc81293ed65": "Die Arbeitsbereichsumgebung konnte nicht neu geladen werden.",
   "e7807873a7deb1ba": "Die Prüfansicht für .envrc konnte nicht geladen werden.",
   "6b497f5fe4841f4b": "Geprüfte Revision",
   "32021d2656e34df1": "Mit der Freigabe darf direnv diese Datei als Shell-Code ausführen.",
@@ -7474,6 +7524,21 @@
     ]
   ],
   "5906e2d9c2a37c35": ["„", ["name"], "“ überschreitet das Anhanglimit von ", ["size"], "."],
+  "8e87a705b94895b2": "Läuft",
+  "93efe2d31392f93f": "Pausiert",
+  "5274e0fdc6fa45c5": "Wird gestoppt…",
+  "153dca26049e2574": "Abgeschlossen",
+  "5fd3e9d8430ef53c": "In Warteschlange",
+  "522d9cf03359e241": "Wartet",
+  "e2409a74e480d0c1": "Blockiert",
+  "cfc3f175863ddf0f": "Gestoppt",
+  "9a2d5cdc73442bbb": "Umgebung des Arbeitsbereichs laden",
+  "aebc3b9d304d2bdc": ".envrc wurde freigegeben. Neuladen abgebrochen.",
+  "a9085ba0260e7e7b": "Abgeschlossen",
+  "34206c8fced24d53": "Die Datei wurde geändert. Prüfe .envrc erneut.",
+  "689f6fd28a84cdc1": ".envrc konnte nicht freigegeben werden. Prüfe die Datei vor einem neuen Versuch.",
+  "1c850b8b04d6e5e2": "Die Umgebung des Arbeitsbereichs wird bereits aktualisiert.",
+  "50388f9210157b23": "Die Umgebung des Arbeitsbereichs konnte nicht geladen werden.",
   "7a852a806bf97a90": "Diese Umgebung war mit diesem Konto über T3 Connect nicht erreichbar.",
   "2cab5cc58b8bf952": "Die Versionen der Geräte-Tools wurden nicht geprüft.",
   "faf9a54c3da0cfa0": "Geräte-Hub",
@@ -7876,7 +7941,6 @@
   "8f87dd57633cf866": "Genehmigung nötig",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "7648cd8201317d85": "Fehlgeschlagen",
-  "cfc3f175863ddf0f": "Gestoppt",
   "914c456caa0095e0": [["provider"], "-Plugins werden geladen"],
   "51922e4821d3a5fd": [["provider"], "-MCP-Server werden gestartet"],
   "c357fbf49a743a2a": [["provider"], "-Hooks werden geladen"],
@@ -7886,8 +7950,6 @@
   "050c92d7ab3abe95": [["provider"], " wird gestartet"],
   "f000b56920d8deae": "Wird gestartet",
   "552052a11ae4c14c": "Inaktiv",
-  "522d9cf03359e241": "Wartet",
-  "a9085ba0260e7e7b": "Abgeschlossen",
   "8faa4d870b9d92cd": "Unterbrochen",
   "ca61934875e62c42": "Startet",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
@@ -12583,20 +12645,6 @@
   "77953b9f73d1dbbf": [["label"], " (required)"],
   "1576ca9943828f5c": "Yes",
   "8d237c21512045de": "No",
-  "d1b3ebf20b684843": "Could not update the operator request.",
-  "9e3d1ecaa26c307f": [
-    [
-      "status",
-      "select",
-      {
-        "cancelled": "Cancelled",
-        "declined": "Declined",
-        "expired": "Expired",
-        "other": "",
-        "submitted": "Submitted"
-      }
-    ]
-  ],
   "7c7cf298c92e27b2": [
     [
       "via",
@@ -12614,8 +12662,6 @@
   "80419fbac4ab7747": "Note (optional)",
   "eb84517c95dccad2": "Submit",
   "a9b11b52bd5ed41d": ["Enter a value for ", ["field"], "."],
-  "b3b64259d6648e1d": "Decline",
-  "3e643a517d9bc276": "Cancel request",
   "3554fbab5a8480ce": "Genehmigung erforderlich",
   "a5060e6a344b5097": "Der Anbieterprozess für diese Anfrage ist nicht mehr verfügbar. Unterbrich den Lauf oder starte ihn neu, um fortzufahren.",
   "72eea7fa7943b0d7": "Diese Verbindung kann nicht auf Genehmigungsanfragen antworten.",
@@ -12757,7 +12803,6 @@
   "6f1c7414253a4eeb": "Erledigt wird aufgehoben...",
   "172c38e93cdcebc6": "Wird geschlossen...",
   "f65f3bee24798a3c": "Reagiert nicht auf Stopp",
-  "5274e0fdc6fa45c5": "Wird gestoppt…",
   "382039fd6af12147": "Stopp wird erzwungen...",
   "a1af3dde46a1f1f9": "Agent erzwungen stoppen",
   "53fefcb6e5f1ac2f": "Er hat nicht auf Stopp reagiert. Erzwungenes Stoppen beendet die Runde und beendet die Prozesse des Agenten, sofern andere arbeitende Threads sie nicht mitnutzen.",
@@ -12963,7 +13008,6 @@
   "ae8b77333f48483d": "Öffnet eingereihte Nachrichten, um sie jetzt zu senden, zu bearbeiten oder zu entfernen",
   "17b875b68b15c9d7": "Zum Ende scrollen",
   "0670e7f30dbecd48": "Warte auf Gerätegenehmigung",
-  "54749e4dbf685fcb": "Verbinde neu…",
   "20973d6691a119af": "Verbindung wird erneut versucht…",
   "fc316c5cb7f4a88f": [
     "Verbindung zu ",

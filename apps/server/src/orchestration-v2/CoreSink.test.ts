@@ -37,7 +37,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import type { Child } from "./CoreLedger.ts";
+import { digest, type Child } from "./CoreLedger.ts";
 
 const layer = EventSink.layer.pipe(
   Layer.provideMerge(
@@ -47,6 +47,18 @@ const layer = EventSink.layer.pipe(
     ),
   ),
   Layer.provideMerge(Sqlite.layerMemory),
+);
+const admissionLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const enabled = yield* Config.String("CANICODE_TEST_NATIVE").pipe(Config.withDefault(""));
+    return enabled
+      ? layer.pipe(
+          Layer.provide(
+            CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false }),
+          ),
+        )
+      : layer;
+  }),
 );
 const child = (key: string): Child => ({
   id: key,
@@ -148,6 +160,92 @@ const rig = Effect.gen(function* () {
   };
   return { sink, sql, core, db, time, threadId, runId, finish, capture };
 });
+
+it.live("only isolated coordinators can reserve scoped leaves and read-only reviewers", () =>
+  Effect.gen(function* () {
+    const { sql, core } = yield* rig;
+    const bound = (
+      key: string,
+      role: Child["role"],
+      projectId: string,
+      paths: string[],
+      runtimeMode?: "approval-required" | "full-access",
+    ): Child => {
+      const scope: Child["scope"] = {
+        isolation: paths.length ? "shared_workspace" : "read_only",
+        paths,
+      };
+      const worker: NonNullable<Child["worker"]> = {
+        version: 1,
+        threadId: key,
+        projectId,
+        cwd: `/owned/${projectId}`,
+        directoryId: projectId,
+        launcher: "/bin/omp-scoped",
+        instanceId: "ohmypi",
+        model: "astra",
+        effort: "medium",
+        interactionMode: "default",
+        ...(runtimeMode === undefined ? {} : { runtimeMode }),
+        scope: { role, mounts: paths.map((path) => ({ path, identity: path })) },
+      };
+      return { ...child(key), role, scope, worker, permissions: digest({ scope, worker }) };
+    };
+    const coordinator = bound("a", "coordinator", "janus", ["sorter", "Cargo.toml"], "full-access");
+    const sibling = bound("b", "coordinator", "sorrel", ["sorter/src", "Cargo.toml"]);
+    yield* core.reserve(batch(coordinator, sibling));
+    yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key IN ('launch:a', 'launch:b')`;
+    const nested = (...items: Child[]) => ({ ...batch(...items), id: "inside", parent: "a" });
+    const overlap = yield* Effect.flip(
+      core.reserve(
+        nested(
+          bound("first", "leaf", "janus", ["sorter"], "full-access"),
+          bound("second", "leaf", "janus", ["sorter/src"], "full-access"),
+        ),
+      ),
+    );
+    assert.equal(overlap.message, "WRITE_SCOPE_CONFLICT");
+    for (const denied of [
+      child("unbound"),
+      bound("other", "leaf", "sorrel", ["sorter"], "full-access"),
+      bound("prefix", "leaf", "janus", ["sorter-other"], "full-access"),
+      bound("nested", "coordinator", "janus", ["sorter"], "full-access"),
+      bound("writer", "reviewer", "janus", ["sorter"], "full-access"),
+    ]) {
+      assert.include(String(yield* Effect.flip(core.reserve(nested(denied)))), "DELEGATION_DENIED");
+    }
+    // A supervised or legacy coordinator cannot widen a nested leaf to full-access.
+    assert.include(
+      String(
+        yield* Effect.flip(
+          core.reserve({
+            ...batch(bound("escalated", "leaf", "sorrel", ["sorter/src"], "full-access")),
+            id: "inside-b",
+            parent: "b",
+          }),
+        ),
+      ),
+      "DELEGATION_DENIED",
+    );
+    yield* core.reserve(
+      nested(
+        bound("impl", "leaf", "janus", ["sorter/src"], "full-access"),
+        bound("audit", "reviewer", "janus", [], "approval-required"),
+      ),
+    );
+    yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key='launch:audit'`;
+    assert.deepEqual((yield* core.checkDelegatedRuntime("audit"))?.scope, {
+      role: "reviewer",
+      mounts: [],
+    });
+    yield* sql`UPDATE core_outbox SET payload_json=json_set(payload_json,'$.worker.scope.role','leaf')
+      WHERE action_key='launch:audit'`;
+    assert.include(
+      String(yield* Effect.flip(core.checkDelegatedRuntime("audit"))),
+      "WRITE_SCOPE_UNSUPPORTED",
+    );
+  }).pipe(Effect.provide(admissionLayer)),
+);
 
 it.effect("H3-03 persists semantic state only at a ready workspace boundary", () =>
   Effect.gen(function* () {
@@ -870,22 +968,7 @@ it.live("C6-01 C6-04 pinned audit order and stable action keys survive event red
         { hook_name: "before_thread_settle", decision_kind: "allow" },
       ],
     );
-  }).pipe(
-    Effect.provide(
-      Layer.unwrap(
-        Effect.gen(function* () {
-          const enabled = yield* Config.String("CANICODE_TEST_NATIVE").pipe(Config.withDefault(""));
-          return enabled
-            ? layer.pipe(
-                Layer.provide(
-                  CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false }),
-                ),
-              )
-            : layer;
-        }),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(admissionLayer)),
 );
 
 it.effect(

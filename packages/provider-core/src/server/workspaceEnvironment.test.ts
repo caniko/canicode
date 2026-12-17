@@ -216,6 +216,48 @@ describe("workspace environment review and approvals", () => {
     expect(events.map(({ kind }) => kind)).toEqual(["invalidated", "resolved", "approved"]);
   });
 
+  it.each([false, true])(
+    "finishes trust verification when cancelled during allow (edited: %s)",
+    async (edited) => {
+      const controller = new AbortController();
+      const approvalApplied = vi.fn();
+      const finish = vi.fn();
+      const operations: string[] = [];
+      const resolver = makeWorkspaceEnvironmentResolver({
+        beginTask: () => ({ controller, approvalApplied, finish }),
+        promotionActive: async () => false,
+        runDirenv: async ([operation]) => {
+          operations.push(operation);
+          if (operation === "status") return report(rc, 1);
+          if (operation === "allow") {
+            controller.abort();
+            if (edited) await NodeFSP.appendFile(rc, "# changed\n");
+          }
+          return "";
+        },
+      });
+      const pending = resolver.approve({
+        cwd,
+        baselineGeneration,
+        expectedRcPath: rc,
+        expectedRcRevision: NodeCrypto.createHash("sha256")
+          .update(await NodeFSP.readFile(rc))
+          .digest("hex"),
+      });
+      if (edited) {
+        await expect(pending).rejects.toMatchObject({ reason: "changed" });
+        expect(operations).toEqual(["status", "allow", "deny"]);
+        expect(approvalApplied).not.toHaveBeenCalled();
+        expect(finish).toHaveBeenCalledWith("failed", "changed");
+      } else {
+        expect(await pending).toMatchObject({ cancelled: true });
+        expect(operations).toEqual(["status", "allow"]);
+        expect(approvalApplied).toHaveBeenCalledOnce();
+        expect(finish).toHaveBeenCalledWith("cancelled");
+      }
+    },
+  );
+
   it.each(["edited", "replaced by a symlink", "removed"] as const)(
     "revokes approval when the reviewed file is %s during allow",
     async (change) => {
@@ -587,6 +629,40 @@ describe("workspace environment probing", () => {
     expect(exports).toBe(2);
   });
 
+  it("discards a cancelled automatic export even if the child returns usable output", async () => {
+    const started = Promise.withResolvers<void>();
+    const suspended = Promise.withResolvers<string>();
+    const finish = vi.fn();
+    const beginTask = vi.fn(() => ({
+      controller: new AbortController(),
+      approvalApplied: vi.fn(),
+      finish,
+    }));
+    const resolver = makeWorkspaceEnvironmentResolver({
+      beginTask,
+      promotionActive: async () => false,
+      runDirenv: async ([command]) => {
+        if (command === "status") return report(rc, 0);
+        if (beginTask.mock.calls.length > 1) return exported(rc, { EXPORT: "fresh" });
+        started.resolve();
+        return suspended.promise;
+      },
+    });
+    const request = { cwd, baselineGeneration };
+    const first = resolver.resolve(request);
+    await started.promise;
+    expect(await resolver.reload(request)).toMatchObject({ status: "error" });
+    expect(finish).toHaveBeenCalledWith("failed", "busy");
+    beginTask.mock.results[0]!.value.controller.abort();
+    suspended.resolve(await exported(rc, { EXPORT: "stale" }));
+    expect(await first).toMatchObject({ status: "error", cancelled: true });
+    expect(finish).toHaveBeenCalledWith("cancelled");
+    const fresh = await resolver.resolve(request);
+    expect(fresh).toMatchObject({ status: "ready", delta: { EXPORT: "fresh" } });
+    expect(await resolver.resolve(request)).toBe(fresh);
+    expect(beginTask).toHaveBeenCalledTimes(3);
+  });
+
   it("shares in-flight exports but never lets an invalidated flight refill the cache", async () => {
     const suspended = Promise.withResolvers<string>();
     let statuses = 0;
@@ -740,7 +816,7 @@ describe("workspace environment probing", () => {
     },
   );
 
-  it.skipIf(nativePlatform === "win32").each(["timeout", "nonzero exit"] as const)(
+  it.skipIf(nativePlatform === "win32").each(["timeout", "nonzero exit", "abort"] as const)(
     "rejects on %s and kills the remaining process group",
     async (failure) => {
       const earlyExit = failure === "nonzero exit";
@@ -764,10 +840,12 @@ describe("workspace environment probing", () => {
         if (${earlyExit}) descendant.once("message", () => process.exit(7));
       `;
       const connected = NodeEvents.EventEmitter.once(server, "connection");
+      const controller = new AbortController();
       const result = runDirenvProcess(process.execPath, ["-e", leader], {
         cwd,
         env: process.env,
-        timeout: earlyExit ? 10_000 : 1_000,
+        signal: controller.signal,
+        timeout: failure === "timeout" ? 1_000 : 10_000,
         maxBuffer: 8_192,
       }).then(
         () => null,
@@ -781,8 +859,13 @@ describe("workspace environment probing", () => {
         });
         const [bytes] = (await NodeEvents.EventEmitter.once(socket, "data")) as [Buffer];
         pid = Number(bytes.toString());
+        if (failure === "abort") controller.abort();
         expect(await result).toMatchObject(
-          earlyExit ? { code: 7 } : { message: "direnv timed out after 1000ms" },
+          earlyExit
+            ? { code: 7 }
+            : failure === "abort"
+              ? { name: "AbortError" }
+              : { message: "direnv timed out after 1000ms" },
         );
         await closed;
         pid = undefined;

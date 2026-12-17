@@ -72,6 +72,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeServerConfig
   | typeof WS_METHODS.clientSettingsSubscribe
   | typeof WS_METHODS.subscribeServerLifecycle
+  | typeof WS_METHODS.autopilotSubscribe
+  | typeof WS_METHODS.autopilotReviewSubscribe
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.workflowsSubscribe
   | typeof WS_METHODS.workflowsCounts
@@ -89,6 +91,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeVcsBranch
   | typeof WS_METHODS.subscribeWorktreeSetup
   | typeof WS_METHODS.subscribeProjectClones
+  | typeof WS_METHODS.subscribeBackgroundTasks
   | typeof WS_METHODS.terminalAttach
   | typeof WS_METHODS.terminalObserve;
 

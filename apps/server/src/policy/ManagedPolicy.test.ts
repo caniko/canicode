@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -30,6 +31,121 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     Effect.gen(function* () {
       const policy = yield* loadFrom(undefined);
       assert.isUndefined(policy.summary);
+      assert.isUndefined(policy.autopilotFallbackOrchestratorModelSelection);
+    }),
+  );
+
+  it.effect("applies Nix Autopilot defaults below user choices and machine policy", () =>
+    Effect.gen(function* () {
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          CANICODE_AUTOPILOT_DEFAULTS: JSON.stringify({
+            autopilotSystemPrompt: "Check the latest request.",
+            autopilotOrchestratorModelSelection: { instanceId: "codex", model: "context" },
+            autopilotSuborchestratorModelSelection: { instanceId: "codex", model: "detail" },
+          }),
+        }),
+      );
+      const policy = yield* loadFrom(undefined).pipe(Effect.provide(config));
+      assert.isUndefined(policy.summary);
+      assert.isUndefined(policy.autopilotFallbackOrchestratorModelSelection);
+      assert.equal(policy.settings.defaults.autopilotSystemPrompt, "Check the latest request.");
+      assert.equal(policy.settings.defaults.autopilotOrchestratorModelSelection?.model, "context");
+      assert.equal(
+        policy.settings.defaults.autopilotSuborchestratorModelSelection?.model,
+        "detail",
+      );
+      assert.deepInclude(
+        policy.settings.withDefaults({ autopilotSystemPrompt: "Use my prompt." }),
+        { autopilotSystemPrompt: "Use my prompt." },
+      );
+      const managed = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example",
+          settings: {
+            autopilotSystemPrompt: { locked: true, value: "Managed prompt." },
+          },
+        }),
+      ).pipe(Effect.provide(config));
+      assert.equal(
+        managed.settings.applyLocks(policy.settings.defaults).autopilotSystemPrompt,
+        "Managed prompt.",
+      );
+    }),
+  );
+
+  it.effect("keeps the Nix Autopilot fallback private and defers to machine model policy", () =>
+    Effect.gen(function* () {
+      const fallback = {
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        model: "openai-codex/gpt-6.3-astra",
+        options: [
+          { id: "thinking", value: "high" },
+          { id: "fast", value: false },
+        ],
+      };
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          CANICODE_AUTOPILOT_DEFAULTS: JSON.stringify({
+            autopilotFallbackOrchestratorModelSelection: fallback,
+          }),
+        }),
+      );
+      const policy = yield* loadFrom(undefined).pipe(Effect.provide(config));
+      assert.deepEqual(policy.autopilotFallbackOrchestratorModelSelection, fallback);
+      assert.isUndefined(policy.summary);
+      assert.deepEqual(policy.settings.withDefaults({}), {});
+      const managed = (settings: Record<string, unknown>) =>
+        loadFrom(JSON.stringify({ schemaVersion: 1, organization: "Example", settings })).pipe(
+          Effect.provide(config),
+        );
+      const other = yield* managed({
+        autopilotSuborchestratorModelSelection: { locked: true, value: null },
+      });
+      assert.deepEqual(other.autopilotFallbackOrchestratorModelSelection, fallback);
+      assert.deepEqual(other.summary, {
+        organization: "Example",
+        lockedSettings: ["autopilotSuborchestratorModelSelection"],
+      });
+      for (const settings of [
+        { autopilotOrchestratorModelSelection: { locked: true, value: null } },
+        {
+          textGenerationModelSelection: {
+            locked: false,
+            value: { instanceId: "codex", model: "managed" },
+          },
+        },
+        { "textGenerationModelSelection.model": { locked: true, value: "managed" } },
+      ]) {
+        assert.isUndefined((yield* managed(settings)).autopilotFallbackOrchestratorModelSelection);
+      }
+    }),
+  );
+
+  it.effect("rejects malformed or unrelated Autopilot defaults", () =>
+    Effect.gen(function* () {
+      for (const raw of [
+        "{",
+        '{"defaultRuntimeMode":"full-access"}',
+        '{"autopilotFallbackOrchestratorModelSelection":null}',
+        '{"autopilotFallbackOrchestratorModelSelection":{"model":"missing-instance"}}',
+        JSON.stringify({
+          autopilotFallbackOrchestratorModelSelection: {
+            instanceId: "ohmypi",
+            model: "review",
+            options: [{ id: "thinking", value: 3 }],
+          },
+        }),
+      ]) {
+        const error = yield* ManagedPolicy.fromDocument("test", undefined).pipe(
+          Effect.provide(
+            ConfigProvider.layer(ConfigProvider.fromUnknown({ CANICODE_AUTOPILOT_DEFAULTS: raw })),
+          ),
+          Effect.flip,
+        );
+        assert.equal(error.path, "CANICODE_AUTOPILOT_DEFAULTS");
+      }
     }),
   );
 

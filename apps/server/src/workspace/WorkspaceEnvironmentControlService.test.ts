@@ -14,13 +14,16 @@ import {
 import * as WorkspaceEnvironment from "@t3tools/provider-core/server/workspaceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as RpcTest from "effect/rpc/RpcTest";
+import * as Stream from "effect/Stream";
 
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as BackgroundTasks from "../background/BackgroundTaskTracker.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -32,6 +35,8 @@ const methods = [
   WS_METHODS.workspaceEnvironmentGetStatus,
   WS_METHODS.workspaceEnvironmentReload,
   WS_METHODS.workspaceEnvironmentApprove,
+  WS_METHODS.subscribeBackgroundTasks,
+  WS_METHODS.backgroundTaskCancel,
 ] as const;
 const group = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
@@ -110,15 +115,19 @@ it.effect("requires execution scope and refuses to allow an .envrc edited after 
     let allowed = false;
     let mtimeMs = 0;
     const hostEnvironment = { T3_ACP_MCP_TOKEN: "bridge-secret" };
+    const tasks = yield* BackgroundTasks.BackgroundTaskTracker;
+    const started = Promise.withResolvers<void>();
+    let holdExport = false;
     const service =
       yield* WorkspaceEnvironmentControlService.WorkspaceEnvironmentControlService.pipe(
         Effect.provide(
           WorkspaceEnvironmentControlService.layer.pipe(
             Layer.provide(
               WorkspaceEnvironment.layerWorkspaceEnvironment({
+                beginTask: tasks.begin,
                 hostEnvironment,
                 promotionActive: async () => false,
-                runDirenv: async ([operation], { env }) => {
+                runDirenv: async ([operation], { env, signal }) => {
                   if (operation === "allow") {
                     expect(env).not.toHaveProperty("T3_ACP_MCP_TOKEN");
                     allowed = true;
@@ -131,6 +140,12 @@ it.effect("requires execution scope and refuses to allow an .envrc edited after 
                         loadedRC: null,
                       },
                     });
+                  }
+                  if (holdExport && signal) {
+                    started.resolve();
+                    const stopped = Promise.withResolvers<void>();
+                    signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+                    await stopped.promise;
                   }
                   return JSON.stringify({
                     API_TOKEN: "env-secret",
@@ -153,6 +168,8 @@ it.effect("requires execution scope and refuses to allow an .envrc edited after 
       [WS_METHODS.workspaceEnvironmentGetStatus]: service.getStatus,
       [WS_METHODS.workspaceEnvironmentReload]: service.reload,
       [WS_METHODS.workspaceEnvironmentApprove]: service.approve,
+      [WS_METHODS.subscribeBackgroundTasks]: () => tasks.stream,
+      [WS_METHODS.backgroundTaskCancel]: tasks.cancel,
     });
     const client = (scopes: readonly AuthEnvironmentScope[]) =>
       RpcTest.makeClient(group).pipe(
@@ -227,6 +244,35 @@ it.effect("requires execution scope and refuses to allow an .envrc edited after 
     expect(approved).not.toHaveProperty("delta");
     expect(JSON.stringify(approved)).not.toContain("env-secret");
 
+    holdExport = true;
+    const pending = yield* operator[WS_METHODS.workspaceEnvironmentReload](threadedInput).pipe(
+      Effect.forkChild,
+    );
+    yield* Effect.promise(() => started.promise);
+    const other = yield* client([AuthTerminalOperateScope]);
+    const snapshot = () =>
+      other[WS_METHODS.subscribeBackgroundTasks]({}).pipe(
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    const rows = yield* snapshot();
+    expect(rows.filter((row) => row.status === "running")).toMatchObject([
+      { work: { operation: "reload", cwd } },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("secret");
+    const { taskId } = rows[0]!;
+    expect(
+      yield* reader[WS_METHODS.backgroundTaskCancel]({ taskId }).pipe(Effect.flip),
+    ).toMatchObject({ _tag: "EnvironmentAuthorizationError" });
+    expect(yield* other[WS_METHODS.backgroundTaskCancel]({ taskId })).toEqual({ applied: true });
+    expect(yield* Fiber.join(pending)).toMatchObject({ cancelled: true });
+    expect((yield* snapshot())[0]).toMatchObject({ taskId, status: "cancelled" });
+    expect(yield* other[WS_METHODS.backgroundTaskCancel]({ taskId })).toEqual({ applied: false });
+    holdExport = false;
+    expect(yield* operator[WS_METHODS.workspaceEnvironmentReload](threadedInput)).toMatchObject({
+      status: "ready",
+    });
+
     const missingThread = { ...threadedInput, threadId: ThreadId.make("unknown"), cwd };
     expect(
       yield* operator[WS_METHODS.workspaceEnvironmentGetStatus](missingThread).pipe(Effect.flip),
@@ -254,5 +300,5 @@ it.effect("requires execution scope and refuses to allow an .envrc edited after 
         Effect.flip,
       ),
     ).toMatchObject({ _tag: "WorkspaceEnvironmentApprovalError" });
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(Layer.merge(BackgroundTasks.layer, NodeServices.layer))),
 );

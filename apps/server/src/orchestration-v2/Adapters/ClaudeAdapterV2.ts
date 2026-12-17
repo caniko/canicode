@@ -7414,6 +7414,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }),
       ),
     );
+    if (resolution.status === "error" && resolution.cancelled)
+      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: CLAUDE_PROVIDER,
+        detail: resolution.reason,
+      });
     if (resolution.status === "ready") {
       return resolution.delta;
     }
@@ -15793,7 +15798,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             readonly usedCachedAvailability: boolean;
           },
           freshPhysicalSnapshot: PhysicalDirectorySnapshot | undefined,
-          resolveFreshWorkspaceEnvironment: Effect.Effect<NodeJS.ProcessEnv>,
+          resolveFreshWorkspaceEnvironment: Effect.Effect<
+            NodeJS.ProcessEnv,
+            ProviderAdapter.ProviderAdapterProtocolError
+          >,
         ) {
           const freshPhysicalCwd = freshPhysicalSnapshot?.physical;
           const freshPhysicalIdentity = freshPhysicalSnapshot?.identity;

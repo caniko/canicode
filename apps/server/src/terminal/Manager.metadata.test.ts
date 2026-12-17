@@ -152,6 +152,7 @@ it.layer(services, { excludeTestServices: true })("terminal metadata", (it) => {
         let approved = true;
         let borrowedGeneration = "borrowed-generation";
         let exports = 0;
+        let cancelExport = false;
         const resolve = ({
           cwd,
           providerRoot,
@@ -159,6 +160,14 @@ it.layer(services, { excludeTestServices: true })("terminal metadata", (it) => {
         }: WorkspaceEnvironmentPolicyRequest) =>
           Effect.sync(() => {
             exports++;
+            if (cancelExport)
+              return {
+                status: "error",
+                cwd,
+                baselineGeneration,
+                cancelled: true,
+                reason: "Cancelled",
+              } as const;
             return resolveState(cwd, providerRoot, baselineGeneration);
           });
         const resolveState = (
@@ -421,6 +430,13 @@ it.layer(services, { excludeTestServices: true })("terminal metadata", (it) => {
             .restart({ threadId: script.threadId, expectedPid: hookFree.pid })
             .pipe(Effect.flip),
         ).toMatchObject({ _tag: "TerminalProcessChangedError" });
+        expect(spawns).toHaveLength(7);
+        cancelExport = true;
+        const cancelled = yield* manager.open(input("cancelled"), {
+          ...providerRoot,
+          hookFreeBorrowed: true,
+        });
+        expect(cancelled).toMatchObject({ status: "error", pid: null });
         expect(spawns).toHaveLength(7);
       }),
   );

@@ -151,21 +151,19 @@ it("submits a quick action independently of incomplete form fields", async () =>
   });
 });
 
-it("allows decline without completing required fields", async () => {
+it.each([
+  { kind: "custom", surfaces: undefined },
+  {
+    kind: "vagrant",
+    surfaces: {
+      inlineForm: { fields: [{ id: "name", label: "Name", type: "text", required: true }] },
+    },
+  },
+] as const)("allows decline without filling out a $kind request", async ({ kind, surfaces }) => {
   setup();
   mocks.answer.mockResolvedValue(AsyncResult.success({ ...request, status: "declined" }));
   await using screen = await render(
-    <OperatorRequestCard
-      environmentId={environmentId}
-      request={{
-        ...request,
-        surfaces: {
-          inlineForm: {
-            fields: [{ id: "name", label: "Name", type: "text", required: true }],
-          },
-        },
-      }}
-    />,
+    <OperatorRequestCard environmentId={environmentId} request={{ ...request, kind, surfaces }} />,
   );
   await screen.getByRole("button", { name: "Decline" }).click();
   await expect.element(screen.getByText("Declined", { exact: true })).toBeInTheDocument();
@@ -308,7 +306,6 @@ it("renders inherited fork requests without action controls even when permitted"
   await using screen = await render(
     <OperatorRequestCard
       local={false}
-      allowCancel
       environmentId={environmentId}
       request={{
         ...request,

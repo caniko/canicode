@@ -1,4 +1,5 @@
 import { useGT, useMessages } from "gt-react-native";
+import { BackgroundTasksButton } from "./BackgroundTasksSheet";
 
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -748,11 +749,14 @@ export function HomeScreen(props: HomeScreenProps) {
     emptyState.showsAddEnvironment ||
     !props.catalogState.hasLoadedShellSnapshot;
   const viewFilter = (
-    <ThreadListViewFilter
-      view={props.threadListView}
-      onChange={props.onThreadListViewChange}
-      paperclipAttention={props.paperclipAttention}
-    />
+    <View className="flex-row flex-wrap items-center">
+      <ThreadListViewFilter
+        view={props.threadListView}
+        onChange={props.onThreadListViewChange}
+        paperclipAttention={props.paperclipAttention}
+      />
+      <BackgroundTasksButton />
+    </View>
   );
 
   if (

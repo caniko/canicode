@@ -1,5 +1,6 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
+import * as AutopilotService from "./AutopilotService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
@@ -455,6 +456,15 @@ export const layerOperatorRequests = OperatorRequests.layer.pipe(
 );
 
 export const layerProduction = Layer.mergeAll(
+  AutopilotService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerThreadManagementProvided,
+        ProjectionStore.layer,
+        TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
+      ),
+    ),
+  ),
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),

@@ -97,6 +97,10 @@ describe("on-demand server shutdown", () => {
       yield* TestClock.adjust("5 minutes");
       expect(activity.stopping).toBe(false);
       yield* sql`UPDATE scheduled_tasks SET enabled = 0`;
+      yield* sql`INSERT INTO autopilot_shift VALUES (1, 1, '{"snapshot":{"status":"running"}}')`;
+      yield* TestClock.adjust("5 minutes");
+      expect(activity.stopping).toBe(false);
+      yield* sql`UPDATE autopilot_shift SET payload_json = '{"snapshot":{"status":"finished"}}'`;
       yield* sql`INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
         VALUES ('r', 't', 1, 'replay', 'waiting', '2026-01-01', '{}')`;

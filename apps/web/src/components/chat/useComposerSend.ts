@@ -122,6 +122,7 @@ import {
 } from "./composerSend.logic";
 import { parseLoopSlashCommand } from "./loopMode.logic";
 import { applyLoopSlashCommand, useLoopModeStore } from "./loopModeStore";
+import { useAutopilotOwnership } from "../../state/autopilot";
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
 import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -405,6 +406,7 @@ export function useComposerSend(input: ComposerSendInput) {
     linkCheckoutPullRequest,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const ownership = useAutopilotOwnership(environmentId, activeThread?.id ?? null);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
@@ -987,6 +989,13 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const loopCommand = composerHoldsOnlyText ? parseLoopSlashCommand(trimmed) : null;
     if (loopCommand && multipleModelSelections === null) {
+      if (ownership !== "free") {
+        setThreadError(
+          activeThread.id,
+          m(msg("Loop is unavailable while Autopilot manages this thread.")),
+        );
+        return;
+      }
       applyLoopSlashCommand(routeThreadKey, loopCommand);
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
@@ -1491,6 +1500,7 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const loopCaptured =
+      ownership === "free" &&
       messageTextForSend.trim() !== "" &&
       useLoopModeStore.getState().capture(
         routeThreadKey,

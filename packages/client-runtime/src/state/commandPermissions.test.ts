@@ -87,6 +87,8 @@ describe("command permissions", () => {
       const target = { environmentId: env, input };
       const pendingRead = yield* Deferred.make<WorkspaceEnvironmentSnapshot>();
       const readStarted = yield* Deferred.make<void>();
+      const reloadStarted = yield* Deferred.make<void>();
+      const finishReload = yield* Deferred.make<void>();
       const snapshot = {
         cwd: input.cwd,
         providerRoot: input.providerRoot,
@@ -105,7 +107,11 @@ describe("command permissions", () => {
             : Deferred.succeed(readStarted, undefined).pipe(
                 Effect.andThen(Deferred.await(pendingRead)),
               ),
-        [WS_METHODS.workspaceEnvironmentReload]: () => Effect.succeed(reloaded),
+        [WS_METHODS.workspaceEnvironmentReload]: () =>
+          Deferred.succeed(reloadStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(finishReload)),
+            Effect.as(reloaded),
+          ),
         [WS_METHODS.workspaceEnvironmentApprove]: () => Effect.succeed(approved),
         [WS_METHODS.terminalRestart]: (input: TerminalRestartInput) =>
           Effect.succeed({
@@ -203,7 +209,14 @@ describe("command permissions", () => {
       expect((yield* getStatus.run(registry, target).pipe(Effect.flip))._tag).toBe(
         "EnvironmentAuthorizationError",
       );
-      yield* reload.run(registry, target);
+      const updating = yield* reload.run(registry, target).pipe(Effect.forkChild);
+      yield* Deferred.await(reloadStarted);
+      grantOnly(AuthFilesystemReadScope);
+      expect(yield* getStatus.run(registry, target)).toEqual(snapshot);
+      expect(registry.get(status).loading).toBe(false);
+      grantOnly(AuthTerminalOperateScope);
+      yield* Deferred.succeed(finishReload, undefined);
+      yield* Fiber.join(updating);
       expect(registry.get(status)).toEqual({ snapshot: reloaded, loading: false, error: null });
       yield* approve.run(registry, approveTarget);
       expect(registry.get(status).snapshot).toEqual(approved);
@@ -280,6 +293,14 @@ describe("command permissions", () => {
 
   it.effect.each([
     {
+      method: WS_METHODS.autopilotReview,
+      scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+    },
+    {
+      method: WS_METHODS.autopilotReviewSubscribe,
+      scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+    },
+    {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
     },
@@ -289,7 +310,7 @@ describe("command permissions", () => {
       const check = createCommandPermissions(runtime, method);
       registry.set(sessions(env), AsyncResult.success(grant(true)));
       expect(registry.get(check.permissionAtom(env))).toBe(false);
-      const hold = (held: typeof scopes) =>
+      const hold = (held: readonly (typeof scopes)[number][]) =>
         registry.set(
           sessions(env),
           AsyncResult.success({ ...grant(false), scopes: held, permissions: held }),
@@ -304,21 +325,23 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete])(
-    "uses the target grant for both availability and execution of %s",
-    (method) =>
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const permissions = createCommandPermissions(runtime, method);
-        registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(permissions.permissionAtom(env))).toBe(true);
-        expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
-        yield* permissions.authorize(registry, env);
-        registry.set(sessions(other), AsyncResult.success(grant(false)));
-        expect(registry.get(permissions.permissionAtom(other))).toBe(false);
-        const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
-        expect(denied._tag).toBe("EnvironmentAuthorizationError");
-      }),
+  it.effect.each([
+    WS_METHODS.scheduledTasksDelete,
+    WS_METHODS.autopilotStart,
+    WS_METHODS.autopilotControl,
+  ])("uses the target grant for both availability and execution of %s", (method) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const permissions = createCommandPermissions(runtime, method);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(permissions.permissionAtom(env))).toBe(true);
+      expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
+      yield* permissions.authorize(registry, env);
+      registry.set(sessions(other), AsyncResult.success(grant(false)));
+      expect(registry.get(permissions.permissionAtom(other))).toBe(false);
+      const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
+      expect(denied._tag).toBe("EnvironmentAuthorizationError");
+    }),
   );
   it.effect("saving workflow definitions takes more than operating threads", () =>
     Effect.gen(function* () {

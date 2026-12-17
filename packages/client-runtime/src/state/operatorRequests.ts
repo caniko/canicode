@@ -4,10 +4,14 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { requestGuarded } from "../rpc/client.ts";
-import { createEnvironmentQueryAtomFamily, createEnvironmentRpcCommand } from "./runtime.ts";
+import {
+  createEnvironmentQueryAtomFamily,
+  createEnvironmentRpcCommand,
+  provideCommandPermissions,
+} from "./runtime.ts";
 
 export function createOperatorRequestEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -16,7 +20,11 @@ export function createOperatorRequestEnvironmentAtoms<R, E>(
   const listPending = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:operator-requests:list-pending",
     execute: (input: OperatorRequestListPendingInput) =>
-      requestGuarded(WS_METHODS.operatorRequestsListPending, input),
+      Effect.flatMap(AtomRegistry.AtomRegistry, (registry) =>
+        requestGuarded(WS_METHODS.operatorRequestsListPending, input).pipe(
+          provideCommandPermissions(runtime, registry),
+        ),
+      ),
     refreshTrigger: ({ environmentId }) => revision(environmentId),
   });
   const onSuccess = (

@@ -180,7 +180,9 @@ When a preview asks for a file password, enter it and select **Unlock**. Canicod
 
 ## Images and videos in messages
 
-Select an image or video attachment to preview it. On Linux desktop, clicking a local file link opens the default app for that file type when the environment allows it. Ctrl-click to use your preferred editor, or right-click and choose **Open in file viewer** or **Preview media** to stay in Canicode.
+Click an image link to preview it in Canicode. Image and video attachments also open in Canicode.
+
+On Linux desktop, other local file links open in the default app for that file type when the environment allows it. Ctrl-click to use your preferred editor, or right-click and choose **Open in file viewer** or **Preview media** to stay in Canicode.
 
 - **Web and desktop**: Right-click media to save it or copy its path/URL.
 - **Mobile**: Long-press a thumbnail and choose **Save or share**.

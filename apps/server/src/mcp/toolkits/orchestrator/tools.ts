@@ -80,7 +80,7 @@ const threadMetadataDependencies = [
 
 const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   description:
-    "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
+    "`delegate_task` providers, models, options and modes. Short list; `search` finds others.",
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,
@@ -94,7 +94,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start a child agent with only `task`, no parent history. Use `target.projectId` for another registered project and `isolation:'worktree'` for a separate checkout. Keep `taskId` for status and cancellation. No secrets in `task`.",
+    "Child gets `task` only. No secrets. Other project: `target.projectId`. New checkout: `isolation:'worktree'`. `scopedDelegation`: shared_workspace paths or read_only:[]; `readOnlyDelegation`: read_only:[] only. Keep `taskId`.",
   parameters: Schema.Struct({
     ...OrchestratorMcpDelegateTaskInput.fields,
     task: Schema.optional(OrchestratorMcpDelegateTaskInput.fields.task),

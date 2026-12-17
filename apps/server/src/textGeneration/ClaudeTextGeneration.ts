@@ -275,6 +275,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     operation,
     cwd,
     prompt,
+    systemPrompt,
     outputSchema: outputSchemaJson,
     modelSelection,
     investigate,
@@ -621,6 +622,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       }
       const cliArgs = [
         "-p",
+        ...(systemPrompt ? ["--system-prompt", systemPrompt] : []),
         ...(streamJson
           ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
           : ["--output-format", "json"]),

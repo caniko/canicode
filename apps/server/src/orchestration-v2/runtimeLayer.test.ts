@@ -1,3 +1,4 @@
+import * as ServerActivity from "../background/ServerActivity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -9,6 +10,8 @@ import * as ThreadIssueService from "./ThreadIssueService.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@t3tools/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import * as AutopilotService from "./AutopilotService.ts";
+import * as AutopilotStore from "./AutopilotStore.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -28,6 +31,7 @@ import {
   MessageId,
   NodeId,
   RuntimeRequestId,
+  TextGenerationError,
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -49,6 +53,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -66,6 +71,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { createAttachmentId } from "../attachmentStore.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
@@ -75,6 +81,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -10622,6 +10629,793 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
     }),
   );
 });
+
+const autopilotRequest = (threadId: ThreadId, now: DateTime.Utc, agent = false) =>
+  ({
+    id: EventId.make(`message:${threadId}`),
+    type: "message.updated",
+    threadId,
+    occurredAt: now,
+    payload: {
+      id: MessageId.make(threadId),
+      threadId,
+      runId: null,
+      nodeId: null,
+      role: "user",
+      text: `Check ${threadId}`,
+      attachments: [],
+      streaming: false,
+      createdBy: agent ? "agent" : "user",
+      creationSource: agent ? "mcp" : "web",
+      createdAt: now,
+      updatedAt: now,
+    },
+  }) as const;
+
+const collectReview = (service: typeof AutopilotService.AutopilotService.Service) =>
+  service.subscribeReview().pipe(
+    Stream.takeUntil((update) => update?.status === "complete"),
+    Stream.runCollect,
+    Effect.map((updates) => updates.flatMap((update) => update?.rows ?? [])),
+  );
+
+it.effect("Autopilot respects model precedence without replacing a disabled provider", () =>
+  Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const fs = yield* FileSystem.FileSystem;
+    const projectId = ProjectId.make("review-models");
+    const advisor = ThreadId.make("advisor");
+    const target = ThreadId.make("target");
+    yield* projects.create({
+      commandId: CommandId.make("create-review-models"),
+      projectId,
+      title: "Test",
+      workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+    });
+    for (const threadId of [advisor, target]) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("create:" + threadId),
+        threadId,
+        projectId,
+        title: threadId,
+        ...(threadId === advisor ? { threadKind: "autopilot" as const } : {}),
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+    }
+    yield* sink.write({ events: [autopilotRequest(target, yield* DateTime.now)] });
+
+    const selected: ModelSelection[] = [];
+    const controller = AutopilotService.layer.pipe(
+      Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
+      Layer.provide(
+        Layer.mock(TextGeneration)({
+          generateSettlementAdvice: ({ modelSelection, systemPrompt }) => {
+            selected.push(modelSelection);
+            const child = systemPrompt.includes("Autopilot suborchestrator");
+            return Effect.succeed({
+              decisions: [
+                { index: 0, action: child ? "wait" : "delegate", reason: "Pending", next: "Check" },
+              ],
+            });
+          },
+        }),
+      ),
+    );
+    const review = Effect.fn(function* (expected: ModelSelection[]) {
+      selected.length = 0;
+      const service = yield* AutopilotService.AutopilotService;
+      yield* service.review({ action: "start", threadId: advisor });
+      const rows = yield* collectReview(service);
+      assert.deepEqual(selected, expected);
+      assert.equal(rows[0]?.action, expected.length === 0 ? "review" : "wait");
+    }, Effect.provide(controller));
+    const environment = {
+      ...modelSelection,
+      model: "environment",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    };
+    yield* review([environment, environment]).pipe(
+      Effect.provide(ServerSettings.layerTest({ textGenerationModelSelection: environment })),
+    );
+
+    const fallback = {
+      instanceId: ProviderInstanceId.make("ohmypi"),
+      model: "openai-codex/gpt-6.3-astra",
+      options: [{ id: "thinking", value: "high" }],
+    };
+    const project = { ...modelSelection, model: "project" };
+    const primary = { ...modelSelection, model: "primary" };
+    const child = { ...modelSelection, model: "child" };
+    yield* Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const effective = yield* settings.updateSettings({
+        textGenerationModelSelection: environment,
+      });
+      assert.notProperty(effective, "autopilotFallbackOrchestratorModelSelection");
+      assert.notInclude(yield* fs.readFileString(config.settingsPath), fallback.model);
+      yield* review([fallback, fallback]);
+      yield* settings.updateSettings({
+        projectSettingsOverrides: { [projectId]: { textGenerationModelSelection: project } },
+      });
+      yield* review([project, project]);
+      yield* settings.updateSettings({
+        autopilotOrchestratorModelSelection: primary,
+        autopilotSuborchestratorModelSelection: child,
+      });
+      yield* review([primary, child]);
+      yield* settings.updateSettings({
+        autopilotOrchestratorModelSelection: null,
+        projectSettingsOverrides: { [projectId]: null },
+      });
+      yield* review([fallback, child]);
+      yield* settings.updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [fallback.instanceId]: { enabled: false } } },
+        },
+      });
+      yield* review([]);
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provideMerge(layerServerConfig),
+          Layer.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({
+                CANICODE_AUTOPILOT_DEFAULTS: JSON.stringify({
+                  autopilotFallbackOrchestratorModelSelection: fallback,
+                }),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }).pipe(
+    Effect.provide(
+      ProjectionStore.layer.pipe(
+        Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+        Layer.provideMerge(layerPlatformTest),
+      ),
+    ),
+  ),
+);
+
+it.effect("Autopilot reviews every unsettled thread independently without starting work", () =>
+  Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const fs = yield* FileSystem.FileSystem;
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("review-project");
+    const root = yield* fs.makeTempDirectoryScoped();
+    yield* projects.create({
+      commandId: CommandId.make("create-review-project"),
+      projectId,
+      title: "Test",
+      workspaceRoot: root,
+    });
+    const ids = Array.from({ length: 26 }, (_, i) => ThreadId.make(`review-${i}`));
+    for (const [i, threadId] of ids.entries()) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("create:" + threadId),
+        threadId,
+        projectId,
+        title: threadId,
+        ...(i >= 24 ? { threadKind: "autopilot" as const } : {}),
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      if (i < 2) {
+        yield* orchestrator.dispatch({
+          type: i === 0 ? "thread.archive" : "thread.settle",
+          commandId: CommandId.make("close:" + threadId),
+          threadId,
+        });
+        continue;
+      }
+      if (i >= 24) continue;
+      yield* sink.write({ events: [autopilotRequest(threadId, yield* DateTime.now, i === 2)] });
+    }
+    const delegated: string[] = [];
+    let hold = true;
+    const entered = yield* Deferred.make<void>();
+    const controller = AutopilotService.layer.pipe(
+      Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
+      Layer.provide(
+        Layer.mock(TextGeneration)({
+          generateSettlementAdvice: ({ prompt, systemPrompt, cwd, modelSelection: selected }) => {
+            if (hold)
+              return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never));
+            const inputs: { index: number; title: string; excerpts: unknown[] }[] =
+              JSON.parse(prompt);
+            assert.notEqual(cwd, root);
+            assert.include(systemPrompt, "Use the project checklist.");
+            const child = systemPrompt.includes("Autopilot suborchestrator");
+            assert.equal(selected.model, child ? "detail" : "large-context");
+            for (const input of inputs) {
+              assert.notInclude(systemPrompt, input.title);
+              assert.deepEqual(input.excerpts, [{ author: "human", text: `Check ${input.title}` }]);
+            }
+            if (child) {
+              assert.lengthOf(inputs, 1);
+              delegated.push(inputs[0]!.title);
+            }
+            if (child && inputs[0]!.title === ids[3])
+              return Effect.fail(
+                new TextGenerationError({
+                  operation: "generateSettlementAdvice",
+                  detail: "private model error",
+                }),
+              );
+            return Effect.succeed({
+              decisions: inputs.toReversed().map(({ index, title }) => ({
+                index,
+                action:
+                  title === ids[4] || (!child && title !== ids[5])
+                    ? ("delegate" as const)
+                    : ("continue" as const),
+                reason: "No result yet.",
+                next: `Verify ${title}`,
+              })),
+            });
+          },
+        }),
+      ),
+    );
+    const rows = yield* Effect.gen(function* () {
+      const service = yield* AutopilotService.AutopilotService;
+      const refused = yield* service
+        .review({ action: "start", threadId: ids[4]! })
+        .pipe(Effect.flip);
+      assert.equal(refused.threadId, ids[4]);
+      yield* service.review({ action: "start", threadId: ids[24]! });
+      yield* Deferred.await(entered);
+      const busy = Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()))!;
+      assert.equal(busy.status, "running");
+      yield* service.review({ action: "start", threadId: ids[24]! });
+      assert.equal(
+        Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()))?.reviewId,
+        busy.reviewId,
+      );
+      yield* service.review({ action: "cancel", reviewId: busy.reviewId });
+      assert.isNull(Option.getOrThrow(yield* Stream.runHead(service.subscribeReview())));
+      hold = false;
+      yield* service.review({ action: "start", threadId: ids[24]! });
+      const first = Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()));
+      assert.isNotNull(first);
+      yield* service.review({ action: "cancel", reviewId: busy.reviewId });
+      const completed = yield* collectReview(service);
+      const replay = Option.getOrThrow(yield* Stream.runHead(service.subscribeReview()));
+      assert.equal(replay?.reviewId, first?.reviewId);
+      assert.deepEqual(replay?.rows, completed);
+      yield* TestClock.adjust("30 minutes");
+      assert.isNull(Option.getOrThrow(yield* Stream.runHead(service.subscribeReview())));
+      return completed;
+    }).pipe(Effect.provide(controller));
+    assert.sameMembers(
+      rows.map((row) => row.threadId),
+      ids.slice(2, 24),
+    );
+    assert.sameMembers(delegated, ids.slice(3, 24));
+    for (const row of rows) {
+      assert.equal(row.total, 22);
+      if (row.threadId === ids[2] || row.threadId === ids[3] || row.threadId === ids[4]) {
+        assert.equal(row.action, "review");
+        assert.notInclude(row.reason, "private model error");
+      } else {
+        assert.equal(row.action, "continue");
+        assert.equal(row.next, `Verify ${row.threadId}`);
+      }
+    }
+    assert.isNull(yield* AutopilotStore.load(sql));
+    const current = yield* orchestrator.getShellSnapshot({
+      location: "active",
+      unsettledOnly: true,
+    });
+    assert.sameMembers(
+      current.threads.map((thread) => thread.id),
+      ids.slice(2),
+    );
+    assert.isTrue(current.threads.every((thread) => !thread.latestRunId));
+    assert.sameMembers(
+      current.threads
+        .filter((thread) => thread.threadKind === "autopilot")
+        .map((thread) => thread.id),
+      ids.slice(24),
+    );
+    const rejection = yield* orchestrator
+      .dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("no-advisor-turn"),
+        threadId: ids[24]!,
+        messageId: MessageId.make("no-advisor-message"),
+        text: "Start a worker",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      })
+      .pipe(Effect.flip);
+    assert.equal(rejection._tag, "OrchestratorCommandRejectedError");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ProjectionStore.layer,
+        ServerSettings.layerTest({
+          autopilotSystemPrompt: "Use the project checklist.",
+          autopilotOrchestratorModelSelection: { ...modelSelection, model: "large-context" },
+          autopilotSuborchestratorModelSelection: { ...modelSelection, model: "detail" },
+        }),
+      ).pipe(
+        Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+        Layer.provideMerge(layerPlatformTest),
+      ),
+    ),
+  ),
+);
+
+it.effect(
+  "Autopilot background review holds ServerActivity during model work and releases before retention sleep",
+  () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("review-activity");
+      const advisor = ThreadId.make("review-activity-advisor");
+      const target = ThreadId.make("review-activity-target");
+      yield* projects.create({
+        commandId: CommandId.make("create-review-activity"),
+        projectId,
+        title: "Activity",
+        workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+      });
+      for (const threadId of [advisor, target]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("create:" + threadId),
+          threadId,
+          projectId,
+          title: threadId,
+          ...(threadId === advisor ? { threadKind: "autopilot" as const } : {}),
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      yield* sink.write({ events: [autopilotRequest(target, yield* DateTime.now)] });
+
+      const activity = yield* ServerActivity.make;
+      let stops = 0;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const controller = AutopilotService.layer.pipe(
+        Layer.provide(Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void })),
+        Layer.provide(
+          Layer.mock(TextGeneration)({
+            generateSettlementAdvice: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(release);
+                return {
+                  decisions: [
+                    { index: 0, action: "continue", reason: "Pending", next: "Finish task" },
+                  ],
+                };
+              }),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* AutopilotService.AutopilotService;
+        const idle = yield* activity.awaitIdle(() => stops++).pipe(Effect.forkScoped);
+        // Advance near the 5m idle deadline before the review starts so a 60s model call crosses it.
+        yield* TestClock.adjust("270 seconds");
+        assert.equal(stops, 0);
+
+        yield* service.review({ action: "start", threadId: advisor });
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("60 seconds");
+        assert.equal(stops, 0);
+
+        const done = yield* collectReview(service).pipe(Effect.forkScoped);
+        yield* Deferred.succeed(release, undefined);
+        const rows = yield* Fiber.join(done);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0]?.action, "continue");
+
+        // Retention sleep (30m) must not keep the server alive past the 5m idle window.
+        yield* TestClock.adjust("299 seconds");
+        assert.equal(stops, 0);
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(idle);
+        assert.equal(stops, 1);
+      }).pipe(
+        Effect.provide(controller),
+        Effect.provideService(ServerActivity.ServerActivity, activity),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProjectionStore.layer,
+          ServerSettings.layerTest({ textGenerationModelSelection: modelSelection }),
+        ).pipe(
+          Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+          Layer.provideMerge(layerPlatformTest),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "Autopilot rotates verified turns, survives a restart and drains at the original six-hour deadline",
+  () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const projectIds = [0, 1, 2, 3].map((i) => ProjectId.make("autopilot-project-" + i));
+      for (const projectId of projectIds) {
+        yield* projects.create({
+          commandId: CommandId.make("create:" + projectId),
+          projectId,
+          title: projectId,
+          workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+        });
+      }
+      const members = [0, 0, 1, 2, 3].map((p, index) => ({
+        threadId: ThreadId.make("autopilot-thread-" + index),
+        projectId: projectIds[p]!,
+        expectedRunId: null,
+        runtimeMode: "full-access" as const,
+      }));
+      const advisorId = ThreadId.make("shift-advisor");
+      for (const { threadId, projectId } of [
+        ...members,
+        { threadId: advisorId, projectId: projectIds[0]! },
+      ]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("create:" + threadId),
+          threadId,
+          projectId,
+          title: threadId,
+          ...(threadId === advisorId ? { threadKind: "autopilot" as const } : {}),
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      const shiftId = "b601d05f-da9c-4017-a3cc-29c436ad993a";
+      const input = {
+        scope: "thread" as const,
+        shiftId,
+        expectedShiftId: null,
+        durationMinutes: 360,
+        concurrency: 2,
+        acknowledgeFullAccess: true,
+        members,
+      };
+      const read = AutopilotStore.load(sql).pipe(Effect.map((row) => row!.snapshot));
+      const complete = Effect.fn(function* (
+        index: number,
+        state: "continue" | "done" | null,
+        owner = shiftId,
+      ) {
+        const threadId = members[index]!.threadId;
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const run = runs.at(-1)!;
+        assert.equal(run.autopilotShiftId, owner);
+        assert.equal(run.status, state === null ? "waiting" : "starting");
+        if (state) {
+          yield* threads.submitRunOutput({
+            threadId,
+            commandId: CommandId.make("result:" + run.id),
+            json: JSON.stringify({
+              state,
+              summary: "Checked",
+              evidence: ["targeted check passed for " + run.id],
+              next: state === "continue" ? ["Verify the next case"] : [],
+              blocker: null,
+            }),
+          });
+        }
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("complete:" + run.id),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+      });
+      // Await the registered sweep, including real workspace I/O, without advancing another timer.
+      let sweep: Effect.Effect<void>;
+      const controller = AutopilotService.layer.pipe(
+        Layer.provide(Layer.mock(TextGeneration)({})),
+        Layer.provide(
+          Layer.succeed(Scheduler.Scheduler, {
+            register: <E, R>(_name: string, work: Effect.Effect<void, E, R>) =>
+              Effect.gen(function* () {
+                const context = yield* Effect.context<R>();
+                sweep = work.pipe(Effect.provideContext(context), Effect.orDie);
+              }),
+          }),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* AutopilotService.AutopilotService;
+        const refusal = yield* service
+          .start({ ...input, acknowledgeFullAccess: false })
+          .pipe(Effect.flip);
+        assert.equal(refusal.threadId, members[0]!.threadId);
+        assert.isNull(yield* AutopilotStore.load(sql));
+        const missing = yield* service.start(input).pipe(Effect.flip);
+        assert.include(missing.message, "no human request");
+        const requestedAt = yield* DateTime.now;
+        for (const { threadId } of members) {
+          yield* eventSink.write({ events: [autopilotRequest(threadId, requestedAt)] });
+        }
+        const first = { ...input, members: members.slice(0, -1) };
+        const started = yield* service.start(first);
+        const add = {
+          action: "add" as const,
+          shiftId,
+          members: members.slice(-1),
+          acknowledgeFullAccess: true,
+        };
+        const unconfirmed = yield* service
+          .control({ ...add, acknowledgeFullAccess: false })
+          .pipe(Effect.flip);
+        assert.include(unconfirmed.message, "full access");
+        const stale = yield* service
+          .control({
+            ...add,
+            members: [{ ...add.members[0]!, expectedRunId: RunId.make("stale") }],
+          })
+          .pipe(Effect.flip);
+        assert.include(stale.message, "changed");
+        const extended = yield* service.control(add);
+        assert.deepEqual(
+          extended.members.map((m) => m.threadId),
+          members.map((m) => m.threadId),
+        );
+        assert.equal(extended.deadline, started.deadline);
+        assert.include((yield* service.control(add).pipe(Effect.flip)).message, "Duplicate");
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        const live = yield* service.start(first);
+        assert.equal(live.deadline, started.deadline);
+        const worker = yield* orchestrator.getThreadProjection(members[0]!.threadId);
+        const request = worker.messages.find(
+          (message) => message.id === worker.runs[0]!.userMessageId,
+        );
+        assert.include(request!.text, "Respect project conventions.");
+        yield* service.review({ action: "start", threadId: advisorId });
+        const suggestions = yield* collectReview(service);
+        assert.lengthOf(suggestions, members.length);
+        assert.isTrue(suggestions.every((row) => row.action === "wait"));
+        assert.deepEqual(
+          live.members.map((member) => member.turns),
+          [1, 0, 1, 0, 0],
+        );
+        yield* service.control({ shiftId, action: "pause" });
+        yield* complete(0, "continue");
+        yield* complete(2, "done");
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        assert.deepEqual(
+          (yield* read).members.map((m) => m.status),
+          ["ready", "ready", "done", "ready", "ready"],
+        );
+        yield* service.control({ shiftId, action: "resume" });
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        assert.deepEqual(
+          (yield* read).members.map((member) => member.turns),
+          [1, 1, 1, 1, 0],
+        );
+        const threadId = members[1]!.threadId;
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("waiting:" + run.id),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "waiting", startedAt: now },
+            },
+          ],
+        });
+        yield* sweep;
+        assert.deepEqual(
+          (yield* read).members.map((m) => m.status),
+          ["ready", "waiting", "done", "running", "ready"],
+        );
+        yield* complete(1, null);
+      }).pipe(Effect.provide(controller));
+      yield* TestClock.adjust("6 hours");
+      yield* Effect.gen(function* () {
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        const draining = yield* read;
+        assert.equal(draining.status, "draining");
+        assert.equal(draining.closedBy, "deadline");
+        assert.deepEqual(
+          draining.members.map((m) => m.status),
+          ["stopped", "blocked", "done", "running", "stopped"],
+        );
+        yield* complete(3, "continue");
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep;
+        const report = yield* read;
+        assert.equal(report.status, "finished");
+        assert.deepEqual(
+          report.members.map((m) => m.turns),
+          [1, 1, 1, 1, 0],
+        );
+        assert.deepEqual(report.members[3]?.checkpoint?.next, ["Verify the next case"]);
+        assert.isAbove(Date.parse(report.finishedAt!), Date.parse(report.deadline!));
+
+        const service = yield* AutopilotService.AutopilotService;
+        const longId = "337aea1a-75ff-44b2-9ecc-39c4974b6cb9";
+        const longShift = {
+          ...input,
+          expectedShiftId: shiftId,
+          shiftId: longId,
+          durationMinutes: 2880,
+          members: [members[4]!],
+        };
+        yield* service
+          .start({ ...longShift, durationMinutes: Number.MAX_SAFE_INTEGER })
+          .pipe(Effect.flip);
+        yield* service.start(longShift);
+        yield* service.control({ shiftId: longId, action: "pause" });
+        yield* TestClock.adjust("47 hours");
+        yield* sweep;
+        assert.equal((yield* read).status, "paused");
+        yield* TestClock.adjust("1 hour");
+        yield* sweep;
+        assert.equal((yield* read).closedBy, "deadline");
+
+        const repeatId = "558a40d1-ecaa-4810-a4df-9e601f096618";
+        const repeat = {
+          ...input,
+          shiftId: repeatId,
+          expectedShiftId: longId,
+          durationMinutes: null,
+          members: [members[4]!],
+        };
+        yield* service.start(repeat);
+        yield* service.control({ shiftId, action: "stop" }).pipe(Effect.flip);
+        yield* sweep;
+        yield* TestClock.adjust("30 days");
+        for (let turn = 1; turn <= 24; turn++) {
+          yield* complete(4, "continue", repeatId);
+          yield* sweep;
+        }
+        const live = yield* read;
+        assert.isNull(live.deadline);
+        const latest = live.members[0]!;
+        assert.equal(latest.turns, 25);
+        assert.equal(latest.status, "running");
+        const stopping = yield* service.control({ shiftId: repeatId, action: "stop" });
+        assert.equal(stopping.status, "draining");
+        yield* complete(4, "done", repeatId);
+        yield* sweep;
+        assert.equal((yield* read).status, "finished");
+
+        // Stop after the preflight but before the receipt and run can be committed.
+        const raceId = "bbd04192-afbb-4428-912e-948875fe9502";
+        yield* service.start({
+          ...repeat,
+          shiftId: raceId,
+          expectedShiftId: repeatId,
+          members: [
+            { ...members[0]!, expectedRunId: report.members[0]!.runId },
+            { ...members[4]!, expectedRunId: latest.runId },
+          ],
+        });
+        const manual = MessageId.make("manual-takeover");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("manual-takeover"),
+          threadId: members[0]!.threadId,
+          messageId: manual,
+          text: "I am taking over.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const commit = eventSink.commitCommand;
+        const spy = vi
+          .spyOn(eventSink, "commitCommand")
+          .mockImplementation((args) =>
+            args.autopilot
+              ? service
+                  .control({ shiftId: raceId, action: "stop" })
+                  .pipe(Effect.orDie, Effect.andThen(commit(args)))
+              : commit(args),
+          );
+        yield* sweep.pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+        const stopped = yield* read;
+        assert.equal(stopped.closedBy, "stopped");
+        assert.deepEqual(
+          stopped.members.map((member) => member.turns),
+          [0, 0],
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(members[0]!.threadId)).runs.at(-1)
+            ?.userMessageId,
+          manual,
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(members[4]!.threadId)).runs.at(-1)?.id,
+          latest.runId,
+        );
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("delete:autopilot"),
+          threadId: members[4]!.threadId,
+        });
+        const restored = Option.getOrThrow(yield* Stream.runHead(service.subscribe()));
+        assert.equal(restored?.members[1]?.status, "stopped");
+        assert.isNull(restored?.members[1]?.checkpoint);
+        assert.isNull((yield* AutopilotStore.load(sql))?.bindings[1]);
+      }).pipe(Effect.provide(controller));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProjectionStore.layer,
+          ServerSettings.layerTest({ autopilotSystemPrompt: "Respect project conventions." }),
+        ).pipe(
+          Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+          Layer.provideMerge(layerPlatformTest),
+        ),
+      ),
+    ),
+);
 
 it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) => {
   it.effect("takes a result a completed turn still owes from the turn after it", () =>

@@ -1019,6 +1019,65 @@ const optionValues = (question: OrchestrationV2UserInputQuestion | undefined) =>
 describe("AcpAdapterV2", () => {
   beforeAll(() => bundleAgents);
 
+  it.live("keeps Paperclip's restricted model options and commands out of the host catalog", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-catalog");
+      const published: string[] = [];
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          clientCapabilitiesMeta: { parameterizedModelPicker: true },
+          onSessionConfigurationUpdate: (options) =>
+            Effect.sync(() => {
+              const effort = options.find((option) => option.id === "reasoning");
+              if (effort) published.push(String(effort.currentValue));
+            }),
+          onAvailableCommandsUpdate: (commands) =>
+            Effect.sync(() => {
+              published.push(...commands.map((command) => command.name));
+            }),
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            environment: (ordinal) => ({
+              T3_ACP_AVAILABLE_COMMANDS: ordinal === 1 ? "host" : "worker",
+              T3_ACP_AVAILABLE_COMMANDS_DELAY_MS: "sync",
+            }),
+          }),
+        },
+      });
+      for (const effort of ["high", "medium"]) {
+        yield* adapter.openSession({
+          threadId: ThreadId.make(`thread-${effort}`),
+          providerSessionId: ProviderSessionId.make(`session-${effort}`),
+          modelSelection: {
+            instanceId,
+            model: "gpt-5.4",
+            options: [{ id: "reasoning", value: effort }],
+          },
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: process.cwd(),
+            requireExactModelSelection: true,
+            ...(effort === "medium"
+              ? {
+                  paperclipSandbox: {
+                    permissions: "read_only" as const,
+                    authId: "305731b7-89ea-41fc-9ff2-b2f4d3287746",
+                  },
+                }
+              : {}),
+          }),
+        });
+      }
+      assert.sameMembers(published, ["host", "high"]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live.each(["load", "resume"] as const)(
     "preserves session state across credential rotations (%s)",
     (resumeMethod) =>

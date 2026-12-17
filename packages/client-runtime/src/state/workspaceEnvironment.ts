@@ -39,18 +39,50 @@ export function createWorkspaceEnvironmentAtoms<R, E>(
     Atom.make(emptyStatus).pipe(Atom.setIdleTTL(5 * 60_000)),
   );
   const status = (target: WorkspaceEnvironmentTarget) => statusAtoms(statusKey(target));
-  const lifecycle = {
-    scheduler: createAtomCommandScheduler(),
-    // Serialize reads with writes so an earlier status read cannot overwrite a reload or approval.
-    concurrency: { mode: "serial" as const, key: statusKey },
+  const writes = Atom.family((_key: string) => Atom.make(0).pipe(Atom.setIdleTTL(5 * 60_000)));
+  const mutation = {
+    concurrency: {
+      mode: "singleFlight" as const,
+      key: ({ environmentId, input }: WorkspaceEnvironmentTarget) =>
+        JSON.stringify([environmentId, input]),
+    },
     onStart: (target: WorkspaceEnvironmentTarget, registry: AtomRegistry.AtomRegistry) => {
-      registry.update(status(target), (current) => ({ ...current, loading: true, error: null }));
+      const revision = writes(statusKey(target));
+      registry.update(revision, (value) => value + 1);
+      return registry.get(revision);
     },
     onSuccess: (
       target: WorkspaceEnvironmentTarget,
       registry: AtomRegistry.AtomRegistry,
       snapshot: WorkspaceEnvironmentSnapshot,
-    ) => Effect.sync(() => registry.set(status(target), { snapshot, loading: false, error: null })),
+      started: number | undefined,
+    ) =>
+      Effect.sync(() => {
+        const revision = writes(statusKey(target));
+        if (started !== registry.get(revision)) return;
+        registry.update(revision, (value) => value + 1);
+        if (!snapshot.cancelled)
+          registry.set(status(target), { snapshot, loading: false, error: null });
+      }),
+  };
+  const lifecycle = {
+    scheduler: createAtomCommandScheduler(),
+    concurrency: { mode: "serial" as const, key: statusKey },
+    onStart: (target: WorkspaceEnvironmentTarget, registry: AtomRegistry.AtomRegistry) => {
+      registry.update(status(target), (current) => ({ ...current, loading: true, error: null }));
+      return registry.get(writes(statusKey(target)));
+    },
+    onSuccess: (
+      target: WorkspaceEnvironmentTarget,
+      registry: AtomRegistry.AtomRegistry,
+      snapshot: WorkspaceEnvironmentSnapshot,
+      started: number | undefined,
+    ) =>
+      Effect.sync(() => {
+        if (registry.get(writes(statusKey(target))) === started)
+          registry.set(status(target), { snapshot, loading: false, error: null });
+        else registry.update(status(target), (current) => ({ ...current, loading: false }));
+      }),
     onSettled: (
       target: WorkspaceEnvironmentTarget,
       registry: AtomRegistry.AtomRegistry,
@@ -77,12 +109,12 @@ export function createWorkspaceEnvironmentAtoms<R, E>(
     reloadWorkspaceEnvironmentCommand: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:workspace-environment:reload",
       tag: WS_METHODS.workspaceEnvironmentReload,
-      ...lifecycle,
+      ...mutation,
     }),
     approveWorkspaceEnvironmentCommand: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:workspace-environment:approve",
       tag: WS_METHODS.workspaceEnvironmentApprove,
-      ...lifecycle,
+      ...mutation,
     }),
   };
 }

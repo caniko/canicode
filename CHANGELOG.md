@@ -5,6 +5,7 @@
 ### Added
 
 - Publish web and desktop themes and set the environment default with Home Manager. The same module manages server preferences, client settings and keybindings.
+- Press **Ctrl+Shift+N** and choose **Thread type → Autopilot** to review unsettled threads. Autopilot can delegate individual reviews and suggests what to settle, continue, wait for or review manually. Configure its system prompt and both models in **Settings → Threads → Autopilot** or with Nix (`programs.canicode.autopilot` or `services.canicode.autopilot`: `systemPrompt`, `orchestratorModel` and `suborchestratorModel`). Each model takes an `instanceId` and a `model`. Workers follow the latest authorized request in each thread. Nothing starts or settles automatically.
 - Change how many runs remain in an active loop from the composer, the loop banner, or `/loop N`. The current run keeps its prompt.
 - Delegate a batch of tasks with a choice of one completion notification for the group or one per child. Only coordinators can delegate further.
 - Configure policy packs and managed Oh My Pi sessions to check model selection, effort, and usage. Paperclip can bind an implementation run to a signed task snapshot.
@@ -22,6 +23,7 @@
 
 ### Fixed
 
+- Scoped Oh My Pi coordinators can discover and call delegation tools when the client uses stateless MCP.
 - On Linux, clicking or dragging the right scrollbar no longer resizes the window.
 - The `OPs` badge clears when Canix starts an operation, even if the operation never reports a result. It returns if Canix queues the operation for approval again.
 - Restoring a settled thread reveals it in the sidebar, even outside the folder preview.

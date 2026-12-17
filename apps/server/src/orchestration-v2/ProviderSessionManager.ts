@@ -106,6 +106,7 @@ import {
   endRunlessRootTurns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { digest } from "./CoreLedger.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
@@ -580,11 +581,14 @@ export const layerWithOptions = (
             !allowsWorkspaceMcp(policy)
           )
             return undefined;
-          return yield* workspaceEnvironment.resolveWorkspaceEnvironmentForPolicy({
+          const resolution = yield* workspaceEnvironment.resolveWorkspaceEnvironmentForPolicy({
             cwd: policy.cwd,
             providerRoot: policy.workspaceProviderRoot,
             baselineGeneration: workspaceBaselineFingerprint(environment),
           });
+          if (resolution.status === "error" && resolution.cancelled)
+            return yield* Effect.fail(resolution.reason);
+          return resolution;
         },
       );
       const withEnvironmentReferences = Effect.fn(
@@ -1038,14 +1042,53 @@ export const layerWithOptions = (
         policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
         operatorRequestRunId?: RunId,
         refreshRunCredential = false,
-      ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+      ): Effect.Effect<PreparedMcpCredential, string> =>
+        // Only a scoped coordinator receives an orchestration-only host relay.
+        options.configureMcp === false ||
+        policy.paperclipSandbox !== undefined ||
+        (policy.isolatedDelegation !== undefined &&
+          policy.isolatedDelegation.scope?.role !== "coordinator")
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
           : mcpPrepareLock.withLock(
               threadId,
               Effect.gen(function* () {
+                if (policy.isolatedDelegation) {
+                  if (runtime.revoked) return { mcpCredentialId: undefined, issued: false };
+                  const existing = yield* mcpSessions.read(threadId);
+                  if (
+                    existing?.scopedCoordinator &&
+                    existing.providerInstanceId === providerInstanceId
+                  ) {
+                    const resolved = yield* mcpSessionRegistry.resolve(
+                      existing.authorizationHeader.replace(/^Bearer\s+/, ""),
+                    );
+                    if (
+                      resolved?.toolPolicy === "scoped-coordinator" &&
+                      resolved.thread.threadId === threadId
+                    ) {
+                      reserveMcpCredential(threadId, existing.providerSessionId);
+                      return { mcpCredentialId: existing.providerSessionId, issued: false };
+                    }
+                  }
+                  yield* mcpSessionRegistry.revokeThread(threadId);
+                  const { config } = yield* mcpSessionRegistry.issue({
+                    threadId,
+                    providerInstanceId,
+                    subagent: true,
+                    coordinator: true,
+                    browserToolsAvailable: false,
+                    toolPolicy: "scoped-coordinator",
+                  });
+                  yield* mcpSessions.set({
+                    ...config,
+                    scopedCoordinator: true,
+                    tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+                  });
+                  reserveMcpCredential(threadId, config.providerSessionId);
+                  return { mcpCredentialId: config.providerSessionId, issued: true };
+                }
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
                 const {
                   browser: browserToolsAvailable,
@@ -1105,6 +1148,7 @@ export const layerWithOptions = (
                     );
                   if (
                     resolved !== undefined &&
+                    resolved.toolPolicy !== "scoped-coordinator" &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
                     (!refreshRunCredential ||
@@ -2690,6 +2734,35 @@ export const layerWithOptions = (
                 cause: "The workspace MCP environment changed.",
               });
             }
+            const worker = live?.workspaceMcp.policy.isolatedDelegation;
+            if (
+              live &&
+              (worker ||
+                input.runtimePolicy?.isolatedDelegation ||
+                !live.attachedThreadIds.has(input.threadId))
+            ) {
+              const stale = (cause: unknown) =>
+                new ProviderSessionActivityError({
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                });
+              const binding = yield* (yield* eventSink.core)
+                .checkDelegatedRuntime(input.threadId)
+                .pipe(Effect.mapError(stale));
+              if (binding || worker || input.runtimePolicy?.isolatedDelegation) {
+                if (
+                  !worker ||
+                  !binding ||
+                  worker.threadId !== input.threadId ||
+                  digest(worker) !== digest(binding) ||
+                  (input.runtimePolicy &&
+                    digest(input.runtimePolicy) !== digest(live.workspaceMcp.policy))
+                )
+                  return yield* stale(
+                    "Isolated workers cannot change scope or attach another thread.",
+                  );
+              }
+            }
             const attached = yield* attachThread(input).pipe(
               // Record without interruption so cleanup undoes only this call's attachment.
               Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
@@ -2709,6 +2782,14 @@ export const layerWithOptions = (
                 input.runtimePolicy ?? live.workspaceMcp.policy,
                 input.operatorRequestRunId,
                 input.refreshRunCredential,
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionActivityError({
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
               );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -4318,20 +4399,58 @@ export const layerWithOptions = (
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
         }),
         open: (input) => {
+          const workspaceError = (cause: string) =>
+            new ProviderSessionOpenError({
+              instanceId: input.modelSelection.instanceId,
+              providerSessionId: input.providerSessionId,
+              cause,
+            });
           const opened = sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
-              yield* (yield* eventSink.core).checkDelegatedRuntime(input.threadId).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderSessionOpenError({
-                      instanceId: input.modelSelection.instanceId,
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
-                ),
-              );
+              const worker = yield* (yield* eventSink.core)
+                .checkDelegatedRuntime(input.threadId)
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                );
               const cwd = input.runtimePolicy.cwd;
+              const requested = input.runtimePolicy.isolatedDelegation;
+              if (worker || requested) {
+                if (
+                  !worker ||
+                  !requested ||
+                  digest(worker) !== digest(requested) ||
+                  input.runtimePolicy.runtimeMode !==
+                    ProviderAdapter.isolatedDelegationRuntimeMode(worker) ||
+                  input.runtimePolicy.interactionMode !== worker.interactionMode ||
+                  input.runtimePolicy.disableNativeSubagents !== true ||
+                  input.runtimePolicy.requireExactModelSelection !== true ||
+                  input.runtimePolicy.paperclipSandbox !== undefined ||
+                  input.modelSelection.instanceId !== worker.instanceId ||
+                  input.modelSelection.model !== worker.model ||
+                  input.modelSelection.options?.length !== 1 ||
+                  input.modelSelection.options[0]?.id !== "thinking" ||
+                  input.modelSelection.options[0]?.value !== worker.effort ||
+                  cwd !== worker.cwd
+                )
+                  return yield* workspaceError(
+                    "Isolated delegation does not match the admitted worker.",
+                  );
+                const directory = yield* fileSystem.stat(worker.cwd).pipe(Effect.option);
+                if (
+                  Option.isNone(directory) ||
+                  Option.isNone(directory.value.ino) ||
+                  `${directory.value.dev}:${directory.value.ino.value}` !== worker.directoryId
+                )
+                  return yield* workspaceError("Isolated checkout changed after admission.");
+              }
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
                   Effect.map((stat) => stat.type === "Directory"),
@@ -4346,13 +4465,20 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
+              if (
+                live &&
+                live.workspaceMcp.policy.isolatedDelegation?.threadId !== worker?.threadId
+              )
+                return yield* workspaceError(
+                  "An isolated session belongs only to its admitted thread.",
+                );
               if (live !== undefined) {
                 const binding = live.workspaceMcp.bindings.get(input.threadId);
                 if (binding !== undefined && !live.workspaceMcp.revoked) {
                   const resolution = yield* resolveWorkspaceMcp(
                     input.runtimePolicy,
                     yield* HostProcess.Environment,
-                  );
+                  ).pipe(Effect.mapError(workspaceError));
                   if (
                     resolution === undefined ||
                     resolution.cwd !== binding.workspaceCwd ||
@@ -4424,6 +4550,17 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              if (worker) {
+                const resolve = worker.scope ? adapter.scopedProfile : adapter.readOnlyProfile;
+                const profile = resolve && (yield* resolve);
+                if (
+                  adapter.driver !== "ohmypi" ||
+                  profile?.launcher !== worker.launcher ||
+                  input.initialNativeThreadId !== undefined ||
+                  input.resumeFromSession !== undefined
+                )
+                  return yield* workspaceError("A fresh, isolated OMP session is required.");
+              }
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
               const workspaceMcp: WorkspaceMcpRuntime = {
                 providerSessionId: input.providerSessionId,
@@ -4449,7 +4586,10 @@ export const layerWithOptions = (
                 workspaceMcp,
                 input.runtimePolicy,
                 input.operatorRequestRunId,
-              ).pipe(Effect.onError(() => Scope.close(sessionScope, Exit.void)));
+              ).pipe(
+                Effect.mapError(workspaceError),
+                Effect.onError(() => Scope.close(sessionScope, Exit.void)),
+              );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {

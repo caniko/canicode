@@ -185,6 +185,7 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openResumeSessionDialog } from "./resumeSessionDialogState";
 import { readEnvironmentSupportsSessionResume } from "../hooks/useAcpNativeSessions";
+import { openAutopilot, supportsAutopilot } from "../state/autopilot";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isThreadEligibleForWorkspaceMove,
@@ -2807,7 +2808,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
-      const selectedThreadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
+      const selectedKeys = useThreadSelectionStore.getState().selectedThreadKeys;
+      const selectedThreadKeys = [...selectedKeys];
       const threadKeys = selectedThreadKeys.filter((threadKey) =>
         threadByKeyRef.current.has(threadKey),
       );
@@ -2826,6 +2828,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
       const movable = movableThreads.length;
       const total = selectedThreadKeys.length;
+      const autopilotThreads = orderedThreadKeysRef.current.flatMap((key) => {
+        const row = selectedKeys.has(key) ? threadByKeyRef.current.get(key) : undefined;
+        return row && row.threadKind !== "autopilot"
+          ? [scopeThreadRef(row.environmentId, row.id)]
+          : [];
+      });
+      const oneServer =
+        autopilotThreads.length === total &&
+        autopilotThreads.every((ref) => ref.environmentId === moveEnvironmentId);
       const canMoveSelection = movable > 0 && readCanMoveThreadWorkspace(moveEnvironmentId);
       const settlingThreads = selectedThreads.filter(
         (thread) => thread.settledOverride !== "settled",
@@ -2915,6 +2926,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
+            ...(supportsAutopilot(moveEnvironmentId)
+              ? [
+                  {
+                    id: "autopilot" as const,
+                    label: oneServer
+                      ? gt`Add to Autopilot…`
+                      : gt`Autopilot requires visible threads on one server`,
+                    disabled: !oneServer || !canOperateThreads(selectedThreads),
+                  },
+                ]
+              : []),
             ...(canMoveSelection
               ? [
                   {
@@ -2938,6 +2960,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ),
       );
       if (clicked._tag === "Failure" || clicked.value === null) return;
+      if (clicked.value === "autopilot") {
+        if (oneServer && checkThreadOperations(selectedThreads)) {
+          openAutopilot(moveEnvironmentId, autopilotThreads);
+        }
+        return;
+      }
       if (clicked.value === "move-workspace") {
         openBulkThreadWorkspaceDialog(
           movableThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
@@ -3242,6 +3270,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canShareWithGuest: appAtomRegistry.get(
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
+              canAutopilot:
+                thread.threadKind !== "autopilot" && supportsAutopilot(threadRef.environmentId),
               canMoveWorkspace:
                 thread.lineage.relationshipToParent !== "subagent" &&
                 threadCanStartHandoff(thread.handoff) &&
@@ -3384,6 +3414,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "share-guest":
             openGuestShareDialog(threadRef);
+            return;
+          case "autopilot":
+            openAutopilot(threadRef.environmentId, [threadRef]);
             return;
           case "move-workspace":
             openThreadWorkspaceDialog(threadRef, "project");
