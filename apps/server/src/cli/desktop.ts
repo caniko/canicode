@@ -52,7 +52,10 @@ function owner(route: string, program: string, args: string[]) {
 function existingConnection(base: string, receipt: string, connectionId: string, sessions: readonly (typeof Session.Type)[], subject: string) {
   let catalog: typeof Catalog.Type;
   try {
-    catalog = decodeCatalog(JSON.parse(NodeFS.readFileSync(NodePath.join(base, "desktop-connection-catalog.json"), "utf8")));
+    const path = NodePath.join(base, "desktop-connection-catalog.json");
+    const stored: unknown = JSON.parse(NodeFS.readFileSync(path, "utf8"));
+    // Older Tauri builds stored the renderer's JSON as a string literal.
+    catalog = decodeCatalog(typeof stored === "string" ? JSON.parse(stored) : stored);
   } catch {
     return;
   }
