@@ -146,15 +146,7 @@
         {
           formatting = treefmt.config.build.check self;
           pre-commit = preCommit;
-          upstream-watch =
-            pkgs.runCommand "canicode-upstream-watch-tests" {
-              nativeBuildInputs = [pkgs.git pkgs.python3];
-            } ''
-              cp -r ${./scripts/upstream} upstream
-              cd upstream
-              python -B -m unittest discover
-              touch "$out"
-            '';
+          upstream-watch = self.packages.${system}.canicode-upstream-watch;
         }
         // extraChecks;
     });

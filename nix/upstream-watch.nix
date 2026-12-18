@@ -2,27 +2,56 @@
   lib,
   runCommandLocal,
   makeWrapper,
-  python3,
+  nodejs,
+  nodeArgs,
+  stdenv,
+  unzip,
   git,
   gh,
   toolbelt ? null,
   environment ? {},
-}:
-runCommandLocal "canicode-upstream-watch" {
-  nativeBuildInputs = [makeWrapper];
-  meta.mainProgram = "canicode-upstream-watch";
-} ''
-  install -Dm644 -t "$out/libexec" ${../scripts/upstream}/{canicode-upstream-watch,canicode_integrate,review}.py
-  makeWrapper ${lib.getExe python3} "$out/bin/canicode-upstream-watch" \
-    --add-flags "$out/libexec/canicode-upstream-watch.py" \
-    --prefix PATH : ${lib.makeBinPath ([gh git] ++ lib.optional (toolbelt != null) toolbelt)} \
-    ${lib.concatStringsSep " " (lib.mapAttrsToList (key: value: let
-    flag =
-      if lib.hasPrefix "CANICODE_" key
-      then "--set"
-      else "--set-default";
-  in "${flag} ${lib.escapeShellArg key} ${lib.escapeShellArg value}")
-  environment)}
-  makeWrapper ${lib.getExe python3} "$out/bin/canicode-upstream-review" \
-    --add-flags "$out/libexec/review.py"
-''
+}: let
+  scripts = stdenv.mkDerivation (nodeArgs
+    // {
+      pname = "canicode-upstream-scripts";
+      nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [unzip];
+      buildPhase = ''
+        runHook preBuild
+        scripts/node_modules/.bin/esbuild scripts/upstream/{watch,review}.ts \
+          --bundle --platform=node --format=esm --splitting --outdir=dist \
+          --out-extension:.js=.mjs \
+          --banner:js='import {createRequire as makeRequire} from "node:module"; const require = makeRequire(import.meta.url);'
+        runHook postBuild
+      '';
+      doCheck = true;
+      checkPhase = ''
+        runHook preCheck
+        node_modules/.bin/vp test run scripts/upstream/ --maxWorkers=2
+        node dist/watch.mjs --help | grep -q -- --recover
+        node dist/review.mjs --help | grep -q -- --routine
+        runHook postCheck
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm644 -t "$out" dist/*.mjs
+        runHook postInstall
+      '';
+    });
+in
+  runCommandLocal "canicode-upstream-watch" {
+    nativeBuildInputs = [makeWrapper];
+    meta.mainProgram = "canicode-upstream-watch";
+  } ''
+    makeWrapper ${lib.getExe nodejs} "$out/bin/canicode-upstream-watch" \
+      --add-flags "${scripts}/watch.mjs" \
+      --prefix PATH : ${lib.makeBinPath ([gh git unzip] ++ lib.optional (toolbelt != null) toolbelt)} \
+      ${lib.concatStringsSep " " (lib.mapAttrsToList (key: value: let
+      flag =
+        if lib.hasPrefix "CANICODE_" key
+        then "--set"
+        else "--set-default";
+    in "${flag} ${lib.escapeShellArg key} ${lib.escapeShellArg value}")
+    environment)}
+    makeWrapper ${lib.getExe nodejs} "$out/bin/canicode-upstream-review" \
+      --add-flags "${scripts}/review.mjs"
+  ''

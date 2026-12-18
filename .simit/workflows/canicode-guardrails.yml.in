@@ -57,3 +57,4 @@ jobs:
           apps/web/src/versionSkew.test.ts
           packages/client-runtime/src/device/stream.test.ts
           scripts/upstream-watch.test.ts
+          scripts/upstream/

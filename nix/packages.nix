@@ -249,7 +249,7 @@ in
   buildNative
   // {
     inherit canicode-server canicode-cli canicode-desktop canicode-android-apk release-bundle;
-    canicode-upstream-watch = pkgs.callPackage ./upstream-watch.nix {};
+    canicode-upstream-watch = pkgs.callPackage ./upstream-watch.nix {inherit nodejs nodeArgs;};
     pnpm-deps = pnpmDeps;
     default = canicode-cli;
   }
