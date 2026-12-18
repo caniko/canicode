@@ -841,12 +841,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A step still running would race the cleanup: a machine deleted before it is made.
       yield* link.inFlight.settled(row.run_id);
       // The body may have run its own `onEnd` just as the run was cancelled: once is enough.
+      // Re-check live retry state after claiming `ending` so a forked sweep cannot bypass backoff.
       const steps = yield* store.steps(row.run_id);
-      if (
-        steps.some((step) => step.name === END_STEP && step.status === "completed") ||
-        !(yield* store.cancelStopReady(row.run_id))
-      ) {
+      const endStep = steps.find((step) => step.name === END_STEP);
+      if (endStep?.status === "completed" || !(yield* store.cancelStopReady(row.run_id))) {
         return;
+      }
+      if (endStep !== undefined && endStep.status === "failed") {
+        const attempts = Number(endStep.attempts);
+        if (attempts >= END_TRIES) return;
+        const rest = END_AFTER[attempts - 1];
+        if (endStep.ended_at !== null && rest !== undefined) {
+          const now = yield* DateTime.now;
+          const due = DateTime.addDuration(
+            DateTime.makeUnsafe(endStep.ended_at),
+            Duration.fromInputUnsafe(rest),
+          );
+          if (DateTime.isLessThan(now, due)) return;
+        }
       }
       yield* store.stepStarted(row.run_id, END_STEP, "step");
       const payloadCodec = Schema.toCodecJson(definition.payload);
@@ -940,8 +952,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         );
         if (DateTime.isLessThan(at, due)) continue;
       }
-      if (!cancelling.has(row.run_id) && !link.inFlight.busy(row.run_id)) {
-        yield* endCancelled(row);
+      if (
+        !ending.has(row.run_id) &&
+        !cancelling.has(row.run_id) &&
+        !link.inFlight.busy(row.run_id)
+      ) {
+        // Forked: a cleanup can wait minutes, and the sweep delivers every other run's timeouts.
+        yield* Effect.forkIn(
+          endCancelled(row).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not clean up a cancelled workflow run", cause),
+            ),
+          ),
+          scope,
+        );
       }
     }
     for (const row of yield* store.everyRun("running")) yield* reconcile(row);
