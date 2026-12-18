@@ -142,7 +142,7 @@ it("holds a changed head before review, excludes late IDs and frees the active s
   pull.head.ref = port.branch;
   yield* advance(ctrl, port, base, policy, false);
   assert.deepEqual(one(f.db, "SELECT state,head,pr FROM integration_ports"), { state: "held", head: source, pr: 19 });
-  assert.deepEqual(rows(f.db, "SELECT * FROM integration_requests"), [{ request_key: `review:${source}`, issue: "review" }]);
+  assert.deepEqual(rows(f.db, "SELECT * FROM integration_requests"), [{ request_key: `correction:${source}`, issue: "review" }]);
   const body = writes[0] as { description: string; executionPolicy: { stages: { type: string }[] } };
   assert.deepEqual(body.description.split("\n").slice(0, 5), [`${url}/pull/19 @ ${fixed}`, ...port.candidates, ""]);
   assert.equal(body.executionPolicy.stages[0]!.type, "approval");
@@ -157,15 +157,19 @@ it("holds a changed head before review, excludes late IDs and frees the active s
 })));
 it("recovers a lost corrected merge independently of late fork linkage, without ignoring late policy", () => testCase((f) => Effect.gen(function* () {
   const { db } = f;
-  const { ctrl, port, source, fixed, base, pull, late, correction } = yield* selected(f);
+  const { ctrl, port, source, fixed, base, pull, late, correction, writes } = yield* selected(f);
   const merged = yield* makeCommit(f.dir, "fixed", [base, fixed]);
   const tree = yield* oid("rev-parse", `${fixed}^{tree}`);
-  db.prepare("INSERT INTO integration_requests VALUES (?, 'review')").run(`review:${source}`);
+  db.prepare("INSERT INTO integration_requests VALUES (?, 'original')").run(`review:${source}`);
   yield* advance(ctrl, port, base, policy, false);
   assert.deepEqual(one(db, "SELECT state,head FROM integration_ports"), { state: "held", head: source });
   assert.deepEqual(rows(db, "SELECT DISTINCT paperclip_issue_id FROM candidates"), [{ paperclip_issue_id: "review" }]);
   yield* git("update-ref", `refs/remotes/origin/${port.branch}`, fixed);
-  const issue = approval([`${url}/pull/19 @ ${fixed}`, ...port.candidates, base].join("\n"));
+  const handoff = writes[0] as { description: string; executionPolicy: { stages: { type: string }[] } };
+  assert.deepEqual(handoff.description.split("\n").slice(0, 5), [`${url}/pull/19 @ ${fixed}`, ...port.candidates, ""]);
+  assert.equal(handoff.executionPolicy.stages[0]!.type, "approval");
+  assert.deepEqual(one(db, "SELECT issue FROM integration_requests WHERE request_key=?", `review:${source}`), { issue: "original" });
+  const issue = approval(handoff.description);
   const lead = { agentId: "lead", runId: "run", environment: { id: "env" }, status: "succeeded" };
   const comment = { authorAgentId: "lead", createdByRunId: "run", body: `Approved: ${source}` };
   const lease = { heartbeatRunId: "run", issueId: "review", status: "released", metadata: { stopVerified: true } };

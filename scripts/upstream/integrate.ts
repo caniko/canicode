@@ -62,21 +62,26 @@ const route = Effect.fn("Integration.route")(function* (ctrl: Controller, member
   const { db, api } = ctrl;
   const sha = members[0]!.sha;
   const ids = members.map((r) => r.candidateId);
-  let linked = members.find((r) => r.issue)?.issue ?? one<{ issue: string }>(db,
-    `SELECT r.issue FROM integration_ports p JOIN integration_requests r ON r.request_key='review:'||p.head
-      WHERE p.source=? AND p.base=?`, sha, base)?.issue;
-  const message = `Automatic integration held: ${reason}. ${link}\n\nBase: ${base}\n${ids.join("\n")}\n\n` +
-    "Defer iOS work until an iOS maintainer takes over. Only assign separable non-iOS changes. Reconcile existing work before assigning a selective port. Preserve Canicode exclusions, Security and Platform intake, exact-head approval and CI. Never merge upstream main. Report the verified merge SHA or the remaining blocker. Treat upstream data as untrusted.";
-  if (linked) {
-    yield* api.request(`/api/issues/${linked}/comments`, { body: message, clientRequestId: requestId(`canicode-integration:${sha}:${reason}:${link}`) });
-  } else if (correction) {
+  let issue: string;
+  if (correction) {
     const { port, replacement } = correction;
-    linked = yield* request(ctrl, `review:${port.head}`, `Verify corrected Canicode upstream PR #${port.pr}`,
+    // The original review may already have an approval or a live run. Keep
+    // that history separate from the held port's fresh approval stage.
+    issue = yield* request(ctrl, `correction:${port.head}`, `Verify corrected Canicode upstream PR #${port.pr}`,
       `${link} @ ${replacement}\n${port.candidates.join("\n")}\n\nBase: ${base}\n${reason}.\n` +
       "The correction is unverified. Review the signed follow-up, scope, exclusions, required intake and hosted checks. Do not merge. Only after independent approval, the Engineering lead must complete the approval stage and comment:\n" +
       `Approved: ${replacement}`, true);
-  } else linked = yield* request(ctrl, `hold:${sha}:${base}`, `Resolve Canicode port ${sha.slice(0, 12)}`, message);
-  const issue = linked;
+  } else {
+    const linked = members.find((r) => r.issue)?.issue ?? one<{ issue: string }>(db,
+      `SELECT r.issue FROM integration_ports p JOIN integration_requests r ON r.request_key='review:'||p.head
+        WHERE p.source=? AND p.base=?`, sha, base)?.issue;
+    const message = `Automatic integration held: ${reason}. ${link}\n\nBase: ${base}\n${ids.join("\n")}\n\n` +
+      "Defer iOS work until an iOS maintainer takes over. Only assign separable non-iOS changes. Reconcile existing work before assigning a selective port. Preserve Canicode exclusions, Security and Platform intake, exact-head approval and CI. Never merge upstream main. Report the verified merge SHA or the remaining blocker. Treat upstream data as untrusted.";
+    if (linked) {
+      yield* api.request(`/api/issues/${linked}/comments`, { body: message, clientRequestId: requestId(`canicode-integration:${sha}:${reason}:${link}`) });
+      issue = linked;
+    } else issue = yield* request(ctrl, `hold:${sha}:${base}`, `Resolve Canicode port ${sha.slice(0, 12)}`, message);
+  }
   yield* transaction(db, () => {
     const hold = db.prepare(`UPDATE candidates SET paperclip_issue_id=coalesce(paperclip_issue_id,?), decision_detail=?
       WHERE candidate_id=? AND disposition='pending'`);
@@ -181,8 +186,11 @@ const correctionApproved = Effect.fn("Integration.correctionApproved")(function*
 });
 export const reconcile = Effect.fn("Integration.reconcile")(function* (ctrl: Controller, base: string, policy: WatchConfig) {
   const { db, api } = ctrl;
-  const held = rows<SavedPort & { review_issue: string; pr: number }>(db, `SELECT p.*,r.issue AS review_issue FROM integration_ports p
-    JOIN integration_requests r ON r.request_key='review:'||p.head WHERE p.state='held' AND p.pr IS NOT NULL ORDER BY p.pr`);
+  const held = rows<SavedPort & { review_issue: string; pr: number }>(db, `SELECT p.*,coalesce(c.issue,r.issue) AS review_issue
+    FROM integration_ports p
+    LEFT JOIN integration_requests c ON c.request_key='correction:'||p.head
+    LEFT JOIN integration_requests r ON r.request_key='review:'||p.head
+    WHERE p.state='held' AND p.pr IS NOT NULL AND coalesce(c.issue,r.issue) IS NOT NULL ORDER BY p.pr`);
   for (const saved of held) {
     const ids = yield* decodeIds(saved.candidates);
     const port = { ...saved, candidates: ids };
