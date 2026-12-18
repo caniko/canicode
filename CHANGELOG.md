@@ -4,7 +4,7 @@
 
 ### Added
 
-- The upstream watcher can import later scans while a download fails or an archive is invalid. Automatic integration waits until the missing scan is recovered.
+- The upstream watcher still imports later scans when an archive is missing or invalid. Automatic integration waits for continuous run history and all missing scans. To restore a saved scan, use `--manifest FILE --recover RUN:ATTEMPT[:ARTIFACT]` with the exact key the watcher reports.
 - Publish web and desktop themes and set the environment default with Home Manager. The same module manages server preferences, client settings and keybindings.
 - Press **Ctrl+Shift+N** and choose **Thread type → Autopilot** to review unsettled threads. Autopilot can delegate individual reviews and suggests what to settle, continue, wait for or review manually. Configure its system prompt and both models in **Settings → Threads → Autopilot** or with Nix (`programs.canicode.autopilot` or `services.canicode.autopilot`: `systemPrompt`, `orchestratorModel` and `suborchestratorModel`). Each model takes an `instanceId` and a `model`. Workers follow the latest authorized request in each thread. Nothing starts or settles automatically.
 - Change how many runs remain in an active loop from the composer, the loop banner, or `/loop N`. The current run keeps its prompt.
