@@ -24,6 +24,8 @@
 
 ### Fixed
 
+- `desktop connect` preserves custom HTTP and WebSocket routes when renewing connections saved by older desktop builds.
+- Pushing a correction to an upstream port now pauses that port for fresh approval without blocking the rest of the queue.
 - Read-only Neon 4 reviews can use Extra thinking when the host’s isolated Oh My Pi worker supports it.
 - Scoped Oh My Pi coordinators can discover and call delegation tools when the client uses stateless MCP.
 - On Linux, clicking or dragging the right scrollbar no longer resizes the window.
