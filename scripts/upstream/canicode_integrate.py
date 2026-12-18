@@ -372,11 +372,16 @@ def publish(port, files):
     return head, pulls[0]
 
 
-def verify_pull(port, pr):
+def verify_pull_identity(port, pr):
     require(pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == REPO
-            and pr["head"]["ref"] == port["branch"] and pr["head"]["sha"] == port["head"]
+            and pr["head"]["ref"] == port["branch"]
             and pr["base"]["ref"] == "main" and pr["number"] == port["pr"]
             and pr["user"]["login"] == "caniko", "PR identity changed")
+
+
+def verify_pull(port, pr):
+    verify_pull_identity(port, pr)
+    require(pr["head"]["sha"] == port["head"], "PR head changed")
 
 
 def hosted_gates(pr, head, *, retry_capacity=False):
@@ -449,7 +454,7 @@ class Controller:
         print("Paperclip", result["identifier"], title)
         return result["id"]
 
-    def route(self, rows, reason, base, url=""):
+    def route(self, rows, reason, base, url="", *, correction=None):
         ids = "\n".join(r["candidateId"] for r in rows)
         sha = rows[0]["sha"]
         linked = next((r["issue"] for r in rows if r["issue"]), None)
@@ -466,6 +471,16 @@ class Controller:
         if linked:
             receipt = str(uuid5(NAMESPACE_URL, f"canicode-integration:{sha}:{reason}:{url}"))
             self.api.request(f"/api/issues/{linked}/comments", {"body": message, "clientRequestId": receipt})
+        elif correction:
+            # A correction can arrive before CI creates the original approval request.
+            # Reconciliation looks up that request by the original publication SHA.
+            port, replacement = correction
+            original_ids = "\n".join(port["candidates"])
+            linked = self.request(f"review:{port['head']}", f"Verify corrected Canicode upstream PR #{port['pr']}",
+                f"{url} @ {replacement}\n{original_ids}\n\nBase: {base}\n{reason}.\n"
+                "The correction is unverified. Review the signed follow-up, scope, exclusions, required intake "
+                "and hosted checks. Do not merge. Only after independent approval, the Engineering lead must "
+                f"complete the approval stage and comment:\nApproved: {replacement}", approval=True)
         else:
             linked = self.request(f"hold:{sha}:{base}", f"Resolve Canicode port {sha[:12]}", message)
         with self.db:
@@ -655,13 +670,20 @@ class Controller:
             tree, files = prepare(base, rows)
             require(tree == port["tree"], "port tree changed before publication")
             head, pr = publish(port, files)
-            number = pr["number"]
-            port.update(head=head, pr=number)
-            verify_pull(port, pr)
+            port.update(head=head, pr=pr["number"])
+        verify_pull_identity(port, pr)
+        if not number:
+            number = port["pr"]
             with self.db:
                 self.db.execute("UPDATE integration_ports SET head=?,pr=? WHERE source=?", (head, number, port["source"]))
-        verify_pull(port, pr)
         url = f"{URL}/pull/{number}"
+        replacement = pr["head"]["sha"]
+        if replacement != head:
+            # Keep the signed publication as the lineage anchor. Only reconcile()
+            # may accept a different head after fresh approval and hosted checks.
+            self.route(rows, f"PR head changed from {head} to {replacement}", port["base"], url,
+                       correction=(port, replacement))
+            return
         print(url, head)
         if pr.get("merged_at"):
             self.record(port, github(f"{ROOT}/pulls/{number}"))

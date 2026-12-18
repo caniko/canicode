@@ -144,6 +144,39 @@ class PortTest(unittest.TestCase):
             commit["parents"] = [{"sha": self.source}, {"sha": "another-fork"}]
             self.assertIsNone(verify())
 
+    def test_correction_before_review_frees_active_slot_without_accepting_the_new_head(self):
+        self.controller.select(self.base, WHEN, POLICY)
+        branch, ids = self.db.execute("SELECT branch,candidates FROM integration_ports").fetchone()
+        port = {"branch": branch, "source": self.source, "base": self.base, "head": self.source,
+                "pr": 19, "candidates": json.loads(ids)}
+        self.db.execute("UPDATE integration_ports SET head=?,pr=19", (self.source,))
+        head = self.commit("fixed", self.source)
+        repo = {"full_name": ports.REPO}
+        pr = {"number": 19, "head": {"repo": repo, "ref": "different", "sha": head},
+              "base": {"repo": repo, "ref": "main", "sha": self.base}, "user": {"login": "caniko"}}
+        self.api.request.return_value = ({"id": "review", "identifier": "SOF-review"}, {})
+        with patch.object(ports, "github", return_value=pr):
+            with self.assertRaisesRegex(ports.Stop, "PR identity changed"):
+                self.controller.advance(port, self.base, POLICY)
+            self.api.request.assert_not_called()
+            pr["head"]["ref"] = branch
+            self.controller.advance(port, self.base, POLICY)
+        self.assertEqual(self.db.execute("SELECT state,head,pr FROM integration_ports").fetchone(),
+                         ("held", self.source, 19))
+        self.assertEqual(self.db.execute("SELECT * FROM integration_requests").fetchall(),
+                         [("review:" + self.source, "review")])
+        request = self.api.request.call_args.args[1]
+        self.assertEqual(request["description"].splitlines()[:4], [f"{ports.URL}/pull/19 @ {head}", *json.loads(ids)])
+        self.assertEqual(request["executionPolicy"]["stages"][-1]["type"], "approval")
+        self.api.request.return_value = ({"status": "in_progress"}, {})
+        self.assertFalse(self.controller.reconcile(self.base, POLICY))
+        other = self.commit("other change", self.base)
+        watch.insert_candidate(self.db, candidate("commit", other, repo=UPSTREAM, relevantPaths=[PATH]), WHEN)
+        ports.git("update-ref", "refs/canicode-watch/upstream/main", other)
+        self.controller.select(self.base, WHEN, POLICY)
+        self.assertEqual(self.db.execute("SELECT source FROM integration_ports WHERE state='active'").fetchall(),
+                         [(other,)])
+
     def test_corrected_hold_resumes_same_review_and_recovers_lost_merge_reply(self):
         self.controller.select(self.base, WHEN, POLICY)
         head = self.commit("fixed", self.source)
@@ -152,7 +185,15 @@ class PortTest(unittest.TestCase):
         branch, ids = self.db.execute("SELECT branch,candidates FROM integration_ports").fetchone()
         self.db.execute("UPDATE integration_ports SET head=?,pr=19", (self.source,))
         self.db.execute("INSERT INTO integration_requests VALUES (?, 'review')", ("review:" + self.source,))
-        self.controller.route(self.rows, "base moved", self.base, f"{ports.URL}/pull/19")
+        port = {"branch": branch, "source": self.source, "base": self.base, "head": self.source,
+                "pr": 19, "candidates": json.loads(ids)}
+        repo = {"full_name": ports.REPO}
+        pr = {"number": 19, "head": {"repo": repo, "ref": branch, "sha": head},
+              "base": {"repo": repo, "ref": "main", "sha": self.base}, "user": {"login": "caniko"},
+              "state": "open", "draft": False, "merged_at": None}
+        with patch.object(ports, "github", return_value=pr):
+            self.controller.advance(port, self.base, POLICY)
+        self.assertEqual(self.db.execute("SELECT state,head FROM integration_ports").fetchone(), ("held", self.source))
         self.assertEqual(self.db.execute("SELECT DISTINCT paperclip_issue_id FROM candidates").fetchall(),
                          [("review",)])
         self.assertEqual(self.db.execute("SELECT count(*) FROM integration_requests").fetchone(), (1,))
@@ -168,10 +209,6 @@ class PortTest(unittest.TestCase):
         responses = {"review": issue, "live-runs": [], "runs": [lead]}
         self.api.request.side_effect = lambda path: (responses[path.split("/")[-1]], {})
         self.api.list.side_effect = lambda path: ([lease if path.endswith("/leases") else approval], {})
-        repo = {"full_name": ports.REPO}
-        pr = {"number": 19, "head": {"repo": repo, "ref": branch, "sha": head},
-              "base": {"repo": repo, "ref": "main", "sha": self.base}, "user": {"login": "caniko"},
-              "state": "open", "draft": False, "merged_at": None}
         receipt = {"parents": [{"sha": self.base}, {"sha": head}], "tree": {"sha": tree}}
         commit = {"author": {"login": "caniko"}, "committer": {"login": "web-flow"},
                   "parents": [{"sha": self.source}], "commit": {"verification": {"verified": True}}}
