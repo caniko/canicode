@@ -68,6 +68,8 @@ export const ReadOnlyDelegation = Schema.Struct({
   version: Schema.Literal(1),
   threadId: Schema.String,
   projectId: Schema.String,
+  // Only for existing worktrees: bind both the registered project and the mounted checkout.
+  worktreeProjectRoot: Schema.optionalKey(Schema.String),
   cwd: Schema.String,
   directoryId: Schema.String,
   launcher: Schema.String,

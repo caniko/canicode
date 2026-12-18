@@ -192,6 +192,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
       layerContextHandoffServiceProvided,
       layerEventSink,
+      GitVcsDriver.layer,
       IdAllocator.layer,
       ProjectionStore.layer,
       layerProviderSessionManagerProvided,

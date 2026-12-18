@@ -10842,6 +10842,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const childThreadId = idAllocator.derive.delegatedTaskThread({
         commandId: command.commandId,
       });
+      // Isolated workers cannot run workspace preparation or setup scripts.
+      let boundCheckout: string | null = null;
+      if (command.workspaceStrategy?.type === "existing_worktree") {
+        const worker = yield* (yield* eventSink.core)
+          .launchingWorker(childThreadId)
+          .pipe(mapDispatchError(command));
+        if (worker) {
+          if (
+            worker.worktreeProjectRoot === undefined ||
+            worker.projectId !== (command.projectId ?? parentProjection.thread.projectId) ||
+            worker.cwd !== command.workspaceStrategy.worktreePath
+          )
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "The checkout does not match the admitted isolated worker.",
+            });
+          boundCheckout = worker.cwd;
+        }
+      }
       const childMessageId = idAllocator.derive.delegatedTaskMessage({
         commandId: command.commandId,
       });
@@ -10871,7 +10891,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         interactionMode: command.interactionMode,
         projectId: command.projectId ?? parentProjection.thread.projectId,
         ...(crossProject || command.workspaceStrategy !== undefined
-          ? { branch: null, worktreePath: null }
+          ? { branch: null, worktreePath: boundCheckout }
           : {}),
       };
       const task: OrchestrationV2Subagent = {
@@ -10992,7 +11012,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         attachments: [],
         modelSelection: command.modelSelection,
         dispatchMode:
-          command.workspaceStrategy === undefined
+          command.workspaceStrategy === undefined || boundCheckout !== null
             ? { type: "start_immediately" }
             : { type: "defer_start", workspaceStrategy: command.workspaceStrategy },
       } satisfies Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;

@@ -1303,11 +1303,13 @@ describe("OrchestratorMcpService provider resolution", () => {
       readonly model: string;
       readonly options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }>;
     } = { instanceId: codexInstanceId, model: "gpt-5.4" },
+    worktreePath: string | null = null,
   ): OrchestrationV2ThreadProjection =>
     ({
       thread: {
         id: parentThreadId,
         projectId,
+        worktreePath,
         title: "MCP parent",
         createdBy: "user",
         creationSource: "web",
@@ -4052,7 +4054,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
-  function delegatedOptions(pack?: string, scoped = false) {
+  function delegatedOptions(pack?: string, only?: "scoped coordinators" | "worktree reviews") {
     const native = pack
       ? CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false })
       : Layer.empty;
@@ -4070,6 +4072,9 @@ describe("OrchestratorMcpService provider resolution", () => {
         const targetProject = ProjectId.make("project:local-neon");
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const checkout = `${root}/feature`;
+        const registered = [checkout];
+        let parentWorktree: string | null = null;
         const profile = {
           root,
           launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
@@ -4102,6 +4107,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const override = [{ id: "reasoningEffort", value: "medium" }] as const;
         const cases = [
           { name: "scoped coordinators", target: {}, parent: astra, expected: astra },
+          { name: "worktree reviews", target: {}, expected: inherited },
           {
             name: "partial override",
             target: { options: override },
@@ -4222,7 +4228,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
         ] as const;
         for (const testCase of cases) {
-          if ((testCase.name === "scoped coordinators") !== scoped) continue;
+          if (
+            only
+              ? testCase.name !== only
+              : ["scoped coordinators", "worktree reviews"].includes(testCase.name)
+          )
+            continue;
           if ("commissioned" in testCase !== !!pack) continue;
           const commands: Array<unknown> = [];
           let disabledAtDispatch = false;
@@ -4240,7 +4251,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({ core }),
-            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({
+              listWorktreePaths: (cwd) => Effect.succeed(cwd === root ? registered : []),
+            }),
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               hasReceipt: () => Effect.succeed(false),
               assertProviderInstanceEnabled: () => Effect.void,
@@ -4250,6 +4263,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                     ? parentProjection(
                         commands.length > 0 ? [task] : [],
                         "parent" in testCase ? testCase.parent : inherited,
+                        parentWorktree,
                       )
                     : childProjection,
                 ),
@@ -4399,8 +4413,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                   }),
             ),
             Layer.mock(ProjectService.ProjectService)({
+              workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
               getById: (id) =>
-                id === targetProject
+                id === targetProject || (only === "worktree reviews" && id === projectId)
                   ? Effect.succeedSome({ id, workspaceRoot: root } as never)
                   : projects.some((project) => project.id === id)
                     ? Effect.succeedSome({ id, workspaceRoot: `${root}/${id}` } as never)
@@ -4433,6 +4448,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 .find((p) => p.providerInstanceId === ompId)
                 ?.models.find((m) => m.id === astra.model);
               assert.equal(model?.scopedDelegation?.localOnly, true);
+              assert.isUndefined(model?.readOnlyDelegation?.existingWorktree);
               const confined = yield* service.capabilities({
                 ...scope,
                 toolPolicy: "scoped-coordinator",
@@ -4495,6 +4511,76 @@ describe("OrchestratorMcpService provider resolution", () => {
               capabilities.inheritedOptions,
               "commissioned" in testCase ? primary.options : inherited.options,
             );
+            if (testCase.name === "worktree reviews") {
+              const target = { providerInstanceId: ompId, model: neon };
+              const request = {
+                task: "Review the dirty checkout",
+                role: "reviewer",
+                target: { ...target, projectId: targetProject },
+                isolation: "existing_worktree",
+                worktreePath: checkout,
+                writeScope: { isolation: "read_only", paths: [] },
+              } as const;
+              yield* fs.makeDirectory(checkout);
+              yield* fs.makeDirectory(`${root}/unrelated`);
+              yield* fs.symlink(checkout, `${root}/alias`);
+              const outside = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+              registered.push(outside, `${root}/alias`);
+              for (const invalid of [
+                { worktreePath: undefined },
+                { isolation: "shared" },
+                { writeScope: undefined },
+                { writeScope: { isolation: "shared_workspace", paths: ["."] } },
+                { target: { ...target, environmentId: EnvironmentId.make("remote") } },
+                { target: { ...target, model: astra.model } },
+                { worktreePath: `${root}/unrelated` },
+                { worktreePath: `${root}/alias` },
+                { worktreePath: outside },
+              ] as const) {
+                const refusal = yield* Effect.flip(
+                  service.delegateTask(scope, { ...request, ...invalid }),
+                );
+                assert.include(["invalid_request", "capability_denied"], refusal.code);
+              }
+              assert.deepEqual(commands, []);
+              assert.deepEqual(yield* sql`SELECT task_id FROM core_task`, []);
+              const sink = yield* core;
+              for (const route of ["cross-project", "explicit", "inherited"]) {
+                parentWorktree = route === "inherited" ? checkout : null;
+                const input = {
+                  ...request,
+                  clientRequestId: `worktree-review-${route}`,
+                  ...(route === "cross-project" ? {} : { target }),
+                  ...(route === "inherited"
+                    ? { isolation: undefined, worktreePath: undefined }
+                    : {}),
+                };
+                yield* service.delegateTask(scope, input);
+                const command = commands.pop() as Extract<
+                  OrchestrationV2ServerCommand,
+                  { type: "delegated_task.request" }
+                >;
+                assert.deepEqual(command.workspaceStrategy, {
+                  type: "existing_worktree",
+                  worktreePath: checkout,
+                });
+                const id = derive.delegatedTaskThread({ commandId: command.commandId });
+                yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key=${`launch:${id}`}`;
+                assert.deepInclude(yield* sink.checkDelegatedRuntime(id), {
+                  projectId: route === "cross-project" ? targetProject : projectId,
+                  worktreeProjectRoot: root,
+                  cwd: checkout,
+                });
+                if (route !== "inherited") {
+                  yield* sink.accepted(id, input);
+                  assert.include(
+                    String(yield* Effect.flip(sink.accepted(id, { ...input, worktreePath: root }))),
+                    "IDEMPOTENCY_CONFLICT",
+                  );
+                }
+              }
+              return;
+            }
             if (testCase.name === "partial override") {
               const restricted = { isolation: "shared_workspace", paths: ["pkg/a"] } as const;
               const whole = { isolation: "shared_workspace", paths: ["."] } as const;
@@ -4528,6 +4614,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.isUndefined(neonModel?.scopedDelegation);
               assert.deepEqual(neonModel?.readOnlyDelegation, {
                 localOnly: true,
+                existingWorktree: true,
                 efforts: ["low", "high", "xhigh"],
                 defaultEffort: "high",
               });
@@ -4691,7 +4778,12 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect(
     "admits isolated coordinators atomically on two registered projects",
-    delegatedOptions(undefined, true),
+    delegatedOptions(undefined, "scoped coordinators"),
+  );
+
+  it.effect(
+    "binds read-only delegates to a selected project worktree or the parent's checkout",
+    delegatedOptions(undefined, "worktree reviews"),
   );
 
   it.effect(

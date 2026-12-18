@@ -45,6 +45,7 @@ import {
 } from "./Adapters/ClaudeAdapterV2.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -409,6 +410,7 @@ export const layer: Layer.Layer<
   | ServerConfig.ServerConfig
   | ServerSettings.ServerSettingsService
   | GitWorkflowService.GitWorkflowService
+  | GitVcsDriver.GitVcsDriver
   | ProjectService.ProjectService
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
@@ -429,6 +431,7 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const git = yield* GitVcsDriver.GitVcsDriver;
     const projects = yield* ProjectService.ProjectService;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
@@ -912,12 +915,19 @@ export const layer: Layer.Layer<
         worker = admission.success;
         if (worker) {
           const project = yield* projects.getById(projection.thread.projectId);
+          const { cwd, worktreeProjectRoot: root } = worker;
           if (
             paperclipPolicy ||
             Option.isNone(project) ||
-            project.value.workspaceRoot !== worker.cwd ||
+            project.value.workspaceRoot !== (root ?? cwd) ||
             projection.thread.projectId !== worker.projectId ||
-            projection.thread.worktreePath !== null ||
+            projection.thread.worktreePath !== (root === undefined ? null : cwd) ||
+            (root !== undefined &&
+              (worker.scope !== undefined ||
+                !(yield* git.listWorktreePaths(root, cwd).pipe(
+                  Effect.map((paths) => paths.includes(cwd)),
+                  Effect.orElseSucceed(() => false),
+                )))) ||
             projection.thread.runtimeMode !==
               ProviderAdapter.isolatedDelegationRuntimeMode(worker) ||
             projection.thread.interactionMode !== worker.interactionMode ||

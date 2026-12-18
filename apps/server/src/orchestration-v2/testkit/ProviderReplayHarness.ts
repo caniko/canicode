@@ -509,6 +509,7 @@ export function layerWithRegistry<Error>(
         layerProvidedRegistry,
         layerContextHandoffServiceProvided,
         layerEventSinkProvided,
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         IdAllocator.layer,
         layerStores,
         layerProviderSessionManagerProvided,
