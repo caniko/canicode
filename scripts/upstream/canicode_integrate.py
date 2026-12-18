@@ -102,6 +102,7 @@ def inventory(db, base, dry, now):
     require(sha256(raw).hexdigest() == "ccd7a52908c388ab3165f2e512ebecef014c6ddf863fcd37a40cff0098d51672",
             "upstream watch policy changed; qualify before publication")
     policy = json.loads(raw)
+    require(not db.execute("SELECT 1 FROM run_history_gap").fetchone(), "incomplete scan history")
     require(not db.execute("SELECT 1 FROM missing_artifacts LIMIT 1").fetchone(), "missing scan artifacts")
     prior = db.execute("SELECT cutoff FROM integration_cycles WHERE cycle=?", (cycle,)).fetchone()
     if prior:

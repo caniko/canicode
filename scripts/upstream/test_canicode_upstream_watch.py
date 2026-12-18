@@ -229,10 +229,10 @@ class WatchTest(unittest.TestCase):
         def gh(*args, limit=None):
             path = next(value for value in args if value.startswith(watch.ACTIONS))
             result = responses[path.removeprefix(watch.ACTIONS + "/")]
+            if isinstance(result, watch.WatchError):
+                raise result
             if path.endswith("/zip"):
                 self.assertEqual(limit, watch.MAX_ARCHIVE_BYTES)
-                if isinstance(result, watch.WatchError):
-                    raise result
                 return result
             return json.dumps(result).encode()
 
@@ -485,6 +485,110 @@ class WatchTest(unittest.TestCase):
             self.assertIn("GitHub run listing is truncated", second)
         self.assertEqual(len(self.rows()), 2)
 
+    def test_truncated_history_stays_blocked_until_it_reaches_the_pre_gap_scan(self):
+        runs = [workflow_run(i, f"{9+i}:00") for i in (3, 2, 1)]
+        page = {"workflow_runs": runs[-1:]}
+        responses = {"workflows/upstream-watch.yml/runs": [page]}
+        for i, digit in enumerate("abc", start=1):
+            responses[f"runs/{i}/artifacts?per_page=100"] = [{"artifacts": [artifact(i, f"{8+i:02}:59")]}]
+            responses[f"artifacts/{i}/zip"] = zipped(json.dumps(manifest(candidate("commit", digit * 40))))
+        with self.github(responses):
+            self.assert_success(with_manifest=False)
+            page.update(total_count=4, workflow_runs=runs[:1])
+            self.assert_success("--dry-run", with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM run_history_gap"), [])
+            listing = responses["runs/3/artifacts?per_page=100"]
+            responses["runs/3/artifacts?per_page=100"] = watch.WatchError("artifact listing failed")
+            self.assertEqual(self.tick(with_manifest=False)[0], 1)
+            self.assertEqual(self.rows("SELECT anchor FROM run_history_gap"), [{"anchor": "1:1"}])
+            responses["runs/3/artifacts?per_page=100"] = listing
+            page.update(total_count=0, workflow_runs=[])
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT anchor FROM run_history_gap"), [{"anchor": "1:1"}])
+            page.update(total_count=4, workflow_runs=runs[:1])
+            for _ in range(2):
+                self.assertIn("Integration blocked", self.assert_success(with_manifest=False))
+                self.assertEqual(self.rows("SELECT anchor FROM run_history_gap"), [{"anchor": "1:1"}])
+            self.assertEqual([row["sha"] for row in self.rows()], ["a" * 40, "c" * 40])
+            page["workflow_runs"] = runs
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM run_history_gap"), [])
+            self.assertEqual([row["sha"] for row in self.rows()], [digit * 40 for digit in "abc"])
+            # A capped window is harmless if it overlaps covered history.
+            page["workflow_runs"] = runs[:1]
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM run_history_gap"), [])
+
+    def test_truncated_bootstrap_requires_full_history_not_a_local_backfill(self):
+        page = {"total_count": 2, "workflow_runs": [workflow_run(2, "11:00")]}
+        with self.github({
+            "workflows/upstream-watch.yml/runs": [page],
+            "runs/2/artifacts?per_page=100": [{"artifacts": [artifact(20, "10:59")]}],
+            "artifacts/20/zip": zipped(json.dumps(manifest())),
+        }):
+            self.assert_success(with_manifest=False)
+            self.write(candidate("commit", "a" * 40))
+            self.assert_success()
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT anchor FROM run_history_gap"), [{"anchor": None}])
+            page.update(workflow_runs=[workflow_run(2, "11:00"), workflow_run(1, "10:00", conclusion="failure")])
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM run_history_gap"), [])
+
+    def test_saved_manifest_reconciles_only_the_named_expired_artifact(self):
+        listing = {"artifacts": [artifact(11, "09:57", expired=True), artifact(12, "09:58", expired=True)]}
+        with self.github({
+            "workflows/upstream-watch.yml/runs": [{"workflow_runs": [workflow_run(2, "11:00"), workflow_run(1, "10:00")]}],
+            "runs/1/artifacts?per_page=100": [listing],
+            "runs/2/artifacts?per_page=100": [{"artifacts": [artifact(20, "10:59")]}],
+            "artifacts/20/zip": zipped(json.dumps(manifest())),
+        }):
+            output = self.assert_success(with_manifest=False)
+            self.assertIn("--manifest FILE --recover", output)
+            self.assertIn("1:1:11", output)
+            self.write(candidate("commit", "a" * 40))
+            for key in ("1:1", "1:1:13", "1:0:11", "local:11"):
+                self.assertEqual(self.tick("--recover", key)[0], 1)
+            self.assertEqual(self.rows(), [])
+            self.assertEqual(self.tick("--recover", "1:1:11", with_manifest=False)[0], 1)
+            self.assert_success("--recover", "1:1:11", "--dry-run")
+            self.assertEqual(self.rows(), [])
+            self.assert_success()
+            self.assertEqual(len(self.rows("SELECT * FROM missing_artifacts")), 2)
+            self.assert_success("--recover", "1:1:11")
+            self.assert_success("--recover", "1:1:11")
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "1:1:12"}])
+            self.write(candidate("commit", "b" * 40))
+            self.assertEqual(self.tick("--recover", "1:1:11")[0], 1)
+            self.assert_success("--recover", "1:1:12")
+            self.assertNotIn("Retention gap", self.assert_success(with_manifest=False))
+            listing["artifacts"] = []
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
+            self.assertEqual(self.rows("SELECT * FROM ingested_runs WHERE run_id=1"), [])
+            self.assertEqual([row["sha"] for row in self.rows()], ["a" * 40, "b" * 40])
+
+    def test_empty_attempt_recovery_requires_a_valid_manifest_and_preserves_new_siblings(self):
+        listing = {"artifacts": []}
+        responses = {
+            "workflows/upstream-watch.yml/runs": [{"workflow_runs": [workflow_run(1, "10:00")]}],
+            "runs/1/artifacts?per_page=100": [listing],
+        }
+        with self.github(responses):
+            self.assertEqual(self.tick(with_manifest=False)[0], 1)
+            self.path.write_text(json.dumps(manifest() | {"scanComplete": False}))
+            self.assertEqual(self.tick("--recover", "1:1")[0], 1)
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "1:1"}])
+            self.write(candidate("commit", "a" * 40))
+            self.assert_success("--recover", "1:1")
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
+            listing["artifacts"] = [artifact(12, "09:59")]
+            responses["artifacts/12/zip"] = zipped(json.dumps(manifest(candidate("commit", "b" * 40))))
+            self.assert_success(with_manifest=False)
+            self.assertEqual([row["sha"] for row in self.rows()], ["a" * 40, "b" * 40])
+
     def test_no_retained_artifact_for_success_fails_explicitly(self):
         with self.github({
             "workflows/upstream-watch.yml/runs": [{"workflow_runs": [workflow_run(1, "10:00")]}],
@@ -732,12 +836,14 @@ class WatchTest(unittest.TestCase):
             output = self.assert_success(with_manifest=False)
             self.assertIn("artifact listing is truncated for run(s) 1", output)
             self.assertEqual(len(self.rows()), 1)
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "1:1"}])
             # Full listing containing only already-ingested artifact 11 must still mark attempt 1:1 complete,
             # so later expiry does not trigger a false retention gap.
             responses["runs/1/artifacts?per_page=100"] = [
                 {"total_count": 1, "artifacts": [artifact(11, "09:58")]}
             ]
             self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
             responses["runs/1/artifacts?per_page=100"] = [
                 {"total_count": 1, "artifacts": [artifact(11, "09:58", expired=True)]}
             ]

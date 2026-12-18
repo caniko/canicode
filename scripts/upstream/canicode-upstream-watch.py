@@ -12,6 +12,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from threading import Timer
+from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -74,6 +75,13 @@ CREATE TABLE IF NOT EXISTS missing_artifacts (
     artifact_key TEXT PRIMARY KEY, run_id INTEGER NOT NULL,
     attempt INTEGER NOT NULL, artifact_id INTEGER NOT NULL,
     first_seen_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_history_gap (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), anchor TEXT
+);
+CREATE TABLE IF NOT EXISTS recovered_artifacts (
+    artifact_key TEXT PRIMARY KEY, manifest_key TEXT NOT NULL REFERENCES ingested_runs(run_key),
+    recovered_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS candidates (
     candidate_id TEXT PRIMARY KEY, policy_version INTEGER, severity TEXT,
@@ -273,9 +281,28 @@ def gh_json(*args):
         raise WatchError("GitHub Actions API returned invalid JSON") from error
 
 
+class Gaps(NamedTuple):
+    artifacts: list[tuple[str, int, int, int]]
+    history: bool
+
+
+def uncovered_history(runs, truncated, seen, prior_gap):
+    # Receipts from the disconnected window cannot prove their own coverage.
+    if prior_gap == (None,):
+        return truncated or not runs  # No pre-gap scan: require the full history.
+    if prior_gap is None and not truncated:
+        return False
+    covered = prior_gap if prior_gap is not None else seen
+    return not any(f"{run['id']}:{attempt}" in covered for run in runs
+                   for attempt in range(run["run_attempt"], 0, -1))
+
+
 def fetch_manifests(db):
     seen = {}
     known_missing = {}
+    prior_gap = None
+    recovered = set()
+    recovered_attempts = set()
     if db is not None:
         for run_key, created_at in db.execute(
                 "SELECT run_key, artifact_created_at FROM ingested_runs WHERE run_id IS NOT NULL"):
@@ -283,20 +310,28 @@ def fetch_manifests(db):
         for artifact_id, run_id, attempt in db.execute(
                 "SELECT artifact_id, run_id, attempt FROM missing_artifacts"):
             known_missing.setdefault((run_id, attempt), set()).add(artifact_id)
+        prior_gap = db.execute("SELECT anchor FROM run_history_gap").fetchone()
+        for key, in db.execute("SELECT artifact_key FROM recovered_artifacts"):
+            recovered.add(key)
+            recovered_attempts.add(":".join(key.split(":", 2)[:2]))
     watermark = max((ts for ts in seen.values() if ts), default="")
     oldest_seen = min((ts for ts in seen.values() if ts), default="")
     pages = gh_json("--paginate", "--slurp", "-X", "GET", f"{ACTIONS}/workflows/upstream-watch.yml/runs",
                     "-f", "branch=main", "-F", "per_page=100")
-    runs = [run for page in pages for run in page["workflow_runs"]]
-    truncated = len(runs) >= 1000 or any(page.get("total_count", 0) > len(runs) for page in pages)
+    count = sum(len(page["workflow_runs"]) for page in pages)
+    truncated = count >= 1000 or any(page.get("total_count", 0) > count for page in pages)
+    runs = [run for page in pages for run in page["workflow_runs"]
+            if run["event"] in ("schedule", "workflow_dispatch")
+            and (run.get("head_repository") or {}).get("full_name") == REPO]
+    history_gap = uncovered_history(runs, truncated, seen, prior_gap)
+    if history_gap and not prior_gap:
+        # Record the gap even if subsequent artifact discovery fails.
+        yield Gaps([], True)
     artifact_truncated = []
     selected, missing, completed_only, missing_records = [], [], [], []
     attempt_remaining = {}
     completed = successful = False
     for run in runs:
-        if run["event"] not in ("schedule", "workflow_dispatch") or (
-                run.get("head_repository") or {}).get("full_name") != REPO:
-            continue
         run_id = run["id"]
         run_path = f"{ACTIONS}/runs/{run_id}"
         artifacts = None
@@ -328,11 +363,14 @@ def fetch_manifests(db):
             ]
             live_matches = [artifact for artifact in matches_attempt if artifact["expired"] is False]
             expired_unseen = [artifact for artifact in matches_attempt
-                              if artifact["expired"] is not False and f"{attempt_key}:{artifact['id']}" not in seen]
+                              if artifact["expired"] is not False and f"{attempt_key}:{artifact['id']}" not in seen
+                              and f"{attempt_key}:{artifact['id']}" not in recovered]
             for artifact in expired_unseen:
                 missing_records.append((f"{attempt_key}:{artifact['id']}", run_id, attempt, artifact["id"]))
             persisted = known_missing.get((run_id, attempt))
             listing_complete = str(run_id) not in artifact_truncated
+            if not listing_complete:
+                missing_records.append((attempt_key, run_id, attempt, 0))
             if persisted and live_matches:
                 # Only IDs present for retry can be recovered by this poll.
                 # Keep the durable gaps until the corresponding ingest commits.
@@ -348,7 +386,7 @@ def fetch_manifests(db):
                 unseen = 0
                 for artifact in live_matches:
                     key = f"{attempt_key}:{artifact['id']}"
-                    if key in seen:
+                    if key in seen or key in recovered:
                         continue
                     missing_records.append((key, run_id, attempt, artifact["id"]))
                     selected.append((artifact["created_at"], run_id, attempt, artifact["id"], detail["head_sha"], artifact))
@@ -358,23 +396,26 @@ def fetch_manifests(db):
                 if unseen:
                     attempt_remaining[attempt_key] = unseen
                 else:
-                    latest = max(artifact["created_at"] for artifact in live_matches)
-                    completed_only.append((None, (None, run_id, attempt, latest, detail["head_sha"], attempt_key, ())))
-            elif not expired_unseen and not persisted and detail["updated_at"] >= oldest_seen:
+                    latest = max((artifact["created_at"] for artifact in live_matches
+                                  if f"{attempt_key}:{artifact['id']}" in seen), default=None)
+                    if latest:
+                        completed_only.append((None, (None, run_id, attempt, latest, detail["head_sha"], attempt_key)))
+            elif (listing_complete and not matches_attempt and not persisted and detail["updated_at"] >= oldest_seen
+                  and attempt_key not in recovered_attempts):
                 missing_records.append((attempt_key, run_id, attempt, 0))
                 missing.append((detail["updated_at"], attempt_key))
-    if missing_records:
-        yield None, (None, None, None, None, None, None, missing_records)
+    if missing_records or (prior_gap and not history_gap):
+        yield Gaps(missing_records, history_gap)
     yield from completed_only
-    if truncated:
-        print("Retention gap: GitHub run listing is truncated. "
-              "Recover missing deltas from saved manifests (--manifest) or reconcile upstream candidates manually.",
-              file=sys.stderr)
+    if history_gap:
+        print("GitHub run listing is truncated or disconnected. Integration blocked until the listing reaches "
+              "the last covered run, or returns in full on first import.", file=sys.stderr)
+    elif truncated:
+        print("GitHub run listing is truncated. Previously ingested history overlaps this window.", file=sys.stderr)
     if artifact_truncated:
         sample = ", ".join(artifact_truncated[:10])
         print(f"Retention gap: GitHub artifact listing is truncated for run(s) {sample}. "
-              "Recover missing deltas from saved manifests (--manifest) or reconcile upstream candidates manually.",
-              file=sys.stderr)
+              "Retry with a complete listing.", file=sys.stderr)
     persisted_missing = {f"{run_id}:{attempt}" for run_id, attempt in known_missing}
     unreconciled_at_tip = {key for updated_at, key in missing if updated_at >= watermark}
     if not watermark:
@@ -385,8 +426,7 @@ def fetch_manifests(db):
     )
     if reported_missing:
         sample = ", ".join(reported_missing[:10])
-        print(f"Retention gap: {len(reported_missing)} successful attempt(s) lack a retained artifact ({sample}). "
-              "Recover missing deltas from saved manifests (--manifest) or reconcile upstream candidates manually.",
+        print(f"Retention gap: {len(reported_missing)} successful attempt(s) lack a retained artifact ({sample}).",
               file=sys.stderr)
     require(selected or not unreconciled_at_tip, "retention gap leaves no newer retained artifact to ingest")
     require(successful or not completed, "no successful upstream watch attempt")
@@ -415,7 +455,7 @@ def fetch_manifests(db):
             attempt_remaining[attempt_key] -= 1
             if attempt_remaining[attempt_key] == 0:
                 complete_key = attempt_key
-        yield manifest, (run_key, run_id, attempt, created_at, head_sha, complete_key, ())
+        yield manifest, (run_key, run_id, attempt, created_at, head_sha, complete_key)
     require(not failed, f"{failed} GitHub artifact(s) failed validation or download")
 
 
@@ -442,18 +482,33 @@ def insert_candidate(db, candidate, observed_at, *, seed=False):
         db.execute(UPDATE_PENDING, (*fields, payload, candidate_id, observed_at))
 
 
-def ingest(db, scan, seed, dry_run):
+def ingest(db, scan, seed, dry_run, *, recover=None):
     ingested_at = now()
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if scan is not None:
-            manifest, receipt = scan
-            run_key, run_id, attempt, created_at, head_sha, complete_key, missing_records = receipt
-            generated_at = manifest["generatedAt"] if manifest is not None else created_at
-            for artifact_key, miss_run_id, miss_attempt, miss_artifact_id in missing_records:
+        if isinstance(scan, Gaps):
+            if scan.history:
+                # Freeze a pre-gap hosted completion before ingesting any newer receipts.
+                db.execute("""INSERT OR IGNORE INTO run_history_gap VALUES (1, (
+                    SELECT run_key FROM ingested_runs WHERE run_key=run_id||':'||attempt
+                    ORDER BY run_id DESC, attempt DESC LIMIT 1))""")
+            else:
+                db.execute("DELETE FROM run_history_gap")
+            for artifact_key, miss_run_id, miss_attempt, miss_artifact_id in scan.artifacts:
                 db.execute("""INSERT OR IGNORE INTO missing_artifacts SELECT ?, ?, ?, ?, ?
-                              WHERE NOT EXISTS (SELECT 1 FROM ingested_runs WHERE run_key=?)""",
-                           (artifact_key, miss_run_id, miss_attempt, miss_artifact_id, ingested_at, artifact_key))
+                              WHERE NOT EXISTS (SELECT 1 FROM ingested_runs WHERE run_key=?)
+                              AND NOT EXISTS (SELECT 1 FROM recovered_artifacts WHERE artifact_key=?)""",
+                           (artifact_key, miss_run_id, miss_attempt, miss_artifact_id, ingested_at, artifact_key, artifact_key))
+        elif scan is not None:
+            manifest, receipt = scan
+            run_key, run_id, attempt, created_at, head_sha, complete_key = receipt
+            if recover is not None:
+                removed = db.execute("DELETE FROM missing_artifacts WHERE artifact_key=?", (recover,))
+                if not removed.rowcount:
+                    require(db.execute("""SELECT 1 FROM recovered_artifacts
+                                          WHERE artifact_key=? AND manifest_key=?""", (recover, run_key)).fetchone(),
+                            "recovery key must identify an outstanding artifact or attempt")
+            generated_at = manifest["generatedAt"] if manifest is not None else created_at
             if manifest is not None and run_key is not None and db.execute(
                     "INSERT OR IGNORE INTO ingested_runs VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (run_key, run_id, attempt, created_at, generated_at, head_sha, ingested_at)).rowcount:
@@ -487,6 +542,12 @@ def ingest(db, scan, seed, dry_run):
                 db.execute("INSERT OR IGNORE INTO ingested_runs VALUES (?, ?, ?, ?, ?, ?, ?)",
                            (complete_key, run_id, attempt, created_at, generated_at, head_sha, ingested_at))
                 db.execute("DELETE FROM missing_artifacts WHERE artifact_key=? AND artifact_id=0", (complete_key,))
+            if recover is not None:
+                # Saved manifests have no GitHub IDs. Record the operator's explicit
+                # association without conferring hosted freshness or run coverage.
+                if removed.rowcount:
+                    db.execute("INSERT INTO recovered_artifacts VALUES (?, ?, ?)", (recover, run_key, ingested_at))
+                print("Would reconcile" if dry_run else "Reconciled", recover, "with", run_key)
         if seed:
             for slug, (title, scope, security, platform) in SEEDS.items():
                 insert_candidate(db, {"candidateId": f"seed:v1:{slug}", "repo": REPO,
@@ -862,6 +923,8 @@ def open_ledger(stack, path, dry_run):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Ingest Canicode upstream watch artifacts and deliver Paperclip triage issues")
     parser.add_argument("--manifest", type=Path, help="use a local schemaVersion 1 manifest instead of GitHub Actions")
+    parser.add_argument("--recover", metavar="RUN:ATTEMPT[:ARTIFACT]",
+                        help="attest that --manifest contains the saved scan for this exact outstanding gap")
     parser.add_argument("--db", type=Path, default=default_db())
     parser.add_argument("--api-url", default=os.environ.get("PAPERCLIP_API_URL") or "http://127.0.0.1:3117")
     parser.add_argument("--api-key-file", default=os.environ.get("PAPERCLIP_API_KEY_FILE"))
@@ -875,11 +938,14 @@ def main(argv=None):
         parser.error("integration uses only the deployed watch ledger and Board")
     try:
         validate_api_url(args.api_url)
+        if args.recover is not None:
+            require(args.manifest and not args.seed_backlog and matches(r"[1-9][0-9]*(?::[1-9][0-9]*){1,2}", args.recover),
+                    "--recover RUN:ATTEMPT[:ARTIFACT] requires --manifest FILE and cannot seed the backlog")
         local_scan = None
         if args.manifest:
             with args.manifest.open("rb") as stream:
                 raw = read_bounded(stream, MAX_MANIFEST_BYTES, "local upstream manifest")
-            local_scan = read_manifest(raw), (f"local:{sha256(raw).hexdigest()}", None, None, None, None, None, ())
+            local_scan = read_manifest(raw), (f"local:{sha256(raw).hexdigest()}", None, None, None, None, None)
         with ExitStack() as stack:
             db = None
             if local_scan is not None or args.seed_backlog or args.db.exists():
@@ -893,7 +959,7 @@ def main(argv=None):
                     raise WatchError(str(error)) from error
                 return 0
             if local_scan is not None or args.seed_backlog:
-                ingest(db, local_scan, args.seed_backlog, args.dry_run)
+                ingest(db, local_scan, args.seed_backlog, args.dry_run, recover=args.recover)
             fetch_failed = False
             if local_scan is None and not args.seed_backlog:
                 try:
@@ -905,6 +971,10 @@ def main(argv=None):
                     fetch_failed = True
                     print(f"Canicode upstream watch: {error}", file=sys.stderr)
             if db is not None:
+                gaps = [key for key, in db.execute("SELECT artifact_key FROM missing_artifacts ORDER BY first_seen_at LIMIT 10")]
+                if gaps:
+                    print("Recover a saved scan with --manifest FILE --recover RUN:ATTEMPT[:ARTIFACT]. "
+                          f"Outstanding keys: {', '.join(gaps)}", file=sys.stderr)
                 deliver(db, args)
             return int(fetch_failed)
     except (WatchError, OSError, sqlite3.Error) as error:
