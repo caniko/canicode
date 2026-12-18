@@ -10,6 +10,9 @@ import { ensure, gh, github, parse, repo, root, run } from "./runtime.ts";
 
 const actions = `${root}/actions`;
 const artifactName = "canicode-upstream-watch-candidates";
+// The attempt key protects an unfinished listing. Zero means the listing
+// itself showed a retention gap; positive IDs protect individual downloads.
+const awaitingListing = -1;
 interface Run {
   id: number; run_attempt: number; status: string; conclusion: string; event: string;
   head_repository: { full_name: string } | null; run_started_at?: string; created_at?: string; updated_at: string; head_sha: string;
@@ -56,6 +59,7 @@ export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, win
     if (r.artifact_created_at > watermark) watermark = r.artifact_created_at;
   }
   for (const r of rows<{ artifact_id: number; run_id: number; attempt: number }>(db, "SELECT * FROM missing_artifacts")) {
+    if (r.artifact_id === awaitingListing) continue;
     const id = `${r.run_id}:${r.attempt}`;
     const gaps = known.get(id) ?? new Set<number>();
     gaps.add(r.artifact_id);
@@ -80,6 +84,22 @@ export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, win
       WHERE run_key=run_id||':'||attempt ORDER BY run_id DESC,attempt DESC LIMIT 1))`);
     yield* Console.error("GitHub run listing is truncated or disconnected. Integration blocked until the listing reaches the last covered run, or returns in full on first import.");
   } else if (window.truncated) yield* Console.error("GitHub run listing is truncated. Previously ingested history overlaps this window.");
+  const at = DateTime.formatIso(yield* DateTime.now);
+  const insert = db.prepare(`INSERT OR IGNORE INTO missing_artifacts SELECT ?,?,?,?,?
+    WHERE NOT EXISTS (SELECT 1 FROM ingested_runs WHERE run_key=?) AND NOT EXISTS (SELECT 1 FROM recovered_artifacts WHERE artifact_key=?)`);
+  const listings: string[] = [];
+  function reserve(run: number, attempt: number) {
+    const id = `${run}:${attempt}`;
+    if (seen.has(id) || known.has(id) || recovered.has(id)) return;
+    insert.run(id, run, attempt, awaitingListing, at, id, id);
+    listings.push(id);
+  }
+  // A failure on the first request must not hide other known successes.
+  yield* transaction(db, () => {
+    for (const run of window.runs) {
+      if (run.conclusion === "success") reserve(run.id, run.run_attempt);
+    }
+  });
   const gaps: Gap[] = [];
   const selected: Download[] = [];
   const complete: Hosted[] = [];
@@ -102,6 +122,7 @@ export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, win
       completed ||= detail.status === "completed";
       if (detail.conclusion !== "success") continue;
       successful = true;
+      if (n !== run.run_attempt) reserve(run.id, n);
       if (!artifacts) {
         const pages = yield* parse<ArtifactPage[]>(yield* gh(["--paginate", "--slurp", `${path}/artifacts?per_page=100`]));
         artifacts = pages.flatMap((page) => page.artifacts);
@@ -144,13 +165,11 @@ export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, win
       }
     }
   }
-  // Install every barrier before a sibling can advance the watermark. Only the
-  // transaction that ingests that exact artifact may remove its barrier.
-  const at = DateTime.formatIso(yield* DateTime.now);
+  // Atomically trade provisional barriers for the gaps the listings revealed.
   yield* transaction(db, () => {
     if (prior && !disconnected) db.exec("DELETE FROM run_history_gap");
-    const insert = db.prepare(`INSERT OR IGNORE INTO missing_artifacts SELECT ?,?,?,?,?
-      WHERE NOT EXISTS (SELECT 1 FROM ingested_runs WHERE run_key=?) AND NOT EXISTS (SELECT 1 FROM recovered_artifacts WHERE artifact_key=?)`);
+    const listed = db.prepare("DELETE FROM missing_artifacts WHERE artifact_key=? AND artifact_id=?");
+    for (const id of listings) listed.run(id, awaitingListing);
     for (const g of gaps) insert.run(g.key, g.run, g.attempt, g.artifact, at, g.key, g.key);
   });
   for (const hosted of complete) yield* ingest(db, { key: `${hosted.run}:${hosted.attempt}`, hosted }, false, dry);

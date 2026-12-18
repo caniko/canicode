@@ -191,6 +191,30 @@ it("drains valid siblings and later scans despite corrupt ZIPs and malformed opt
   assert.deepEqual(state.downloads, [10, 11, 12, 20, 10, 12]);
   assert.deepEqual(receipts(f.db), ["1:1", "1:1:10", "1:1:11", "1:1:12", "2:1", "2:1:20"]);
 })));
+it("blocks a cached cycle from discovery through listing failure and download retry", () => testCase((f) => Effect.gen(function* () {
+  const state = hosting(f);
+  state.listings.set(1, [artifact(10)]).set(2, [artifact(20)]).set(3, [artifact(30)]);
+  state.archives.set(10, yield* scan(1)).set(30, yield* scan(3));
+  yield* tick(f.db);
+  const base = yield* preparePolicy(f);
+  const check = () => inventory(f.db, base, true, Date.UTC(2027, 0, 1, 6));
+  f.db.prepare("INSERT INTO integration_cycles VALUES (5,?)").run(when);
+  assert.equal((yield* check()).cutoff, when);
+  state.runs.unshift(workflow(3), workflow(2));
+  state.failListing = true;
+  assert.match((yield* Effect.flip(tick(f.db))).message, /listing failed/);
+  assert.deepEqual(gaps(f.db), ["2:1", "3:1"]);
+  assert.match((yield* Effect.flip(check())).message, /missing scan artifacts/);
+  state.failListing = false;
+  assert.match((yield* Effect.flip(tick(f.db))).message, /failed validation or download/);
+  assert.deepEqual(gaps(f.db), ["2:1:20"]);
+  assert.match((yield* Effect.flip(check())).message, /missing scan artifacts/);
+  state.archives.set(20, yield* scan(2));
+  yield* tick(f.db);
+  assert.deepEqual(gaps(f.db), []);
+  assert.equal((yield* check()).cutoff, when);
+  assert.deepEqual(state.downloads, [10, 20, 30, 20]);
+})));
 it("blocks a cached integration cycle on failed middle downloads and history gaps", () => testCase((f) => Effect.gen(function* () {
   const state = hosting(f);
   state.runs = [workflow(3), workflow(2), workflow(1)];
