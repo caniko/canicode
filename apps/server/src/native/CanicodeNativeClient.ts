@@ -496,6 +496,10 @@ function makeClient(
       readonly pruneProjection: string;
       readonly schemaVersion: number;
     }>()("sqliteHardDeleteThread", "sqlite.hardDeleteThread", Protocol.sqliteHardDeleteThread),
+    sqliteScrubSearch: operation<{
+      readonly dbPath: string;
+      readonly allowNewRound?: boolean;
+    }>()("sqliteScrubSearch", "sqlite.scrubSearch", Protocol.sqliteScrubSearch),
     sqliteVacuum: operation<{ readonly dbPath: string }>()(
       "sqliteVacuum",
       "sqlite.vacuum",

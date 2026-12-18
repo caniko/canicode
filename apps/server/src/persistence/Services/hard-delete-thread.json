@@ -143,6 +143,49 @@
   "searchExists": {
     "sql": ["SELECT 1 FROM sqlite_schema WHERE name = 'orchestration_v2_message_search'"]
   },
+  "searchHasIndexedMessages": {
+    "sql": [
+      "SELECT 1",
+      "WHERE EXISTS (",
+      "SELECT 1",
+      "FROM orchestration_v2_projection_messages AS message",
+      "JOIN orchestration_v2_message_search_docsize AS doc ON doc.id = message.rowid",
+      "WHERE message.thread_id IN (SELECT value FROM json_each(?))",
+      ")",
+      "OR (",
+      "EXISTS (",
+      "SELECT 1",
+      "FROM orchestration_v2_message_search_data",
+      "WHERE id >= 9007199254740992",
+      ")",
+      "AND EXISTS (",
+      "SELECT 1",
+      "FROM orchestration_v2_projection_threads AS thread",
+      "JOIN orchestration_v2_projection_messages AS message ON message.thread_id = thread.thread_id",
+      "WHERE thread.thread_id IN (SELECT value FROM json_each(?))",
+      "AND message.streaming = 0",
+      "AND NOT (",
+      "json_valid(thread.payload_json) IS 1",
+      "AND (",
+      "json_extract(thread.payload_json, '$.lineage.relationshipToParent') IS 'subagent'",
+      "OR json_extract(thread.payload_json, '$.lineage.sideChat') IS 1",
+      "OR json_extract(thread.payload_json, '$.lineage.workflowStep') IS 1",
+      "OR json_type(thread.payload_json, '$.delegatedFrom') IS 'object'",
+      ")",
+      ")",
+      ")",
+      ")",
+      "LIMIT 1"
+    ],
+    "params": ["threadIds", "threadIds"]
+  },
+  "searchHasPendingDeletes": {
+    "sql": [
+      "SELECT 1 FROM orchestration_v2_message_search_data",
+      "WHERE id >= 9007199254740992",
+      "LIMIT 1"
+    ]
+  },
   "enableSecureSearch": {
     "sql": [
       "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search, rank)",
@@ -213,10 +256,18 @@
         "projection_name, schema_version, last_sequence, updated_at",
         ")",
         "SELECT ?, ?,",
-        "MAX(sequence), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        "MAX(seq), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        "FROM (",
+        "SELECT (",
+        "SELECT MAX(sequence)",
         "FROM orchestration_events",
-        "WHERE aggregate_kind = 'thread' AND application_event_version = 2 AND stream_id IN (SELECT value FROM json_each(?))",
-        "HAVING MAX(sequence) IS NOT NULL",
+        "WHERE aggregate_kind = 'thread'",
+        "AND application_event_version = 2",
+        "AND stream_id = target.value",
+        ") AS seq",
+        "FROM json_each(?) AS target",
+        ")",
+        "HAVING MAX(seq) IS NOT NULL",
         "ON CONFLICT(projection_name) DO UPDATE SET",
         "last_sequence = MAX(last_sequence, excluded.last_sequence), updated_at = excluded.updated_at"
       ],
@@ -580,10 +631,16 @@
       "counted": true
     }
   ],
-  "optimizeSearch": {
+  "mergeSearchStart": {
     "sql": [
-      "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)",
-      "VALUES ('optimize')"
+      "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search, rank)",
+      "VALUES ('merge', -64)"
+    ]
+  },
+  "mergeSearchContinue": {
+    "sql": [
+      "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search, rank)",
+      "VALUES ('merge', 64)"
     ]
   }
 }
