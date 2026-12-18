@@ -4,7 +4,12 @@ use rusqlite::{
     config::DbConfig, params_from_iter,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{path::PathBuf, sync::LazyLock, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::LazyLock,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +25,22 @@ pub(crate) struct HardDeleteThread {
 pub(crate) struct HardDeleteResult {
     removed: usize,
     invalid_ownership: bool,
+    search_needs_scrub: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScrubSearch {
+    pub(crate) db_path: PathBuf,
+    #[serde(default)]
+    pub(crate) allow_new_round: bool,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScrubSearchResult {
+    pub(crate) done: bool,
+    pub(crate) started_round: bool,
 }
 
 #[derive(Deserialize)]
@@ -88,11 +109,14 @@ struct Recipe {
     retained: RecipeStatement,
     enable_secure_delete: RecipeStatement,
     search_exists: RecipeStatement,
+    search_has_indexed_messages: RecipeStatement,
+    search_has_pending_deletes: RecipeStatement,
     enable_secure_search: RecipeStatement,
     before_bindings: Vec<RecipeStatement>,
     remove_bindings: RecipeStatement,
     after_bindings: Vec<RecipeStatement>,
-    optimize_search: RecipeStatement,
+    merge_search_start: RecipeStatement,
+    merge_search_continue: RecipeStatement,
 }
 
 static RECIPE: LazyLock<serde_json::Result<Recipe>> = LazyLock::new(|| {
@@ -102,9 +126,13 @@ static RECIPE: LazyLock<serde_json::Result<Recipe>> = LazyLock::new(|| {
 });
 
 pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
-    let recipe = RECIPE.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
-    let mut connection =
-        Connection::open_with_flags(input.db_path.canonicalize()?, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let recipe = RECIPE
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let mut connection = Connection::open_with_flags(
+        input.db_path.canonicalize()?,
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     connection.pragma_update(None, "wal_autocheckpoint", 0)?;
@@ -139,6 +167,7 @@ pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
         return Ok(HardDeleteResult {
             removed: 0,
             invalid_ownership: true,
+            search_needs_scrub: false,
         });
     }
     bindings.thread_ids = ids;
@@ -150,10 +179,19 @@ pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
         return Ok(HardDeleteResult::default());
     }
 
-    recipe.enable_secure_delete.execute(&transaction, &bindings)?;
+    recipe
+        .enable_secure_delete
+        .execute(&transaction, &bindings)?;
     let has_search = recipe.search_exists.prepare(&transaction)?.exists([])?;
-    if has_search {
-        recipe.enable_secure_search.execute(&transaction, &bindings)?;
+    let search_needs_scrub = has_search
+        && recipe
+            .search_has_indexed_messages
+            .prepare(&transaction)?
+            .exists(recipe.search_has_indexed_messages.params(&bindings))?;
+    if search_needs_scrub {
+        recipe
+            .enable_secure_search
+            .execute(&transaction, &bindings)?;
     }
     let mut removed = 0;
     for statement in &recipe.before_bindings {
@@ -169,13 +207,109 @@ pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
     for statement in &recipe.after_bindings {
         removed += statement.execute(&transaction, &bindings)?;
     }
-    if has_search {
-        recipe.optimize_search.execute(&transaction, &bindings)?;
-    }
     transaction.commit()?;
     Ok(HardDeleteResult {
         removed,
         invalid_ownership: false,
+        search_needs_scrub,
+    })
+}
+
+const SCRUB_MAX_STEPS_PER_CALL: usize = 32;
+const SCRUB_BUDGET_PER_CALL: Duration = Duration::from_millis(400);
+const SCRUB_PAUSE_BETWEEN_STEPS: Duration = Duration::from_millis(2);
+
+pub(crate) fn scrub_search(mut input: ScrubSearch) -> Result<ScrubSearchResult> {
+    let recipe = RECIPE
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let mut connection = Connection::open_with_flags(
+        input.db_path.canonicalize()?,
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    connection.pragma_update(None, "wal_autocheckpoint", 0)?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    connection.pragma_update(None, "secure_delete", true)?;
+    if !recipe.search_exists.prepare(&connection)?.exists([])? {
+        return Ok(ScrubSearchResult {
+            done: true,
+            started_round: false,
+        });
+    }
+    let dummy = HardDeleteThread {
+        db_path: PathBuf::new(),
+        thread_id: String::new(),
+        prune_projection: String::new(),
+        schema_version: 0,
+    };
+    let empty_bindings = Bindings {
+        input: &dummy,
+        thread_ids: String::new(),
+        provider_session_ids: String::new(),
+    };
+    let started_at = Instant::now();
+    let mut started_round = false;
+    let mut ensured_secure_search = false;
+    for step in 0..SCRUB_MAX_STEPS_PER_CALL {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !ensured_secure_search {
+            recipe
+                .enable_secure_search
+                .execute(&transaction, &empty_bindings)?;
+            ensured_secure_search = true;
+        }
+        let before = transaction.total_changes();
+        recipe
+            .merge_search_continue
+            .execute(&transaction, &empty_bindings)?;
+        let progressed = transaction.total_changes().saturating_sub(before) > 1;
+        if progressed {
+            transaction.commit()?;
+        } else {
+            let has_pending = recipe
+                .search_has_pending_deletes
+                .prepare(&transaction)?
+                .exists([])?;
+            if !has_pending {
+                transaction.commit()?;
+                return Ok(ScrubSearchResult {
+                    done: true,
+                    started_round,
+                });
+            }
+            if !input.allow_new_round {
+                transaction.commit()?;
+                return Ok(ScrubSearchResult {
+                    done: !started_round,
+                    started_round,
+                });
+            }
+            let before_start = transaction.total_changes();
+            recipe
+                .merge_search_start
+                .execute(&transaction, &empty_bindings)?;
+            let started = transaction.total_changes().saturating_sub(before_start) > 1;
+            transaction.commit()?;
+            if !started {
+                return Ok(ScrubSearchResult {
+                    done: true,
+                    started_round,
+                });
+            }
+            started_round = true;
+            input.allow_new_round = false;
+        }
+        if step + 1 >= SCRUB_MAX_STEPS_PER_CALL || started_at.elapsed() >= SCRUB_BUDGET_PER_CALL {
+            break;
+        }
+        thread::sleep(SCRUB_PAUSE_BETWEEN_STEPS);
+    }
+    Ok(ScrubSearchResult {
+        done: false,
+        started_round,
     })
 }
 

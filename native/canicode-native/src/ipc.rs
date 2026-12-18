@@ -1,5 +1,5 @@
 use crate::{
-    hard_delete_thread::HardDeleteThread,
+    hard_delete_thread::{HardDeleteThread, ScrubSearch},
     pairing::PairingRequest,
     peer_mesh::{MeshClient, MeshStatus, PeerMesh},
     process_monitor::{Snapshot, SnapshotRequest},
@@ -84,6 +84,8 @@ enum Request {
     Git(workspace::GitStatus),
     #[serde(rename = "sqlite.hardDeleteThread")]
     HardDelete(HardDeleteThread),
+    #[serde(rename = "sqlite.scrubSearch")]
+    ScrubSearch(ScrubSearch),
     #[serde(rename = "sqlite.vacuum")]
     Vacuum(VacuumRequest),
     #[serde(rename = "peerMesh.status")]
@@ -285,7 +287,7 @@ impl Connection {
                     .into_iter()
                     .map(|iface| iface.name)
                     .collect();
-                json!({"version":env!("CARGO_PKG_VERSION"),"actors":names,"wgInterfaces":interfaces,"sqliteVacuum":true,"sqliteHardDeleteThread":true})
+                json!({"version":env!("CARGO_PKG_VERSION"),"actors":names,"wgInterfaces":interfaces,"sqliteVacuum":true,"sqliteHardDeleteThread":true,"sqliteScrubSearch":true})
             }
             Request::Verify(msg) => {
                 serde_json::to_value(actors.wg_edge.ask(msg).await.map_err(actor_error)?)?
@@ -476,6 +478,9 @@ impl Connection {
                 serde_json::to_value(actors.workspace.ask(msg).await.map_err(actor_error)?)?
             }
             Request::HardDelete(msg) => {
+                serde_json::to_value(actors.sqlite.ask(msg).await.map_err(actor_error)?)?
+            }
+            Request::ScrubSearch(msg) => {
                 serde_json::to_value(actors.sqlite.ask(msg).await.map_err(actor_error)?)?
             }
             Request::Vacuum(msg) => {

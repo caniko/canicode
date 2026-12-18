@@ -15,6 +15,7 @@ import {
   SqliteMaintBridge,
   SqliteMaintService,
 } from "./SqliteMaintService.ts";
+import recipe from "./hard-delete-thread.json" with { type: "json" };
 
 const parent = ThreadId.make("privacy-parent");
 const child = "privacy-child";
@@ -370,5 +371,183 @@ it.effect("delegates a hard-delete and maintenance to the registered native brid
       yield* maintenance.maintain();
     }).pipe(Effect.provide(layer.pipe(Layer.provide(Layer.merge(bridge, Sqlite.layerMemory)))));
     assert.deepEqual(calls, [parent, "maintenance"]);
+  }),
+);
+
+it.effect(
+  "uses stream index rather than full application_event_version scan for replay high-water update",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const replayPruneStatement = recipe.beforeBindings.find((statement) =>
+        statement.sql.some((line) => line.includes("orchestration_v2_projection_metadata")),
+      );
+      assert.isDefined(replayPruneStatement);
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${replayPruneStatement.sql.join("\n")}`,
+        ["event-log-pruned-through", 1, JSON.stringify(["thread-1"])],
+      );
+      const details = plan.map((row) => row.detail);
+      assert.isFalse(
+        details.some((detail) => detail.includes("idx_orchestration_events_application_sequence")),
+        `expected stream index, got: ${details.join(" | ")}`,
+      );
+      assert.isTrue(
+        details.some(
+          (detail) =>
+            detail.includes("idx_orchestration_events_agent_stream_sequence") ||
+            detail.includes("idx_orch_events_stream_sequence"),
+        ),
+        `expected stream index, got: ${details.join(" | ")}`,
+      );
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([
+  { engine: "SQLite fallback", native: false },
+  ...(process.env.CANICODE_TEST_NATIVE === "1" ? [{ engine: "Rust sidecar", native: true }] : []),
+])(
+  "$engine skips search scrubbing for delegated threads and scrubs soft-deleted searchable threads",
+  ({ native }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const dbPath = path.join(directory, "statev2.sqlite");
+      const database = Sqlite.layerFromPath(dbPath);
+      let nativeScrubCalls = 0;
+      const maintenanceLayer = layer.pipe(
+        Layer.provide(
+          Layer.effect(
+            SqliteMaintBridge,
+            Effect.gen(function* () {
+              const client = native
+                ? yield* CanicodeNativeClient.make()
+                : yield* CanicodeNativeClient;
+              if (native) {
+                const health = yield* client.health();
+                assert.isTrue(health.sqliteHardDeleteThread);
+                assert.isTrue(health.sqliteScrubSearch);
+              }
+              return yield* makeNativeSqliteMaintBridge(dbPath, {
+                health: client.health,
+                sqliteHardDeleteThread: client.sqliteHardDeleteThread,
+                sqliteVacuum: client.sqliteVacuum,
+                sqliteScrubSearch: (params) => {
+                  nativeScrubCalls += 1;
+                  return client.sqliteScrubSearch(params);
+                },
+              });
+            }),
+          ).pipe(Layer.provide(CanicodeNativeClient.layerDisabled)),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const maintenance = yield* SqliteMaintService;
+        const delegated = ThreadId.make("delegated-task-thread");
+        const searchable = ThreadId.make("searchable-user-thread");
+        yield* sql`INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at
+        ) VALUES ('project', 'Project', '/repo', '[]', ${now}, ${now})`;
+        // Insert a live searchable thread with a message (indexed by the FTS5 insert trigger),
+        // then soft-delete it so the exclude trigger leaves a contentless-delete origin record.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, deleted_at, payload_json
+          ) VALUES (
+            ${searchable}, 'project', 'Searchable', 'codex', 'full-access', 'default',
+            ${now}, ${now}, NULL, '{}'
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, role, streaming, created_at, updated_at, payload_json
+          ) VALUES (
+            'searchable-msg', ${searchable}, 'assistant', 0, ${now}, ${now},
+            json_object('text', 'soft deleted qzjsecret phrase')
+          )
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET deleted_at = ${now}
+          WHERE thread_id = ${searchable}
+        `;
+        // Insert a delegated task thread (excluded from FTS5) with a finished message.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, deleted_at, payload_json
+          ) VALUES (
+            ${delegated}, 'project', 'Delegated', 'codex', 'full-access', 'default',
+            ${now}, ${now}, ${now}, '{"delegatedFrom":{"threadId":"parent-1"}}'
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, role, streaming, created_at, updated_at, payload_json
+          ) VALUES (
+            'delegated-msg', ${delegated}, 'assistant', 0, ${now}, ${now},
+            json_object('text', 'delegated output')
+          )
+        `;
+        const shadowPostings = sql<{ readonly count: number }>`
+          SELECT count(*) AS count FROM orchestration_v2_message_search_data
+          WHERE instr(block, CAST('qzj' AS BLOB)) > 0
+        `.pipe(Effect.map((rows) => rows[0]!.count));
+        assert.isAbove(yield* shadowPostings, 0);
+
+        // Hard-deleting the delegated thread must NOT scrub FTS5 even though an unrelated
+        // delete-list origin record already exists in orchestration_v2_message_search_data.
+        assert.isAbove(yield* maintenance.hardDelete(delegated), 0);
+        if (native) assert.equal(nativeScrubCalls, 0);
+        assert.isAbove(yield* shadowPostings, 0);
+
+        // Hard-deleting the soft-deleted searchable thread scrubs its shadow postings incrementally.
+        assert.isAbove(yield* maintenance.hardDelete(searchable), 0);
+        if (native) assert.isAbove(nativeScrubCalls, 0);
+        assert.equal(yield* shadowPostings, 0);
+      }).pipe(Effect.provide(maintenanceLayer.pipe(Layer.provideMerge(database))));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("loops incremental native sqliteScrubSearch until done and skips it when unneeded", () =>
+  Effect.gen(function* () {
+    const scrubInputs: Array<{ readonly dbPath: string; readonly allowNewRound?: boolean }> = [];
+    let remaining = 2;
+    const bridge = yield* makeNativeSqliteMaintBridge("/fixture/statev2.sqlite", {
+      health: () =>
+        Effect.succeed({
+          version: "fixture",
+          actors: [],
+          wgInterfaces: [],
+          sqliteHardDeleteThread: true,
+          sqliteScrubSearch: true,
+        }),
+      sqliteHardDeleteThread: ({ threadId }) =>
+        Effect.succeed({
+          removed: 3,
+          invalidOwnership: false,
+          searchNeedsScrub: threadId === parent,
+        }),
+      sqliteScrubSearch: (params) =>
+        Effect.sync(() => {
+          scrubInputs.push(params);
+          const startedRound = scrubInputs.length === 1;
+          remaining -= 1;
+          return { done: remaining <= 0, startedRound };
+        }),
+      sqliteVacuum: () => Effect.succeed(null),
+    });
+
+    assert.equal(yield* bridge.hardDelete!(ThreadId.make("delegated-skip")), 3);
+    assert.deepEqual(scrubInputs, []);
+
+    assert.equal(yield* bridge.hardDelete!(parent), 3);
+    assert.deepEqual(scrubInputs, [
+      { dbPath: "/fixture/statev2.sqlite", allowNewRound: true },
+      { dbPath: "/fixture/statev2.sqlite", allowNewRound: true },
+    ]);
   }),
 );

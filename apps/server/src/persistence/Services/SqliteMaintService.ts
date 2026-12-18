@@ -34,12 +34,17 @@ export class SqliteMaintBridge extends Context.Service<
   }>
 >()("t3/persistence/Services/SqliteMaintService/SqliteMaintBridge") {}
 
+const MAX_SCRUB_ROUNDS = 4;
+const MAX_SCRUB_CALLS = 500;
+const MAX_SCRUB_STEPS_PER_CALL = 32;
+
 export const makeNativeSqliteMaintBridge = Effect.fn("makeNativeSqliteMaintBridge")(function* (
   dbPath: string,
   native: Pick<
     CanicodeNativeClient["Service"],
     "health" | "sqliteHardDeleteThread" | "sqliteVacuum"
-  >,
+  > &
+    Partial<Pick<CanicodeNativeClient["Service"], "sqliteScrubSearch">>,
 ) {
   const capabilities = yield* Effect.cached(
     native.health().pipe(Effect.catchTags({ NativeError: () => Effect.undefined })),
@@ -59,6 +64,22 @@ export const makeNativeSqliteMaintBridge = Effect.fn("makeNativeSqliteMaintBridg
           yield* Effect.logWarning("Retaining deleted thread with invalid ownership data", {
             threadId,
           });
+        }
+        if (
+          result.searchNeedsScrub === true &&
+          health.sqliteScrubSearch === true &&
+          native.sqliteScrubSearch !== undefined
+        ) {
+          let rounds = 0;
+          for (let call = 0; call < MAX_SCRUB_CALLS; call++) {
+            const step = yield* native.sqliteScrubSearch({
+              dbPath,
+              allowNewRound: rounds < MAX_SCRUB_ROUNDS,
+            });
+            if (step.startedRound) rounds += 1;
+            if (step.done) break;
+            yield* Effect.yieldNow;
+          }
         }
         return result.removed;
       },
@@ -103,11 +124,14 @@ const closureStatement = compile(recipe.closure);
 const retainedStatement = compile(recipe.retained);
 const secureDelete = compile(recipe.enableSecureDelete);
 const searchExists = compile(recipe.searchExists);
+const searchHasIndexedMessages = compile(recipe.searchHasIndexedMessages);
+const searchHasPendingDeletes = compile(recipe.searchHasPendingDeletes);
 const secureSearch = compile(recipe.enableSecureSearch);
 const beforeBindings = recipe.beforeBindings.map(compile);
 const removeBindings = compile(recipe.removeBindings);
 const afterBindings = recipe.afterBindings.map(compile);
-const optimizeSearch = compile(recipe.optimizeSearch);
+const mergeSearchStart = compile(recipe.mergeSearchStart);
+const mergeSearchContinue = compile(recipe.mergeSearchContinue);
 
 export const layer = Layer.effect(
   SqliteMaintService,
@@ -115,58 +139,107 @@ export const layer = Layer.effect(
     const bridge = Option.getOrUndefined(yield* Effect.serviceOption(SqliteMaintBridge));
     const sql = yield* SqlClient.SqlClient;
 
+    const scrubSearchFallback = Effect.fn("SqliteMaintService.scrubSearchFallback")(function* () {
+      const totalChanges = () =>
+        sql<{ readonly count: number }>`SELECT total_changes() AS count`.pipe(
+          Effect.map((rows) => rows[0]?.count ?? 0),
+        );
+      let rounds = 0;
+      let ensuredSecureSearch = false;
+      for (let step = 0; step < MAX_SCRUB_CALLS * MAX_SCRUB_STEPS_PER_CALL; step++) {
+        const outcome = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql.unsafe(secureDelete.sql);
+            if (!ensuredSecureSearch) {
+              yield* sql.unsafe(secureSearch.sql);
+              ensuredSecureSearch = true;
+            }
+            const before = yield* totalChanges();
+            yield* sql.unsafe(mergeSearchContinue.sql);
+            if ((yield* totalChanges()) - before > 1) {
+              return { done: false, startedRound: false };
+            }
+            const hasPending = (yield* sql.unsafe(searchHasPendingDeletes.sql)).length > 0;
+            if (!hasPending || rounds >= MAX_SCRUB_ROUNDS) {
+              return { done: true, startedRound: false };
+            }
+            const beforeStart = yield* totalChanges();
+            yield* sql.unsafe(mergeSearchStart.sql);
+            const started = (yield* totalChanges()) - beforeStart > 1;
+            return { done: !started, startedRound: started };
+          }),
+        );
+        if (outcome.startedRound) rounds += 1;
+        if (outcome.done) break;
+        yield* Effect.yieldNow;
+      }
+    });
+
     const hardDeleteFallback = Effect.fn("SqliteMaintService.hardDeleteFallback")(
       function* (threadId: ThreadId) {
-        const bindings: Record<string, string | number> = {
-          threadId,
-          pruneProjection: EVENT_LOG_PRUNED_THROUGH,
-          schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
-        };
-        const run = <Row extends object>(statement: CompiledStatement) =>
-          sql.unsafe<Row>(
-            statement.sql,
-            statement.params.map((name) => bindings[name]),
-          );
-        const [closure] = yield* run<{
-          ids: string;
-          live: number;
-          malformed: number;
-          unsettledLaunch: number;
-        }>(closureStatement);
-        if (closure === undefined || closure.live > 0 || closure.unsettledLaunch > 0) return 0;
-        if (closure.malformed > 0) {
-          yield* Effect.logWarning("Retaining deleted thread with invalid ownership data", {
-            threadId,
-          });
-          return 0;
-        }
-        bindings.threadIds = closure.ids;
-        if ((yield* run(retainedStatement)).length > 0) return 0;
-
-        yield* run(secureDelete);
-        const hasSearch = (yield* run(searchExists)).length > 0;
-        if (hasSearch) yield* run(secureSearch);
-        let removed = 0;
-        const execute = Effect.fnUntraced(function* (statements: ReadonlyArray<CompiledStatement>) {
-          for (const statement of statements) {
-            yield* run(statement);
-            if (statement.counted) {
-              const rows = yield* sql<{ readonly count: number }>`SELECT changes() AS count`;
-              removed += rows[0]?.count ?? 0;
+        const outcome = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const bindings: Record<string, string | number> = {
+              threadId,
+              pruneProjection: EVENT_LOG_PRUNED_THROUGH,
+              schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+            };
+            const run = <Row extends object>(statement: CompiledStatement) =>
+              sql.unsafe<Row>(
+                statement.sql,
+                statement.params.map((name) => bindings[name]),
+              );
+            const [closure] = yield* run<{
+              ids: string;
+              live: number;
+              malformed: number;
+              unsettledLaunch: number;
+            }>(closureStatement);
+            if (closure === undefined || closure.live > 0 || closure.unsettledLaunch > 0) {
+              return { removed: 0, searchNeedsScrub: false };
             }
-          }
-        });
-        yield* execute(beforeBindings);
-        const detached = yield* run<{ provider_session_id: string }>(removeBindings);
-        removed += detached.length;
-        bindings.providerSessionIds = yield* encodeStringArrayJson(
-          detached.map((row) => row.provider_session_id),
+            if (closure.malformed > 0) {
+              yield* Effect.logWarning("Retaining deleted thread with invalid ownership data", {
+                threadId,
+              });
+              return { removed: 0, searchNeedsScrub: false };
+            }
+            bindings.threadIds = closure.ids;
+            if ((yield* run(retainedStatement)).length > 0) {
+              return { removed: 0, searchNeedsScrub: false };
+            }
+
+            yield* run(secureDelete);
+            const hasSearch = (yield* run(searchExists)).length > 0;
+            const searchNeedsScrub = hasSearch && (yield* run(searchHasIndexedMessages)).length > 0;
+            if (searchNeedsScrub) yield* run(secureSearch);
+            let removed = 0;
+            const execute = Effect.fnUntraced(function* (
+              statements: ReadonlyArray<CompiledStatement>,
+            ) {
+              for (const statement of statements) {
+                yield* run(statement);
+                if (statement.counted) {
+                  const rows = yield* sql<{ readonly count: number }>`SELECT changes() AS count`;
+                  removed += rows[0]?.count ?? 0;
+                }
+              }
+            });
+            yield* execute(beforeBindings);
+            const detached = yield* run<{ provider_session_id: string }>(removeBindings);
+            removed += detached.length;
+            bindings.providerSessionIds = yield* encodeStringArrayJson(
+              detached.map((row) => row.provider_session_id),
+            );
+            yield* execute(afterBindings);
+            return { removed, searchNeedsScrub };
+          }),
         );
-        yield* execute(afterBindings);
-        if (hasSearch) yield* run(optimizeSearch);
-        return removed;
+        if (outcome.searchNeedsScrub) {
+          yield* scrubSearchFallback();
+        }
+        return outcome.removed;
       },
-      sql.withTransaction,
       Effect.mapError((cause) => new SqliteMaintError({ operation: "hard-delete", cause })),
     );
     const maintain = Effect.fn("SqliteMaintService.maintain")(

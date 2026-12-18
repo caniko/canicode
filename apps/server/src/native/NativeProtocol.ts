@@ -21,6 +21,7 @@ export const health = Schema.Struct({
   wgInterfaces: strings,
   sqliteVacuum: Schema.optional(Schema.Boolean),
   sqliteHardDeleteThread: Schema.optional(Schema.Boolean),
+  sqliteScrubSearch: Schema.optional(Schema.Boolean),
 });
 export const coreDecision = Schema.Struct({
   decision: Schema.Literals(["allow", "rewrite", "deny", "block", "ack", "follow_up", "error"]),
@@ -52,6 +53,11 @@ export const wireTurn = Schema.Struct({
 export const sqliteHardDeleteThread = Schema.Struct({
   removed: Schema.Int,
   invalidOwnership: Schema.Boolean,
+  searchNeedsScrub: Schema.optional(Schema.Boolean),
+});
+export const sqliteScrubSearch = Schema.Struct({
+  done: Schema.Boolean,
+  startedRound: Schema.Boolean,
 });
 export const verifyPeerUrl = Schema.Struct({
   allowed: Schema.Boolean,
