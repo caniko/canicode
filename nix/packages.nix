@@ -28,7 +28,7 @@
     if exists "packages/cli/package.json"
     then readJson "packages/cli/package.json"
     else serverManifest;
-  version = cliManifest.version;
+  inherit (cliManifest) version;
   unavailable = name: mainProgram: reason:
     pkgs.runCommand "${name}-${version}-unavailable" {
       inherit version;
@@ -137,6 +137,7 @@
             makeWrapper ${lib.getExe nodejs} "$out/bin/canicode" \
               --add-flags "$out/libexec/canicode/${serverManifest.bin.canicode}" \
               --prefix PATH : ${lib.makeBinPath [pkgs.git nodejs]} ${xdgWrapperArgs} \
+              --suffix PATH : ${lib.makeBinPath [pkgs.curl pkgs.openssh]} \
               ${lib.optionalString hasNative "--set-default CANICODE_NATIVE_BIN ${lib.getExe canicode-native}"} --set-default DO_NOT_TRACK 1
             ln -s canicode "$out/bin/c2"
             runHook postInstall
@@ -248,6 +249,7 @@ in
   buildNative
   // {
     inherit canicode-server canicode-cli canicode-desktop canicode-android-apk release-bundle;
+    canicode-upstream-watch = pkgs.callPackage ./upstream-watch.nix {inherit nodejs nodeArgs;};
     pnpm-deps = pnpmDeps;
     default = canicode-cli;
   }

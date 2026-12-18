@@ -50,6 +50,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { discoverFolders, mergeProjectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { type CliAuthLocationFlags, projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { projectSyncCommand } from "./projectSync.ts";
 import * as RunningServer from "./runningServer.ts";
 
 type ProjectMutationTarget = {
@@ -768,5 +769,6 @@ export const projectCommand = Command.make("project").pipe(
     projectRemoveCommand,
     projectRenameCommand,
     projectImportCommand,
+    projectSyncCommand,
   ]),
 );

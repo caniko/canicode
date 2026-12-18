@@ -146,6 +146,7 @@
         {
           formatting = treefmt.config.build.check self;
           pre-commit = preCommit;
+          upstream-watch = self.packages.${system}.canicode-upstream-watch;
         }
         // extraChecks;
     });
