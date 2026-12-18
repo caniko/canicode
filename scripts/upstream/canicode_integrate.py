@@ -476,7 +476,41 @@ class Controller:
                             (sha, base, json.dumps([r["candidateId"] for r in rows]), reason))
         print("held", sha, reason)
 
+    def reconcile_candidates(self, base, cutoff, policy):
+        # A later scan can find the same commit in another fork. Keep the IDs
+        # on the original review immutable; never publish the commit twice.
+        late = self.db.execute("""SELECT c.payload_json,p.state,p.base,p.merged,p.pr,p.detail
+            FROM candidates c JOIN integration_ports p ON p.source=c.sha
+            WHERE c.kind='commit' AND c.disposition='pending' AND c.first_seen_at<=?
+            AND c.paperclip_issue_id IS NULL AND p.state IN ('held','merged')""", (cutoff,))
+        for payload, state, parent, merge, pr, detail in late.fetchall():
+            row = json.loads(payload) | {"issue": None}
+            if row["repo"] not in SOURCES:
+                continue
+            key, sha = row["candidateId"], row["sha"]
+            reason = classify([row], policy) or detail
+            if state == "merged" and not reason:
+                paths = git("diff-tree", "-r", "--no-renames", "--name-only", "-z", parent, merge)
+                if (set(paths.decode().split("\0")[:-1]) == set(row["relevantPaths"])
+                        and git("merge-base", "--is-ancestor", merge, base, conflict=True) is not None):
+                    with self.db:
+                        self.db.execute("""UPDATE candidates SET disposition='accepted',
+                            canicode_merge_sha=?,decision_detail=? WHERE candidate_id=? AND disposition='pending'
+                            AND paperclip_issue_id IS NULL""", (merge, f"{URL}/pull/{pr}", key))
+                    continue
+                reason = "scope or main ancestry differs from the verified port"
+            issue = self.request(f"late:{key}", f"Reconcile Canicode port {sha[:12]}",
+                                 f"Late fork evidence: {key}\nExisting port: {merge or state}\n{reason}.\n"
+                                 "Check the prior decision and required intake before assigning work. "
+                                 "Do not republish the same commit.")
+            with self.db:
+                self.db.execute("""UPDATE candidates SET paperclip_issue_id=?,decision_detail=?
+                    WHERE candidate_id=? AND disposition='pending' AND paperclip_issue_id IS NULL""",
+                                (issue, reason, key))
+
     def select(self, base, cutoff, policy):
+        if not self.dry:
+            self.reconcile_candidates(base, cutoff, policy)
         for count, rows in enumerate(queue(self.db, cutoff, base, policy, dry=self.dry), 1):
             sha = rows[0]["sha"]
             reason = classify(rows, policy)
@@ -517,8 +551,8 @@ class Controller:
             if port.get("review_issue"):
                 self.db.execute("INSERT INTO integration_requests VALUES (?,?)",
                                 ("review:" + port["head"], port["review_issue"]))
-            self.db.execute("""UPDATE integration_ports SET state='merged',merged=?,base=?,head=?,tree=?,detail=NULL
-                               WHERE source=?""", (sha, port["base"], port["head"], port["tree"], port["source"]))
+            self.db.execute("""UPDATE integration_ports SET state='merged',merged=?,base=?,head=?,tree=?,pr=?,detail=NULL
+                               WHERE source=?""", (sha, port["base"], port["head"], port["tree"], port["pr"], port["source"]))
         print("merged", port["pr"], sha, port["candidates"])
 
     def reconcile(self, base, policy):

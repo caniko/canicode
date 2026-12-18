@@ -23,7 +23,11 @@ const Issued = Schema.Struct({ sessionId: Schema.String, token: Schema.NonEmptyS
 const Identity = Schema.Struct({ environmentId: Schema.String, label: Schema.NonEmptyString });
 const Catalog = Schema.Struct({
   credentials: Schema.Array(Schema.Struct({ connectionId: Schema.String, credential: Schema.Unknown })),
-  profiles: Schema.Array(Schema.Struct({ connectionId: Schema.String, httpBaseUrl: Schema.String })),
+  profiles: Schema.Array(Schema.Struct({
+    connectionId: Schema.String,
+    httpBaseUrl: Schema.optionalKey(Schema.String),
+    wsBaseUrl: Schema.optionalKey(Schema.String),
+  })),
 });
 const decodeConfig = Schema.decodeUnknownSync(Config);
 const decodeSessions = Schema.decodeUnknownSync(Schema.Array(Session));
@@ -45,18 +49,31 @@ function owner(route: string, program: string, args: string[]) {
     [program, ...args].map(quote).join(" ")], { ...options, env: { ...process.env, LC_ALL: "C" } });
 }
 
-function existingToken(base: string, receipt: string, connectionId: string, sessions: readonly (typeof Session.Type)[], subject: string) {
+function existingConnection(base: string, receipt: string, connectionId: string, sessions: readonly (typeof Session.Type)[], subject: string) {
+  let catalog: typeof Catalog.Type;
+  try {
+    catalog = decodeCatalog(JSON.parse(NodeFS.readFileSync(NodePath.join(base, "desktop-connection-catalog.json"), "utf8")));
+  } catch {
+    return;
+  }
+  const profile = catalog.profiles.find((p) => p.connectionId === connectionId);
+  if (!profile?.httpBaseUrl || !profile.wsBaseUrl) return;
+  const endpoints = { httpBaseUrl: profile.httpBaseUrl, wsBaseUrl: profile.wsBaseUrl };
   try {
     const [session, hash] = NodeFS.readFileSync(receipt, "utf8").trim().split(" ");
     const renewBefore = Date.now() + 7 * 86400_000;
-    if (!sessions.some((s) => s.sessionId === session && s.subject === subject && Date.parse(s.expiresAt) > renewBefore)) return;
-    const catalog = decodeCatalog(JSON.parse(NodeFS.readFileSync(NodePath.join(base, "desktop-connection-catalog.json"), "utf8")));
+    if (!sessions.some((s) => s.sessionId === session && s.subject === subject && Date.parse(s.expiresAt) > renewBefore)) return { endpoints };
     const credential = catalog.credentials.find((c) => c.connectionId === connectionId)?.credential;
     const { token } = decodeToken(credential);
-    if (fingerprint(token) === hash) return { token, url: catalog.profiles.find((p) => p.connectionId === connectionId)?.httpBaseUrl };
+    if (fingerprint(token) === hash) return { endpoints, token };
   } catch {
-    // Missing, stale or corrupt local state calls for re-enrollment.
+    // A missing receipt or stale credential does not invalidate the user's route.
   }
+  return { endpoints };
+}
+
+function managedEndpoints(url: string) {
+  return { httpBaseUrl: `${url}/`, wsBaseUrl: `${url.replace(/^http/, "ws")}/` };
 }
 
 function connect({ baseDir, desktop, localHost }: typeof Config.Type, peer: typeof Peer.Type) {
@@ -91,10 +108,15 @@ function connect({ baseDir, desktop, localHost }: typeof Config.Type, peer: type
   const receipts = NodePath.join(baseDir, "desktop-enrollment");
   const receipt = NodePath.join(receipts, `${peer.host}.session`);
   const sessions = decodeSessions(JSON.parse(auth("list", "--json")));
-  const current = existingToken(baseDir, receipt, connectionId, sessions, subject);
-  // Only upgrade a fallback we own. Never replace a manually configured route.
-  if (current && (local || !peer.urls.slice(1).some((url) => current.url === `${url}/`))) return;
-  for (const url of current ? peer.urls.slice(0, 1) : peer.urls) {
+  const current = existingConnection(baseDir, receipt, connectionId, sessions, subject);
+  const managedIndex = peer.urls.findIndex((url) => {
+    const endpoints = managedEndpoints(url);
+    return current?.endpoints.httpBaseUrl === endpoints.httpBaseUrl && current.endpoints.wsBaseUrl === endpoints.wsBaseUrl;
+  });
+  const reusable = current?.token ? { token: current.token } : undefined;
+  // Only upgrade a fallback we own. Probe configured peers, never a custom route.
+  if (reusable && (local || managedIndex <= 0)) return;
+  for (const url of reusable ? peer.urls.slice(0, 1) : peer.urls) {
     const probe = NodeChildProcess.spawnSync("curl", ["-q", "--noproxy", "*", "--silent", "--fail", "--max-time", "5", "--", `${url}/.well-known/t3/environment`], { encoding: "utf8" });
     if (probe.status !== 0) continue;
     let label: string;
@@ -105,12 +127,13 @@ function connect({ baseDir, desktop, localHost }: typeof Config.Type, peer: type
     } catch {
       continue;
     }
-    const issued = current ?? decodeIssued(JSON.parse(auth("issue", "--ttl", "30d", "--label", subject, "--subject", subject, "--json")));
+    const issued = reusable ?? decodeIssued(JSON.parse(auth("issue", "--ttl", "30d", "--label", subject, "--subject", subject, "--json")));
+    const endpoints = current && managedIndex < 0 ? current.endpoints : managedEndpoints(url);
     const target = { connectionId, environmentId, label };
     const catalog = {
       schemaVersion: 1,
       targets: [{ ...target, _tag: "BearerConnectionTarget" }],
-      profiles: [{ ...target, _tag: "BearerConnectionProfile", httpBaseUrl: `${url}/`, wsBaseUrl: `${url.replace(/^http/, "ws")}/` }],
+      profiles: [{ ...target, _tag: "BearerConnectionProfile", ...endpoints }],
       credentials: [{ connectionId, credential: { _tag: "BearerConnectionCredential", token: issued.token } }],
       remoteDpopTokens: [], disabledEnvironmentIds: [],
     };
@@ -131,7 +154,7 @@ function connect({ baseDir, desktop, localHost }: typeof Config.Type, peer: type
     }
     return;
   }
-  if (!current) throw new Error("No reachable matching environment");
+  if (!reusable) throw new Error("No reachable matching environment");
 }
 
 const connectCommand = Command.make("connect", { config: Flag.String("config") }).pipe(

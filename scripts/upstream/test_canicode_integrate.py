@@ -82,6 +82,14 @@ class PortTest(unittest.TestCase):
                          [("held", "three-way conflict")])
         self.assertEqual(self.db.execute("SELECT DISTINCT paperclip_issue_id FROM candidates").fetchall(),
                          [("issue",)])
+        late = candidate("commit", self.source, repo="zt-hky/k-code", relevantPaths=[PATH])
+        watch.insert_candidate(self.db, late, WHEN)
+        self.api.request.return_value = ({"id": "late", "identifier": "SOF-late"}, {})
+        self.controller.select(base, WHEN, POLICY)
+        self.controller.select(base, WHEN, POLICY)
+        self.assertEqual(self.api.request.call_count, 2)
+        self.assertEqual(self.db.execute("SELECT disposition,paperclip_issue_id FROM candidates WHERE candidate_id=?",
+                                         (late["candidateId"],)).fetchone(), ("pending", "late"))
 
     def test_protected_or_mixed_evidence_on_one_fork_holds_whole_patch(self):
         for fields in ({"securityReviewRequired": True}, {"platformReviewRequired": True}, {"issue": "prior"},
@@ -223,6 +231,13 @@ class PortTest(unittest.TestCase):
             self.controller.record(port, pr)
             self.assertEqual(self.db.execute("SELECT DISTINCT disposition,canicode_merge_sha FROM candidates").fetchall(),
                              [("accepted", merge)])
+        late = candidate("commit", self.source, repo="zt-hky/k-code", relevantPaths=[PATH])
+        watch.insert_candidate(self.db, late, WHEN)
+        self.controller.select(merge, WHEN, POLICY)
+        self.assertEqual(self.db.execute("""SELECT disposition,canicode_merge_sha,decision_detail
+            FROM candidates WHERE candidate_id=?""", (late["candidateId"],)).fetchone(),
+                         ("accepted", merge, f"{ports.URL}/pull/19"))
+        self.api.request.assert_not_called()
 
 
 class GateTest(unittest.TestCase):

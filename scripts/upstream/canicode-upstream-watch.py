@@ -331,13 +331,14 @@ def fetch_manifests(db):
                               if artifact["expired"] is not False and f"{attempt_key}:{artifact['id']}" not in seen]
             for artifact in expired_unseen:
                 missing_records.append((f"{attempt_key}:{artifact['id']}", run_id, attempt, artifact["id"]))
-            has_persisted_missing = bool(known_missing.get((run_id, attempt)))
-            if (expired_unseen or has_persisted_missing) and (detail["updated_at"] >= oldest_seen or has_persisted_missing):
+            persisted = known_missing.get((run_id, attempt), set())
+            if persisted or (expired_unseen and detail["updated_at"] >= oldest_seen):
                 missing.append((detail["updated_at"], attempt_key))
             if live_matches:
                 unseen = [artifact for artifact in live_matches
                           if f"{attempt_key}:{artifact['id']}" not in seen]
-                can_complete = not expired_unseen and not has_persisted_missing and str(run_id) not in artifact_truncated
+                # An empty listing can recover. A missing sibling with a known ID cannot.
+                can_complete = not expired_unseen and not (persisted - {attempt_key}) and str(run_id) not in artifact_truncated
                 if unseen:
                     if can_complete:
                         attempt_remaining[attempt_key] = len(unseen)
@@ -346,7 +347,8 @@ def fetch_manifests(db):
                 elif can_complete:
                     latest = max(artifact["created_at"] for artifact in live_matches)
                     completed_only.append((None, (None, run_id, attempt, latest, detail["head_sha"], attempt_key, ())))
-            elif not expired_unseen and not has_persisted_missing and detail["updated_at"] >= oldest_seen:
+            elif not expired_unseen and not persisted and detail["updated_at"] >= oldest_seen:
+                missing_records.append((attempt_key, run_id, attempt, 0))
                 missing.append((detail["updated_at"], attempt_key))
     if missing_records:
         yield None, (None, None, None, None, None, None, tuple(missing_records))
@@ -471,6 +473,7 @@ def ingest(db, scan, seed, dry_run):
             if complete_key:
                 db.execute("INSERT OR IGNORE INTO ingested_runs VALUES (?, ?, ?, ?, ?, ?, ?)",
                            (complete_key, run_id, attempt, created_at, generated_at, head_sha, ingested_at))
+                db.execute("DELETE FROM missing_artifacts WHERE artifact_key=? AND artifact_id=0", (complete_key,))
         if seed:
             for slug, (title, scope, security, platform) in SEEDS.items():
                 insert_candidate(db, {"candidateId": f"seed:v1:{slug}", "repo": REPO,

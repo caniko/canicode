@@ -491,7 +491,31 @@ class WatchTest(unittest.TestCase):
             code, output = self.tick(with_manifest=False)
         self.assertEqual(code, 1)
         self.assertIn("Retention gap", output)
-        self.assertFalse(self.db.exists())
+        self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "1:1"}])
+
+    def test_empty_listing_gap_survives_watermark_until_ingestion(self):
+        responses = {
+            "workflows/upstream-watch.yml/runs": [{"workflow_runs": [
+                workflow_run(3, "12:00"), workflow_run(2, "11:00"), workflow_run(1, "10:00"),
+            ]}],
+            "runs/1/artifacts?per_page=100": [{"artifacts": [artifact(10, "09:59")]}],
+            "runs/2/artifacts?per_page=100": [{"artifacts": []}],
+            "runs/3/artifacts?per_page=100": [{"artifacts": [artifact(30, "11:59")]}],
+            "artifacts/10/zip": zipped(json.dumps(manifest(candidate("commit", "a" * 40)))),
+            "artifacts/30/zip": zipped(json.dumps(manifest(candidate("commit", "c" * 40)))),
+        }
+        with self.github(responses):
+            for _ in range(2):
+                self.assertIn("lack a retained artifact (2:1)", self.assert_success(with_manifest=False))
+            responses["runs/2/artifacts?per_page=100"] = [{"artifacts": [artifact(20, "10:59")]}]
+            responses["artifacts/20/zip"] = zipped("invalid")
+            self.assertEqual(self.tick(with_manifest=False)[0], 1)
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "2:1"}])
+            responses["artifacts/20/zip"] = zipped(json.dumps(manifest(candidate("commit", "b" * 40))))
+            self.assert_success(with_manifest=False)
+            self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
+            self.assertEqual([row["sha"] for row in self.rows()], [digit * 40 for digit in "abc"])
+            self.assertNotIn("Retention gap", self.assert_success(with_manifest=False))
 
     def test_receipt_requires_top_level_first_nonempty_line_and_accepts_bracket_ref(self):
         ref = "refs/heads/fix/parser]"
