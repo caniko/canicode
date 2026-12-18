@@ -196,11 +196,12 @@ const DelegationItem = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
   isolation: Schema.optional(
-    Schema.Literals(["shared", "worktree"]).annotate({
+    Schema.Literals(["shared", "worktree", "existing_worktree"]).annotate({
       description:
-        "'shared' (default): use the parent checkout or the selected project's root. 'worktree': prepare a separate checkout, from the parent commit or the selected project's HEAD. Uncommitted edits stay out.",
+        "Default shared: parent checkout or target project root. worktree: new from parent commit or target HEAD. existing_worktree: read_only at absolute worktreePath.",
     }),
   ),
+  worktreePath: Schema.optional(TrimmedNonEmptyString),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -719,6 +720,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       readOnlyDelegation: Schema.optional(
         Schema.Struct({
           localOnly: Schema.Literal(true),
+          existingWorktree: Schema.optional(Schema.Literal(true)),
           efforts: Schema.Array(Schema.String),
           defaultEffort: Schema.String,
         }),

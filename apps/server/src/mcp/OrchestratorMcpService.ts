@@ -3985,6 +3985,7 @@ const make = Effect.gen(function* () {
                     profile?.model === model.slug
                       ? {
                           localOnly: true as const,
+                          ...(canScope ? {} : { existingWorktree: true as const }),
                           efforts: profile.efforts,
                           defaultEffort: profile.defaultEffort,
                         }
@@ -4087,6 +4088,14 @@ const make = Effect.gen(function* () {
           const writeScope = input.writeScope;
           const readOnly = writeScope?.isolation === "read_only";
           const restricted = writeScope && !isUnrestrictedWriteScope(writeScope);
+          if (
+            (input.isolation === "existing_worktree") !== (input.worktreePath !== undefined) ||
+            (input.worktreePath !== undefined && (!readOnly || nested))
+          )
+            return yield* failure(
+              "invalid_request",
+              "Use isolation 'existing_worktree' with worktreePath and a local read_only scope.",
+            );
           if (nested && (role === "coordinator" || (reviewer && (!owner || !readOnly))))
             return yield* failure("capability_denied", "DELEGATION_DENIED");
           const title = firstLineTitle(input.title);
@@ -4259,22 +4268,37 @@ const make = Effect.gen(function* () {
             (crossProject || restricted) && !isRetryOfAcceptedDelegation
               ? yield* requireProject(projectId)
               : undefined;
+          const worktreePath =
+            input.worktreePath ?? (crossProject ? null : parent.thread.worktreePath);
           const bindWorker = Effect.fnUntraced(function* (binding: typeof route) {
             if (!binding || !input.writeScope) return;
             const { profile } = binding;
             const fs = Option.getOrUndefined(fileSystemOption);
-            const cwd = project?.workspaceRoot;
+            const root = project?.workspaceRoot;
+            if (!fs || !root || profile.model !== model) return yield* cannotEnforce();
+            const cwd = worktreePath ?? root;
             if (
               (binding.scoped &&
-                (!cwd || !/^[^./][^/]*$/.test(cwd.slice(profile.root.length + 1)))) ||
-              !fs ||
-              !cwd ||
-              (!crossProject && parent.thread.worktreePath !== null) ||
-              (cwd !== profile.root && !cwd.startsWith(`${profile.root}/`)) ||
-              (yield* fs.realPath(cwd).pipe(Effect.option)).pipe(Option.getOrUndefined) !== cwd ||
-              profile.model !== model
+                (worktreePath != null || !/^[^./][^/]*$/.test(cwd.slice(profile.root.length + 1)))) ||
+              (root !== profile.root && !root.startsWith(`${profile.root}/`)) ||
+              (yield* fs.realPath(root).pipe(Effect.mapError(cannotEnforce))) !== root
             )
               return yield* cannotEnforce();
+            if (worktreePath != null) {
+              if (
+                (cwd !== profile.root && !cwd.startsWith(`${profile.root}/`)) ||
+                (yield* fs.realPath(cwd).pipe(Effect.mapError(cannotEnforce))) !== cwd
+              )
+                return yield* cannotEnforce();
+              const registered = yield* gitDriver
+                .listWorktreePaths(root, cwd)
+                .pipe(Effect.mapError(cannotEnforce));
+              if (!registered.includes(cwd))
+                return yield* failure(
+                  "invalid_request",
+                  "worktreePath must be a current Git worktree of the selected project. See t3_worktree_list.",
+                );
+            }
             if (binding.scoped) {
               const git = `${cwd}/.git`;
               if (
@@ -4371,6 +4395,7 @@ const make = Effect.gen(function* () {
               threadId: childId,
               ...(binding.scoped ? { scope: { role, mounts } } : {}),
               projectId,
+              ...(worktreePath != null ? { worktreeProjectRoot: root } : {}),
               cwd,
               directoryId: `${meta.dev}:${meta.ino.value}`,
               launcher: profile.launcher,
@@ -4471,7 +4496,9 @@ const make = Effect.gen(function* () {
             ? parent.thread.interactionMode
             : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-          if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && crossProject) {
+          if (worker?.worktreeProjectRoot !== undefined) {
+            workspaceStrategy = { type: "existing_worktree", worktreePath: worker.cwd };
+          } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && crossProject) {
             workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
           } else if (
             input.isolation === "worktree" &&

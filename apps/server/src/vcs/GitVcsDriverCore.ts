@@ -8633,7 +8633,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const listWorktreePaths: GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"] = Effect.fn(
     "GitVcsDriver.listWorktreePaths",
-  )(function* (cwd) {
+  )(function* (cwd, onlyPath) {
     const { stdout, stdoutTruncated } = yield* executeWorktreeList(
       "GitVcsDriver.listWorktreePaths",
       cwd,
@@ -8651,6 +8651,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return [];
       }
       const worktree = header.slice("worktree ".length);
+      // A single-checkout admission must not run Git probes in every sibling worktree.
+      if (onlyPath !== undefined && worktree !== onlyPath) return [];
       return path.isAbsolute(worktree)
         ? [{ worktree: path.normalize(worktree), main: index === 0 }]
         : [];

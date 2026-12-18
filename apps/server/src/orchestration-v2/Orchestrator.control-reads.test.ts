@@ -21,6 +21,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -38,6 +39,7 @@ import * as Statement from "effect/sql/Statement";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { digest, type Child } from "./CoreLedger.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1227,6 +1229,114 @@ it.effect("settles only the stopped run's background work, once", () =>
       `${commandItem(2)}:running`,
       `${commandItem(3)}:running`,
     ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([true, false])("binds only the admitted review checkout (matches: %s)", (matches) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const core = yield* (yield* EventSink.EventSinkV2).core;
+    const parentThreadId = ThreadId.make("thread:review-parent");
+    const projectId = ProjectId.make("project:review");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-review-parent"),
+      threadId: parentThreadId,
+      projectId,
+      title: "Parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("start-review-parent"),
+      threadId: parentThreadId,
+      messageId: MessageId.make("message:review-parent"),
+      text: "Delegate a review",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+    const commandId = CommandId.make("delegate-review");
+    const id = derive.delegatedTaskThread({ commandId });
+    const scope = { isolation: "read_only", paths: [] } as const;
+    const worker = {
+      version: 1,
+      threadId: id,
+      projectId,
+      cwd: "/tmp/linked-review",
+      worktreeProjectRoot: "/tmp/main",
+      directoryId: "1:2",
+      launcher: "/bin/omp-read-only",
+      instanceId,
+      model: modelSelection.model,
+      effort: "high",
+      interactionMode: "default",
+      runtimeMode: "full-access",
+    } as const;
+    const child: Child = {
+      id,
+      node: derive.delegatedTaskNode({ commandId }),
+      key: commandId,
+      scope,
+      worker,
+      role: "reviewer",
+      route: "route",
+      effort: worker.effort,
+      capability: "v1",
+      permissions: digest({ scope, worker }),
+      grant: null,
+      request: { task: "Review" },
+    };
+    yield* core.reserve({
+      id: commandId,
+      parent: parentThreadId,
+      revision: parentThreadId,
+      grouped: false,
+      children: [child],
+    });
+    yield* core.launch(parentThreadId, child);
+    const command = {
+      type: "delegated_task.request",
+      commandId,
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: "Review",
+      modelSelection,
+      runtimeMode: worker.runtimeMode,
+      interactionMode: worker.interactionMode,
+      createdBy: "agent",
+      creationSource: "mcp",
+    } as const;
+    if (!matches) {
+      const mismatch = yield* Effect.flip(
+        orchestrator.dispatch({
+          ...command,
+          workspaceStrategy: { type: "existing_worktree", worktreePath: "/tmp/other" },
+        }),
+      );
+      assert.equal(mismatch._tag, "OrchestratorDispatchError");
+      assert.equal(mismatch.cause, "The checkout does not match the admitted isolated worker.");
+      return;
+    }
+    yield* orchestrator.dispatch({
+      ...command,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: worker.cwd },
+    });
+    const projection = yield* projections.getThreadProjection(id);
+    assert.equal(projection.thread.worktreePath, worker.cwd);
+    assert.equal(projection.runs[0]?.status, "starting");
+    assert.isUndefined(projection.runs[0]?.workspacePreparation);
+    assert.deepEqual(yield* core.checkDelegatedRuntime(id), worker);
   }).pipe(Effect.provide(layerTest)),
 );
 

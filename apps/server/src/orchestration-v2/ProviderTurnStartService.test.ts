@@ -175,6 +175,7 @@ function startWithMissingWorktree(
     Layer.provide(
       Layer.mergeAll(
         ProviderAdapterRegistry.layerFromAdapters([]),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: () => Effect.succeed({ status: "no-script" }),
         }),
@@ -528,6 +529,7 @@ function makeLocalCommandHarness(input: {
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
   readonly legacyParent?: OrchestrationV2ThreadProjection["thread"];
+  readonly registeredWorktrees?: string[];
   readonly worker?: ProviderAdapter.ReadOnlyDelegation;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
@@ -1438,6 +1440,9 @@ function makeLocalCommandHarness(input: {
     Layer.provide(
       Layer.mergeAll(
         ProviderAdapterRegistry.layerFromAdapters([]),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          listWorktreePaths: () => Effect.succeed(input.registeredWorktrees ?? []),
+        }),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
           prepareProviderHandoff,
         }),
@@ -1597,15 +1602,21 @@ function makeLocalCommandHarness(input: {
 effectIt.effect("rebuilds isolated worker history without resuming an expired worker session", () =>
   Effect.gen(function* () {
     const rootThreadId = ThreadId.make("worker-parent");
-    for (const [runtimeMode, expectedMode] of [
-      [undefined, "approval-required"],
-      ["full-access", "full-access"],
+    const root = "/tmp/native-account-project";
+    const checkout = "/tmp/review-worktree";
+    for (const [runtimeMode, expectedMode, binding] of [
+      [undefined, "approval-required", "root"],
+      ["full-access", "full-access", "root"],
+      ["full-access", "full-access", "linked"],
+      ["full-access", "full-access", "removed"],
+      ["full-access", "full-access", "wrong-path"],
+      ["full-access", "full-access", "moved-project"],
     ] as const) {
       const worker: ProviderAdapter.ReadOnlyDelegation = {
         version: 1,
         threadId: "thread-native-account-command",
         projectId: "project-native-account-command",
-        cwd: "/tmp/native-account-project",
+        ...(binding === "root" ? { cwd: root } : { cwd: checkout, worktreeProjectRoot: root }),
         directoryId: "1:2",
         launcher: "/nix/store/test-omp-read-only/bin/omp-read-only",
         instanceId: "ohmypi",
@@ -1616,6 +1627,11 @@ effectIt.effect("rebuilds isolated worker history without resuming an expired wo
       };
       const harness = makeLocalCommandHarness({
         worker,
+        workspaceRoot: binding === "moved-project" ? "/tmp/other" : root,
+        ...(binding === "root"
+          ? {}
+          : { worktreePath: binding === "wrong-path" ? "/tmp/other" : checkout }),
+        registeredWorktrees: binding === "removed" ? [] : [checkout],
         text: "Continue the review",
         previousTurn: { runStatus: "completed", turnStatus: "completed", liveSession: false },
       });
@@ -1632,8 +1648,18 @@ effectIt.effect("rebuilds isolated worker history without resuming an expired wo
         })),
       });
       yield* harness.start;
+      if (binding !== "root" && binding !== "linked") {
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        continue;
+      }
       expect(harness.open).toHaveBeenCalledOnce();
       const [opened] = harness.open.mock.calls[0]!;
+      if (binding === "linked") {
+        expect(opened?.runtimePolicy.cwd).toBe(checkout);
+        expect(harness.createWorktree).not.toHaveBeenCalled();
+        expect(harness.markSetupPending).not.toHaveBeenCalled();
+      }
       expect(opened).not.toHaveProperty("initialNativeThreadId");
       expect(opened).not.toHaveProperty("resumeFromSession");
       expect(opened?.runtimePolicy.runtimeMode).toBe(expectedMode);

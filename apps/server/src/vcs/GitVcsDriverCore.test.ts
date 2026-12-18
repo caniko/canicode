@@ -1537,6 +1537,9 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     assert.equal((yield* list).refs[0]?.worktreePath, movedWorktree);
     yield* git(cwd, ["worktree", "remove", movedWorktree]);
     assert.isNull((yield* list).refs[0]?.worktreePath);
+    yield* git(cwd, ["worktree", "add", "--detach", movedWorktree]);
+    const detached = NodeFS.realpathSync.native(movedWorktree);
+    assert.deepEqual(yield* driver.listWorktreePaths(cwd, detached), [detached]);
 
     yield* git(cwd, ["worktree", "add", "-b", "new-branch", worktree]);
     const newBranchQuery = { cwd, query: "new-branch" };
@@ -1660,6 +1663,8 @@ it.effect("lists only current working tree roots of the requested repository", (
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
       assert.deepEqual(yield* driver.listWorktreePaths(checkout), [checkout]);
+      assert.deepEqual(yield* driver.listWorktreePaths(checkout, unrelated), []);
+      assert.deepEqual(yield* driver.listWorktreePaths(checkout, subdirectory), []);
     }),
   ).pipe(
     Effect.provide(
@@ -1721,6 +1726,9 @@ it.effect("reads worktrees from git that rejects worktree list -z", () =>
         paths.map((listed) => NodeFS.realpathSync.native(listed)),
         worktreePath,
       );
+      assert.deepEqual(yield* driver.listWorktreePaths(cwd, worktreePath), [worktreePath]);
+      NodeFS.unlinkSync(NodePath.join(worktreePath, ".git"));
+      assert.deepEqual(yield* driver.listWorktreePaths(cwd, worktreePath), []);
     }),
   ).pipe(
     Effect.provide(

@@ -154,6 +154,14 @@ on models that advertise `readOnlyDelegation` or `scopedDelegation`. The host mu
 private OMP launcher and an allowed project root. Plan mode, approval prompts and separate
 worktrees do not enforce read-only access.
 
+On models with `readOnlyDelegation.existingWorktree`, a local read-only child inherits the
+parent thread's Git worktree. To select a different checkout, pass `isolation: "existing_worktree"`
+and the absolute `worktreePath` from `t3_worktree_list` or `git worktree list --porcelain`
+(also lists detached checkouts). For another project, also set `target.projectId`.
+Both roots must be within the launcher's allowed tree. The child sees only
+the selected checkout, including uncommitted changes. Include the diff in the task if Git
+metadata lives outside the checkout. No new worktree or project is created.
+
 `scopedDelegation` also accepts `shared_workspace` with existing, project-relative files or
 directories. Only implementation workers can write to the listed paths. Coordinators and
 reviewers see a read-only checkout. A changed checkout, changed mount or unavailable launcher

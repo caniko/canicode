@@ -203,6 +203,7 @@ function validateChildren(role: Role, children: readonly Child[]) {
 export class CoreSink {
   readonly ledger;
   readonly checkDelegatedRuntime;
+  readonly launchingWorker;
   readonly hasRestrictedScope;
   readonly recordUsage;
   readonly policy;
@@ -268,7 +269,10 @@ export class CoreSink {
     });
     // Queued or resumed children may have been admitted by an older server.
     // A fenced task must not be mistaken for an ordinary, unscoped thread.
-    const checkRuntime = Effect.fn("Core.checkDelegatedRuntime")(function* (thread: string) {
+    const checkWorker = Effect.fn("Core.checkWorker")(function* (
+      thread: string,
+      state: "in_flight" | "acknowledged",
+    ) {
       const [binding] = yield* sql<{
         current: number;
         role: Role;
@@ -278,7 +282,7 @@ export class CoreSink {
         permission_snapshot_ref: string;
       }>`
         SELECT w.write_scope_json, t.role, t.permission_snapshot_ref,
-          CASE WHEN o.state='acknowledged' THEN o.payload_json END AS payload_json,
+          CASE WHEN o.state=${state} THEN o.payload_json END AS payload_json,
           (json_type(o.payload_json, '$.worker') IS NOT NULL OR
            json_type(o.payload_json, '$.readOnly') IS NOT NULL) AS has_worker,
           (w.active_task_id=t.task_id AND w.lease_epoch=t.lease_epoch) AS current
@@ -304,6 +308,10 @@ export class CoreSink {
         return yield* denied("WRITE_SCOPE_UNSUPPORTED");
       return worker;
     });
+    // Dispatch binds the checkout before thread.created acknowledges the launch.
+    // Provider sessions still require the acknowledged receipt.
+    this.launchingWorker = (thread: string) => checkWorker(thread, "in_flight");
+    const checkRuntime = (thread: string) => checkWorker(thread, "acknowledged");
     this.checkDelegatedRuntime = checkRuntime;
     const context = Effect.fn("Core.context")(function* (thread: string) {
       const task = yield* db.task(thread);
