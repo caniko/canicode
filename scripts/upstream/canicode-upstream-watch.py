@@ -280,9 +280,9 @@ def fetch_manifests(db):
         for run_key, created_at in db.execute(
                 "SELECT run_key, artifact_created_at FROM ingested_runs WHERE run_id IS NOT NULL"):
             seen[run_key] = created_at
-        for artifact_key, run_id, attempt in db.execute(
-                "SELECT artifact_key, run_id, attempt FROM missing_artifacts"):
-            known_missing.setdefault((run_id, attempt), set()).add(artifact_key)
+        for artifact_id, run_id, attempt in db.execute(
+                "SELECT artifact_id, run_id, attempt FROM missing_artifacts"):
+            known_missing.setdefault((run_id, attempt), set()).add(artifact_id)
     watermark = max((ts for ts in seen.values() if ts), default="")
     oldest_seen = min((ts for ts in seen.values() if ts), default="")
     pages = gh_json("--paginate", "--slurp", "-X", "GET", f"{ACTIONS}/workflows/upstream-watch.yml/runs",
@@ -331,27 +331,40 @@ def fetch_manifests(db):
                               if artifact["expired"] is not False and f"{attempt_key}:{artifact['id']}" not in seen]
             for artifact in expired_unseen:
                 missing_records.append((f"{attempt_key}:{artifact['id']}", run_id, attempt, artifact["id"]))
-            persisted = known_missing.get((run_id, attempt), set())
+            persisted = known_missing.get((run_id, attempt))
+            listing_complete = str(run_id) not in artifact_truncated
+            if persisted and live_matches:
+                # Only IDs present for retry can be recovered by this poll.
+                # Keep the durable gaps until the corresponding ingest commits.
+                persisted.difference_update(artifact["id"] for artifact in live_matches)
+                if listing_complete:
+                    persisted.discard(0)  # Previous empty listing.
+                if not persisted:
+                    del known_missing[run_id, attempt]
             if persisted or (expired_unseen and detail["updated_at"] >= oldest_seen):
                 missing.append((detail["updated_at"], attempt_key))
             if live_matches:
-                unseen = [artifact for artifact in live_matches
-                          if f"{attempt_key}:{artifact['id']}" not in seen]
-                # An empty listing can recover. A missing sibling with a known ID cannot.
-                can_complete = not expired_unseen and not (persisted - {attempt_key}) and str(run_id) not in artifact_truncated
+                # Block integration before any sibling or newer scan can advance the ledger.
+                unseen = 0
+                for artifact in live_matches:
+                    key = f"{attempt_key}:{artifact['id']}"
+                    if key in seen:
+                        continue
+                    missing_records.append((key, run_id, attempt, artifact["id"]))
+                    selected.append((artifact["created_at"], run_id, attempt, artifact["id"], detail["head_sha"], artifact))
+                    unseen += 1
+                if expired_unseen or persisted or not listing_complete:
+                    continue
                 if unseen:
-                    if can_complete:
-                        attempt_remaining[attempt_key] = len(unseen)
-                    for artifact in unseen:
-                        selected.append((artifact["created_at"], run_id, attempt, artifact["id"], detail["head_sha"], artifact))
-                elif can_complete:
+                    attempt_remaining[attempt_key] = unseen
+                else:
                     latest = max(artifact["created_at"] for artifact in live_matches)
                     completed_only.append((None, (None, run_id, attempt, latest, detail["head_sha"], attempt_key, ())))
             elif not expired_unseen and not persisted and detail["updated_at"] >= oldest_seen:
                 missing_records.append((attempt_key, run_id, attempt, 0))
                 missing.append((detail["updated_at"], attempt_key))
     if missing_records:
-        yield None, (None, None, None, None, None, None, tuple(missing_records))
+        yield None, (None, None, None, None, None, None, missing_records)
     yield from completed_only
     if truncated:
         print("Retention gap: GitHub run listing is truncated. "
@@ -380,7 +393,6 @@ def fetch_manifests(db):
     if not completed and not successful:
         print("No completed Canicode upstream watch runs yet")
     failed = 0
-    attempt_failed = set()
     for created_at, run_id, attempt, artifact_id, head_sha, artifact in sorted(selected, key=lambda item: item[:4]):
         attempt_key = f"{run_id}:{attempt}"
         run_key = f"{attempt_key}:{artifact_id}"
@@ -392,18 +404,16 @@ def fetch_manifests(db):
                 manifest = read_manifest(read_bounded(stream, MAX_MANIFEST_BYTES, "decompressed upstream manifest"))
         except WatchError as error:
             failed += 1
-            attempt_failed.add(attempt_key)
             print(f"Canicode upstream watch: GitHub artifact for {run_key}: {error}", file=sys.stderr)
             continue
         except (BadZipFile, KeyError, RuntimeError, ZlibError, EOFError):
             failed += 1
-            attempt_failed.add(attempt_key)
             print(f"Canicode upstream watch: invalid GitHub artifact ZIP for {run_key}", file=sys.stderr)
             continue
         complete_key = None
         if attempt_key in attempt_remaining:
             attempt_remaining[attempt_key] -= 1
-            if attempt_remaining[attempt_key] == 0 and attempt_key not in attempt_failed:
+            if attempt_remaining[attempt_key] == 0:
                 complete_key = attempt_key
         yield manifest, (run_key, run_id, attempt, created_at, head_sha, complete_key, ())
     require(not failed, f"{failed} GitHub artifact(s) failed validation or download")
@@ -441,8 +451,9 @@ def ingest(db, scan, seed, dry_run):
             run_key, run_id, attempt, created_at, head_sha, complete_key, missing_records = receipt
             generated_at = manifest["generatedAt"] if manifest is not None else created_at
             for artifact_key, miss_run_id, miss_attempt, miss_artifact_id in missing_records:
-                db.execute("INSERT OR IGNORE INTO missing_artifacts VALUES (?, ?, ?, ?, ?)",
-                           (artifact_key, miss_run_id, miss_attempt, miss_artifact_id, ingested_at))
+                db.execute("""INSERT OR IGNORE INTO missing_artifacts SELECT ?, ?, ?, ?, ?
+                              WHERE NOT EXISTS (SELECT 1 FROM ingested_runs WHERE run_key=?)""",
+                           (artifact_key, miss_run_id, miss_attempt, miss_artifact_id, ingested_at, artifact_key))
             if manifest is not None and run_key is not None and db.execute(
                     "INSERT OR IGNORE INTO ingested_runs VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (run_key, run_id, attempt, created_at, generated_at, head_sha, ingested_at)).rowcount:
@@ -470,6 +481,8 @@ def ingest(db, scan, seed, dry_run):
                                       last_seen_at = max(last_seen_at, ?) WHERE candidate_id = ?""",
                                    ((generated_at, generated_at, c["candidateId"]) for c in manifest["candidates"]))
                     print(f"Unchanged upstream evidence from {run_key}")
+                if run_id is not None:
+                    db.execute("DELETE FROM missing_artifacts WHERE artifact_key=?", (run_key,))
             if complete_key:
                 db.execute("INSERT OR IGNORE INTO ingested_runs VALUES (?, ?, ?, ?, ?, ?, ?)",
                            (complete_key, run_id, attempt, created_at, generated_at, head_sha, ingested_at))

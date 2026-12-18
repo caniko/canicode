@@ -231,6 +231,8 @@ class WatchTest(unittest.TestCase):
             result = responses[path.removeprefix(watch.ACTIONS + "/")]
             if path.endswith("/zip"):
                 self.assertEqual(limit, watch.MAX_ARCHIVE_BYTES)
+                if isinstance(result, watch.WatchError):
+                    raise result
                 return result
             return json.dumps(result).encode()
 
@@ -510,7 +512,8 @@ class WatchTest(unittest.TestCase):
             responses["runs/2/artifacts?per_page=100"] = [{"artifacts": [artifact(20, "10:59")]}]
             responses["artifacts/20/zip"] = zipped("invalid")
             self.assertEqual(self.tick(with_manifest=False)[0], 1)
-            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "2:1"}])
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts ORDER BY artifact_key"),
+                             [{"artifact_key": "2:1"}, {"artifact_key": "2:1:20"}])
             responses["artifacts/20/zip"] = zipped(json.dumps(manifest(candidate("commit", "b" * 40))))
             self.assert_success(with_manifest=False)
             self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
@@ -623,7 +626,8 @@ class WatchTest(unittest.TestCase):
             code, output = self.tick(with_manifest=False)
         self.assertEqual(code, 1)
         self.assertIn("decompressed upstream manifest exceeds 2048 bytes", output)
-        self.assertFalse(self.db.exists())
+        self.assertEqual(self.rows("SELECT * FROM ingested_runs"), [])
+        self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "1:1:10"}])
 
     def test_archive_download_enforces_actual_bytes_without_github_metadata(self):
         popen = subprocess.Popen
@@ -671,16 +675,50 @@ class WatchTest(unittest.TestCase):
             self.assertEqual([row["candidate_id"] for row in self.rows()],
                              [first["candidateId"], third["candidateId"]])
             self.assertEqual(len(self.server.issues), 2)
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "1:1:12"}])
             # Fix corrupt artifact 12; next tick ingests only 12 without re-ingesting 11 or 21.
             responses["artifacts/12/zip"] = zipped(json.dumps(manifest(second)))
             gh.reset_mock()
             self.assert_success(with_manifest=False)
             downloads = [call.args[0].split("/")[-2] for call in gh.call_args_list if call.kwargs.get("limit")]
             self.assertEqual(downloads, ["12"])
+            self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
             gh.reset_mock()
             self.assert_success(with_manifest=False)
             self.assertEqual(gh.call_count, 1)
         self.assertEqual(len(self.rows()), 3)
+
+    def test_failed_middle_scan_blocks_integration_until_exact_artifact_recovers(self):
+        responses = {
+            "workflows/upstream-watch.yml/runs": [{"workflow_runs": [
+                workflow_run(3, "12:00"), workflow_run(2, "11:00"), workflow_run(1, "10:00"),
+            ]}],
+            "runs/1/artifacts?per_page=100": [{"artifacts": [artifact(10, "09:59")]}],
+            "runs/2/artifacts?per_page=100": [{"artifacts": [artifact(20, "10:59")]}],
+            "runs/3/artifacts?per_page=100": [{"artifacts": [artifact(30, "11:59")]}],
+            "artifacts/10/zip": zipped(json.dumps(manifest(candidate("commit", "a" * 40)))),
+            "artifacts/20/zip": b"not-a-zip",
+            "artifacts/30/zip": zipped(json.dumps(manifest(candidate("commit", "c" * 40)))),
+        }
+        with self.github(responses):
+            self.assertEqual(self.tick(with_manifest=False)[0], 1)
+            self.assertEqual([row["sha"] for row in self.rows()], ["a" * 40, "c" * 40])
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "2:1:20"}])
+            # A different valid artifact on the same attempt cannot fill the gap.
+            listing = responses["runs/2/artifacts?per_page=100"][0]
+            listing["artifacts"] = [artifact(21, "10:58")]
+            responses["artifacts/21/zip"] = zipped(json.dumps(manifest()))
+            self.assertIn("lack a retained artifact (2:1)", self.assert_success(with_manifest=False))
+            self.assertEqual(self.rows("SELECT run_key FROM ingested_runs WHERE run_key='2:1'"), [])
+            listing["artifacts"].append(artifact(20, "10:59"))
+            responses["artifacts/20/zip"] = watch.WatchError("download failed")
+            self.assertEqual(self.tick(with_manifest=False)[0], 1)
+            self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts"), [{"artifact_key": "2:1:20"}])
+            responses["artifacts/20/zip"] = zipped(json.dumps(manifest(candidate("commit", "b" * 40))))
+            self.assertNotIn("Retention gap", self.assert_success(with_manifest=False))
+            self.assertEqual(self.rows("SELECT * FROM missing_artifacts"), [])
+            self.assertEqual([row["sha"] for row in self.rows()], [digit * 40 for digit in "abc"])
+            self.assertEqual(self.rows("SELECT run_key FROM ingested_runs WHERE run_key='2:1'"), [{"run_key": "2:1"}])
 
     def test_truncated_artifact_listing_recovers_missing_sibling_on_later_poll(self):
         first, second = (candidate("commit", digit * 40, severity="P0") for digit in "45")
@@ -772,6 +810,8 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("invalid candidate in upstream manifest", output)
         self.assertIn("upstream manifest is not valid JSON", output)
+        self.assertEqual(self.rows("SELECT artifact_key FROM missing_artifacts ORDER BY artifact_key"),
+                         [{"artifact_key": "1:1:11"}, {"artifact_key": "2:1:21"}])
         self.assertEqual([row["candidate_id"] for row in self.rows()], [good["candidateId"]])
         self.assertEqual(len(self.server.issues), 1)
 
