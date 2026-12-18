@@ -695,6 +695,36 @@ body:
               name: "invalid.yml",
               object: { ...form, text: "name: Missing required metadata\nbody: []" },
             },
+            {
+              name: "scalars.yml",
+              object: {
+                ...form,
+                text: `name: Runtime bug
+description: Report a runtime bug.
+title:
+labels: [bug, 2.5]
+assignees:
+body:
+  - { type: dropdown, id: , attributes: { label: Node, description: , options: [20, 3.11, false], default: 0, multiple: }, validations: { required: } }
+  - { type: checkboxes, attributes: { label: Flags, options: [{ label: 20, required: true }, { label: false, required: }] } }
+  - { type: input, attributes: { label: Count, placeholder: 1.5, value: 0, render: } }
+  - { type: textarea, attributes: , validations: }`,
+              },
+            },
+            {
+              name: "non_finite.yml",
+              object: {
+                ...form,
+                text: "name: Bad\ndescription: Bad\nbody: [{ type: input, attributes: { value: .nan } }]",
+              },
+            },
+            {
+              name: "null_option.yml",
+              object: {
+                ...form,
+                text: "name: Bad\ndescription: Bad\nbody: [{ type: dropdown, attributes: { options: [20, null] } }]",
+              },
+            },
           ],
         },
       };
@@ -703,7 +733,7 @@ body:
       const result = yield* api.listTemplates!(input);
       expect(encodeTemplateList(result)).toEqual(result);
       expect(result.blankIssuesEnabled).toBe(false);
-      expect(result.templates).toHaveLength(1);
+      expect(result.templates).toHaveLength(2);
       expect(result.templates[0]).toMatchObject({
         key: "bug_report.yml",
         name: "Bug report",
@@ -741,6 +771,20 @@ main
 ### Supporting files
 
 Redact secrets before uploading.`);
+      expect(result.templates[1]).toEqual({
+        key: "scalars.yml",
+        name: "Runtime bug",
+        about: "Report a runtime bug.",
+        title: "",
+        labels: ["bug", "2.5"],
+        assignees: [],
+        body: "### Node\n\nChoose one:\n\n- 20 (default)\n- 3.11\n- false\n\n### Flags\n\n- [ ] 20 (required)\n- [ ] false\n\n### Count\n\nExample:\n> 1.5\n\n0\n\n### textarea",
+      });
+      config.text = "blank_issues_enabled:\n";
+      expect((yield* api.listTemplates!(input)).blankIssuesEnabled).toBe(true);
+      config.text = 'blank_issues_enabled: "yes"\n';
+      expect(yield* Effect.flip(api.listTemplates!(input))).toMatchObject({ reason: "failed" });
+      config.text = '"blank_issues_enabled": false # use a template';
       config.isTruncated = true;
       expect(yield* Effect.flip(api.listTemplates!(input))).toMatchObject({
         reason: "failed",

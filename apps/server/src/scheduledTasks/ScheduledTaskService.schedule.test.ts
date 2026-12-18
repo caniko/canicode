@@ -40,7 +40,8 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
     const thread = yield* Ref.make<{
       readonly runs: ReadonlyArray<OrchestrationV2Run>;
       readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
-    }>({ runs: [activeRun], messages: [] });
+      readonly providerThreads: ReadonlyArray<never>;
+    }>({ runs: [activeRun], messages: [], providerThreads: [] });
     const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const sql = yield* SqlClient.SqlClient;
     const outcomeDuringLookup = yield* Ref.make(false);
@@ -87,7 +88,11 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
                 run,
                 message,
               } as ThreadManagementService.ThreadManagementSendResult,
-              { runs: [...current.runs, run], messages: [...current.messages, message] },
+              {
+                ...current,
+                runs: [...current.runs, run],
+                messages: [...current.messages, message],
+              },
             ];
           }),
         getThreadRecords: (_id, fields) =>
@@ -384,4 +389,126 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
     expect(yield* Ref.get(launches)).toBe(3);
     expect(recovered?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 6))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "holds a fresh-session occurrence while the previous one awaits its background work",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+      const taskId = "scheduled-task:awaiting";
+      // Start while the previous occurrence is still running before registering a background wait,
+      // then transition to awaiting background work, then clear so the next tick dispatches.
+      let previousStatus: "running" | "completed" = "running";
+      let pendingBackgroundTasks: Array<{
+        readonly kind: "command";
+        readonly taskId: string;
+        readonly runId: RunId;
+        readonly awaited: boolean;
+      }> = [];
+      const previousMessageId = MessageId.make("message:previous");
+      const previousRunId = RunId.make("run:previous");
+      const currentRecords = () => ({
+        thread: { activeProviderThreadId: "provider-thread:previous" },
+        runs: [
+          {
+            id: previousRunId,
+            status: previousStatus,
+            userMessageId: previousMessageId,
+          } as OrchestrationV2Run,
+        ],
+        messages: [
+          {
+            id: previousMessageId,
+            runId: previousRunId,
+            role: "user",
+            text: "Run the check",
+            scheduledTaskId: taskId,
+          },
+        ],
+        providerThreads: [
+          {
+            id: "provider-thread:previous",
+            status: previousStatus === "running" ? "running" : "idle",
+            pendingBackgroundTasks,
+          },
+        ],
+        turnItems: [],
+      });
+      const sends = yield* Ref.make(0);
+      const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      const layerDependencies = Layer.mergeAll(
+        NodeCrypto.layer,
+        ManagedPolicy.layerTest(),
+        Layer.mock(Scheduler.Scheduler)({
+          register: (name, work) =>
+            name !== "scheduled-tasks"
+              ? Effect.void
+              : Effect.context<Effect.Services<typeof work>>().pipe(
+                  Effect.flatMap((context) =>
+                    Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+                  ),
+                ),
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: (input) =>
+            Ref.update(sends, (count) => count + 1).pipe(
+              Effect.as({
+                delivery: "started",
+                run: { id: RunId.make(`run:${input.messageId}`), status: "running" },
+              } as ThreadManagementService.ThreadManagementSendResult),
+            ),
+          getThreadRecords: () => Effect.sync(() => currentRecords() as never),
+          getThreadProjection: () => Effect.sync(() => currentRecords() as never),
+          getThreadShell: () =>
+            Effect.succeed({
+              projectId: "project-awaiting",
+              deletedAt: null,
+              archivedAt: null,
+            } as never),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            id: taskId,
+            title: "Run the check",
+            prompt: "Run the check",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId: "project-awaiting",
+            threadId: "thread:awaiting",
+            threadMode: "fresh_session",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(runDueWork));
+        expect(yield* Ref.get(sends)).toBe(0);
+
+        previousStatus = "completed";
+        pendingBackgroundTasks = [
+          { kind: "command", taskId: "bg-1", runId: previousRunId, awaited: true },
+        ];
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(runDueWork));
+        expect(yield* Ref.get(sends)).toBe(0);
+
+        pendingBackgroundTasks = [];
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(runDueWork));
+        expect(yield* Ref.get(sends)).toBe(1);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -610,6 +610,43 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
+  it.effect.each(["linux", "darwin", "win32"] as const)(
+    "installs an older CLI after the newer service was uninstalled on %s",
+    (platform) =>
+      Effect.gen(function* () {
+        const { service, fs, statePath, control } = yield* makeHarness(platform);
+        const plan = yield* service.install();
+        yield* fs.writeFileString(
+          statePath,
+          `{"protocol":${SERVICE_LAUNCHER_PROTOCOL},"activeVersion":"1.2.4"}`,
+        );
+        if (platform === "win32") {
+          // Missing local XML alone must not bypass downgrade protection while Task Scheduler keeps the task.
+          yield* fs.remove(plan.unitPath);
+          expect(yield* service.install({ start: false }).pipe(Effect.flip)).toMatchObject({
+            _tag: "BootServiceDowngradeRefusedError",
+            installedVersion: "1.2.4",
+            targetVersion: "1.2.3",
+          });
+          expect(parseServiceState(yield* fs.readFileString(statePath))).toEqual({
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.2.4",
+          });
+          delete control.task;
+        } else {
+          expect(yield* service.uninstall).toBe(true);
+        }
+        expect((yield* service.status).installed).toBe(false);
+
+        yield* service.install();
+
+        expect(parseServiceState(yield* fs.readFileString(statePath))).toEqual({
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.2.3",
+        });
+      }),
+  );
+
   it.effect.each(["linux"] as const)(
     "preserves a newer version that finishes updating during stop on %s",
     (platform) =>

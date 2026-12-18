@@ -1464,15 +1464,28 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
               );
             }
             // Read the final version after stopping the launcher; a remote update may finish after the status check.
+            // Uninstall keeps the state file; on Windows Task Scheduler keeps its own copy, so confirm task removal.
             if (
               installedVersion !== undefined &&
               options?.allowDowngrade !== true &&
               compareExactServiceVersions(input.cliVersion, installedVersion) < 0
             ) {
-              return yield* new BootServiceDowngradeRefusedError({
-                installedVersion,
-                targetVersion: input.cliVersion,
-              });
+              const serviceInstalled =
+                currentlyInstalled ||
+                (manager.kind === "schtasks" &&
+                  (yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]).pipe(
+                    Effect.map(
+                      (result) =>
+                        Option.isNone(result) ||
+                        Number(result.value.code) >>> 0 !== WINDOWS_TASK_NOT_FOUND,
+                    ),
+                  )));
+              if (serviceInstalled) {
+                return yield* new BootServiceDowngradeRefusedError({
+                  installedVersion,
+                  targetVersion: input.cliVersion,
+                });
+              }
             }
           }
           yield* fs
