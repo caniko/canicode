@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
-import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
+import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
   isAtomCommandInterrupted,
@@ -86,6 +87,16 @@ import {
 } from "./workflowInbox.logic";
 
 const isWorkflowRequestError = Schema.is(WorkflowRequestError);
+
+interface WorkflowReasonDraft {
+  readonly runId: string;
+  readonly text: string;
+}
+
+// Unsent reasons outlive the inbox, which unmounts while its environment reconnects.
+const workflowReasonsAtom = Atom.family((_environmentId: EnvironmentId) =>
+  Atom.make<ReadonlyMap<string, WorkflowReasonDraft>>(new Map()).pipe(Atom.keepAlive),
+);
 
 const EVERY_KIND = "*";
 const EVERY_WORKFLOW = "";
@@ -256,7 +267,7 @@ export function WorkflowInbox({
   const [answered, setAnswered] = useState<ReadonlyMap<string, Answered>>(() => new Map());
   const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [reasons, setReasons] = useAtom(workflowReasonsAtom(environmentId));
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
   );
@@ -342,6 +353,28 @@ export function WorkflowInbox({
     !answered.has(picked.key)
       ? picked
       : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes kept-alive drafts in the atom registry once the live workflow snapshot confirms their question closed
+  useEffect(() => {
+    if (snapshot === undefined || live.error !== null || reasons.size === 0) return;
+    const allQuestionsListed = (snapshot.unlisted?.questions ?? 0) === 0;
+    const listedRunIds = allQuestionsListed ? null : new Set(snapshot.runs.map((run) => run.runId));
+    const closedKeys: string[] = [];
+    for (const [key, draft] of reasons) {
+      if (openKeys.has(key) || pending.has(key)) continue;
+      if (allQuestionsListed || key === closedElsewhere?.key || listedRunIds?.has(draft.runId)) {
+        closedKeys.push(key);
+      }
+    }
+    if (closedKeys.length === 0) return;
+    setReasons((current) => {
+      const next = new Map(current);
+      let changed = false;
+      for (const key of closedKeys) {
+        if (next.delete(key)) changed = true;
+      }
+      return changed ? next : current;
+    });
+  }, [snapshot, live.error, reasons, openKeys, pending, closedElsewhere, setReasons]);
   const queue = allRuns
     ? workflowInboxRunList(
         workflowInboxRunRows(
@@ -669,7 +702,7 @@ export function WorkflowInbox({
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
-    const reason = reasons.get(question.key)?.trim() ?? "";
+    const reason = reasons.get(question.key)?.text.trim() ?? "";
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
       reasonInput.current?.focus();
@@ -697,6 +730,7 @@ export function WorkflowInbox({
     // Kept as Needs you lists it, whichever scope it was answered in.
     const listed = open.find((candidate) => candidate.key === question.key) ?? row;
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
+    setReasons((current) => setIn(current, question.key, undefined));
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
     if (!allRuns) advance(question.key, picksAtAnswer);
   };
@@ -741,7 +775,7 @@ export function WorkflowInbox({
       if (choice === undefined || pending.has(ask.key)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
-      if (choice.requireReason && (reasons.get(ask.key)?.trim() ?? "") === "") {
+      if (choice.requireReason && (reasons.get(ask.key)?.text.trim() ?? "") === "") {
         reasonInput.current?.focus();
       } else if (toList) {
         focusList();
@@ -1359,7 +1393,7 @@ export function WorkflowInbox({
               error={errors.get(ask.key) ?? null}
               armed={armed?.key === ask.key ? armed.choice : null}
               canAnswer={canAnswer}
-              reason={reasons.get(ask.key) ?? ""}
+              reason={reasons.get(ask.key)?.text ?? ""}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
               links={links ?? { inApp: [], external: [] }}
@@ -1370,7 +1404,15 @@ export function WorkflowInbox({
               viewer={viewer}
               narrow={!wide}
               onBack={() => setReading(false)}
-              onReason={(value) => setReasons((current) => setIn(current, ask.key, value))}
+              onReason={(value) =>
+                setReasons((current) =>
+                  setIn(
+                    current,
+                    ask.key,
+                    value === "" ? undefined : { runId: ask.question.runId, text: value },
+                  ),
+                )
+              }
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
