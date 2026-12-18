@@ -1,20 +1,16 @@
-import type * as NodeChildProcess from "node:child_process";
-
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
-import { vi } from "vite-plus/test";
+import { ChildProcessSpawner } from "effect/process";
 
 import { desktopCommand } from "./desktop.ts";
-
-const spawnSync = vi.hoisted(() => vi.fn());
-vi.mock("node:child_process", async (original) => ({
-  ...(await original<typeof NodeChildProcess>()),
-  spawnSync,
-}));
 
 const run = Command.runWith(desktopCommand, { version: "0.0.0" });
 
@@ -27,12 +23,21 @@ it.effect.each(["object", "legacy string"])(
       const baseDir = yield* fs.makeTempDirectoryScoped();
       yield* fs.makeDirectory(join(baseDir, "userdata"));
       yield* fs.writeFileString(join(baseDir, "userdata", "environment-id"), "local");
+      const target = { connectionId: "bearer:local", environmentId: "local", label: "Custom" };
       const profile = {
-        connectionId: "bearer:local",
+        ...target,
+        _tag: "BearerConnectionProfile",
         httpBaseUrl: "https://custom.example/api/",
         wsBaseUrl: "wss://custom.example/socket/",
       };
-      const catalog = JSON.stringify({ schemaVersion: 1, profiles: [profile], credentials: [] });
+      const catalog = JSON.stringify({
+        schemaVersion: 1,
+        targets: [{ ...target, _tag: "BearerConnectionTarget" }],
+        profiles: [profile],
+        credentials: [],
+        remoteDpopTokens: [],
+        disabledEnvironmentIds: [],
+      });
       yield* fs.writeFileString(
         join(baseDir, "desktop-connection-catalog.json"),
         encoding === "legacy string" ? JSON.stringify(catalog) : catalog,
@@ -47,27 +52,44 @@ it.effect.each(["object", "legacy string"])(
           peers: [{ host: "host", cli: "cli", routes: [], urls: ["http://localhost:3000"] }],
         }),
       );
-      const imports: unknown[] = [];
-      spawnSync.mockImplementation((program: string, args: string[], options: { input: string }) => {
-        if (program === "cli" && args[2] === "list") return { status: 0, stdout: "[]" };
-        if (
-          program === "curl" &&
-          args.at(-1) === "http://localhost:3000/.well-known/t3/environment"
-        ) {
-          return { status: 0, stdout: JSON.stringify({ environmentId: "local", label: "Host" }) };
-        }
-        if (program === "cli" && args[2] === "issue") {
-          return { status: 0, stdout: JSON.stringify({ sessionId: "new", token: "fresh" }) };
-        }
-        if (program === "desktop") {
-          imports.push(JSON.parse(options.input));
-          return { status: 0 };
-        }
-        throw new Error("Unexpected enrollment command");
+      const imports: string[] = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand") return Effect.die("Unexpected pipeline");
+        const { command: program, args } = command;
+        let output = "";
+        if (program === "cli" && args[2] === "list") output = "[]";
+        else if (program === "curl" && args.at(-1) === "http://localhost:3000/.well-known/t3/environment") {
+          output = JSON.stringify({ environmentId: "local", label: "Host" });
+        } else if (program === "cli" && args[2] === "issue") {
+          output = JSON.stringify({ sessionId: "new", token: "fresh" });
+        } else if (program !== "desktop") return Effect.die("Unexpected enrollment command");
+        const code = ChildProcessSpawner.ExitCode(0);
+        const stdout = Stream.make(new TextEncoder().encode(output));
+        return Effect.succeed(ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(code),
+          exitStatus: Effect.succeed({ _tag: "Exited", code }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: program === "desktop" ? Sink.forEach((chunk: Uint8Array) =>
+            Effect.sync(() => void imports.push(new TextDecoder().decode(chunk)))) : Sink.drain,
+          stdout,
+          stderr: Stream.empty,
+          all: stdout,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }));
       });
-      yield* run(["connect", "--config", config]);
-      expect(imports).toMatchObject([
-        { profiles: [profile], credentials: [{ credential: { token: "fresh" } }] },
-      ]);
-    }).pipe(Effect.provide(NodeServices.layer)),
+      yield* run(["connect", "--config", config]).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      expect(JSON.parse(imports.join(""))).toMatchObject({
+        credentialsOnly: true,
+        profiles: [{ ...profile, label: "Host" }],
+        credentials: [{ credential: { token: "fresh" } }],
+      });
+      const receipt = yield* fs.readFileString(join(baseDir, "desktop-enrollment", "host.session"));
+      expect(receipt).toMatch(/^new [a-f0-9]{64}\n$/);
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

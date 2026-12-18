@@ -1,6 +1,7 @@
 //! Fleet import accepts the renderer's v1 catalog shape, restricted to complete bearer triples.
 //! Each stable connectionId has one target, profile and credential. The environmentId must
 //! agree between target and profile. Unrelated catalog state is never imported or reset.
+//! In credentialsOnly mode the routes are preconditions checked under the catalog lock.
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{
@@ -59,6 +60,8 @@ fn deserialize_objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImportDocument {
     schema_version: u32,
+    #[serde(default)]
+    credentials_only: bool,
     #[serde(deserialize_with = "deserialize_objects")]
     targets: Vec<Target>,
     #[serde(deserialize_with = "deserialize_objects")]
@@ -196,9 +199,14 @@ impl ImportDocument {
                 "Profile entry {} must match exactly one target's IDs and label",
                 index + 1
             );
-            let same_endpoint = parse_base_url(&profile.http_base_url, &["http", "https"])
+            let valid_endpoints = parse_base_url(&profile.http_base_url, &["http", "https"])
                 .zip(parse_base_url(&profile.ws_base_url, &["ws", "wss"]))
                 .is_some_and(|(mut http, ws)| {
+                    // A saved renderer profile may use independent endpoints.
+                    // Renewal cannot add or change either of them.
+                    if self.credentials_only {
+                        return true;
+                    }
                     let scheme = if http.scheme() == "https" {
                         "wss"
                     } else {
@@ -207,7 +215,7 @@ impl ImportDocument {
                     http.set_scheme(scheme).is_ok() && http == ws
                 });
             ensure!(
-                same_endpoint,
+                valid_endpoints,
                 "Invalid or mismatched HTTP/WebSocket URLs in profiles entry {}",
                 index + 1
             );
@@ -415,12 +423,20 @@ pub(crate) fn write_renderer_catalog(
     persist(home, &value)
 }
 
-fn upsert(rows: &mut Vec<Value>, incoming: Value, credential: bool) -> Result<bool> {
+#[derive(Clone, Copy, PartialEq)]
+enum Update {
+    Route,
+    VerifyRoute,
+    Credential,
+}
+
+fn upsert(rows: &mut Vec<Value>, incoming: Value, update: Update) -> Result<bool> {
     let id = &incoming["connectionId"];
     let mut candidates = rows
         .iter_mut()
         .filter(|row| row.get("connectionId") == Some(id));
     let Some(row) = candidates.next() else {
+        ensure!(update != Update::VerifyRoute, "Missing route for renewal");
         rows.push(incoming);
         return Ok(true);
     };
@@ -428,7 +444,7 @@ fn upsert(rows: &mut Vec<Value>, incoming: Value, credential: bool) -> Result<bo
         candidates.next().is_none(),
         "Duplicate connectionId in existing catalog"
     );
-    if credential {
+    if update == Update::Credential {
         ensure!(
             row["credential"]["_tag"] == incoming["credential"]["_tag"],
             "Import connectionId conflicts with a non-bearer credential"
@@ -440,6 +456,16 @@ fn upsert(rows: &mut Vec<Value>, incoming: Value, credential: bool) -> Result<bo
                 && row["authorization"] != "t3-connect",
             "Import connectionId conflicts with an existing route"
         );
+        if update == Update::VerifyRoute {
+            if incoming.get("httpBaseUrl").is_some() {
+                ensure!(
+                    row["httpBaseUrl"] == incoming["httpBaseUrl"]
+                        && row["wsBaseUrl"] == incoming["wsBaseUrl"],
+                    "Connection endpoints changed before renewal"
+                );
+            }
+            return Ok(false);
+        }
     }
     let mut changed = false;
     let mut current = row
@@ -448,7 +474,7 @@ fn upsert(rows: &mut Vec<Value>, incoming: Value, credential: bool) -> Result<bo
     let Value::Object(mut incoming) = incoming else {
         bail!("Invalid import entry")
     };
-    if credential {
+    if update == Update::Credential {
         current = current
             .get_mut("credential")
             .and_then(Value::as_object_mut)
@@ -490,12 +516,17 @@ fn import(home: &Path, document: ImportDocument) -> Result<Summary> {
         .as_array_mut()
         .context("Invalid targets in existing catalog")?;
     let mut counts = HashMap::with_capacity(document.targets.len());
+    let route = if document.credentials_only {
+        Update::VerifyRoute
+    } else {
+        Update::Route
+    };
     for target in document.targets {
         let incoming = serde_json::to_value(&target).context("Cannot encode import target")?;
         let is_new = !targets
             .iter()
             .any(|row| row["connectionId"] == incoming["connectionId"]);
-        let changed = upsert(targets, incoming, false)?;
+        let changed = upsert(targets, incoming, route)?;
         counts.insert(target.connection_id, (is_new, changed));
     }
     let profiles = catalog["profiles"]
@@ -505,7 +536,7 @@ fn import(home: &Path, document: ImportDocument) -> Result<Summary> {
         let changed = upsert(
             profiles,
             serde_json::to_value(&profile).context("Cannot encode import profile")?,
-            false,
+            route,
         )?;
         counts
             .get_mut(&profile.connection_id)
@@ -519,7 +550,7 @@ fn import(home: &Path, document: ImportDocument) -> Result<Summary> {
         let changed = upsert(
             credentials,
             serde_json::to_value(&credential).context("Cannot encode import credential")?,
-            true,
+            Update::Credential,
         )?;
         counts
             .get_mut(&credential.connection_id)
@@ -671,6 +702,39 @@ mod tests {
         let before = std::fs::read(home.path().join(CATALOG_FILE))?;
         assert_eq!(import_fixture(home.path(), &renewal)?.unchanged, 1);
         assert_eq!(std::fs::read(home.path().join(CATALOG_FILE))?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn renews_split_routes_only_when_the_saved_endpoints_still_match() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut saved = fixture("bearer:local", "local", TOKEN);
+        saved["profiles"][0]["httpBaseUrl"] = json!("https://custom.example/api/");
+        saved["profiles"][0]["wsBaseUrl"] = json!("wss://custom.example/socket/");
+        let mut renewal = saved.clone();
+        renewal["targets"][0]["label"] = json!("Host");
+        renewal["profiles"][0]["label"] = json!("Host");
+        renewal["credentials"][0]["credential"]["token"] = json!(RENEWED);
+        renewal["credentialsOnly"] = json!(true);
+        assert!(import_fixture(home.path(), &renewal).is_err());
+        assert_eq!(read_disk(home.path())?, None);
+
+        for stored in [saved.clone(), json!(saved.to_string())] {
+            persist(home.path(), &stored)?;
+            let mut stale = renewal.clone();
+            stale["profiles"][0]["wsBaseUrl"] = json!("wss://custom.example/old/");
+            assert!(import_fixture(home.path(), &stale).is_err());
+            let mut full = renewal.clone();
+            full["credentialsOnly"] = json!(false);
+            assert!(import_fixture(home.path(), &full).is_err());
+            assert_eq!(read_disk(home.path())?, Some(stored));
+
+            assert_eq!(import_fixture(home.path(), &renewal)?.updated, 1);
+            let mut expected = saved.clone();
+            expected["credentials"][0]["credential"]["token"] = json!(RENEWED);
+            assert_eq!(read_disk(home.path())?, Some(expected));
+            assert_eq!(import_fixture(home.path(), &renewal)?.unchanged, 1);
+        }
         Ok(())
     }
 
