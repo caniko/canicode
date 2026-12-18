@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { ensureProductHome } from "@t3tools/shared/productHome";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -41,7 +42,9 @@ it.effect("links a file of environments, reports each line, and fails when one d
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
+      const homeDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
+      const baseDir = NodePath.join(homeDirectory, "canicode");
+      ensureProductHome(baseDir, { claim: true, homeDirectory });
       const { settingsPath } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
       yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
       yield* fs.writeFileString(settingsPath, JSON.stringify({ linkedEnvironmentsEnabled: true }));
@@ -97,12 +100,12 @@ it.effect("links a file of environments, reports each line, and fails when one d
 
       // Retrying the whole file links the failure and leaves the linked ones alone,
       // their codes unused: the first is spent and the third was never valid.
-      const retry = NodePath.join(baseDir, "retry.txt");
+      const retry = NodePath.join(homeDirectory, "retry.txt");
       yield* fs.writeFileString(
         retry,
         `${one.url} ${firstCode}\n${two.url} ${yield* codeFor(two)}\n${three.url} never-valid\n`,
       );
-      yield* link("~/retry.txt").pipe(Effect.provideService(HostProcess.HomeDirectory, baseDir));
+      yield* link("~/retry.txt").pipe(Effect.provideService(HostProcess.HomeDirectory, homeDirectory));
       const retried = (yield* reports).at(-1) ?? "";
       expect(retried).toContain(
         `${one.url}: already linked as VM 1 (environment-vm-1), left as it is`,

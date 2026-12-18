@@ -18,6 +18,7 @@ import { authCommand } from "./cli/auth.ts";
 import { environmentCommand } from "./cli/environment.ts";
 import { appCommand } from "./cli/app.ts";
 import { browserCommand } from "./cli/browser.ts";
+import { desktopCommand } from "./cli/desktop.ts";
 import { migrateHomeCommand } from "./cli/migrateHome.ts";
 import { pairCommand } from "./cli/pair.ts";
 import { SystemdSocket, takeSystemdSocket } from "./systemdSocket.ts";
@@ -98,6 +99,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       authCommand,
       environmentCommand,
       browserCommand,
+      desktopCommand,
       projectCommand,
       operatorRequestCommand,
       threadCommand,
