@@ -6,7 +6,8 @@ import {
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Predicate from "effect/Predicate";
 
-// xhigh/max require per-model thinkingLevelMap opt-in; global advertising makes set_thinking_level fail.
+// xhigh/max require per-model opt-in (`thinking.efforts` on OMP, `thinkingLevelMap` on Pi);
+// global advertising makes set_thinking_level fail.
 const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
@@ -115,6 +116,11 @@ function clampPiThinkingLevel(
 
 function supportedPiThinkingLevelsFromModel(model: unknown): ReadonlyArray<PiThinkingLevel> {
   if (recordField(model, "reasoning") !== true) return [];
+  const efforts = thinkingEffortsFromModel(model);
+  if (efforts !== undefined) {
+    const advertised = new Set(efforts);
+    return PI_THINKING_LEVELS.filter((level) => level === "off" || advertised.has(level));
+  }
   const thinkingLevelMap = thinkingLevelMapFromModel(model);
   return PI_THINKING_LEVELS.filter((level) => {
     const mapped = thinkingLevelMap?.[level];
@@ -122,6 +128,17 @@ function supportedPiThinkingLevelsFromModel(model: unknown): ReadonlyArray<PiThi
     if (level === "xhigh" || level === "max") return mapped !== undefined;
     return true;
   });
+}
+
+// OMP lists its controllable efforts on `thinking.efforts`; a reasoning model without that
+// surface omits `thinking` entirely, so an empty or malformed list falls back to the Pi map.
+function thinkingEffortsFromModel(model: unknown): ReadonlyArray<PiThinkingLevel> | undefined {
+  const efforts = recordField(recordField(model, "thinking"), "efforts");
+  if (!Array.isArray(efforts)) return undefined;
+  const levels = efforts.filter(
+    (level): level is PiThinkingLevel => typeof level === "string" && isPiThinkingLevel(level),
+  );
+  return levels.length === 0 ? undefined : levels;
 }
 
 function thinkingLevelMapFromModel(model: unknown): Record<string, unknown> | undefined {
