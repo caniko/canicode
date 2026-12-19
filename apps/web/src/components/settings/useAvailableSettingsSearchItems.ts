@@ -78,6 +78,7 @@ export function useAvailableSettingsSearchItems() {
     cloudLinkState?.linkRevoked !== true &&
     (cloudLinkState?.managedTunnelActive ?? cloudLinkState?.linked ?? false) === true;
   const localEnvironmentDisabled = isLocalEnvironmentDisabled() === true;
+  const canToggleLocalEnvironment = window.desktopBridge?.setLocalEnvironmentEnabled !== undefined;
   const canManageLocalBackend = !localEnvironmentDisabled && canMaintain;
   const desktopWsl = useEnvironmentQuery(
     isElectron && canManageLocalBackend ? desktopWslStateAtom : null,
@@ -89,6 +90,7 @@ export function useAvailableSettingsSearchItems() {
 
   return filterAvailableSettingsSearchItems({
     localEnvironmentDisabled,
+    canToggleLocalEnvironment,
     hasCloudPublicConfig: cloudPublicConfig,
     hasEnvironment,
     hasProviderSettingsEnvironment,

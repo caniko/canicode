@@ -125,6 +125,7 @@ describe("searchSettings", () => {
       "follow-change-request-templates",
       "git-fetch-interval",
       "network-access",
+      "local-environment",
       "publish-agent-activity",
       "provider-health-check-interval",
       "source-control-writer-model",
@@ -142,6 +143,17 @@ describe("searchSettings", () => {
       "agent-feedback",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
+
+    const withLocalToggle = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: false,
+      hasProviderSettingsEnvironment: false,
+      canManageLocalBackend: false,
+      canToggleLocalEnvironment: true,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    });
+    expect(withLocalToggle.map((item) => item.id)).toContain("local-environment");
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {

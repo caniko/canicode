@@ -134,7 +134,7 @@ impl State {
             "platform": crate::platform(), "arch": arch, "version": env!("CARGO_PKG_VERSION"),
             "windowControls": window_controls(),
             "locale": sys_locale::get_locale(), "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
-            "localEnabled": local.enabled, "localBootstraps": target(&local),
+            "localEnabled": local.enabled, "localBootstraps": target(&local), "managed": self.managed,
             "fullscreen": false, "zoom": zoom, "relayTelemetry": false, "primaryPaste": primary_paste(),
         }))
     }
@@ -367,16 +367,28 @@ pub(crate) fn set_notification_badge(window: WebviewWindow, badge: Badge) -> Ipc
     Ok(())
 }
 
+fn set_local_bootstraps(
+    home: &Path,
+    managed: bool,
+    local: &mut Local,
+    enabled: bool,
+) -> Ipc<Vec<Value>> {
+    if managed {
+        return Err("Local server is managed externally".into());
+    }
+    server_lifecycle::write_json(&home.join("desktop-local-enabled.json"), &enabled)
+        .map_err(err)?;
+    local.enabled = enabled;
+    Ok(target(local))
+}
+
 #[tauri::command]
 pub(crate) fn local_bootstraps(state: tauri::State<'_, State>, enabled: bool) -> Ipc<Vec<Value>> {
     let mut local = state
         .local
         .lock()
         .map_err(|_| "Desktop state unavailable")?;
-    server_lifecycle::write_json(&state.home.join("desktop-local-enabled.json"), &enabled)
-        .map_err(err)?;
-    local.enabled = enabled;
-    Ok(target(&local))
+    set_local_bootstraps(&state.home, state.managed, &mut local, enabled)
 }
 
 #[tauri::command]
@@ -889,6 +901,21 @@ pub(crate) fn pairing_image(info: &canicode_native::pairing::PairingInfo) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_desktop_rejects_enabling_local_server() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut local = Local {
+            enabled: false,
+            server: None,
+        };
+        let error = set_local_bootstraps(home.path(), true, &mut local, true)
+            .expect_err("managed desktop must reject toggling the local server");
+        assert!(error.contains("managed externally"));
+        assert!(!local.enabled);
+        assert!(!home.path().join("desktop-local-enabled.json").exists());
+        Ok(())
+    }
 
     #[test]
     fn managed_host_identity_comes_from_the_shared_service_home() -> Result<()> {

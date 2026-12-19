@@ -1800,7 +1800,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
 
   return (
     <SettingsPageContainer>
-      {desktopBridge ? (
+      {desktopBridge?.setLocalEnvironmentEnabled ? (
         <SettingsSection id="this-app" title={gt`This app`}>
           <LocalEnvironmentSetting />
         </SettingsSection>

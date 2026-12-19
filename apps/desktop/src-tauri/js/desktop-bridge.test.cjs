@@ -39,12 +39,22 @@ function checkMembers(value, source, indent, label) {
   }
 }
 
-function preload() {
+function preload(overrides = {}, sessionEntries = {}) {
   const calls = [];
   const callbacks = new Map();
   const listeners = new Map();
+  const storage = new Map(Object.entries(sessionEntries));
   let callbackId = 0;
   const window = {
+    sessionStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => {
+        storage.set(key, String(value));
+      },
+      removeItem: (key) => {
+        storage.delete(key);
+      },
+    },
     __TAURI_INTERNALS__: {
       transformCallback(callback) {
         callbacks.set(++callbackId, callback);
@@ -80,13 +90,16 @@ function preload() {
     primaryPaste: true,
     localEnabled: true,
     localBootstraps: [{ id: "primary" }],
+    managed: false,
     fullscreen: false,
     zoom: 1,
+    ...overrides,
   };
   vm.runInNewContext(source, { window, __CANICODE_BOOTSTRAP__: bootstrap });
   return {
     bridge: window.desktopBridge,
     calls,
+    storage,
     emit(event, payload) {
       for (const [id, name] of listeners) if (name === event) callbacks.get(id)?.({ payload });
     },
@@ -95,6 +108,18 @@ function preload() {
     },
   };
 }
+
+test("managed desktop omits the local-server toggle and ignores stale sessionStorage", () => {
+  const { bridge, storage } = preload(
+    { managed: true, localEnabled: false, localBootstraps: [] },
+    { "canicode:local-enabled": "true" },
+  );
+  checkMembers(bridge, interfaceBody("DesktopBridge"), 2, "DesktopBridge");
+  assert.equal(bridge.getLocalEnvironmentEnabled(), false);
+  assert.equal(bridge.getLocalEnvironmentBootstraps().length, 0);
+  assert.equal(bridge.setLocalEnvironmentEnabled, undefined);
+  assert.equal(storage.has("canicode:local-enabled"), false);
+});
 
 test("matches the desktop bridge contract without advertising native guest webviews", () => {
   const { bridge } = preload();
