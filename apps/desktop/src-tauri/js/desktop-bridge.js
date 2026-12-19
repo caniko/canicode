@@ -14,8 +14,12 @@
       value;
   const noSubscription = () => () => {};
   const persistedLocal = window.sessionStorage?.getItem("canicode:local-enabled");
-  if (persistedLocal !== null && persistedLocal !== undefined)
+  if (state.managed) {
+    state.localEnabled = false;
+    window.sessionStorage?.removeItem("canicode:local-enabled");
+  } else if (persistedLocal !== null && persistedLocal !== undefined) {
     state.localEnabled = persistedLocal === "true";
+  }
   const getHostEnvironmentId = command("get_host_environment_id");
 
   function subscribe(event, listener, registrations) {
@@ -317,17 +321,21 @@
     getPrimaryPasteEnabled: constant(state.primaryPaste),
     getLocalEnvironmentBootstraps: () => (state.localEnabled ? state.localBootstraps.slice() : []),
     getLocalEnvironmentEnabled: () => state.localEnabled,
-    setLocalEnvironmentEnabled(enabled) {
-      localUpdate = localUpdate
-        .catch(() => undefined)
-        .then(async () => {
-          state.localBootstraps = await invoke("local_bootstraps", { enabled });
-          state.localEnabled = enabled;
-          window.sessionStorage?.setItem("canicode:local-enabled", String(enabled));
-          window.location?.reload();
-        });
-      return localUpdate;
-    },
+    ...(state.managed
+      ? {}
+      : {
+          setLocalEnvironmentEnabled(enabled) {
+            localUpdate = localUpdate
+              .catch(() => undefined)
+              .then(async () => {
+                state.localBootstraps = await invoke("local_bootstraps", { enabled });
+                state.localEnabled = enabled;
+                window.sessionStorage?.setItem("canicode:local-enabled", String(enabled));
+                window.location?.reload();
+              });
+            return localUpdate;
+          },
+        }),
     getHostEnvironmentId,
     getLocalEnvironmentBearerToken: command("get_local_bearer"),
     getClientSettings: () => readSetting("client"),
