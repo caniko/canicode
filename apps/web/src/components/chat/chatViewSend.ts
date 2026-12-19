@@ -462,6 +462,13 @@ export function prepareTurnAttachments(input: {
       if (attachment.type !== "image") {
         throw new Error(m(msg("This server does not support file attachments.")));
       }
+      if (attachment.file === null) {
+        throw new Error(
+          m(
+            msg`${{ name: attachment.name }} was not saved with this draft. Attach it again to send it.`,
+          ),
+        );
+      }
       return {
         type: "image" as const,
         id: attachment.id,

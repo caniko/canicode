@@ -36,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import { inferImageExtension } from "../imageMime.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { normalizeJxl } from "./jxlNormalize.ts";
+import * as ComposerDrafts from "../composerDrafts.ts";
 
 export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
 
@@ -88,13 +89,21 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
     previousSweep === undefined ||
     nowMs - previousSweep >= PENDING_ATTACHMENT_SWEEP_INTERVAL_MS
   ) {
-    lastPendingSweepByDirectory.set(config.attachmentsDir, nowMs);
-    const swept = sweepStalePendingAttachments({
-      attachmentsDir: config.attachmentsDir,
-      nowMs,
-    });
-    if (swept.deleted > 0) {
-      yield* Effect.logInfo("Removed expired attachment uploads.", { deleted: swept.deleted });
+    const drafts = yield* Effect.serviceOption(ComposerDrafts.ComposerDraftsService);
+    const protectedAttachmentIds = Option.isSome(drafts)
+      ? yield* Effect.option(drafts.value.referencedAttachmentIds)
+      : Option.some<ReadonlySet<string>>(new Set());
+    // Skip sweeping if draft attachment references could not be read so active drafts stay intact.
+    if (Option.isSome(protectedAttachmentIds)) {
+      lastPendingSweepByDirectory.set(config.attachmentsDir, nowMs);
+      const swept = sweepStalePendingAttachments({
+        attachmentsDir: config.attachmentsDir,
+        nowMs,
+        protectedAttachmentIds: protectedAttachmentIds.value,
+      });
+      if (swept.deleted > 0) {
+        yield* Effect.logInfo("Removed expired attachment uploads.", { deleted: swept.deleted });
+      }
     }
   }
 

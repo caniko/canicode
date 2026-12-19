@@ -148,6 +148,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverReportClientActivity]: "server",
   [WS_METHODS.clientSettingsSubscribe]: "server",
   [WS_METHODS.clientSettingsUpdate]: "server",
+  [WS_METHODS.composerDraftsSubscribe]: "orchestration",
+  [WS_METHODS.composerDraftsSync]: "orchestration",
   [WS_METHODS.webPushGetPublicKey]: "server",
   [WS_METHODS.webPushSubscribe]: "server",
   [WS_METHODS.webPushUnsubscribe]: "server",

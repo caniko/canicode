@@ -575,6 +575,10 @@
       "types": "./src/state/composerDispatch.ts",
       "default": "./src/state/composerDispatch.ts"
     },
+    "./state/composer-draft-sync": {
+      "types": "./src/state/composerDraftSync.ts",
+      "default": "./src/state/composerDraftSync.ts"
+    },
     "./state/context-window": {
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"

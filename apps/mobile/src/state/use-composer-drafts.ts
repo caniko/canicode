@@ -120,8 +120,23 @@ function nextComposerDraftReset(): number {
   return lastComposerDraftReset;
 }
 
-function markComposerDraftReset(draftKey: string): void {
+export function markComposerDraftReset(draftKey: string): void {
   appAtomRegistry.set(composerDraftResetAtom(draftKey), nextComposerDraftReset());
+}
+
+let mobileComposerDraftSyncSuppressDepth = 0;
+
+export function isMobileComposerDraftSyncSuppressed(): boolean {
+  return mobileComposerDraftSyncSuppressDepth > 0;
+}
+
+export function runWithMobileComposerDraftSyncSuppressed<T>(fn: () => T): T {
+  mobileComposerDraftSyncSuppressDepth += 1;
+  try {
+    return fn();
+  } finally {
+    mobileComposerDraftSyncSuppressDepth -= 1;
+  }
 }
 
 /**
@@ -2202,7 +2217,9 @@ export async function clearComposerDraftsEnvironment(environmentId: EnvironmentI
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  appAtomRegistry.set(composerDraftsAtom, next);
+  runWithMobileComposerDraftSyncSuppressed(() => {
+    appAtomRegistry.set(composerDraftsAtom, next);
+  });
   await persistenceQueue.run(() =>
     writePersistedComposerState(next, appAtomRegistry.get(stickyComposerModelSelectionAtom)),
   );

@@ -115,9 +115,15 @@ export async function readComposerImageBytes(file: File): Promise<void> {
  * Producers must await readComposerImageBytes before publishing images to the draft.
  */
 export function composerImageDedupKey(
-  image: Pick<ComposerImageAttachment, "mimeType" | "sizeBytes" | "name" | "file">,
+  image: Pick<ComposerImageAttachment, "mimeType" | "sizeBytes" | "name" | "file"> & {
+    readonly uploadedAttachmentId?: string;
+  },
 ): string {
-  return `${composerImageSignature(image)}\u0000${composerImageFingerprint(image.file)}`;
+  const fingerprint =
+    image.file !== null
+      ? composerImageFingerprint(image.file)
+      : (image.uploadedAttachmentId ?? "remote");
+  return `${composerImageSignature(image)}\u0000${fingerprint}`;
 }
 
 // Compression changes an image's bytes, so a compressed image answers for the file it came from.

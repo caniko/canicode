@@ -320,6 +320,7 @@ export const make = Effect.gen(function* () {
       shellOlderSettled: true,
       htmlPreviewTheme: true,
       agentFeedback: true,
+      composerDraftSync: true,
     },
   };
 

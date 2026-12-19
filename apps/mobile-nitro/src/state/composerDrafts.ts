@@ -36,11 +36,40 @@ const DraftsDocument = Schema.Struct({
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(DraftsDocument));
 const encodeDocument = Schema.encodeUnknownSync(Schema.fromJsonString(DraftsDocument));
 
-const state = Atom.make<{
+export const composerDraftsAtom = Atom.make<{
   readonly drafts: Readonly<Record<string, ComposerDraft>>;
   readonly ready: boolean;
 }>({ drafts: {}, ready: false }).pipe(Atom.keepAlive, Atom.withLabel("nitro:composer-drafts"));
+const state = composerDraftsAtom;
 
+let nitroDraftSyncSuppressDepth = 0;
+
+export function isNitroComposerDraftSyncSuppressed(): boolean {
+  return nitroDraftSyncSuppressDepth > 0;
+}
+
+export function runWithNitroComposerDraftSyncSuppressed<T>(fn: () => T): T {
+  nitroDraftSyncSuppressDepth += 1;
+  try {
+    return fn();
+  } finally {
+    nitroDraftSyncSuppressDepth -= 1;
+  }
+}
+
+export function applyRemoteComposerDraft(key: string, nextDraft: ComposerDraft | null): void {
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(state);
+    const nextDrafts = { ...current.drafts };
+    if (nextDraft === null || (nextDraft.text.trim() === "" && nextDraft.records.length === 0)) {
+      delete nextDrafts[key];
+    } else {
+      nextDrafts[key] = nextDraft;
+    }
+    appAtomRegistry.set(state, { ...current, drafts: nextDrafts });
+    scheduleSave();
+  });
+}
 let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;

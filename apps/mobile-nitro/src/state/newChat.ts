@@ -38,6 +38,7 @@ import { composerSettingsAtom, environmentProjects } from "./threads.ts";
  * with, so the composer's model picker edits them as it does for a thread.
  */
 export type NewChatDraft = {
+  readonly draftId?: string;
   readonly threadId: ThreadId;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
@@ -53,16 +54,33 @@ export type NewChatDraft = {
   readonly pullRequestReference?: string;
 };
 
-const freshDraft = (previous?: NewChatDraft): NewChatDraft => ({
-  threadId: ThreadId.make(randomUUID()),
-  environmentId: previous?.environmentId ?? null,
-  projectId: previous?.projectId ?? null,
-  workspaceMode: null,
-  baseBranch: null,
-  startFromOrigin: null,
-  repositories: null,
-});
+const freshDraft = (previous?: NewChatDraft): NewChatDraft => {
+  const id = randomUUID();
+  return {
+    draftId: id,
+    threadId: ThreadId.make(id),
+    environmentId: previous?.environmentId ?? null,
+    projectId: previous?.projectId ?? null,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+};
 
+type NewChatExecutedListener = (input: {
+  readonly draftId: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) => void;
+const newChatExecutedListeners = new Set<NewChatExecutedListener>();
+
+export function onNewChatExecuted(listener: NewChatExecutedListener): () => void {
+  newChatExecutedListeners.add(listener);
+  return () => {
+    newChatExecutedListeners.delete(listener);
+  };
+}
 /** Points the draft at another project; its branch and repository picks belonged to the old one. */
 export function selectNewChatProject(environmentId: EnvironmentId, projectId: ProjectId): void {
   if (appAtomRegistry.get(newChatDraftAtom) === null) beginNewChat();
@@ -279,6 +297,10 @@ export async function startNewChat(input: {
     if (last?.environmentId !== environmentId || last?.projectId !== project.id) {
       void savePreferences({ lastThreadProject: { environmentId, projectId: project.id } });
     }
+  }
+  const executedDraftId = draft.draftId ?? draft.threadId;
+  for (const listener of newChatExecutedListeners) {
+    listener({ draftId: executedDraftId, environmentId, threadId: draft.threadId });
   }
   appAtomRegistry.set(
     newChatDraftAtom,

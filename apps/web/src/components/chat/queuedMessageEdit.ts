@@ -168,15 +168,24 @@ export async function prepareQueuedEditAttachments(input: {
   if (files.length !== input.files.length)
     throw new Error(m(msg("Retry or remove failed uploads before saving.")));
   const images = await Promise.all(
-    input.images.map(async (image) => ({
-      type: "image" as const,
-      id: image.id,
-      name: image.name,
-      mimeType: image.mimeType,
-      sizeBytes: image.sizeBytes,
-      dataUrl: await input.readImage(image.file),
-      ...(image.source ? { source: image.source } : {}),
-    })),
+    input.images.map(async (image) => {
+      if (image.file === null) {
+        throw new Error(
+          m(
+            msg`${{ name: image.name }} was not saved with this draft. Attach it again to send it.`,
+          ),
+        );
+      }
+      return {
+        type: "image" as const,
+        id: image.id,
+        name: image.name,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+        dataUrl: await input.readImage(image.file),
+        ...(image.source ? { source: image.source } : {}),
+      };
+    }),
   );
   return [...input.existingAttachments, ...images, ...files];
 }

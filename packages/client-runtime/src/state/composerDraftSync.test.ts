@@ -1,0 +1,209 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  type SyncedComposerDraftRecord,
+  ThreadId,
+  newThreadDraftKey,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { describe, expect, it } from "@effect/vitest";
+
+import {
+  ComposerDraftSyncEngine,
+  EMPTY_ENVIRONMENT_COMPOSER_DRAFTS_STATE,
+  type EnvironmentComposerDraftsState,
+  applyComposerDraftsStreamEvent,
+  createComposerDraftSyncCoordinator,
+} from "./composerDraftSync.ts";
+
+const envLaptop = EnvironmentId.make("env-laptop");
+const envAtlas = EnvironmentId.make("env-atlas");
+const projectA = ProjectId.make("proj-a");
+const threadA = ThreadId.make("thread-a");
+const draftKey = newThreadDraftKey("draft-1");
+
+function makeNewPayload(prompt: string) {
+  return {
+    kind: "new" as const,
+    newTarget: {
+      draftId: "draft-1",
+      threadId: threadA,
+      environmentId: envLaptop,
+      projectId: projectA,
+      createdAt: "2026-12-19T00:00:00.000Z",
+      envMode: "local" as const,
+      branch: "main",
+      worktreePath: null,
+      startFromOrigin: false,
+    },
+    prompt,
+    attachments: [],
+  };
+}
+
+describe("ComposerDraftSyncEngine", () => {
+  it("replicates drafts via an always-on peer and never resurrects after tombstone", () => {
+    const laptopClient = new ComposerDraftSyncEngine("client-laptop");
+    const desktopClient = new ComposerDraftSyncEngine("client-desktop");
+    const laptopStore = new Map<typeof draftKey, SyncedComposerDraftRecord>();
+    const atlasStore = new Map<typeof draftKey, SyncedComposerDraftRecord>();
+
+    // Both clients start connected to their environments.
+    laptopClient.applyEnvironmentState(envLaptop, laptopStore, new Set([envLaptop, envAtlas]));
+    laptopClient.applyEnvironmentState(envAtlas, atlasStore, new Set([envLaptop, envAtlas]));
+
+    // User writes a draft on laptop while connected to laptop + atlas.
+    const written = laptopClient.recordLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      payload: makeNewPayload("Ship shared drafts"),
+      nowMs: 1_000,
+    });
+    const outbound = laptopClient.takePendingOutbound([envLaptop, envAtlas]);
+    expect(outbound.get(envLaptop)).toEqual([written]);
+    expect(outbound.get(envAtlas)).toEqual([written]);
+
+    // Both servers persist it; laptop now goes to sleep.
+    laptopStore.set(draftKey, written);
+    atlasStore.set(draftKey, written);
+
+    // Desktop connects ONLY to atlas and receives the draft written on the sleeping laptop.
+    const desktopSnap = desktopClient.applyEnvironmentState(
+      envAtlas,
+      atlasStore,
+      new Set([envAtlas]),
+    );
+    expect(desktopSnap.remoteUpdates).toEqual([written]);
+
+    // Desktop executes the draft; tombstone writes to atlas.
+    const { record: tombstone, outboundByEnv: desktopTombstoneOut } =
+      desktopClient.recordLocalTombstone(
+        {
+          draftKey,
+          kind: "new",
+          environmentId: envLaptop,
+          threadId: threadA,
+          reason: "executed",
+          promotedTo: { environmentId: envAtlas, threadId: threadA },
+          nowMs: 2_000,
+        },
+        [envAtlas],
+      );
+    expect(desktopTombstoneOut.get(envAtlas)).toEqual([tombstone]);
+    atlasStore.set(draftKey, tombstone);
+
+    // Laptop wakes up still holding the old active draft and connects to desktop.
+    const reconnect = desktopClient.applyEnvironmentState(
+      envLaptop,
+      laptopStore,
+      new Set([envAtlas, envLaptop]),
+    );
+    // Stale active draft from laptop does NOT overwrite tombstone; tombstone propagates to laptop!
+    expect(reconnect.remoteUpdates).toEqual([]);
+    expect(reconnect.outboundByEnv.get(envLaptop)).toEqual([tombstone]);
+  });
+
+  it("suppresses own echoes while preserving newer local edits", () => {
+    const engine = new ComposerDraftSyncEngine("client-a");
+    engine.applyEnvironmentState(envAtlas, new Map(), new Set([envAtlas]));
+
+    const first = engine.recordLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      payload: makeNewPayload("Hello"),
+      nowMs: 1_000,
+    });
+    const second = engine.recordLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      payload: makeNewPayload("Hello world"),
+      nowMs: 1_001,
+    });
+
+    // Server echoes `first` after user already typed `second`.
+    const step = engine.applyEnvironmentState(
+      envAtlas,
+      new Map([[draftKey, first]]),
+      new Set([envAtlas]),
+    );
+    expect(step.remoteUpdates).toEqual([]);
+    expect(engine.getRecord(draftKey)).toEqual(second);
+    expect(step.outboundByEnv.get(envAtlas)).toEqual([second]);
+  });
+
+  it("accumulates snapshot and delta stream events without losing deltas", () => {
+    let state: EnvironmentComposerDraftsState = EMPTY_ENVIRONMENT_COMPOSER_DRAFTS_STATE;
+    const engine = new ComposerDraftSyncEngine("client-a");
+    const first = engine.recordLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      payload: makeNewPayload("v1"),
+      nowMs: 1_000,
+    });
+    const second = engine.recordLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      payload: makeNewPayload("v2"),
+      nowMs: 2_000,
+    });
+
+    state = applyComposerDraftsStreamEvent(state, { type: "snapshot", records: [first] });
+    expect(state.initialized).toBe(true);
+    expect(state.records.get(draftKey)?.payload?.prompt).toBe("v1");
+
+    state = applyComposerDraftsStreamEvent(state, { type: "delta", records: [second] });
+    expect(state.records.get(draftKey)?.payload?.prompt).toBe("v2");
+  });
+
+  it("skips environments without capability and forgets environments without tombstones", async () => {
+    const registry = AtomRegistry.make();
+    const targetsAtom = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map(),
+      }),
+    );
+    const syncedTo: Array<{ envId: EnvironmentId; count: number }> = [];
+    const coordinator = createComposerDraftSyncCoordinator({
+      registry,
+      originClientId: "client-1",
+      targetsAtom,
+      draftsLiveAtom: () => atlasAtom,
+      syncEnvironment: async (envId, input) => {
+        syncedTo.push({ envId, count: input.records.length });
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: () => {},
+      debounceMs: 0,
+    });
+
+    coordinator.publishLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      payload: makeNewPayload("Hello"),
+      nowMs: 1_000,
+    });
+    await Promise.resolve();
+    expect(syncedTo).toEqual([{ envId: envAtlas, count: 1 }]);
+
+    // Unpairing an environment forgets it locally without emitting any tombstone RPC.
+    coordinator.forgetEnvironment(envAtlas);
+    await Promise.resolve();
+    expect(syncedTo).toHaveLength(1);
+    coordinator.dispose();
+  });
+});

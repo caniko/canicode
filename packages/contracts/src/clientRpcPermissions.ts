@@ -22,6 +22,7 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   // Synced client settings are shared by every device on this server, like server settings.
   [WS_METHODS.clientSettingsUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.composerDraftsSync]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,

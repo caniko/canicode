@@ -233,6 +233,7 @@ import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ClientSettings from "./clientSettings.ts";
+import * as ComposerDrafts from "./composerDrafts.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -1823,6 +1824,7 @@ export const layerWsRpc = (
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const webPushNotifier = yield* WebPushNotifier.WebPushNotifier;
       const clientSettings = yield* ClientSettings.ClientSettingsService;
+      const composerDrafts = yield* ComposerDrafts.ComposerDraftsService;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -2568,7 +2570,23 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                    Effect.all(
+                      [
+                        result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                        command.type === "message.dispatch"
+                          ? serverEnvironment.getEnvironmentId.pipe(
+                              Effect.flatMap((environmentId) =>
+                                composerDrafts.markExecutedByThread({
+                                  environmentId,
+                                  threadId: command.threadId,
+                                }),
+                              ),
+                              Effect.ignore({ log: true }),
+                            )
+                          : Effect.void,
+                      ],
+                      { discard: true },
+                    ),
                   ),
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
@@ -2804,21 +2822,41 @@ export const layerWsRpc = (
                 .pipe(
                   // A resumed launch is a retry of one already counted.
                   Effect.tap((result) =>
-                    result.resumed
-                      ? Effect.void
-                      : analytics
-                          .record("client.thread.started", {
-                            ...originProps,
-                            workspaceStrategy: input.workspaceStrategy.type,
-                          })
-                          .pipe(
-                            Effect.andThen(
-                              input.initialMessage === undefined
-                                ? Effect.void
-                                : analytics.record("client.turn.requested", originProps),
+                    Effect.all(
+                      [
+                        result.resumed
+                          ? Effect.void
+                          : analytics
+                              .record("client.thread.started", {
+                                ...originProps,
+                                workspaceStrategy: input.workspaceStrategy.type,
+                              })
+                              .pipe(
+                                Effect.andThen(
+                                  input.initialMessage === undefined
+                                    ? Effect.void
+                                    : analytics.record("client.turn.requested", originProps),
+                                ),
+                                Effect.ignore,
+                              ),
+                        input.initialMessage === undefined
+                          ? Effect.void
+                          : serverEnvironment.getEnvironmentId.pipe(
+                              Effect.flatMap((environmentId) =>
+                                composerDrafts.markExecutedByThread({
+                                  environmentId,
+                                  threadId: result.projection.thread.id,
+                                  promotedTo: {
+                                    environmentId,
+                                    threadId: result.projection.thread.id,
+                                  },
+                                }),
+                              ),
+                              Effect.ignore({ log: true }),
                             ),
-                            Effect.ignore,
-                          ),
+                      ],
+                      { discard: true },
+                    ),
                   ),
                   Effect.map((result) => ({
                     ...result,
@@ -2927,6 +2965,15 @@ export const layerWsRpc = (
             }),
           ),
         [WS_METHODS.clientSettingsUpdate]: (input) => clientSettings.update(input),
+        [WS_METHODS.composerDraftsSubscribe]: (_input) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const updates = yield* composerDrafts.subscribeChanges;
+              const records = yield* composerDrafts.list;
+              return Stream.concat(rpcInitialItems([{ type: "snapshot", records }]), updates);
+            }),
+          ),
+        [WS_METHODS.composerDraftsSync]: (input) => composerDrafts.sync(input),
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),
         [WS_METHODS.workflowsSubscribe]: (input) =>

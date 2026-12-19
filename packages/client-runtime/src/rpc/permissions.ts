@@ -18,6 +18,7 @@ const runtimeScopes = {
   [WS_METHODS.ompMcpList]: AuthProvidersManageScope,
   [WS_METHODS.ompMcpAuthSubscribe]: AuthProvidersManageScope,
   [WS_METHODS.clientSettingsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.composerDraftsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.webPushGetPublicKey]: AuthOrchestrationReadScope,
   [WS_METHODS.webPushSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.webPushUnsubscribe]: AuthOrchestrationReadScope,

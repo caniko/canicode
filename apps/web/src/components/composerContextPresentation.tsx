@@ -65,7 +65,10 @@ import {
 } from "./contextChipParts";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
-export interface ComposerImageContextAttachment extends Omit<ComposerImageAttachment, "file"> {
+export interface ComposerImageContextAttachment extends Omit<
+  ComposerImageAttachment,
+  "file" | "uploadedAttachmentId"
+> {
   readonly file: File | null;
   readonly uploadedAttachmentId?: string | undefined;
 }

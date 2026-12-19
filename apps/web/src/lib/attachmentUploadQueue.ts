@@ -96,12 +96,16 @@ export function readAttachmentUpload(imageId: string): AttachmentUploadState | u
 }
 
 function resolveCurrentFileDraftTarget(job: DraftFileOwner): ComposerThreadTarget | undefined {
-  if (job.draftTarget === undefined || job.image.type !== "file") {
+  if (job.draftTarget === undefined) {
     return undefined;
   }
   const store = useComposerDraftStore.getState();
   for (const [key, draft] of Object.entries(store.draftsByThreadKey)) {
-    if (!draft.files.some((file) => file.id === job.image.id)) {
+    const found =
+      job.image.type === "file"
+        ? draft.files.some((file) => file.id === job.image.id)
+        : draft.images.some((image) => image.id === job.image.id);
+    if (!found) {
       continue;
     }
     const draftSession = store.draftThreadsByThreadKey[key];
@@ -128,9 +132,12 @@ function stampDraftFileUpload(job: DraftFileOwner, attachmentId: string): void {
   if (draftTarget === undefined) {
     return;
   }
-  useComposerDraftStore
-    .getState()
-    .setFileUpload(draftTarget, job.image.id, job.environmentId, attachmentId);
+  const store = useComposerDraftStore.getState();
+  if (job.image.type === "file") {
+    store.setFileUpload(draftTarget, job.image.id, job.environmentId, attachmentId);
+  } else {
+    store.setImageUpload(draftTarget, job.image.id, job.environmentId, attachmentId);
+  }
 }
 
 function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string): void {
@@ -224,20 +231,29 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       stampDraftFileUpload(job, job.persistedAttachmentId);
       return job.persistedAttachmentId;
     }
-    if (verification.status === "missing" && !job.image.file && job.image.type === "file") {
+    if (verification.status === "missing" && !job.image.file) {
       const draftTarget = resolveCurrentFileDraftTarget(job);
-      if (
+      const markedMissing =
         draftTarget !== undefined &&
-        useComposerDraftStore
-          .getState()
-          .markFileUploadMissing(
-            draftTarget,
-            job.image.id,
-            job.environmentId,
-            job.persistedAttachmentId,
-          )
-      ) {
-        // The draft now shows the file as missing, so the composer has no upload to show.
+        (job.image.type === "file"
+          ? useComposerDraftStore
+              .getState()
+              .markFileUploadMissing(
+                draftTarget,
+                job.image.id,
+                job.environmentId,
+                job.persistedAttachmentId,
+              )
+          : useComposerDraftStore
+              .getState()
+              .markImageUploadMissing(
+                draftTarget,
+                job.image.id,
+                job.environmentId,
+                job.persistedAttachmentId,
+              ));
+      if (markedMissing) {
+        // The draft now shows the attachment as missing, so the composer has no upload to show.
         clearUploadState(job.image.id);
         return yield* attachmentUploadError(new Error(m(msg("Uploaded file expired."))));
       }
@@ -422,7 +438,6 @@ export function startAttachmentUpload(input: {
     ...(input.draftTarget !== undefined ? { draftTarget: input.draftTarget } : {}),
     ...(previous ? { previous } : {}),
     ...(!input.force &&
-    input.image.type === "file" &&
     input.image.uploadEnvironmentId === input.environmentId &&
     input.image.uploadedAttachmentId
       ? { persistedAttachmentId: input.image.uploadedAttachmentId }
@@ -665,7 +680,6 @@ export function releaseDraftAttachment(
   attachment: ComposerImageAttachment | ComposerFileAttachment,
 ): void {
   if (
-    attachment.type === "file" &&
     attachment.uploadedAttachmentId !== undefined &&
     attachment.uploadEnvironmentId !== undefined
   ) {

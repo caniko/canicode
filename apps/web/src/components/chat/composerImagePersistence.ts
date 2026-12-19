@@ -14,8 +14,19 @@ export async function serializeComposerImages(
   const staged = await Promise.all(
     images.map(async (image) => {
       try {
+        const existingDataUrl = existingPersistedById.get(image.id)?.dataUrl;
         const dataUrl =
-          existingPersistedById.get(image.id)?.dataUrl ?? (await readFileAsDataUrl(image.file));
+          existingDataUrl !== undefined
+            ? existingDataUrl
+            : image.file !== null
+              ? await readFileAsDataUrl(image.file)
+              : "";
+        if (
+          dataUrl.length === 0 &&
+          (image.uploadedAttachmentId === undefined || image.uploadEnvironmentId === undefined)
+        ) {
+          return undefined;
+        }
         return {
           id: image.id,
           name: image.name,
@@ -23,6 +34,12 @@ export async function serializeComposerImages(
           sizeBytes: image.sizeBytes,
           dataUrl,
           ...(image.source ? { source: image.source } : {}),
+          ...(image.uploadedAttachmentId !== undefined && image.uploadEnvironmentId !== undefined
+            ? {
+                attachmentId: image.uploadedAttachmentId,
+                environmentId: image.uploadEnvironmentId,
+              }
+            : {}),
         };
       } catch {
         return existingPersistedById.get(image.id);

@@ -792,6 +792,23 @@ export function useComposerStash(input: {
       const oversizedImageNames: string[] = [];
       const unreadableImageNames: string[] = [];
       for (const image of images) {
+        if (image.file === null) {
+          if (image.uploadedAttachmentId && image.uploadEnvironmentId) {
+            candidateAttachments.push({
+              id: image.id,
+              name: image.name,
+              mimeType: image.mimeType,
+              sizeBytes: image.sizeBytes,
+              dataUrl: "",
+              ...(image.source ? { source: image.source } : {}),
+              attachmentId: image.uploadedAttachmentId,
+              environmentId: image.uploadEnvironmentId,
+            });
+          } else {
+            unreadableImageNames.push(image.name);
+          }
+          continue;
+        }
         const result = await compressImageForStash(image.file);
         if (!result.ok) {
           (result.reason === "too-large" ? oversizedImageNames : unreadableImageNames).push(

@@ -56,6 +56,8 @@ import {
 export type DraftAttachment = PickedAttachment & {
   readonly id: string;
   readonly kind: "image" | "video" | "file";
+  readonly uploadedAttachmentId?: string;
+  readonly uploadEnvironmentId?: EnvironmentId;
   readonly normalizedUpload?: {
     readonly environmentId: EnvironmentId;
     readonly descriptor: ChatImageAttachment;
@@ -76,7 +78,25 @@ type UploadRequest = {
 };
 
 const EMPTY: ReadonlyArray<DraftAttachment> = [];
-const draftsAtom = Atom.make<Readonly<Record<string, Draft>>>({}).pipe(Atom.keepAlive);
+export const composerDraftAttachmentsAtom = Atom.make<Readonly<Record<string, Draft>>>({}).pipe(
+  Atom.keepAlive,
+);
+const draftsAtom = composerDraftAttachmentsAtom;
+
+export function setRemoteDraftAttachments(
+  key: string,
+  environmentId: EnvironmentId,
+  attachments: ReadonlyArray<DraftAttachment>,
+): void {
+  const current = appAtomRegistry.get(draftsAtom);
+  const next = { ...current };
+  if (attachments.length === 0) {
+    delete next[key];
+  } else {
+    next[key] = { environmentId, attachments };
+  }
+  appAtomRegistry.set(draftsAtom, next);
+}
 const draftAttachmentsAtom = Atom.family((key: string) =>
   Atom.map(draftsAtom, (drafts) => drafts[key]?.attachments ?? EMPTY),
 );
@@ -505,6 +525,28 @@ export function useAttachmentUploadStatuses() {
 const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   request: UploadRequest,
 ) {
+  if (
+    request.attachment.uploadedAttachmentId !== undefined &&
+    request.attachment.uploadEnvironmentId === request.environmentId
+  ) {
+    const verification = yield* verifyPersistedAttachmentUpload({
+      registry: appAtomRegistry,
+      createAssetUrl: assetEnvironment.createUrl,
+      environmentId: request.environmentId,
+      attachmentId: request.attachment.uploadedAttachmentId,
+    });
+    if (verification.status === "verified") {
+      return request.attachment.uploadedAttachmentId;
+    }
+    if (verification.status === "failed") {
+      return yield* attachmentUploadError(verification.error);
+    }
+    if (request.attachment.path === "") {
+      return yield* attachmentUploadError(
+        new Error(mNow(msg("This attachment is no longer available. Attach the file again."))),
+      );
+    }
+  }
   const queue = uploads();
   const key = uploadKey(request.environmentId, request.attachment.id);
   // An upload that finished earlier can outlive the server's pending-upload sweep.

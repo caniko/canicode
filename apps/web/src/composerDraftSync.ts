@@ -1,0 +1,722 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  type EnvironmentContextRecord,
+  type EnvironmentId,
+  type ResponseContextRecord,
+  type ScopedThreadRef,
+  type SyncedComposerDraftAttachment,
+  type SyncedComposerDraftKey,
+  type SyncedComposerDraftPayload,
+  type SyncedComposerDraftRecord,
+  type ThreadContextRecord,
+  existingThreadDraftKey,
+  newThreadDraftKey,
+} from "@t3tools/contracts";
+import {
+  parseScopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
+import {
+  type ComposerDraftSyncCoordinator,
+  type ComposerDraftSyncEnvironmentTarget,
+  createComposerDraftSyncCoordinator,
+} from "@t3tools/client-runtime/state/composer-draft-sync";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
+
+import {
+  type ComposerFileAttachment,
+  type ComposerImageAttachment,
+  type ComposerThreadDraftState,
+  type ComposerThreadTarget,
+  type DraftThreadState,
+  composerDraftHasUserContent,
+  isComposerDraftSyncSuppressed,
+  resolveComposerDraftKey,
+  runWithComposerDraftSyncSuppressed,
+  useComposerDraftStore,
+} from "./composerDraftStore";
+import { environmentCatalog } from "./connection/catalog";
+import {
+  asKnownContextRecord,
+  buildMessageContext,
+  previewAnnotationFromRecord,
+  reviewCommentFromRecord,
+  terminalContextDraftFromRecord,
+} from "./lib/composerContextRecords";
+import { randomUUID } from "./lib/utils";
+import { appAtomRegistry } from "./rpc/atomRegistry";
+import { readProject } from "./state/entities";
+import { environmentServerConfigsAtom, serverEnvironment } from "./state/server";
+import { environmentSession, sessionHasScope } from "./state/session";
+
+const QUEUED_RUN_EDIT_PREFIX = "queued-edit:";
+
+function isTransientDraftKey(key: string): boolean {
+  return key.startsWith(QUEUED_RUN_EDIT_PREFIX) || key.includes(":question-");
+}
+
+function serializeDraftAttachments(
+  draft: ComposerThreadDraftState,
+): ReadonlyArray<SyncedComposerDraftAttachment> {
+  const attachments: SyncedComposerDraftAttachment[] = [];
+  for (const image of draft.images) {
+    if (image.uploadedAttachmentId === undefined || image.uploadEnvironmentId === undefined) {
+      continue;
+    }
+    attachments.push({
+      id: image.id,
+      type: "image",
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+      attachmentId: image.uploadedAttachmentId,
+      environmentId: image.uploadEnvironmentId,
+      ...(image.source ? { source: image.source } : {}),
+    });
+  }
+  for (const file of draft.files) {
+    if (file.uploadedAttachmentId === undefined || file.uploadEnvironmentId === undefined) {
+      continue;
+    }
+    attachments.push({
+      id: file.id,
+      type: "file",
+      name: file.name,
+      mimeType: file.mimeType,
+      sizeBytes: file.sizeBytes,
+      attachmentId: file.uploadedAttachmentId,
+      environmentId: file.uploadEnvironmentId,
+      ...(file.source ? { source: file.source } : {}),
+    });
+  }
+  return attachments;
+}
+
+function serializeWebDraftPayload(
+  key: string,
+  draft: ComposerThreadDraftState,
+  session: DraftThreadState | undefined,
+): {
+  readonly draftKey: SyncedComposerDraftKey;
+  readonly kind: "thread" | "new";
+  readonly environmentId: EnvironmentId;
+  readonly threadId: DraftThreadState["threadId"];
+  readonly payload: SyncedComposerDraftPayload;
+} | null {
+  if (isTransientDraftKey(key) || !composerDraftHasUserContent(draft)) {
+    return null;
+  }
+
+  const context = buildMessageContext({
+    terminalContexts: draft.terminalContexts,
+    reviewComments: draft.reviewComments,
+    previewAnnotations: draft.previewAnnotations,
+    threadContexts: draft.threadContexts,
+    environmentContexts: draft.environmentContexts,
+    replyTo: draft.replyTo,
+  });
+  const activeModelSelection =
+    draft.activeProvider !== null
+      ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
+      : null;
+  const commonFields = {
+    prompt: draft.prompt,
+    attachments: [...serializeDraftAttachments(draft)],
+    ...(context !== undefined ? { context } : {}),
+    ...(activeModelSelection !== null ? { modelSelection: activeModelSelection } : {}),
+    ...(draft.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
+    ...(draft.runtimeMode !== null ? { runtimeMode: draft.runtimeMode } : {}),
+    ...(draft.interactionMode !== null ? { interactionMode: draft.interactionMode } : {}),
+  };
+
+  if (session !== undefined) {
+    if (session.promotedTo != null) return null;
+    const project = readProject(scopeProjectRef(session.environmentId, session.projectId));
+    const repositoryKey = project?.repositoryIdentity?.canonicalKey;
+    return {
+      draftKey: newThreadDraftKey(key),
+      kind: "new",
+      environmentId: session.environmentId,
+      threadId: session.threadId,
+      payload: {
+        kind: "new",
+        newTarget: {
+          draftId: key,
+          threadId: session.threadId,
+          environmentId: session.environmentId,
+          projectId: session.projectId,
+          logicalProjectKey: session.logicalProjectKey,
+          ...(repositoryKey !== undefined ? { repositoryKey } : {}),
+          createdAt: session.createdAt,
+          ...(session.environmentSelection !== undefined
+            ? { environmentSelection: session.environmentSelection }
+            : {}),
+          ...(session.loadBalancedEnvironmentId !== undefined
+            ? { loadBalancedEnvironmentId: session.loadBalancedEnvironmentId }
+            : {}),
+          envMode: session.envMode,
+          branch: session.branch,
+          worktreePath: session.worktreePath,
+          startFromOrigin: session.startFromOrigin,
+          ...(session.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
+          ...(session.checkoutPullRequest !== undefined
+            ? { checkoutPullRequest: session.checkoutPullRequest }
+            : {}),
+          ...(session.worktreeRepositories !== undefined
+            ? { worktreeRepositories: [...session.worktreeRepositories] }
+            : {}),
+        },
+        ...commonFields,
+      },
+    };
+  }
+
+  const ref = parseScopedThreadKey(key);
+  if (ref === null) return null;
+  return {
+    draftKey: existingThreadDraftKey(ref.environmentId, ref.threadId),
+    kind: "thread",
+    environmentId: ref.environmentId,
+    threadId: ref.threadId,
+    payload: {
+      kind: "thread",
+      threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
+      ...commonFields,
+    },
+  };
+}
+
+function hydrateWebDraftState(
+  record: SyncedComposerDraftRecord,
+  existing: ComposerThreadDraftState | undefined,
+): ComposerThreadDraftState | null {
+  const payload = record.payload;
+  if (payload === null) return null;
+
+  const existingImagesById = new Map((existing?.images ?? []).map((img) => [img.id, img] as const));
+  const existingFilesById = new Map(
+    (existing?.files ?? []).map((file) => [file.id, file] as const),
+  );
+  const syncedImageIds = new Set<string>();
+  const syncedFileIds = new Set<string>();
+  const images: ComposerImageAttachment[] = [];
+  const files: ComposerFileAttachment[] = [];
+
+  for (const attachment of payload.attachments) {
+    if (attachment.type === "image") {
+      syncedImageIds.add(attachment.id);
+      const local = existingImagesById.get(attachment.id);
+      const source =
+        attachment.source && "kind" in attachment.source && attachment.source.kind === "snap-shot"
+          ? attachment.source
+          : local?.source;
+      images.push({
+        type: "image",
+        id: attachment.id,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+        previewUrl: local?.previewUrl ?? "",
+        file: local?.file ?? null,
+        uploadedAttachmentId: attachment.attachmentId,
+        uploadEnvironmentId: attachment.environmentId,
+        ...(source ? { source } : {}),
+      });
+    } else {
+      syncedFileIds.add(attachment.id);
+      const local = existingFilesById.get(attachment.id);
+      const source =
+        attachment.source && "_tag" in attachment.source ? attachment.source : local?.source;
+      files.push({
+        type: "file",
+        id: attachment.id,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+        file: local?.file ?? null,
+        uploadedAttachmentId: attachment.attachmentId,
+        uploadEnvironmentId: attachment.environmentId,
+        ...(source ? { source } : {}),
+      });
+    }
+  }
+
+  // Retain local attachments that are still uploading on this browser so remote text edits don't drop them.
+  for (const localImage of existing?.images ?? []) {
+    if (
+      !syncedImageIds.has(localImage.id) &&
+      localImage.file !== null &&
+      localImage.uploadedAttachmentId === undefined
+    ) {
+      images.push(localImage);
+    }
+  }
+  for (const localFile of existing?.files ?? []) {
+    if (
+      !syncedFileIds.has(localFile.id) &&
+      localFile.file !== null &&
+      localFile.uploadedAttachmentId === undefined
+    ) {
+      files.push(localFile);
+    }
+  }
+
+  const terminalContexts = [];
+  const reviewComments = [];
+  const previewAnnotations = [];
+  const threadContexts: ThreadContextRecord[] = [];
+  const environmentContexts: EnvironmentContextRecord[] = [];
+  let replyTo: ResponseContextRecord | null = null;
+
+  for (const rawRecord of payload.context?.records ?? []) {
+    const known = asKnownContextRecord(rawRecord);
+    if (!known) continue;
+    switch (known.kind) {
+      case "terminal":
+        terminalContexts.push(terminalContextDraftFromRecord(known, record.threadId));
+        break;
+      case "review-comment":
+        reviewComments.push(reviewCommentFromRecord(known));
+        break;
+      case "preview-annotation":
+        previewAnnotations.push(previewAnnotationFromRecord(known));
+        break;
+      case "thread":
+        threadContexts.push(known);
+        break;
+      case "environment":
+        environmentContexts.push(known);
+        break;
+      case "response":
+        replyTo = known;
+        break;
+      default:
+        break;
+    }
+  }
+
+  const modelSelectionByProvider = { ...existing?.modelSelectionByProvider };
+  let activeProvider = existing?.activeProvider ?? null;
+  if (payload.modelSelection !== undefined && payload.modelSelection !== null) {
+    modelSelectionByProvider[payload.modelSelection.instanceId] = payload.modelSelection;
+    activeProvider = payload.modelSelection.instanceId;
+  }
+
+  return {
+    prompt: payload.prompt,
+    images,
+    files,
+    nonPersistedImageIds: existing?.nonPersistedImageIds ?? [],
+    persistedAttachments: (existing?.persistedAttachments ?? []).filter((attachment) =>
+      images.some((img) => img.id === attachment.id),
+    ),
+    terminalContexts,
+    previewAnnotations,
+    reviewComments,
+    threadContexts,
+    environmentContexts,
+    replyTo,
+    modelSelectionByProvider,
+    activeProvider,
+    ...(payload.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
+    runtimeMode: payload.runtimeMode ?? existing?.runtimeMode ?? null,
+    interactionMode: payload.interactionMode ?? existing?.interactionMode ?? null,
+  };
+}
+
+function hydrateWebDraftSession(record: SyncedComposerDraftRecord): DraftThreadState | null {
+  const target = record.payload?.newTarget;
+  if (target === undefined) return null;
+  return {
+    threadId: target.threadId,
+    environmentId: target.environmentId,
+    projectId: target.projectId,
+    logicalProjectKey: target.logicalProjectKey ?? `${target.environmentId}:${target.projectId}`,
+    ...(target.environmentSelection !== undefined
+      ? { environmentSelection: target.environmentSelection }
+      : {}),
+    ...(target.loadBalancedEnvironmentId !== undefined
+      ? { loadBalancedEnvironmentId: target.loadBalancedEnvironmentId }
+      : {}),
+    createdAt: target.createdAt,
+    runtimeMode: record.payload?.runtimeMode ?? "full-access",
+    interactionMode: record.payload?.interactionMode ?? "default",
+    branch: target.branch,
+    worktreePath: target.worktreePath,
+    envMode: target.envMode,
+    startFromOrigin: target.startFromOrigin,
+    ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
+    ...(target.checkoutPullRequest !== undefined
+      ? { checkoutPullRequest: target.checkoutPullRequest }
+      : {}),
+    ...(target.worktreeRepositories !== undefined
+      ? { worktreeRepositories: target.worktreeRepositories }
+      : {}),
+    promotedTo: null,
+  };
+}
+
+export function applyRemoteComposerDraftRecordsToWebStore(
+  records: ReadonlyArray<SyncedComposerDraftRecord>,
+): void {
+  if (records.length === 0) return;
+  runWithComposerDraftSyncSuppressed(() => {
+    useComposerDraftStore.setState((state) => {
+      let draftsByThreadKey = state.draftsByThreadKey;
+      let draftThreadsByThreadKey = state.draftThreadsByThreadKey;
+      let logicalProjectDraftThreadKeyByLogicalProjectKey =
+        state.logicalProjectDraftThreadKeyByLogicalProjectKey;
+      let promotedDraftRedirects = state.promotedDraftRedirects;
+      let changed = false;
+
+      const ensureDraftsCopy = () => {
+        if (draftsByThreadKey === state.draftsByThreadKey) {
+          draftsByThreadKey = { ...state.draftsByThreadKey };
+        }
+        changed = true;
+      };
+      const ensureSessionsCopy = () => {
+        if (draftThreadsByThreadKey === state.draftThreadsByThreadKey) {
+          draftThreadsByThreadKey = { ...state.draftThreadsByThreadKey };
+        }
+        changed = true;
+      };
+      const ensureLogicalCopy = () => {
+        if (
+          logicalProjectDraftThreadKeyByLogicalProjectKey ===
+          state.logicalProjectDraftThreadKeyByLogicalProjectKey
+        ) {
+          logicalProjectDraftThreadKeyByLogicalProjectKey = {
+            ...state.logicalProjectDraftThreadKeyByLogicalProjectKey,
+          };
+        }
+        changed = true;
+      };
+      const ensureRedirectsCopy = () => {
+        if (promotedDraftRedirects === state.promotedDraftRedirects) {
+          promotedDraftRedirects = { ...state.promotedDraftRedirects };
+        }
+        changed = true;
+      };
+
+      for (const record of records) {
+        if (record.kind === "new") {
+          const draftId = record.draftKey.startsWith("new:")
+            ? record.draftKey.slice("new:".length)
+            : record.draftKey;
+          if (record.deletedAtMs !== null) {
+            if (draftId in draftsByThreadKey) {
+              ensureDraftsCopy();
+              delete draftsByThreadKey[draftId];
+            }
+            if (draftId in draftThreadsByThreadKey) {
+              ensureSessionsCopy();
+              delete draftThreadsByThreadKey[draftId];
+            }
+            for (const [logicalKey, mappedDraftId] of Object.entries(
+              logicalProjectDraftThreadKeyByLogicalProjectKey,
+            )) {
+              if (mappedDraftId === draftId) {
+                ensureLogicalCopy();
+                delete logicalProjectDraftThreadKeyByLogicalProjectKey[logicalKey];
+              }
+            }
+            if (record.deletedReason === "executed" && record.promotedTo != null) {
+              ensureRedirectsCopy();
+              promotedDraftRedirects[draftId] = record.promotedTo;
+            }
+            continue;
+          }
+
+          const nextSession = hydrateWebDraftSession(record);
+          const nextDraft = hydrateWebDraftState(record, draftsByThreadKey[draftId]);
+          if (nextSession === null || nextDraft === null) continue;
+          if (!Equal.equals(draftThreadsByThreadKey[draftId], nextSession)) {
+            ensureSessionsCopy();
+            draftThreadsByThreadKey[draftId] = nextSession;
+          }
+          if (!Equal.equals(draftsByThreadKey[draftId], nextDraft)) {
+            ensureDraftsCopy();
+            draftsByThreadKey[draftId] = nextDraft;
+          }
+          if (!(nextSession.logicalProjectKey in logicalProjectDraftThreadKeyByLogicalProjectKey)) {
+            ensureLogicalCopy();
+            logicalProjectDraftThreadKeyByLogicalProjectKey[nextSession.logicalProjectKey] =
+              draftId;
+          }
+          continue;
+        }
+
+        const threadKey = scopedThreadKey(scopeThreadRef(record.environmentId, record.threadId));
+        if (record.deletedAtMs !== null) {
+          if (threadKey in draftsByThreadKey) {
+            ensureDraftsCopy();
+            delete draftsByThreadKey[threadKey];
+          }
+          continue;
+        }
+        const nextDraft = hydrateWebDraftState(record, draftsByThreadKey[threadKey]);
+        if (nextDraft !== null && !Equal.equals(draftsByThreadKey[threadKey], nextDraft)) {
+          ensureDraftsCopy();
+          draftsByThreadKey[threadKey] = nextDraft;
+        }
+      }
+
+      if (!changed) return state;
+      return {
+        draftsByThreadKey,
+        draftThreadsByThreadKey,
+        logicalProjectDraftThreadKeyByLogicalProjectKey,
+        promotedDraftRedirects,
+      };
+    });
+  });
+}
+
+const webComposerDraftSyncTargetsAtom = Atom.make((get) => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  const configs = get(environmentServerConfigsAtom);
+  const targets: ComposerDraftSyncEnvironmentTarget[] = [];
+  for (const environmentId of catalog.entries.keys()) {
+    const connState = AsyncResult.value(get(environmentCatalog.stateAtom(environmentId)));
+    if (Option.isNone(connState) || connState.value.phase !== "connected") continue;
+    const config = configs.get(environmentId);
+    if (config?.environment.capabilities.composerDraftSync !== true) continue;
+    const session = get(environmentSession.sessionStateAtom(environmentId));
+    const canRead = sessionHasScope(session, AuthOrchestrationReadScope);
+    const canOperate = sessionHasScope(session, AuthOrchestrationOperateScope);
+    if (!canRead && !canOperate) continue;
+    targets.push({ environmentId, canRead, canOperate });
+  }
+  return targets;
+}).pipe(Atom.withLabel("web-composer-draft-sync-targets"));
+
+let activeCoordinator: ComposerDraftSyncCoordinator | null = null;
+const knownActiveByWebKey = new Map<
+  string,
+  {
+    readonly draftKey: SyncedComposerDraftKey;
+    readonly kind: "thread" | "new";
+    readonly environmentId: EnvironmentId;
+    readonly threadId: DraftThreadState["threadId"];
+    readonly payload: SyncedComposerDraftPayload;
+  }
+>();
+const recentlyExecutedKeys = new Set<SyncedComposerDraftKey>();
+
+function snapshotWebStoreDrafts() {
+  const state = useComposerDraftStore.getState();
+  const entries = new Map<
+    string,
+    {
+      readonly draftKey: SyncedComposerDraftKey;
+      readonly kind: "thread" | "new";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: DraftThreadState["threadId"];
+      readonly payload: SyncedComposerDraftPayload;
+    }
+  >();
+  for (const [key, draft] of Object.entries(state.draftsByThreadKey)) {
+    const serialized = serializeWebDraftPayload(key, draft, state.draftThreadsByThreadKey[key]);
+    if (serialized !== null) {
+      entries.set(key, serialized);
+    }
+  }
+  return entries;
+}
+
+function handleLocalWebStoreChange(): void {
+  const coordinator = activeCoordinator;
+  if (coordinator === null || isComposerDraftSyncSuppressed()) {
+    return;
+  }
+  const current = snapshotWebStoreDrafts();
+
+  for (const [webKey, next] of current) {
+    const prev = knownActiveByWebKey.get(webKey);
+    if (
+      prev !== undefined &&
+      prev.draftKey === next.draftKey &&
+      prev.environmentId === next.environmentId &&
+      prev.threadId === next.threadId &&
+      Equal.equals(prev.payload, next.payload)
+    ) {
+      continue;
+    }
+    knownActiveByWebKey.set(webKey, next);
+    recentlyExecutedKeys.delete(next.draftKey);
+    coordinator.publishLocalEdit({
+      draftKey: next.draftKey,
+      kind: next.kind,
+      environmentId: next.environmentId,
+      threadId: next.threadId,
+      payload: next.payload,
+    });
+  }
+
+  for (const [webKey, prev] of Array.from(knownActiveByWebKey.entries())) {
+    if (current.has(webKey)) continue;
+    knownActiveByWebKey.delete(webKey);
+    if (recentlyExecutedKeys.delete(prev.draftKey)) {
+      continue;
+    }
+    coordinator.publishLocalTombstone({
+      draftKey: prev.draftKey,
+      kind: prev.kind,
+      environmentId: prev.environmentId,
+      threadId: prev.threadId,
+      reason: "deleted",
+    });
+  }
+}
+
+export function notifyComposerDraftExecuted(
+  target: ComposerThreadTarget,
+  promotedTo?: ScopedThreadRef | null,
+): void {
+  const coordinator = activeCoordinator;
+  if (coordinator === null) return;
+  const state = useComposerDraftStore.getState();
+  const webKey = resolveComposerDraftKey(state, target);
+  if (webKey === null || isTransientDraftKey(webKey)) return;
+
+  const prev = knownActiveByWebKey.get(webKey);
+  if (prev !== undefined) {
+    knownActiveByWebKey.delete(webKey);
+    recentlyExecutedKeys.add(prev.draftKey);
+    coordinator.publishLocalTombstone({
+      draftKey: prev.draftKey,
+      kind: prev.kind,
+      environmentId: prev.environmentId,
+      threadId: prev.threadId,
+      reason: "executed",
+      ...(promotedTo !== undefined && promotedTo !== null ? { promotedTo } : {}),
+    });
+    return;
+  }
+
+  const session = state.draftThreadsByThreadKey[webKey];
+  if (session !== undefined) {
+    const draftKey = newThreadDraftKey(webKey);
+    recentlyExecutedKeys.add(draftKey);
+    coordinator.publishLocalTombstone({
+      draftKey,
+      kind: "new",
+      environmentId: session.environmentId,
+      threadId: session.threadId,
+      reason: "executed",
+      ...(promotedTo !== undefined && promotedTo !== null ? { promotedTo } : {}),
+    });
+    return;
+  }
+
+  const ref = parseScopedThreadKey(webKey);
+  if (ref !== null) {
+    const draftKey = existingThreadDraftKey(ref.environmentId, ref.threadId);
+    recentlyExecutedKeys.add(draftKey);
+    coordinator.publishLocalTombstone({
+      draftKey,
+      kind: "thread",
+      environmentId: ref.environmentId,
+      threadId: ref.threadId,
+      reason: "executed",
+    });
+  }
+}
+
+export function forgetSyncedComposerDraftEnvironment(environmentId: EnvironmentId): void {
+  activeCoordinator?.forgetEnvironment(environmentId);
+  for (const [webKey, entry] of Array.from(knownActiveByWebKey.entries())) {
+    if (entry.environmentId === environmentId) {
+      knownActiveByWebKey.delete(webKey);
+    }
+  }
+}
+
+export function startComposerDraftSync(): () => void {
+  const originClientId = `web:${randomUUID()}`;
+  const coordinator = createComposerDraftSyncCoordinator({
+    registry: appAtomRegistry,
+    originClientId,
+    targetsAtom: webComposerDraftSyncTargetsAtom,
+    draftsLiveAtom: (environmentId) =>
+      serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
+    syncEnvironment: async (environmentId, input) => {
+      const result = await runAtomCommand(appAtomRegistry, serverEnvironment.syncComposerDrafts, {
+        environmentId,
+        input,
+      });
+      return result._tag === "Success" ? result.value : null;
+    },
+    onRemoteRecords: (records) => {
+      applyRemoteComposerDraftRecordsToWebStore(records);
+      // Sync local tracking map so remote-applied records are recognized if later deleted locally.
+      const snapshot = snapshotWebStoreDrafts();
+      knownActiveByWebKey.clear();
+      for (const [k, v] of snapshot) {
+        knownActiveByWebKey.set(k, v);
+      }
+    },
+  });
+  activeCoordinator = coordinator;
+
+  // Seed pre-existing local drafts so drafts written offline or pre-upgrade sync once connected.
+  const initialSnapshot = snapshotWebStoreDrafts();
+  const seedNow = Date.now();
+  const seedRecords: SyncedComposerDraftRecord[] = [];
+  for (const [webKey, entry] of initialSnapshot) {
+    knownActiveByWebKey.set(webKey, entry);
+    seedRecords.push({
+      draftKey: entry.draftKey,
+      kind: entry.kind,
+      environmentId: entry.environmentId,
+      threadId: entry.threadId,
+      updatedAtMs: seedNow,
+      originClientId,
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: entry.payload,
+    });
+  }
+  if (seedRecords.length > 0) {
+    coordinator.seedLocal(seedRecords);
+  }
+
+  const unsubscribeStore = useComposerDraftStore.subscribe(handleLocalWebStoreChange);
+  const handleVisibility = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      coordinator.flushNow();
+    }
+  };
+  const handleBeforeUnload = () => {
+    coordinator.flushNow();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibility);
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", handleBeforeUnload);
+  }
+
+  return () => {
+    unsubscribeStore();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibility);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    }
+    coordinator.dispose();
+    if (activeCoordinator === coordinator) {
+      activeCoordinator = null;
+    }
+    knownActiveByWebKey.clear();
+    recentlyExecutedKeys.clear();
+  };
+}
