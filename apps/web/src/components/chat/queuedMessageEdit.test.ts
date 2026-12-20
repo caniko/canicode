@@ -1,4 +1,5 @@
 import {
+  type ChatAttachment,
   EnvironmentId,
   MessageId,
   ProviderInstanceId,
@@ -189,5 +190,41 @@ describe("queued message file edits", () => {
     expect(store.getComposerDraft(threadTarget)?.prompt).toBe("Separate draft");
     expect(store.getComposerDraft(editTarget)).toBeNull();
     expect(readAttachmentUpload(file.id)).toBeUndefined();
+  });
+
+  it("reuses uploaded image references when saving a queued edit with a reference-only image", async () => {
+    const uploadedImage: ChatAttachment = {
+      type: "image",
+      id: "pending-img-1",
+      name: "synced.png",
+      mimeType: "image/png",
+      sizeBytes: 256,
+    };
+    const result = await prepareQueuedEditAttachments({
+      existingAttachments: [],
+      images: [
+        {
+          type: "image",
+          id: "local-img-1",
+          name: "synced.png",
+          mimeType: "image/png",
+          sizeBytes: 256,
+          previewUrl: "",
+          file: null,
+          uploadedAttachmentId: "pending-img-1",
+          uploadEnvironmentId: environmentId,
+        },
+      ],
+      files: [],
+      uploadFiles: async () => [],
+      uploadImages: async (images) => {
+        expect(images.map((image) => image.id)).toEqual(["local-img-1"]);
+        return [uploadedImage];
+      },
+      readImage: async () => {
+        throw new Error("readImage should not be called for uploaded references");
+      },
+    });
+    expect(result).toEqual([uploadedImage]);
   });
 });

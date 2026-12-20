@@ -154,6 +154,7 @@ vi.mock("./threadList.ts", async () => {
 import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
 import {
   clearComposerDraft,
+  clearComposerDraftsForEnvironment,
   composerDraftsAtom,
   hasNewerSyncedComposerDraftRevision,
   isNitroComposerDraftSyncSuppressed,
@@ -1515,5 +1516,87 @@ describe("mobile-nitro composer draft sync", () => {
     } finally {
       stop();
     }
+  });
+
+  it("clears synced new-chat drafts and local drafts when an environment is removed", async () => {
+    const envRemoved = EnvironmentId.make("env-removed");
+    const envKept = EnvironmentId.make("env-kept");
+    const projectA = ProjectId.make("proj-a");
+    const removedThread = ThreadId.make("thread-removed");
+    const keptThread = ThreadId.make("thread-kept");
+
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey: newThreadDraftKey("draft-removed"),
+        kind: "new",
+        environmentId: envRemoved,
+        threadId: removedThread,
+        updatedAtMs: 1_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-removed",
+            threadId: removedThread,
+            environmentId: envRemoved,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Draft on removed environment",
+          attachments: [],
+        },
+      },
+      {
+        draftKey: newThreadDraftKey("draft-kept"),
+        kind: "new",
+        environmentId: envKept,
+        threadId: keptThread,
+        updatedAtMs: 1_100,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-kept",
+            threadId: keptThread,
+            environmentId: envKept,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Draft on kept environment",
+          attachments: [],
+        },
+      },
+    ]);
+    const removedSynced = appAtomRegistry
+      .get(syncedNewChatDraftsAtom)
+      .find((draft) => draft.draftId === "draft-removed");
+    expect(removedSynced).toBeDefined();
+    openSyncedNewChatDraft(removedSynced!);
+    expect(appAtomRegistry.get(newChatDraftAtom)?.environmentId).toBe(envRemoved);
+
+    await clearComposerDraftsForEnvironment(envRemoved);
+
+    const remainingIds = appAtomRegistry.get(syncedNewChatDraftsAtom).map((draft) => draft.draftId);
+    expect(remainingIds).not.toContain("draft-removed");
+    expect(remainingIds).toContain("draft-kept");
+    expect(appAtomRegistry.get(newChatDraftAtom)).toBeNull();
+    expect(
+      appAtomRegistry.get(composerDraftsAtom).drafts[
+        scopedThreadKey(scopeThreadRef(envRemoved, removedThread))
+      ],
+    ).toBeUndefined();
+    expect(mockNitroState.syncCalls).toEqual([]);
   });
 });

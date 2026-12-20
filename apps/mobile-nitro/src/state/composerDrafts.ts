@@ -2,10 +2,12 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
+  type EnvironmentId,
   OrchestrationMessageContext,
   SyncedComposerDraftPayload,
   SyncedNewThreadDraftTarget,
 } from "@t3tools/contracts";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Equal from "effect/Equal";
 import { Atom } from "effect/reactivity";
@@ -90,6 +92,18 @@ export function onRemoteComposerDraftApplied(listener: RemoteComposerDraftListen
   remoteDraftListeners.add(listener);
   return () => {
     remoteDraftListeners.delete(listener);
+  };
+}
+
+type EnvironmentDraftCleanupListener = (environmentId: EnvironmentId) => void | Promise<void>;
+const environmentCleanupListeners = new Set<EnvironmentDraftCleanupListener>();
+
+export function onComposerDraftEnvironmentCleared(
+  listener: EnvironmentDraftCleanupListener,
+): () => void {
+  environmentCleanupListeners.add(listener);
+  return () => {
+    environmentCleanupListeners.delete(listener);
   };
 }
 
@@ -223,51 +237,102 @@ function load() {
   return loading;
 }
 
+function persistCurrentDrafts(): Promise<void> {
+  const drafts = Object.fromEntries(
+    Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
+      isQueuedEditDraftKey(key) ||
+      (draft.text.trim() === "" &&
+        draft.records.length === 0 &&
+        draft.newTarget === undefined &&
+        (draft.syncPayload === undefined ||
+          (draft.syncPayload.attachments.length === 0 &&
+            (draft.syncPayload.context?.records.length ?? 0) === 0)))
+        ? []
+        : [
+            [
+              key,
+              {
+                text: draft.text,
+                ...(draft.records.length > 0
+                  ? { context: { version: 1 as const, records: draft.records } }
+                  : {}),
+                ...(draft.syncUpdatedAtMs !== undefined
+                  ? { syncUpdatedAtMs: draft.syncUpdatedAtMs }
+                  : {}),
+                ...(draft.syncOriginClientId !== undefined
+                  ? { syncOriginClientId: draft.syncOriginClientId }
+                  : {}),
+                ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
+                ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
+              },
+            ] as const,
+          ],
+    ),
+  );
+  return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
+}
+
 function scheduleSave() {
   clearTimeout(timer);
   timer = setTimeout(() => {
     // After the read, so a save never drops drafts the file holds.
     writes = writes
       .then(load)
-      .then(() => {
-        const drafts = Object.fromEntries(
-          Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
-            isQueuedEditDraftKey(key) ||
-            (draft.text.trim() === "" &&
-              draft.records.length === 0 &&
-              draft.newTarget === undefined &&
-              (draft.syncPayload === undefined ||
-                (draft.syncPayload.attachments.length === 0 &&
-                  (draft.syncPayload.context?.records.length ?? 0) === 0)))
-              ? []
-              : [
-                  [
-                    key,
-                    {
-                      text: draft.text,
-                      ...(draft.records.length > 0
-                        ? { context: { version: 1 as const, records: draft.records } }
-                        : {}),
-                      ...(draft.syncUpdatedAtMs !== undefined
-                        ? { syncUpdatedAtMs: draft.syncUpdatedAtMs }
-                        : {}),
-                      ...(draft.syncOriginClientId !== undefined
-                        ? { syncOriginClientId: draft.syncOriginClientId }
-                        : {}),
-                      ...(draft.syncPayload !== undefined
-                        ? { syncPayload: draft.syncPayload }
-                        : {}),
-                      ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
-                    },
-                  ] as const,
-                ],
-          ),
-        );
-        return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
-      })
+      .then(persistCurrentDrafts)
       // A failed write leaves the draft in memory; the next edit writes again.
       .catch(() => undefined);
   }, SAVE_DELAY_MS);
+}
+
+function removeDraftsForEnvironmentFromAtom(environmentId: EnvironmentId): void {
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(state);
+    let nextDrafts: Record<string, ComposerDraft> | null = null;
+    const removedKeys: string[] = [];
+    const queuedPrefix = `${QUEUED_EDIT_PREFIX}${environmentId}:`;
+    for (const [key, draft] of Object.entries(current.drafts)) {
+      const matchesEnv =
+        draft.newTarget?.environmentId === environmentId ||
+        key.startsWith(queuedPrefix) ||
+        parseScopedThreadKey(key)?.environmentId === environmentId;
+      if (!matchesEnv) continue;
+      nextDrafts ??= { ...current.drafts };
+      delete nextDrafts[key];
+      removedKeys.push(key);
+    }
+    if (nextDrafts !== null) {
+      appAtomRegistry.set(state, { ...current, drafts: nextDrafts });
+      for (const key of removedKeys) {
+        for (const listener of remoteDraftListeners) {
+          listener(key, null);
+        }
+      }
+    }
+  });
+}
+
+export function clearComposerDraftsForEnvironment(environmentId: EnvironmentId): Promise<void> {
+  clearTimeout(timer);
+  const listenerPromises: Array<Promise<void>> = [];
+  for (const listener of environmentCleanupListeners) {
+    try {
+      const result = listener(environmentId);
+      if (result instanceof Promise) {
+        listenerPromises.push(result.catch(() => undefined));
+      }
+    } catch {
+      // Isolate cleanup listener failures so persisted drafts still clear.
+    }
+  }
+  removeDraftsForEnvironmentFromAtom(environmentId);
+  writes = writes
+    .then(load)
+    .then(() => {
+      removeDraftsForEnvironmentFromAtom(environmentId);
+      return persistCurrentDrafts();
+    })
+    .catch(() => undefined);
+  return Promise.all([...listenerPromises, writes]).then(() => undefined);
 }
 
 function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft) {

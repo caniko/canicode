@@ -51,6 +51,7 @@ import {
   freshSessionRevisionAtom,
   isNitroComposerDraftSyncSuppressed,
   isQueuedEditDraftKey,
+  onComposerDraftEnvironmentCleared,
   runWithNitroComposerDraftSyncSuppressed,
   setFreshSessionPending,
   stampNitroComposerDraftSyncRevision,
@@ -1229,6 +1230,73 @@ export function hydratePersistedNitroSyncPayloads(): void {
     }
   });
 }
+
+export async function forgetSyncedNitroComposerDraftEnvironment(
+  environmentId: EnvironmentId,
+): Promise<void> {
+  activeCoordinator?.forgetEnvironment(environmentId);
+  for (const [draftKey, entry] of Array.from(knownActiveByDraftKey.entries())) {
+    if (entry.environmentId === environmentId) {
+      knownActiveByDraftKey.delete(draftKey);
+    }
+  }
+  let newDraftsChanged = false;
+  for (const [draftId, entry] of Array.from(syncedNewDraftsById.entries())) {
+    if (entry.environmentId === environmentId) {
+      syncedNewDraftsById.delete(draftId);
+      newDraftsChanged = true;
+    }
+  }
+  if (newDraftsChanged) {
+    publishSyncedNewDraftsAtom();
+  }
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const activeNew = appAtomRegistry.get(newChatDraftAtom);
+    if (activeNew !== null && activeNew.environmentId === environmentId) {
+      appAtomRegistry.set(newChatDraftAtom, null);
+    }
+    const keysToClear = new Map<
+      string,
+      { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
+    >();
+    const drafts = appAtomRegistry.get(composerDraftsAtom).drafts;
+    for (const [key, draft] of Object.entries(drafts)) {
+      if (draft.newTarget?.environmentId === environmentId) {
+        keysToClear.set(key, {
+          environmentId,
+          threadId: draft.newTarget.threadId,
+        });
+        continue;
+      }
+      const ref = parseScopedThreadKey(key);
+      if (ref !== null && ref.environmentId === environmentId) {
+        keysToClear.set(key, ref);
+      }
+    }
+    for (const key of Object.keys(appAtomRegistry.get(composerDraftAttachmentsAtom))) {
+      const ref = parseScopedThreadKey(key);
+      if (ref !== null && ref.environmentId === environmentId) {
+        keysToClear.set(key, ref);
+      }
+    }
+    for (const [key, ref] of keysToClear) {
+      clearRemoteNitroAttachments(key, ref.environmentId);
+      applyRemoteComposerSettings(ref, {});
+      setRemoteReviewComments(ref, []);
+      setFreshSessionPending(key, false);
+    }
+  });
+  if (activeCoordinator === null) {
+    const persisted = await loadNitroPendingTombstones();
+    const remaining = persisted.filter((record) => record.environmentId !== environmentId);
+    if (remaining.length !== persisted.length) {
+      saveNitroPendingTombstones(remaining);
+      await nitroPendingTombstonesWriteChain;
+    }
+  }
+}
+
+onComposerDraftEnvironmentCleared(forgetSyncedNitroComposerDraftEnvironment);
 
 export function startComposerDraftSync(): () => void {
   const originClientId = `mobile-nitro:${randomUUID()}`;

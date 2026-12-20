@@ -300,6 +300,18 @@ export function runWithComposerDraftSyncSuppressed<T>(fn: () => T): T {
   }
 }
 
+type ComposerDraftEnvironmentCleanupListener = (environmentId: EnvironmentId) => void;
+const composerDraftEnvironmentCleanupListeners = new Set<ComposerDraftEnvironmentCleanupListener>();
+
+export function onComposerDraftEnvironmentCleared(
+  listener: ComposerDraftEnvironmentCleanupListener,
+): () => void {
+  composerDraftEnvironmentCleanupListeners.add(listener);
+  return () => {
+    composerDraftEnvironmentCleanupListeners.delete(listener);
+  };
+}
+
 export function stampComposerDraftSyncRevision(
   threadKey: string,
   updatedAtMs: number,
@@ -5057,6 +5069,9 @@ export function clearBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef):
 }
 
 export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): void {
+  for (const listener of composerDraftEnvironmentCleanupListeners) {
+    listener(environmentId);
+  }
   runWithComposerDraftSyncSuppressed(() => {
     useComposerDraftStore.setState((state) => {
       const removedThreadKeys = new Set<string>();

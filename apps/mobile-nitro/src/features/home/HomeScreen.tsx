@@ -606,6 +606,7 @@ function ChatsContent() {
   }, [allPendingTasks, environmentFilter, projectRefs, searchQuery, threadListView]);
   const syncedDrafts = useMemo(() => {
     if (threadListView === "paperclip") return [];
+    const registeredEnvironmentIds = new Set(environments.map((entry) => entry.environmentId));
     const scopedProjectKeys =
       projectRefs === null
         ? null
@@ -613,12 +614,13 @@ function ChatsContent() {
     const foldedQuery = searchQuery.toLocaleLowerCase();
     return allSyncedDrafts.filter(
       (draft) =>
+        registeredEnvironmentIds.has(draft.environmentId) &&
         (environmentFilter === "all" || draft.environmentId === environmentFilter) &&
         (scopedProjectKeys === null ||
           scopedProjectKeys.has(`${draft.environmentId}:${draft.projectId}`)) &&
         (foldedQuery === "" || draft.prompt.toLocaleLowerCase().includes(foldedQuery)),
     );
-  }, [allSyncedDrafts, environmentFilter, projectRefs, searchQuery, threadListView]);
+  }, [allSyncedDrafts, environmentFilter, environments, projectRefs, searchQuery, threadListView]);
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
   const items = useMemo(
     () =>

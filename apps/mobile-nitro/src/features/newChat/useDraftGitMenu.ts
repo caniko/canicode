@@ -40,9 +40,11 @@ const NO_STATUS = Atom.make(AsyncResult.initial<VcsStatusResult | null>()).pipe(
 export function useDraftGitMenu(
   project: EnvironmentProject | null,
   navigation: StackNavigationProp<DetailRoutes>,
+  worktreePath?: string | null,
 ): HeaderMenu | null {
   const m = useMessages();
-  const cwd = project === null || project.workspaceRoot === "" ? null : project.workspaceRoot;
+  const effectiveCwd = worktreePath ?? project?.workspaceRoot ?? "";
+  const cwd = project === null || effectiveCwd === "" ? null : effectiveCwd;
   const environmentId = project?.environmentId ?? null;
   const status = AsyncResult.getOrElse(
     useAtomValue<AsyncResult.AsyncResult<VcsStatusResult | null, unknown>>(

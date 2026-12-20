@@ -162,14 +162,34 @@ export async function prepareQueuedEditAttachments(input: {
   readonly uploadFiles: (
     files: ReadonlyArray<ComposerFileAttachment>,
   ) => Promise<ReadonlyArray<ChatAttachment>>;
+  readonly uploadImages?: (
+    images: ReadonlyArray<ComposerImageAttachment>,
+  ) => Promise<ReadonlyArray<ChatAttachment>>;
   readonly readImage: (file: File) => Promise<string>;
 }) {
   const files = input.files.length === 0 ? [] : await input.uploadFiles(input.files);
   if (files.length !== input.files.length)
     throw new Error(m(msg("Retry or remove failed uploads before saving.")));
+  const uploadedImageRefs = input.images.filter(
+    (image) => image.file === null && image.uploadedAttachmentId !== undefined,
+  );
+  const resolvedUploadedImages = new Map<string, ChatAttachment>();
+  if (uploadedImageRefs.length > 0 && input.uploadImages !== undefined) {
+    const uploaded = await input.uploadImages(uploadedImageRefs);
+    if (uploaded.length !== uploadedImageRefs.length) {
+      throw new Error(m(msg("Retry or remove failed uploads before saving.")));
+    }
+    for (let index = 0; index < uploadedImageRefs.length; index += 1) {
+      resolvedUploadedImages.set(uploadedImageRefs[index]!.id, uploaded[index]!);
+    }
+  }
   const images = await Promise.all(
     input.images.map(async (image) => {
       if (image.file === null) {
+        const uploaded = resolvedUploadedImages.get(image.id);
+        if (uploaded !== undefined) {
+          return uploaded;
+        }
         throw new Error(
           m(
             msg`${{ name: image.name }} was not saved with this draft. Attach it again to send it.`,

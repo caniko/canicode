@@ -47,6 +47,7 @@ import {
   type DraftThreadState,
   composerDraftHasUserContent,
   isComposerDraftSyncSuppressed,
+  onComposerDraftEnvironmentCleared,
   resolveComposerDraftKey,
   runWithComposerDraftSyncSuppressed,
   useComposerDraftStore,
@@ -949,6 +950,8 @@ export function forgetSyncedComposerDraftEnvironment(environmentId: EnvironmentI
     }
   }
 }
+
+onComposerDraftEnvironmentCleared(forgetSyncedComposerDraftEnvironment);
 
 export function restorePersistedWebFreshSessionArms(): void {
   runWithComposerDraftSyncSuppressed(() => {
