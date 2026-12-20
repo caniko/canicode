@@ -513,6 +513,11 @@ export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly createdAt: string;
+  readonly logicalProjectKey?: string;
+  readonly repositoryKey?: string;
+  readonly environmentSelection?: "auto" | "manual";
+  readonly loadBalancedEnvironmentId?: EnvironmentId | null;
+  readonly checkoutPullRequest?: { readonly url: string; readonly branch: string };
 }
 
 export interface ComposerDraftContent {
@@ -565,6 +570,16 @@ const ComposerDraftProjectSchema = Schema.Struct({
   environmentId: EnvironmentIdSchema,
   projectId: ProjectIdSchema,
   createdAt: Schema.String,
+  logicalProjectKey: Schema.optional(Schema.String),
+  repositoryKey: Schema.optional(Schema.String),
+  environmentSelection: Schema.optional(Schema.Literals(["auto", "manual"])),
+  loadBalancedEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentIdSchema)),
+  checkoutPullRequest: Schema.optional(
+    Schema.Struct({
+      url: Schema.String,
+      branch: Schema.String,
+    }),
+  ),
 });
 
 // Recovery can exceed send limits; keep payloads reloadable and let send guards request trimming.

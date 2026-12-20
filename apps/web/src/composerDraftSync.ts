@@ -446,12 +446,14 @@ function hydrateWebDraftState(
           });
         });
 
-  const modelSelectionByProvider = { ...existing?.modelSelectionByProvider };
-  let activeProvider = existing?.activeProvider ?? null;
-  if (payload.modelSelection !== undefined && payload.modelSelection !== null) {
-    modelSelectionByProvider[payload.modelSelection.instanceId] = payload.modelSelection;
-    activeProvider = payload.modelSelection.instanceId;
-  }
+  const modelSelectionByProvider: ComposerThreadDraftState["modelSelectionByProvider"] =
+    payload.modelSelection !== undefined && payload.modelSelection !== null
+      ? { [payload.modelSelection.instanceId]: payload.modelSelection }
+      : {};
+  const activeProvider =
+    payload.modelSelection !== undefined && payload.modelSelection !== null
+      ? payload.modelSelection.instanceId
+      : null;
 
   return {
     prompt,
@@ -470,8 +472,8 @@ function hydrateWebDraftState(
     modelSelectionByProvider,
     activeProvider,
     ...(payload.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
-    runtimeMode: payload.runtimeMode ?? existing?.runtimeMode ?? null,
-    interactionMode: payload.interactionMode ?? existing?.interactionMode ?? null,
+    runtimeMode: payload.runtimeMode ?? null,
+    interactionMode: payload.interactionMode ?? null,
     ...(payload.freshContext === true ? { freshContext: true } : {}),
     syncUpdatedAtMs: record.updatedAtMs,
     syncOriginClientId: record.originClientId,

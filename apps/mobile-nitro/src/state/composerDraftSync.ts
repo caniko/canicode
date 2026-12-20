@@ -78,12 +78,16 @@ export interface SyncedNewChatDraft {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly logicalProjectKey?: string;
+  readonly repositoryKey?: string;
+  readonly environmentSelection?: "auto" | "manual";
+  readonly loadBalancedEnvironmentId?: EnvironmentId | null;
   readonly workspaceMode: "local" | "worktree";
   readonly baseBranch: string | null;
   readonly worktreePath: string | null;
   readonly startFromOrigin: boolean;
   readonly workspaceExplicit?: boolean;
   readonly repositories: ReadonlyArray<string> | null;
+  readonly checkoutPullRequest?: { readonly url: string; readonly branch: string };
   readonly pullRequestReference?: string;
   readonly createdAt: string;
   readonly prompt: string;
@@ -290,12 +294,22 @@ function syncedNewDraftToTarget(draft: SyncedNewChatDraft): SyncedNewThreadDraft
     ...(draft.logicalProjectKey !== undefined
       ? { logicalProjectKey: draft.logicalProjectKey }
       : {}),
+    ...(draft.repositoryKey !== undefined ? { repositoryKey: draft.repositoryKey } : {}),
     createdAt: draft.createdAt,
+    ...(draft.environmentSelection !== undefined
+      ? { environmentSelection: draft.environmentSelection }
+      : {}),
+    ...(draft.loadBalancedEnvironmentId !== undefined
+      ? { loadBalancedEnvironmentId: draft.loadBalancedEnvironmentId }
+      : {}),
     envMode: draft.workspaceMode,
     branch: draft.baseBranch,
     worktreePath: draft.worktreePath,
     startFromOrigin: draft.startFromOrigin,
     ...(draft.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
+    ...(draft.checkoutPullRequest !== undefined
+      ? { checkoutPullRequest: draft.checkoutPullRequest }
+      : {}),
     ...(draft.pullRequestReference !== undefined
       ? { pullRequestReference: draft.pullRequestReference }
       : {}),
@@ -316,12 +330,22 @@ function syncedNewChatDraftFromPayload(
     ...(target.logicalProjectKey !== undefined
       ? { logicalProjectKey: target.logicalProjectKey }
       : {}),
+    ...(target.repositoryKey !== undefined ? { repositoryKey: target.repositoryKey } : {}),
+    ...(target.environmentSelection !== undefined
+      ? { environmentSelection: target.environmentSelection }
+      : {}),
+    ...(target.loadBalancedEnvironmentId !== undefined
+      ? { loadBalancedEnvironmentId: target.loadBalancedEnvironmentId }
+      : {}),
     workspaceMode: target.envMode,
     baseBranch: target.branch,
     worktreePath: target.worktreePath,
     startFromOrigin: target.startFromOrigin,
     ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
     repositories: target.worktreeRepositories ?? null,
+    ...(target.checkoutPullRequest !== undefined
+      ? { checkoutPullRequest: target.checkoutPullRequest }
+      : {}),
     ...(target.pullRequestReference !== undefined
       ? { pullRequestReference: target.pullRequestReference }
       : {}),
@@ -724,32 +748,58 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
         payload: {
           kind: "new",
-          newTarget: {
-            draftId,
-            threadId: activeNew.threadId,
-            environmentId: activeNew.environmentId,
-            projectId: activeNew.projectId,
-            ...(draft.newTarget?.logicalProjectKey !== undefined
-              ? { logicalProjectKey: draft.newTarget.logicalProjectKey }
-              : existingSynced?.logicalProjectKey !== undefined
-                ? { logicalProjectKey: existingSynced.logicalProjectKey }
+          newTarget: (() => {
+            const sourceTarget =
+              draft.newTarget?.environmentId === activeNew.environmentId &&
+              draft.newTarget?.projectId === activeNew.projectId
+                ? draft.newTarget
+                : undefined;
+            const sourceSynced =
+              existingSynced?.environmentId === activeNew.environmentId &&
+              existingSynced?.projectId === activeNew.projectId
+                ? existingSynced
+                : undefined;
+            const logicalProjectKey =
+              sourceTarget?.logicalProjectKey ?? sourceSynced?.logicalProjectKey;
+            const repositoryKey = sourceTarget?.repositoryKey ?? sourceSynced?.repositoryKey;
+            const environmentSelection =
+              sourceTarget?.environmentSelection ?? sourceSynced?.environmentSelection;
+            const loadBalancedEnvironmentId =
+              sourceTarget?.loadBalancedEnvironmentId !== undefined
+                ? sourceTarget.loadBalancedEnvironmentId
+                : sourceSynced?.loadBalancedEnvironmentId;
+            const checkoutPullRequest =
+              sourceTarget?.checkoutPullRequest ?? sourceSynced?.checkoutPullRequest;
+            return {
+              draftId,
+              threadId: activeNew.threadId,
+              environmentId: activeNew.environmentId,
+              projectId: activeNew.projectId,
+              ...(logicalProjectKey !== undefined ? { logicalProjectKey } : {}),
+              ...(repositoryKey !== undefined ? { repositoryKey } : {}),
+              createdAt:
+                draft.newTarget?.createdAt ?? existingSynced?.createdAt ?? new Date().toISOString(),
+              ...(environmentSelection !== undefined ? { environmentSelection } : {}),
+              ...(loadBalancedEnvironmentId !== undefined ? { loadBalancedEnvironmentId } : {}),
+              envMode: activeNew.worktreePath
+                ? "worktree"
+                : (activeNew.workspaceMode ?? defaults.workspaceMode),
+              branch: activeNew.baseBranch,
+              worktreePath: activeNew.worktreePath ?? null,
+              startFromOrigin: activeNew.startFromOrigin ?? defaults.startFromOrigin,
+              ...(workspaceExplicit ? { workspaceExplicit: true } : {}),
+              ...(checkoutPullRequest !== undefined &&
+              (activeNew.baseBranch === null || activeNew.baseBranch === checkoutPullRequest.branch)
+                ? { checkoutPullRequest }
                 : {}),
-            createdAt:
-              draft.newTarget?.createdAt ?? existingSynced?.createdAt ?? new Date().toISOString(),
-            envMode: activeNew.worktreePath
-              ? "worktree"
-              : (activeNew.workspaceMode ?? defaults.workspaceMode),
-            branch: activeNew.baseBranch,
-            worktreePath: activeNew.worktreePath ?? null,
-            startFromOrigin: activeNew.startFromOrigin ?? defaults.startFromOrigin,
-            ...(workspaceExplicit ? { workspaceExplicit: true } : {}),
-            ...(activeNew.pullRequestReference !== undefined
-              ? { pullRequestReference: activeNew.pullRequestReference }
-              : {}),
-            ...(activeNew.repositories !== null
-              ? { worktreeRepositories: [...activeNew.repositories] }
-              : {}),
-          },
+              ...(activeNew.pullRequestReference !== undefined
+                ? { pullRequestReference: activeNew.pullRequestReference }
+                : {}),
+              ...(activeNew.repositories !== null
+                ? { worktreeRepositories: [...activeNew.repositories] }
+                : {}),
+            };
+          })(),
           prompt: draft.text,
           attachments: [...attachments],
           ...(context !== undefined ? { context } : {}),

@@ -644,4 +644,55 @@ describe("mobile-nitro composer draft sync", () => {
     expect(snapshot?.payload).toEqual(fullPayload);
     expect(snapshot?.syncPayload).toEqual(fullPayload);
   });
+
+  it("preserves manual web machine selection through Nitro open and text edits", () => {
+    const pinnedThreadId = ThreadId.make("thread-pinned-nitro");
+    const pinnedKey = scopedThreadKey(scopeThreadRef(envLaptop, pinnedThreadId));
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey: newThreadDraftKey("draft-pinned-nitro"),
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: pinnedThreadId,
+        updatedAtMs: 6_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-pinned-nitro",
+            threadId: pinnedThreadId,
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: "logical:proj-a",
+            repositoryKey: "repo:a",
+            createdAt: "2026-12-20T00:00:00.000Z",
+            environmentSelection: "manual",
+            loadBalancedEnvironmentId: envLaptop,
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Pinned on web",
+          attachments: [],
+        },
+      },
+    ]);
+
+    const synced = appAtomRegistry
+      .get(syncedNewChatDraftsAtom)
+      .find((entry) => entry.draftId === "draft-pinned-nitro")!;
+    openSyncedNewChatDraft(synced);
+    setComposerDraftText(pinnedKey, "Edited text on Nitro");
+
+    const snapshot = snapshotNitroDrafts().get(newThreadDraftKey("draft-pinned-nitro"));
+    expect(snapshot?.payload.newTarget).toMatchObject({
+      logicalProjectKey: "logical:proj-a",
+      repositoryKey: "repo:a",
+      environmentSelection: "manual",
+      loadBalancedEnvironmentId: envLaptop,
+    });
+  });
 });

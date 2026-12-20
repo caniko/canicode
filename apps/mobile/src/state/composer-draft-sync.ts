@@ -202,12 +202,30 @@ export function serializeMobileDraft(
           threadId,
           environmentId: draft.project.environmentId,
           projectId: draft.project.projectId,
+          ...(draft.project.logicalProjectKey !== undefined
+            ? { logicalProjectKey: draft.project.logicalProjectKey }
+            : {}),
+          ...(draft.project.repositoryKey !== undefined
+            ? { repositoryKey: draft.project.repositoryKey }
+            : {}),
           createdAt: draft.project.createdAt,
+          ...(draft.project.environmentSelection !== undefined
+            ? { environmentSelection: draft.project.environmentSelection }
+            : {}),
+          ...(draft.project.loadBalancedEnvironmentId !== undefined
+            ? { loadBalancedEnvironmentId: draft.project.loadBalancedEnvironmentId }
+            : {}),
           envMode,
           branch: ws?.branch ?? null,
           worktreePath: existingWorktreePath,
           startFromOrigin: ws?.startFromOrigin ?? defaults.startFromOrigin,
           ...(ws !== undefined ? { workspaceExplicit: true } : {}),
+          ...(draft.project.checkoutPullRequest !== undefined &&
+          (ws?.branch === undefined ||
+            ws.branch === null ||
+            ws.branch === draft.project.checkoutPullRequest.branch)
+            ? { checkoutPullRequest: draft.project.checkoutPullRequest }
+            : {}),
           ...(ws?.pullRequestReference !== undefined
             ? { pullRequestReference: ws.pullRequestReference }
             : {}),
@@ -399,19 +417,13 @@ function hydrateMobileDraft(
       : {}),
     ...(payload.modelSelection !== undefined && payload.modelSelection !== null
       ? { modelSelection: payload.modelSelection }
-      : existing?.modelSelection !== undefined
-        ? { modelSelection: existing.modelSelection }
-        : {}),
+      : {}),
     ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
       ? { runtimeMode: payload.runtimeMode }
-      : existing?.runtimeMode !== undefined
-        ? { runtimeMode: existing.runtimeMode }
-        : {}),
+      : {}),
     ...(payload.interactionMode !== undefined && payload.interactionMode !== null
       ? { interactionMode: payload.interactionMode }
-      : existing?.interactionMode !== undefined
-        ? { interactionMode: existing.interactionMode }
-        : {}),
+      : {}),
     ...(payload.freshContext === true ? { freshContext: true } : {}),
     ...(newTarget !== undefined
       ? {
@@ -419,6 +431,21 @@ function hydrateMobileDraft(
             environmentId: newTarget.environmentId,
             projectId: newTarget.projectId,
             createdAt: newTarget.createdAt,
+            ...(newTarget.logicalProjectKey !== undefined
+              ? { logicalProjectKey: newTarget.logicalProjectKey }
+              : {}),
+            ...(newTarget.repositoryKey !== undefined
+              ? { repositoryKey: newTarget.repositoryKey }
+              : {}),
+            ...(newTarget.environmentSelection !== undefined
+              ? { environmentSelection: newTarget.environmentSelection }
+              : {}),
+            ...(newTarget.loadBalancedEnvironmentId !== undefined
+              ? { loadBalancedEnvironmentId: newTarget.loadBalancedEnvironmentId }
+              : {}),
+            ...(newTarget.checkoutPullRequest !== undefined
+              ? { checkoutPullRequest: newTarget.checkoutPullRequest }
+              : {}),
           },
           ...(workspaceSelection !== undefined ? { workspaceSelection } : {}),
         }

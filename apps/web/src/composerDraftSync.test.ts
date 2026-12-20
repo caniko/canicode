@@ -544,4 +544,56 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
       `t3-context://v1/review-comment/review-comment_${reviewUuid}`,
     );
   });
+
+  it("clears losing local model and mode overrides when a winning remote snapshot omits them", () => {
+    const existingKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envLaptop, threadA),
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 1_000,
+        originClientId: "mobile:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "With overrides",
+          attachments: [],
+          modelSelection: { instanceId: "claudeAgent" as never, model: "claude-opus-4-6" },
+          modelSelectionExplicit: true,
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        },
+      },
+    ]);
+
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envLaptop, threadA),
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 2_000,
+        originClientId: "mobile:2",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "Without overrides",
+          attachments: [],
+        },
+      },
+    ]);
+
+    const hydrated = useComposerDraftStore.getState().draftsByThreadKey[existingKey]!;
+    expect(hydrated.prompt).toBe("Without overrides");
+    expect(hydrated.activeProvider).toBeNull();
+    expect(hydrated.modelSelectionByProvider).toEqual({});
+    expect(hydrated.runtimeMode).toBeNull();
+    expect(hydrated.interactionMode).toBeNull();
+  });
 });

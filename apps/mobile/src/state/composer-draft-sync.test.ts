@@ -362,4 +362,89 @@ describe("mobile composer draft sync", () => {
       worktreePath: null,
     });
   });
+
+  it("preserves web routing metadata and clears omitted overrides on winning remote updates", () => {
+    const draftKey = newThreadDraftKey("draft-pinned-web");
+    const mobileKey = newTaskDraftKey("draft-pinned-web");
+    applyRemoteComposerDraftRecordsToMobileStore([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: ThreadId.make("draft-pinned-web"),
+        updatedAtMs: 1_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-pinned-web",
+            threadId: ThreadId.make("draft-pinned-web"),
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: "logical:proj-a",
+            repositoryKey: "repo:a",
+            createdAt: "2026-12-20T00:00:00.000Z",
+            environmentSelection: "manual",
+            loadBalancedEnvironmentId: envLaptop,
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Pinned prompt",
+          attachments: [],
+          modelSelection: { instanceId: "claudeAgent" as never, model: "claude-opus-4-6" },
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        },
+      },
+    ]);
+
+    const hydrated = appAtomRegistry.get(composerDraftsAtom)[mobileKey]!;
+    const serialized = serializeMobileDraft(mobileKey, { ...hydrated, text: "Edited on mobile" });
+    expect(serialized?.payload.newTarget).toMatchObject({
+      logicalProjectKey: "logical:proj-a",
+      repositoryKey: "repo:a",
+      environmentSelection: "manual",
+      loadBalancedEnvironmentId: envLaptop,
+    });
+
+    // Newer remote snapshot omits model/runtime/interaction overrides; local overrides must clear.
+    applyRemoteComposerDraftRecordsToMobileStore([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: ThreadId.make("draft-pinned-web"),
+        updatedAtMs: 2_000,
+        originClientId: "web:2",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-pinned-web",
+            threadId: ThreadId.make("draft-pinned-web"),
+            environmentId: envLaptop,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Plain remote edit",
+          attachments: [],
+        },
+      },
+    ]);
+
+    const cleared = appAtomRegistry.get(composerDraftsAtom)[mobileKey]!;
+    expect(cleared.text).toBe("Plain remote edit");
+    expect(cleared.modelSelection).toBeUndefined();
+    expect(cleared.runtimeMode).toBeUndefined();
+    expect(cleared.interactionMode).toBeUndefined();
+  });
 });
