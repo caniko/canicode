@@ -122,6 +122,20 @@ export class ComposerDraftSyncEngine {
   getAllRecords(): ReadonlyArray<SyncedComposerDraftRecord> {
     return Array.from(this.recordsByKey.values());
   }
+  getPendingTombstones(): ReadonlyArray<SyncedComposerDraftRecord> {
+    const pending: SyncedComposerDraftRecord[] = [];
+    for (const record of this.recordsByKey.values()) {
+      if (record.deletedAtMs === null) continue;
+      if (
+        this.dirtyKeys.has(record.draftKey) ||
+        strictlyDominates(record, this.knownByEnv.get(record.environmentId)?.get(record.draftKey))
+      ) {
+        pending.push(record);
+      }
+    }
+    pending.sort((left, right) => left.draftKey.localeCompare(right.draftKey));
+    return pending;
+  }
 
   seedLocal(records: ReadonlyArray<SyncedComposerDraftRecord>): {
     readonly superseded: ReadonlyArray<SyncedComposerDraftRecord>;
@@ -136,13 +150,19 @@ export class ComposerDraftSyncEngine {
         this.recordsByKey.set(winner.draftKey, winner);
         this.dirtyKeys.add(winner.draftKey);
         hasPendingOutbound = true;
+        if (
+          existing !== undefined &&
+          existing.deletedAtMs === null &&
+          winner.deletedAtMs !== null
+        ) {
+          superseded.push(winner);
+        }
       } else if (existing !== undefined && !Equal.equals(existing, record)) {
         superseded.push(existing);
       }
     }
     return { superseded, hasPendingOutbound };
   }
-
   recordLocalEdit(input: LocalComposerDraftEditInput): SyncedComposerDraftRecord {
     const existing = this.recordsByKey.get(input.draftKey);
     const nowMs = input.nowMs ?? Date.now();
@@ -389,11 +409,13 @@ export interface CreateComposerDraftSyncCoordinatorOptions {
     input: ComposerDraftsSyncInput,
   ) => Promise<ComposerDraftsSyncResult | null>;
   readonly onRemoteRecords: (records: ReadonlyArray<SyncedComposerDraftRecord>) => void;
+  readonly onPendingTombstonesChange?: (
+    tombstones: ReadonlyArray<SyncedComposerDraftRecord>,
+  ) => void;
   readonly debounceMs?: number;
   readonly retryBaseMs?: number;
   readonly retryMaxMs?: number;
 }
-
 function chunkRecords(
   records: ReadonlyArray<SyncedComposerDraftRecord>,
 ): ReadonlyArray<ReadonlyArray<SyncedComposerDraftRecord>> {
@@ -420,6 +442,14 @@ export function createComposerDraftSyncCoordinator(
   const retryMaxMs = options.retryMaxMs ?? 30_000;
   let disposed = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPendingTombstones: ReadonlyArray<SyncedComposerDraftRecord> = [];
+  const notifyPendingTombstones = () => {
+    if (disposed || options.onPendingTombstonesChange === undefined) return;
+    const next = engine.getPendingTombstones();
+    if (Equal.equals(lastPendingTombstones, next)) return;
+    lastPendingTombstones = next;
+    options.onPendingTombstonesChange(next);
+  };
 
   const operableEnvIds = new Set<EnvironmentId>();
   const envSubscriptions = new Map<
@@ -489,6 +519,7 @@ export function createComposerDraftSyncCoordinator(
           if (step.remoteUpdates.length > 0) {
             options.onRemoteRecords(step.remoteUpdates);
           }
+          notifyPendingTombstones();
           if (step.outboundByEnv.size > 0) {
             dispatchOutbound(step.outboundByEnv);
           }
@@ -519,6 +550,7 @@ export function createComposerDraftSyncCoordinator(
     if (step.remoteUpdates.length > 0) {
       options.onRemoteRecords(step.remoteUpdates);
     }
+    notifyPendingTombstones();
     if (step.outboundByEnv.size > 0) {
       dispatchOutbound(step.outboundByEnv);
     }
@@ -599,17 +631,20 @@ export function createComposerDraftSyncCoordinator(
       if (superseded.length > 0) {
         options.onRemoteRecords(superseded);
       }
+      notifyPendingTombstones();
       if (hasPendingOutbound && operableEnvIds.size > 0) {
         scheduleFlush();
       }
     },
     publishLocalEdit: (input) => {
       const record = engine.recordLocalEdit(input);
+      notifyPendingTombstones();
       scheduleFlush();
       return record;
     },
     publishLocalTombstone: (input) => {
       const { record, outboundByEnv } = engine.recordLocalTombstone(input, operableEnvIds);
+      notifyPendingTombstones();
       if (outboundByEnv.size > 0) {
         dispatchOutbound(outboundByEnv);
       }
@@ -626,6 +661,7 @@ export function createComposerDraftSyncCoordinator(
       }
       operableEnvIds.delete(environmentId);
       envPushChains.delete(environmentId);
+      notifyPendingTombstones();
     },
     dispose: () => {
       disposed = true;

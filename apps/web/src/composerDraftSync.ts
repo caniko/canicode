@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  COMPOSER_DRAFT_TOMBSTONE_TTL_MS,
   type ConsumedComposerDraft,
   type EnvironmentContextRecord,
   type EnvironmentId,
@@ -9,7 +10,7 @@ import {
   type SyncedComposerDraftAttachment,
   type SyncedComposerDraftKey,
   type SyncedComposerDraftPayload,
-  type SyncedComposerDraftRecord,
+  SyncedComposerDraftRecord,
   type ThreadContextRecord,
   existingThreadDraftKey,
   newThreadDraftKey,
@@ -28,6 +29,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import {
@@ -667,6 +669,40 @@ export function notifyComposerDraftExecuted(
   return undefined;
 }
 
+const WEB_PENDING_TOMBSTONES_STORAGE_KEY = "t3code:composer-draft-pending-tombstones:v1";
+const PendingTombstonesJson = Schema.fromJsonString(Schema.Array(SyncedComposerDraftRecord));
+const decodePendingTombstones = Schema.decodeUnknownOption(PendingTombstonesJson);
+const encodePendingTombstones = Schema.encodeSync(PendingTombstonesJson);
+
+function loadPendingWebTombstones(): ReadonlyArray<SyncedComposerDraftRecord> {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(WEB_PENDING_TOMBSTONES_STORAGE_KEY);
+    if (raw === null) return [];
+    const decoded = decodePendingTombstones(raw);
+    if (Option.isNone(decoded)) return [];
+    const cutoff = Date.now() - COMPOSER_DRAFT_TOMBSTONE_TTL_MS;
+    return decoded.value.filter(
+      (record) => record.deletedAtMs !== null && record.deletedAtMs >= cutoff,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePendingWebTombstones(tombstones: ReadonlyArray<SyncedComposerDraftRecord>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (tombstones.length === 0) {
+      localStorage.removeItem(WEB_PENDING_TOMBSTONES_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(WEB_PENDING_TOMBSTONES_STORAGE_KEY, encodePendingTombstones(tombstones));
+  } catch {
+    // Ignore storage quota / private-browsing failures.
+  }
+}
+
 export function forgetSyncedComposerDraftEnvironment(environmentId: EnvironmentId): void {
   activeCoordinator?.forgetEnvironment(environmentId);
   for (const [webKey, entry] of Array.from(knownActiveByWebKey.entries())) {
@@ -700,11 +736,12 @@ export function startComposerDraftSync(): () => void {
         knownActiveByWebKey.set(k, v);
       }
     },
+    onPendingTombstonesChange: savePendingWebTombstones,
   });
   activeCoordinator = coordinator;
 
   // Seed pre-existing local drafts using their persisted revision (or epoch 0 for pre-sync drafts)
-  // so stale local drafts never overwrite newer remote edits or resurrect tombstones on reload.
+  // along with any undelivered local tombstones so stale drafts never resurrect on reload.
   const initialSnapshot = snapshotWebStoreDrafts();
   const seedRecords: SyncedComposerDraftRecord[] = [];
   for (const [webKey, entry] of initialSnapshot) {
@@ -721,8 +758,9 @@ export function startComposerDraftSync(): () => void {
       payload: entry.payload,
     });
   }
-  if (seedRecords.length > 0) {
-    coordinator.seedLocal(seedRecords);
+  const pendingTombstones = loadPendingWebTombstones();
+  if (seedRecords.length > 0 || pendingTombstones.length > 0) {
+    coordinator.seedLocal([...seedRecords, ...pendingTombstones]);
   }
 
   const unsubscribeStore = useComposerDraftStore.subscribe(handleLocalWebStoreChange);

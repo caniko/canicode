@@ -100,6 +100,11 @@ const composerSettingsFamily = Atom.family((_key: string) =>
   Atom.make<ComposerSettings>({}).pipe(Atom.keepAlive),
 );
 
+export const composerSettingsRevisionAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:composer-settings-revision"),
+);
+
 export const composerSettingsAtom = (ref: ThreadRef) =>
   composerSettingsFamily(`${ref.environmentId}:${ref.threadId}`);
 
@@ -109,8 +114,15 @@ function updateComposerSettings(
 ) {
   const atom = composerSettingsAtom(ref);
   appAtomRegistry.set(atom, patch(appAtomRegistry.get(atom)));
+  appAtomRegistry.set(
+    composerSettingsRevisionAtom,
+    appAtomRegistry.get(composerSettingsRevisionAtom) + 1,
+  );
 }
 
+export function applyRemoteComposerSettings(ref: ThreadRef, settings: ComposerSettings): void {
+  appAtomRegistry.set(composerSettingsAtom(ref), settings);
+}
 /**
  * Sets the thread's model, as apps/mobile's selectThreadModel does: a pick on the thread's own
  * provider instance is saved on the thread at once; one on another instance replaces the live

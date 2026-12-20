@@ -3,6 +3,7 @@ import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
   OrchestrationMessageContext,
+  SyncedNewThreadDraftTarget,
 } from "@t3tools/contracts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { Atom } from "effect/reactivity";
@@ -24,6 +25,7 @@ export interface ComposerDraft {
   readonly records: ReadonlyArray<ComposerContextRecord>;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
+  readonly newTarget?: SyncedNewThreadDraftTarget;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
@@ -37,6 +39,7 @@ const DraftsDocument = Schema.Struct({
       context: Schema.optional(OrchestrationMessageContext),
       syncUpdatedAtMs: Schema.optional(Schema.Number),
       syncOriginClientId: Schema.optional(Schema.String),
+      newTarget: Schema.optional(SyncedNewThreadDraftTarget),
     }),
   ),
 });
@@ -78,13 +81,21 @@ export function stampNitroComposerDraftSyncRevision(
   key: string,
   updatedAtMs: number,
   originClientId: string,
+  newTarget?: SyncedNewThreadDraftTarget,
 ): void {
   runWithNitroComposerDraftSyncSuppressed(() => {
     const current = appAtomRegistry.get(state);
     const existing = current.drafts[key];
+    if (existing === undefined && newTarget === undefined) {
+      return;
+    }
+    const base = existing ?? EMPTY_DRAFT;
+    const resolvedNewTarget = newTarget ?? base.newTarget;
     if (
-      existing === undefined ||
-      (existing.syncUpdatedAtMs === updatedAtMs && existing.syncOriginClientId === originClientId)
+      existing !== undefined &&
+      existing.syncUpdatedAtMs === updatedAtMs &&
+      existing.syncOriginClientId === originClientId &&
+      existing.newTarget === resolvedNewTarget
     ) {
       return;
     }
@@ -93,9 +104,10 @@ export function stampNitroComposerDraftSyncRevision(
       drafts: {
         ...current.drafts,
         [key]: {
-          ...existing,
+          ...base,
           syncUpdatedAtMs: updatedAtMs,
           syncOriginClientId: originClientId,
+          ...(resolvedNewTarget !== undefined ? { newTarget: resolvedNewTarget } : {}),
         },
       },
     });
@@ -145,6 +157,7 @@ function load() {
             ...(draft.syncOriginClientId !== undefined
               ? { syncOriginClientId: draft.syncOriginClientId }
               : {}),
+            ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
           };
         }
       }
@@ -164,7 +177,7 @@ function scheduleSave() {
       .then(() => {
         const drafts = Object.fromEntries(
           Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
-            draft.text.trim() === "" && draft.records.length === 0
+            draft.text.trim() === "" && draft.records.length === 0 && draft.newTarget === undefined
               ? []
               : [
                   [
@@ -180,6 +193,7 @@ function scheduleSave() {
                       ...(draft.syncOriginClientId !== undefined
                         ? { syncOriginClientId: draft.syncOriginClientId }
                         : {}),
+                      ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
                     },
                   ] as const,
                 ],
@@ -246,7 +260,7 @@ export function composerDraftContext(
 
 export function clearComposerDraft(key: string): void {
   const draft = readComposerDraft(key);
-  if (draft.text === "" && draft.records.length === 0) return;
+  if (draft.text === "" && draft.records.length === 0 && draft.newTarget === undefined) return;
   update(key, () => EMPTY_DRAFT);
 }
 
@@ -257,6 +271,7 @@ export function restoreComposerDraft(
   records: ReadonlyArray<ComposerContextRecord>,
 ): void {
   update(key, (draft) => ({
+    ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
     text,
     records: [
       ...records,

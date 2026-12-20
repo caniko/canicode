@@ -316,4 +316,103 @@ describe("ComposerDraftSyncEngine", () => {
     expect(remoteApplied.some((record) => record.deletedReason === "executed")).toBe(true);
     coordinator.dispose();
   });
+
+  it("persists undelivered offline tombstones across restarts until acknowledged", async () => {
+    const registry1 = AtomRegistry.make();
+    const offlineTargets = Atom.make<
+      ReadonlyArray<{ environmentId: EnvironmentId; canRead: boolean; canOperate: boolean }>
+    >([]);
+    const emptyAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success(EMPTY_ENVIRONMENT_COMPOSER_DRAFTS_STATE),
+    );
+    let persistedTombstones: ReadonlyArray<SyncedComposerDraftRecord> = [];
+
+    const first = createComposerDraftSyncCoordinator({
+      registry: registry1,
+      originClientId: "client-1",
+      targetsAtom: offlineTargets,
+      draftsLiveAtom: () => emptyAtom,
+      syncEnvironment: async () => null,
+      onRemoteRecords: () => {},
+      onPendingTombstonesChange: (tombstones) => {
+        persistedTombstones = tombstones;
+      },
+      debounceMs: 0,
+    });
+
+    first.seedLocal([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envAtlas,
+        threadId: threadA,
+        updatedAtMs: 1_000,
+        originClientId: "other-client",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: makeNewPayload("Will delete offline"),
+      },
+    ]);
+    first.publishLocalTombstone({
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      reason: "deleted",
+      nowMs: 2_000,
+    });
+    expect(persistedTombstones).toHaveLength(1);
+    expect(persistedTombstones[0]?.deletedAtMs).toBe(2_000);
+    first.dispose();
+
+    // Restart client and reconnect to a server that still has the older active draft.
+    const registry2 = AtomRegistry.make();
+    const onlineTargets = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+    const staleServerDraft: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 1_000,
+      originClientId: "other-client",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Will delete offline"),
+    };
+    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([[draftKey, staleServerDraft]]),
+      }),
+    );
+    const remoteApplied: SyncedComposerDraftRecord[] = [];
+    const delivered: SyncedComposerDraftRecord[] = [];
+
+    const second = createComposerDraftSyncCoordinator({
+      registry: registry2,
+      originClientId: "client-2",
+      targetsAtom: onlineTargets,
+      draftsLiveAtom: () => atlasAtom,
+      syncEnvironment: async (_envId, input) => {
+        delivered.push(...input.records);
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: (records) => remoteApplied.push(...records),
+      onPendingTombstonesChange: (tombstones) => {
+        persistedTombstones = tombstones;
+      },
+      debounceMs: 0,
+    });
+
+    second.seedLocal(persistedTombstones);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.deletedAtMs).toBe(2_000);
+    expect(remoteApplied.at(-1)?.deletedAtMs).toBe(2_000);
+    expect(persistedTombstones).toEqual([]);
+    second.dispose();
+  });
 });

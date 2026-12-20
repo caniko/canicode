@@ -18,7 +18,27 @@ vi.mock("app-t3uikit", () => ({ T3UIKit: vi.fn() }));
 vi.mock("../ui/uikit.ts", () => ({ showAlert: vi.fn() }));
 vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
 vi.mock("./assets.ts", () => ({ assetEnvironment: {} }));
-vi.mock("./threads.ts", () => ({ composerSettingsAtom: () => ({}), environmentProjects: {} }));
+vi.mock("./threads.ts", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { appAtomRegistry } = await import("./registry.ts");
+  const family = Atom.family((_key: string) =>
+    Atom.make<Record<string, unknown>>({}).pipe(Atom.keepAlive),
+  );
+  const revisionAtom = Atom.make(0).pipe(Atom.keepAlive);
+  const composerSettingsAtom = (ref: { environmentId: string; threadId: string }) =>
+    family(`${ref.environmentId}:${ref.threadId}`);
+  return {
+    composerSettingsAtom,
+    composerSettingsRevisionAtom: revisionAtom,
+    applyRemoteComposerSettings: (
+      ref: { environmentId: string; threadId: string },
+      settings: Record<string, unknown>,
+    ) => {
+      appAtomRegistry.set(composerSettingsAtom(ref), settings);
+    },
+    environmentProjects: {},
+  };
+});
 vi.mock("./threadOutbox.ts", () => ({ enqueueNewChat: vi.fn() }));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: vi.fn(),
@@ -49,6 +69,7 @@ import {
 } from "./composerDraftSync.ts";
 import { newChatDraftAtom } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { composerSettingsAtom } from "./threads.ts";
 
 const envLaptop = EnvironmentId.make("env-laptop");
 const projectA = ProjectId.make("proj-a");
@@ -86,6 +107,11 @@ describe("mobile-nitro composer draft sync", () => {
           startFromOrigin: true,
         },
         prompt: "Draft from laptop",
+        modelSelection: {
+          instanceId: "claudeAgent" as never,
+          model: "claude-sonnet-4-5",
+        },
+        runtimeMode: "approval-required",
         attachments: [
           {
             id: "img-1",
@@ -143,6 +169,18 @@ describe("mobile-nitro composer draft sync", () => {
         uploadEnvironmentId: envLaptop,
       }),
     ]);
+    expect(
+      appAtomRegistry.get(composerSettingsAtom({ environmentId: envLaptop, threadId: threadA })),
+    ).toEqual({
+      modelSelection: {
+        instanceId: "claudeAgent",
+        model: "claude-sonnet-4-5",
+      },
+      runtimeMode: "approval-required",
+    });
+    expect(appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]?.newTarget?.draftId).toBe(
+      "draft-nitro-1",
+    );
 
     applyRemoteComposerDraftRecordsToNitroStore([
       {
@@ -158,6 +196,10 @@ describe("mobile-nitro composer draft sync", () => {
       },
     ]);
     expect(appAtomRegistry.get(syncedNewChatDraftsAtom)).toHaveLength(0);
+    expect(appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]).toBeUndefined();
+    expect(
+      appAtomRegistry.get(composerSettingsAtom({ environmentId: envLaptop, threadId: threadA })),
+    ).toEqual({});
   });
 
   it("notifies mounted editor listeners when remote edits or tombstones arrive", () => {

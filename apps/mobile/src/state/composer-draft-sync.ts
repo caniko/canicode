@@ -1,12 +1,14 @@
+import { Directory, File, Paths } from "expo-file-system";
 import { AppState } from "react-native";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  COMPOSER_DRAFT_TOMBSTONE_TTL_MS,
   type EnvironmentId,
   type SyncedComposerDraftAttachment,
   type SyncedComposerDraftKey,
   type SyncedComposerDraftPayload,
-  type SyncedComposerDraftRecord,
+  SyncedComposerDraftRecord,
   ThreadId,
   existingThreadDraftKey,
   newThreadDraftKey,
@@ -24,10 +26,13 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
+import { writeFileAtomically } from "../lib/atomic-file";
 import type { DraftComposerAttachment } from "../lib/composerImages";
+import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
 import { isNewTaskDraftKey, newTaskDraftKey } from "./new-task-draft-key";
@@ -442,6 +447,55 @@ function handleLocalMobileDraftsChange(): void {
   }
 }
 
+const MOBILE_PENDING_TOMBSTONES_DIRECTORY = "composer-drafts";
+const MOBILE_PENDING_TOMBSTONES_FILE = "pending-tombstones-v1.json";
+const MobilePendingTombstonesJson = Schema.fromJsonString(Schema.Array(SyncedComposerDraftRecord));
+const decodeMobilePendingTombstones = Schema.decodeUnknownOption(MobilePendingTombstonesJson);
+const encodeMobilePendingTombstones = Schema.encodeSync(MobilePendingTombstonesJson);
+const mobilePendingTombstonesQueue = new SerializedAsyncQueue();
+
+function pendingTombstonesFile(): File | null {
+  try {
+    const directory = new Directory(Paths.document, MOBILE_PENDING_TOMBSTONES_DIRECTORY);
+    if (!directory.exists) {
+      directory.create({ idempotent: true, intermediates: true });
+    }
+    return new File(directory, MOBILE_PENDING_TOMBSTONES_FILE);
+  } catch {
+    return null;
+  }
+}
+
+async function loadMobilePendingTombstones(): Promise<ReadonlyArray<SyncedComposerDraftRecord>> {
+  try {
+    const file = pendingTombstonesFile();
+    if (file === null || !file.exists) return [];
+    const raw = await file.text();
+    const decoded = decodeMobilePendingTombstones(raw);
+    if (Option.isNone(decoded)) return [];
+    const cutoff = Date.now() - COMPOSER_DRAFT_TOMBSTONE_TTL_MS;
+    return decoded.value.filter(
+      (record) => record.deletedAtMs !== null && record.deletedAtMs >= cutoff,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveMobilePendingTombstones(tombstones: ReadonlyArray<SyncedComposerDraftRecord>): void {
+  void mobilePendingTombstonesQueue
+    .run(async () => {
+      const file = pendingTombstonesFile();
+      if (file === null) return;
+      if (tombstones.length === 0) {
+        if (file.exists) file.delete();
+        return;
+      }
+      await writeFileAtomically(file, encodeMobilePendingTombstones(tombstones));
+    })
+    .catch(() => undefined);
+}
+
 export function forgetSyncedMobileComposerDraftEnvironment(environmentId: EnvironmentId): void {
   activeCoordinator?.forgetEnvironment(environmentId);
   for (const [mobileKey, entry] of Array.from(knownActiveByMobileKey.entries())) {
@@ -474,12 +528,13 @@ export function installComposerDraftSync(): () => void {
         knownActiveByMobileKey.set(k, v);
       }
     },
+    onPendingTombstonesChange: saveMobilePendingTombstones,
   });
   activeCoordinator = coordinator;
 
   let disposed = false;
-  void waitForComposerDraftsLoaded()
-    .then(() => {
+  void Promise.all([waitForComposerDraftsLoaded(), loadMobilePendingTombstones()])
+    .then(([, pendingTombstones]) => {
       if (disposed || activeCoordinator !== coordinator) return;
       const initial = snapshotMobileDrafts();
       const seedRecords: SyncedComposerDraftRecord[] = [];
@@ -497,12 +552,11 @@ export function installComposerDraftSync(): () => void {
           payload: entry.payload,
         });
       }
-      if (seedRecords.length > 0) {
-        coordinator.seedLocal(seedRecords);
+      if (seedRecords.length > 0 || pendingTombstones.length > 0) {
+        coordinator.seedLocal([...seedRecords, ...pendingTombstones]);
       }
     })
     .catch(() => undefined);
-
   const unsubscribeDrafts = appAtomRegistry.subscribe(
     composerDraftsAtom,
     handleLocalMobileDraftsChange,
