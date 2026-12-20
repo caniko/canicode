@@ -218,7 +218,16 @@ export function useComposerStash(input: {
 
   const restoreStashEntry = async (menuEntry: PromptStashEntry) => {
     const filesToVerify = menuEntry.files ?? [];
-    if (filesToVerify.some((file) => file.environmentId !== environmentId)) {
+    const remoteOnlyImages = menuEntry.attachments.filter(
+      (attachment) =>
+        !attachment.dataUrl &&
+        attachment.attachmentId !== undefined &&
+        attachment.environmentId !== undefined,
+    );
+    if (
+      filesToVerify.some((file) => file.environmentId !== environmentId) ||
+      remoteOnlyImages.some((attachment) => attachment.environmentId !== environmentId)
+    ) {
       toastManager.add({
         type: "error",
         title: m(msg("Stashed files belong to another environment")),

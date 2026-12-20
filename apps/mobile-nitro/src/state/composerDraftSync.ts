@@ -390,6 +390,34 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
           activeNew !== null && (activeNew.draftId ?? activeNew.threadId) === draftId;
         const hasLocalDraft =
           appAtomRegistry.get(composerDraftsAtom).drafts[key]?.newTarget?.draftId === draftId;
+        if (isActiveNew) {
+          if (activeNew.environmentId !== null) {
+            const previousKey = scopedThreadKey(
+              scopeThreadRef(activeNew.environmentId, activeNew.threadId),
+            );
+            if (previousKey !== key) {
+              applyRemoteComposerDraft(previousKey, null);
+              setRemoteDraftAttachments(previousKey, activeNew.environmentId, []);
+              applyRemoteComposerSettings(
+                { environmentId: activeNew.environmentId, threadId: activeNew.threadId },
+                {},
+              );
+            }
+          }
+          appAtomRegistry.set(newChatDraftAtom, {
+            draftId,
+            threadId: target.threadId,
+            environmentId: target.environmentId,
+            projectId: target.projectId,
+            workspaceMode: target.envMode,
+            baseBranch: target.branch,
+            startFromOrigin: target.startFromOrigin,
+            repositories: target.worktreeRepositories ?? null,
+            ...(target.pullRequestReference !== undefined
+              ? { pullRequestReference: target.pullRequestReference }
+              : {}),
+          });
+        }
         if (isActiveNew || hasLocalDraft) {
           applyRemoteComposerDraft(key, {
             text: synced.prompt,

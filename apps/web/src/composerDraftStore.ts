@@ -3893,8 +3893,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           const existing = get().draftsByThreadKey[threadKey];
           const previous = existing?.images.find((image) => image.id === imageId);
           if (!existing || !previous) return false;
+          const {
+            uploadedAttachmentId: _staleUploadId,
+            uploadEnvironmentId: _staleUploadEnv,
+            ...previousBase
+          } = previous;
           const replacement: ComposerImageAttachment = {
-            ...previous,
+            ...previousBase,
             name: file.name,
             mimeType: file.type,
             sizeBytes: file.size,

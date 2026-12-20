@@ -246,6 +246,15 @@ describe("composerDraftStore addImages", () => {
         ...state.draftsByThreadKey,
         [threadKey]: {
           ...state.draftsByThreadKey[threadKey]!,
+          images: state.draftsByThreadKey[threadKey]!.images.map((image) =>
+            image.id === "second"
+              ? {
+                  ...image,
+                  uploadedAttachmentId: "pending-old-second",
+                  uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+                }
+              : image,
+          ),
           persistedAttachments: [first, second].map(({ id, name, mimeType, sizeBytes }) => ({
             id,
             name,
@@ -263,6 +272,8 @@ describe("composerDraftStore addImages", () => {
     const draft = store.getComposerDraft(threadRef);
     expect(draft?.images.map((image) => image.id)).toEqual(["first", "second"]);
     expect(draft?.images[1]).toMatchObject({ file: edited, sizeBytes: 12 });
+    expect(draft?.images[1]?.uploadedAttachmentId).toBeUndefined();
+    expect(draft?.images[1]?.uploadEnvironmentId).toBeUndefined();
     expect(draft?.images[1]?.previewUrl).not.toBe("blob:second");
     expect(draft?.persistedAttachments.map((attachment) => attachment.id)).toEqual(["first"]);
     expect(revokeSpy).toHaveBeenCalledWith("blob:second");

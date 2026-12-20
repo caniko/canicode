@@ -374,12 +374,12 @@ describe("mobile-nitro composer draft sync", () => {
               draftId: "draft-nitro-reopen",
               threadId: threadA,
               environmentId: envLaptop,
-              projectId: projectA,
+              projectId: ProjectId.make("proj-b"),
               createdAt: "2026-12-20T00:00:00.000Z",
-              envMode: "local",
-              branch: null,
+              envMode: "worktree",
+              branch: "feat/remote-branch",
               worktreePath: null,
-              startFromOrigin: false,
+              startFromOrigin: true,
             },
             prompt: "Remote update while Nitro uploads",
             attachments: [],
@@ -392,6 +392,13 @@ describe("mobile-nitro composer draft sync", () => {
           path: "composer-attachments/local.png",
         }),
       ]);
+      expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
+        draftId: "draft-nitro-reopen",
+        projectId: ProjectId.make("proj-b"),
+        workspaceMode: "worktree",
+        baseBranch: "feat/remote-branch",
+        startFromOrigin: true,
+      });
     } finally {
       unsub();
     }
