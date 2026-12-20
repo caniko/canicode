@@ -87,10 +87,11 @@ function isTransientDraftKey(key: string): boolean {
 
 function serializeDraftAttachments(
   draft: ComposerThreadDraftState,
+  environmentId: EnvironmentId,
 ): ReadonlyArray<SyncedComposerDraftAttachment> {
   const attachments: SyncedComposerDraftAttachment[] = [];
   for (const image of draft.images) {
-    if (image.uploadedAttachmentId === undefined || image.uploadEnvironmentId === undefined) {
+    if (image.uploadedAttachmentId === undefined || image.uploadEnvironmentId !== environmentId) {
       continue;
     }
     attachments.push({
@@ -105,7 +106,7 @@ function serializeDraftAttachments(
     });
   }
   for (const file of draft.files) {
-    if (file.uploadedAttachmentId === undefined || file.uploadEnvironmentId === undefined) {
+    if (file.uploadedAttachmentId === undefined || file.uploadEnvironmentId !== environmentId) {
       continue;
     }
     attachments.push({
@@ -138,15 +139,20 @@ function serializeWebDraftPayload(
   if (isTransientDraftKey(key) || !composerDraftHasUserContent(draft)) {
     return null;
   }
+  const existingThreadRef = session === undefined ? parseScopedThreadKey(key) : null;
+  const targetEnvironmentId = session?.environmentId ?? existingThreadRef?.environmentId;
+  if (targetEnvironmentId === undefined) {
+    return null;
+  }
 
   const boundAttachments: ReadonlyArray<BoundComposerAttachment> = [
     ...draft.images.flatMap((image) =>
-      image.uploadedAttachmentId !== undefined && image.uploadEnvironmentId !== undefined
+      image.uploadedAttachmentId !== undefined && image.uploadEnvironmentId === targetEnvironmentId
         ? [{ attachment: image, attachmentId: image.uploadedAttachmentId }]
         : [],
     ),
     ...draft.files.flatMap((file) =>
-      file.uploadedAttachmentId !== undefined && file.uploadEnvironmentId !== undefined
+      file.uploadedAttachmentId !== undefined && file.uploadEnvironmentId === targetEnvironmentId
         ? [{ attachment: file, attachmentId: file.uploadedAttachmentId }]
         : [],
     ),
@@ -164,7 +170,6 @@ function serializeWebDraftPayload(
     draft.activeProvider !== null
       ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
       : null;
-  const existingThreadRef = session === undefined ? parseScopedThreadKey(key) : null;
   const existingThread = existingThreadRef !== null ? readThreadShell(existingThreadRef) : null;
   const effectiveRuntimeMode =
     draft.runtimeMode ??
@@ -178,7 +183,7 @@ function serializeWebDraftPayload(
         : null);
   const commonFields = {
     prompt: draft.prompt,
-    attachments: [...serializeDraftAttachments(draft)],
+    attachments: [...serializeDraftAttachments(draft, targetEnvironmentId)],
     ...(context !== undefined ? { context } : {}),
     ...(activeModelSelection !== null ? { modelSelection: activeModelSelection } : {}),
     ...(draft.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
@@ -592,6 +597,13 @@ export function applyRemoteComposerDraftRecordsToWebStore(
             ? record.draftKey.slice("new:".length)
             : record.draftKey;
           if (record.deletedAtMs !== null) {
+            const existingSession = draftThreadsByThreadKey[draftId];
+            if (
+              existingSession !== undefined &&
+              existingSession.environmentId !== record.environmentId
+            ) {
+              continue;
+            }
             freshSessionUpdates.push({ key: draftId, armed: false });
             const existingDraft = draftsByThreadKey[draftId];
             if (existingDraft !== undefined) {
@@ -725,9 +737,6 @@ const webComposerDraftSyncTargetsAtom = Atom.make((get) => {
   return targets;
 }).pipe(Atom.withLabel("web-composer-draft-sync-targets"));
 
-const webComposerDraftReplicaEnvsAtom = Atom.make((get) =>
-  Array.from(get(environmentCatalog.catalogValueAtom).entries.keys()),
-).pipe(Atom.withLabel("web-composer-draft-replica-envs"));
 let activeCoordinator: ComposerDraftSyncCoordinator | null = null;
 const knownActiveByWebKey = new Map<
   string,
@@ -784,6 +793,15 @@ function handleLocalWebStoreChange(): void {
     ) {
       continue;
     }
+    if (prev !== undefined && prev.environmentId !== next.environmentId) {
+      coordinator.publishLocalTombstone({
+        draftKey: prev.draftKey,
+        kind: prev.kind,
+        environmentId: prev.environmentId,
+        threadId: prev.threadId,
+        reason: "deleted",
+      });
+    }
     recentlyExecutedKeys.delete(next.draftKey);
     const record = coordinator.publishLocalEdit({
       draftKey: next.draftKey,
@@ -833,7 +851,7 @@ export function notifyComposerDraftExecuted(
 
   const prev = knownActiveByWebKey.get(webKey);
   if (prev !== undefined) {
-    const existing = coordinator.engine.getRecord(prev.draftKey);
+    const existing = coordinator.engine.getRecord(prev.environmentId, prev.draftKey);
     const maxUpdatedAtMs = Math.max(existing?.updatedAtMs ?? 0, prev.syncUpdatedAtMs ?? 0);
     knownActiveByWebKey.delete(webKey);
     recentlyExecutedKeys.add(prev.draftKey);
@@ -851,7 +869,7 @@ export function notifyComposerDraftExecuted(
   const session = state.draftThreadsByThreadKey[webKey];
   if (session !== undefined) {
     const draftKey = newThreadDraftKey(webKey);
-    const existing = coordinator.engine.getRecord(draftKey);
+    const existing = coordinator.engine.getRecord(session.environmentId, draftKey);
     const maxUpdatedAtMs = Math.max(
       existing?.updatedAtMs ?? 0,
       state.draftsByThreadKey[webKey]?.syncUpdatedAtMs ?? 0,
@@ -871,7 +889,7 @@ export function notifyComposerDraftExecuted(
   const ref = parseScopedThreadKey(webKey);
   if (ref !== null) {
     const draftKey = existingThreadDraftKey(ref.environmentId, ref.threadId);
-    const existing = coordinator.engine.getRecord(draftKey);
+    const existing = coordinator.engine.getRecord(ref.environmentId, draftKey);
     const maxUpdatedAtMs = Math.max(
       existing?.updatedAtMs ?? 0,
       state.draftsByThreadKey[webKey]?.syncUpdatedAtMs ?? 0,
@@ -949,7 +967,6 @@ export function startComposerDraftSync(): () => void {
     registry: appAtomRegistry,
     originClientId,
     targetsAtom: webComposerDraftSyncTargetsAtom,
-    replicaEnvironmentIdsAtom: webComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
     syncEnvironment: async (environmentId, input) => {

@@ -11,6 +11,7 @@ import {
   SyncedComposerDraftKey,
   SyncedComposerDraftPayload,
   SyncedComposerDraftRecord,
+  isComposerDraftRecordScopedToEnvironment,
   mergeComposerDraftRecord,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -97,8 +98,12 @@ export class ComposerDraftsService extends Context.Service<
   ComposerDraftsService,
   {
     readonly list: Effect.Effect<ReadonlyArray<SyncedComposerDraftRecord>, ComposerDraftSyncError>;
+    readonly listForEnvironment: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<ReadonlyArray<SyncedComposerDraftRecord>, ComposerDraftSyncError>;
     readonly sync: (
       input: ComposerDraftsSyncInput,
+      expectedEnvironmentId?: EnvironmentId,
     ) => Effect.Effect<ComposerDraftsSyncResult, ComposerDraftSyncError>;
     readonly markExecuted: (input: {
       readonly environmentId: EnvironmentId;
@@ -113,6 +118,9 @@ export class ComposerDraftsService extends Context.Service<
       never,
       Scope.Scope
     >;
+    readonly subscribeChangesForEnvironment: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Stream.Stream<ComposerDraftsStreamEvent>, never, Scope.Scope>;
   }
 >()("t3/composerDrafts/ComposerDraftsService") {}
 
@@ -232,13 +240,34 @@ const make = Effect.gen(function* () {
     return yield* decodeRows(rows);
   });
 
-  const sync = Effect.fn("ComposerDraftsService.sync")(function* (input: ComposerDraftsSyncInput) {
+  const listForEnvironment = Effect.fn("ComposerDraftsService.listForEnvironment")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const records = yield* list();
+    return records.filter((record) =>
+      isComposerDraftRecordScopedToEnvironment(environmentId, record),
+    );
+  });
+
+  const sync = Effect.fn("ComposerDraftsService.sync")(function* (
+    input: ComposerDraftsSyncInput,
+    expectedEnvironmentId?: EnvironmentId,
+  ) {
     if (input.records.length === 0) {
       return { appliedKeys: [], records: [] };
     }
 
     const encodedPayloads = new Map<SyncedComposerDraftKey, string | null>();
     for (const record of input.records) {
+      if (
+        expectedEnvironmentId !== undefined &&
+        !isComposerDraftRecordScopedToEnvironment(expectedEnvironmentId, record)
+      ) {
+        return yield* new ComposerDraftSyncError({
+          operation: "sync",
+          detail: `Draft '${record.draftKey}' is not scoped to environment '${expectedEnvironmentId}'.`,
+        });
+      }
       if (record.payload === null) {
         encodedPayloads.set(record.draftKey, null);
         continue;
@@ -418,14 +447,31 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const subscribeChangesForEnvironment = Effect.fn(
+    "ComposerDraftsService.subscribeChangesForEnvironment",
+  )(function* (environmentId: EnvironmentId) {
+    const subscription = yield* PubSub.subscribe(changes);
+    return Stream.fromSubscription(subscription).pipe(
+      Stream.map((event) => ({
+        ...event,
+        records: event.records.filter((record) =>
+          isComposerDraftRecordScopedToEnvironment(environmentId, record),
+        ),
+      })),
+      Stream.filter((event) => event.records.length > 0),
+    );
+  });
+
   return ComposerDraftsService.of({
     list: list(),
+    listForEnvironment,
     sync,
     markExecuted,
     referencedAttachmentIds: referencedAttachmentIds(),
     subscribeChanges: PubSub.subscribe(changes).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),
+    subscribeChangesForEnvironment,
   });
 });
 

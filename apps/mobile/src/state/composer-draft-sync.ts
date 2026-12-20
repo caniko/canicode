@@ -75,12 +75,13 @@ function mobileDraftHasUserContent(draft: ComposerDraft): boolean {
 
 function serializeMobileDraftAttachments(
   attachments: ReadonlyArray<DraftComposerAttachment>,
+  environmentId: EnvironmentId,
 ): ReadonlyArray<SyncedComposerDraftAttachment> {
   const result: SyncedComposerDraftAttachment[] = [];
   for (const attachment of attachments) {
     if (
       attachment.uploadedAttachmentId === undefined ||
-      attachment.uploadEnvironmentId === undefined
+      attachment.uploadEnvironmentId !== environmentId
     ) {
       continue;
     }
@@ -165,9 +166,17 @@ export function serializeMobileDraft(
     return null;
   }
 
+  const isNew = isNewTaskDraftKey(draftKey);
+  const existingThreadRef = isNew ? null : parseScopedThreadKey(draftKey);
+  const targetEnvironmentId = isNew
+    ? draft.project?.environmentId
+    : existingThreadRef?.environmentId;
+  if (targetEnvironmentId === undefined) {
+    return null;
+  }
   const commonFields = {
     prompt: draft.text,
-    attachments: [...serializeMobileDraftAttachments(draft.attachments)],
+    attachments: [...serializeMobileDraftAttachments(draft.attachments, targetEnvironmentId)],
     ...(draft.context !== undefined ? { context: draft.context } : {}),
     ...(draft.modelSelection !== undefined
       ? { modelSelection: draft.modelSelection, modelSelectionExplicit: true }
@@ -238,20 +247,22 @@ export function serializeMobileDraft(
     };
   }
 
-  const ref = parseScopedThreadKey(draftKey);
-  if (ref === null) return null;
+  if (existingThreadRef === null) return null;
   return {
-    draftKey: existingThreadDraftKey(ref.environmentId, ref.threadId),
+    draftKey: existingThreadDraftKey(existingThreadRef.environmentId, existingThreadRef.threadId),
     kind: "thread",
-    environmentId: ref.environmentId,
-    threadId: ref.threadId,
+    environmentId: existingThreadRef.environmentId,
+    threadId: existingThreadRef.threadId,
     ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
     ...(draft.syncOriginClientId !== undefined
       ? { syncOriginClientId: draft.syncOriginClientId }
       : {}),
     payload: {
       kind: "thread",
-      threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
+      threadTarget: {
+        environmentId: existingThreadRef.environmentId,
+        threadId: existingThreadRef.threadId,
+      },
       ...commonFields,
     },
   };
@@ -479,7 +490,12 @@ export function applyRemoteComposerDraftRecordsToMobileStore(
 
       if (record.deletedAtMs !== null) {
         const existingDraft = (next ?? current)[mobileKey];
-        if (existingDraft !== undefined) {
+        if (
+          existingDraft !== undefined &&
+          (record.kind !== "new" ||
+            existingDraft.project === undefined ||
+            existingDraft.project.environmentId === record.environmentId)
+        ) {
           for (const attachment of existingDraft.attachments) {
             invalidations.push({
               environmentId: attachment.uploadEnvironmentId ?? record.environmentId,
@@ -535,10 +551,6 @@ const mobileComposerDraftSyncTargetsAtom = Atom.make((get) => {
   return targets;
 }).pipe(Atom.withLabel("mobile-composer-draft-sync-targets"));
 
-const mobileComposerDraftReplicaEnvsAtom = Atom.make((get) =>
-  Array.from(get(environmentCatalog.catalogValueAtom).entries.keys()),
-).pipe(Atom.withLabel("mobile-composer-draft-replica-envs"));
-
 let activeCoordinator: ComposerDraftSyncCoordinator | null = null;
 const knownActiveByMobileKey = new Map<
   string,
@@ -592,6 +604,15 @@ function handleLocalMobileDraftsChange(): void {
       Equal.equals(prev.payload, next.payload)
     ) {
       continue;
+    }
+    if (prev !== undefined && prev.environmentId !== next.environmentId) {
+      coordinator.publishLocalTombstone({
+        draftKey: prev.draftKey,
+        kind: prev.kind,
+        environmentId: prev.environmentId,
+        threadId: prev.threadId,
+        reason: "deleted",
+      });
     }
     const record = coordinator.publishLocalEdit({
       draftKey: next.draftKey,
@@ -688,7 +709,6 @@ export function installComposerDraftSync(): () => void {
     registry: appAtomRegistry,
     originClientId,
     targetsAtom: gatedTargetsAtom,
-    replicaEnvironmentIdsAtom: mobileComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
     syncEnvironment: async (environmentId, input) => {
@@ -766,7 +786,7 @@ export function installComposerDraftSync(): () => void {
       const draftId = draftKey.startsWith("new:") ? draftKey.slice("new:".length) : draftKey;
       const mobileKey = newTaskDraftKey(draftId);
       const tracked = knownActiveByMobileKey.get(mobileKey);
-      const existing = coordinator.engine.getRecord(draftKey);
+      const existing = coordinator.engine.getRecord(environmentId, draftKey);
       const localDraft = appAtomRegistry.get(composerDraftsAtom)[mobileKey];
       const currentActiveUpdatedAtMs = Math.max(
         existing !== undefined && existing.deletedAtMs === null ? existing.updatedAtMs : 0,

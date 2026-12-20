@@ -257,6 +257,54 @@ export function compareComposerDraftRecords(
   return 0;
 }
 
+export function isComposerDraftRecordScopedToEnvironment(
+  environmentId: EnvironmentId,
+  record: SyncedComposerDraftRecord,
+): boolean {
+  if (record.environmentId !== environmentId) {
+    return false;
+  }
+  if (record.promotedTo !== undefined && record.promotedTo !== null) {
+    if (record.promotedTo.environmentId !== environmentId) {
+      return false;
+    }
+  }
+  if (record.kind === "thread") {
+    if (record.draftKey !== existingThreadDraftKey(environmentId, record.threadId)) {
+      return false;
+    }
+    if (record.payload !== null) {
+      if (
+        record.payload.kind !== "thread" ||
+        record.payload.threadTarget?.environmentId !== environmentId ||
+        record.payload.threadTarget.threadId !== record.threadId
+      ) {
+        return false;
+      }
+    }
+  } else {
+    if (!record.draftKey.startsWith("new:")) {
+      return false;
+    }
+    if (record.payload !== null) {
+      if (
+        record.payload.kind !== "new" ||
+        record.payload.newTarget?.environmentId !== environmentId ||
+        record.draftKey !== newThreadDraftKey(record.payload.newTarget.draftId)
+      ) {
+        return false;
+      }
+    }
+  }
+  if (
+    record.payload !== null &&
+    record.payload.attachments.some((attachment) => attachment.environmentId !== environmentId)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function mergeComposerDraftRecord(
   existing: SyncedComposerDraftRecord | undefined,
   incoming: SyncedComposerDraftRecord,

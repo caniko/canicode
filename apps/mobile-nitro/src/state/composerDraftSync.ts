@@ -278,12 +278,13 @@ function clearRemoteNitroAttachments(key: string, environmentId: EnvironmentId):
 
 function serializeNitroAttachments(
   attachments: ReadonlyArray<DraftAttachment>,
+  environmentId: EnvironmentId,
 ): ReadonlyArray<SyncedComposerDraftAttachment> {
   const result: SyncedComposerDraftAttachment[] = [];
   for (const attachment of attachments) {
     if (
       attachment.uploadedAttachmentId === undefined ||
-      attachment.uploadEnvironmentId === undefined
+      attachment.uploadEnvironmentId !== environmentId
     ) {
       continue;
     }
@@ -518,6 +519,20 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
           ? record.draftKey.slice("new:".length)
           : record.draftKey;
         if (record.deletedAtMs !== null) {
+          const existingSynced = syncedNewDraftsById.get(draftId);
+          const activeNew = appAtomRegistry.get(newChatDraftAtom);
+          const activeOwnedByOtherEnv =
+            activeNew !== null &&
+            (activeNew.draftId ?? activeNew.threadId) === draftId &&
+            activeNew.environmentId !== null &&
+            activeNew.environmentId !== record.environmentId;
+          if (
+            (existingSynced !== undefined &&
+              existingSynced.environmentId !== record.environmentId) ||
+            activeOwnedByOtherEnv
+          ) {
+            continue;
+          }
           if (syncedNewDraftsById.delete(draftId)) {
             newDraftsChanged = true;
           }
@@ -704,10 +719,6 @@ const nitroComposerDraftSyncTargetsAtom = Atom.make((get) => {
   return targets;
 }).pipe(Atom.withLabel("nitro-composer-draft-sync-targets"));
 
-const nitroComposerDraftReplicaEnvsAtom = Atom.make((get) =>
-  Array.from(get(environmentCatalog.catalogValueAtom).entries.keys()),
-).pipe(Atom.withLabel("nitro-composer-draft-replica-envs"));
-
 interface NitroSnapshotEntry {
   readonly nitroKey: string;
   readonly draftKey: SyncedComposerDraftKey;
@@ -771,13 +782,16 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
   for (const key of allKeys) {
     if (isQueuedEditDraftKey(key)) continue;
     const draft = drafts[key] ?? { text: "", records: [] };
-    const attachments = serializeNitroAttachments(attachmentsByKey[key]?.attachments ?? []);
     const keyRef =
       activeNew !== null && activeNewKey === key && activeNew.environmentId !== null
         ? { environmentId: activeNew.environmentId, threadId: activeNew.threadId }
         : draft.newTarget !== undefined
           ? { environmentId: draft.newTarget.environmentId, threadId: draft.newTarget.threadId }
           : parseScopedThreadKey(key);
+    const attachments =
+      keyRef !== null
+        ? serializeNitroAttachments(attachmentsByKey[key]?.attachments ?? [], keyRef.environmentId)
+        : [];
     const pendingComments =
       keyRef !== null ? appAtomRegistry.get(pendingReviewCommentsAtom(keyRef)) : [];
     if (
@@ -1000,6 +1014,15 @@ function handleLocalNitroChange(): void {
     ) {
       continue;
     }
+    if (prev !== undefined && prev.environmentId !== next.environmentId) {
+      coordinator.publishLocalTombstone({
+        draftKey: prev.draftKey,
+        kind: prev.kind,
+        environmentId: prev.environmentId,
+        threadId: prev.threadId,
+        reason: "deleted",
+      });
+    }
     const record = coordinator.publishLocalEdit({
       draftKey: next.draftKey,
       kind: next.kind,
@@ -1101,7 +1124,7 @@ export function notifyNitroThreadDraftExecuted(
       ? newThreadDraftKey(localDraft.newTarget.draftId)
       : existingThreadDraftKey(ref.environmentId, ref.threadId);
   const prev = knownActiveByDraftKey.get(draftKey);
-  const existing = coordinator.engine.getRecord(draftKey);
+  const existing = coordinator.engine.getRecord(ref.environmentId, draftKey);
   const currentUpdatedAtMs = Math.max(
     existing?.updatedAtMs ?? 0,
     prev?.syncUpdatedAtMs ?? 0,
@@ -1217,7 +1240,6 @@ export function startComposerDraftSync(): () => void {
     registry: appAtomRegistry,
     originClientId,
     targetsAtom: gatedTargetsAtom,
-    replicaEnvironmentIdsAtom: nitroComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
     syncEnvironment: async (environmentId, input) => {
@@ -1344,7 +1366,7 @@ export function startComposerDraftSync(): () => void {
     ({ draftId, environmentId, threadId, expectedMaxUpdatedAtMs }) => {
       const draftKey = newThreadDraftKey(draftId);
       const prev = knownActiveByDraftKey.get(draftKey);
-      const existing = coordinator.engine.getRecord(draftKey);
+      const existing = coordinator.engine.getRecord(environmentId, draftKey);
       const syncedNew = syncedNewDraftsById.get(draftId);
       const drafts = appAtomRegistry.get(composerDraftsAtom).drafts;
       const localKey = scopedThreadKey(scopeThreadRef(environmentId, threadId));

@@ -210,4 +210,18 @@ describe("ComposerDraftsService", () => {
       }
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("rejects foreign-environment records when expectedEnvironmentId is enforced", () =>
+    Effect.gen(function* () {
+      const drafts = yield* ComposerDrafts.ComposerDraftsService;
+      const envB = EnvironmentId.make("env-b");
+      const draftA = makeNewDraft();
+      yield* drafts.sync({ records: [draftA] }, envA);
+
+      const failure = yield* drafts.sync({ records: [draftA] }, envB).pipe(Effect.flip);
+      expect(failure.operation).toBe("sync");
+      expect(yield* drafts.listForEnvironment(envA)).toHaveLength(1);
+      expect(yield* drafts.listForEnvironment(envB)).toHaveLength(0);
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

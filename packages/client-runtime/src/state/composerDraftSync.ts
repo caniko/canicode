@@ -15,6 +15,7 @@ import {
   type ThreadId,
   compareComposerDraftRecords,
   effectiveDraftTimestampMs,
+  isComposerDraftRecordScopedToEnvironment,
   mergeComposerDraftRecord,
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
@@ -113,52 +114,99 @@ function strictlyDominates(
 }
 
 /**
- * Pure, deterministic multi-environment convergence state for shared composer drafts.
- * Every environment stores active drafts plus execute/delete tombstones; merging is
- * commutative, associative, and idempotent so connected environments converge without loops.
+ * Pure, deterministic per-environment convergence state for shared composer drafts.
+ * Each environment is authoritative only for drafts scoped to its own EnvironmentId;
+ * records are never relayed across environments so an untrusted host cannot read,
+ * overwrite, or tombstone another environment's drafts.
  */
 export class ComposerDraftSyncEngine {
   readonly originClientId: string;
-  private readonly recordsByKey = new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>();
+  private readonly recordsByEnv = new Map<
+    EnvironmentId,
+    Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>
+  >();
   private readonly knownByEnv = new Map<
     EnvironmentId,
     Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>
   >();
-  private readonly dirtyKeys = new Set<SyncedComposerDraftKey>();
-
+  private readonly dirtyKeysByEnv = new Map<EnvironmentId, Set<SyncedComposerDraftKey>>();
+  private readonly activeOwnerByDraftKey = new Map<SyncedComposerDraftKey, EnvironmentId>();
   constructor(originClientId: string) {
     this.originClientId = originClientId;
   }
 
-  getRecord(draftKey: SyncedComposerDraftKey): SyncedComposerDraftRecord | undefined {
-    return this.recordsByKey.get(draftKey);
+  private getOrCreateEnvRecords(
+    envId: EnvironmentId,
+  ): Map<SyncedComposerDraftKey, SyncedComposerDraftRecord> {
+    let records = this.recordsByEnv.get(envId);
+    if (records === undefined) {
+      records = new Map();
+      this.recordsByEnv.set(envId, records);
+    }
+    return records;
+  }
+
+  private getOrCreateDirtyKeys(envId: EnvironmentId): Set<SyncedComposerDraftKey> {
+    let dirty = this.dirtyKeysByEnv.get(envId);
+    if (dirty === undefined) {
+      dirty = new Set();
+      this.dirtyKeysByEnv.set(envId, dirty);
+    }
+    return dirty;
+  }
+
+  private findOtherActiveRecord(
+    excludeEnvId: EnvironmentId,
+    draftKey: SyncedComposerDraftKey,
+  ): SyncedComposerDraftRecord | undefined {
+    let best: SyncedComposerDraftRecord | undefined;
+    for (const [otherEnvId, otherRecords] of this.recordsByEnv) {
+      if (otherEnvId === excludeEnvId) continue;
+      const candidate = otherRecords.get(draftKey);
+      if (candidate === undefined || candidate.deletedAtMs !== null) continue;
+      if (best === undefined || compareComposerDraftRecords(candidate, best) > 0) {
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  getRecord(
+    environmentId: EnvironmentId,
+    draftKey: SyncedComposerDraftKey,
+  ): SyncedComposerDraftRecord | undefined {
+    return this.recordsByEnv.get(environmentId)?.get(draftKey);
   }
 
   getAllRecords(): ReadonlyArray<SyncedComposerDraftRecord> {
-    return Array.from(this.recordsByKey.values());
-  }
-  getPendingTombstones(
-    replicaEnvIds?: Iterable<EnvironmentId>,
-  ): ReadonlyArray<SyncedComposerDraftRecord> {
-    const pending: SyncedComposerDraftRecord[] = [];
-    for (const record of this.recordsByKey.values()) {
-      if (record.deletedAtMs === null) continue;
-      const envIds = new Set<EnvironmentId>([record.environmentId, ...this.knownByEnv.keys()]);
-      if (replicaEnvIds !== undefined) {
-        for (const envId of replicaEnvIds) {
-          envIds.add(envId);
-        }
-      }
-      const hasUnacknowledgedReplica =
-        this.dirtyKeys.has(record.draftKey) ||
-        Array.from(envIds).some((envId) =>
-          strictlyDominates(record, this.knownByEnv.get(envId)?.get(record.draftKey)),
-        );
-      if (hasUnacknowledgedReplica) {
-        pending.push(record);
+    const records: SyncedComposerDraftRecord[] = [];
+    for (const envRecords of this.recordsByEnv.values()) {
+      for (const record of envRecords.values()) {
+        records.push(record);
       }
     }
-    pending.sort((left, right) => left.draftKey.localeCompare(right.draftKey));
+    return records;
+  }
+
+  getPendingTombstones(): ReadonlyArray<SyncedComposerDraftRecord> {
+    const pending: SyncedComposerDraftRecord[] = [];
+    for (const [envId, envRecords] of this.recordsByEnv) {
+      const dirty = this.dirtyKeysByEnv.get(envId);
+      const known = this.knownByEnv.get(envId);
+      for (const record of envRecords.values()) {
+        if (record.deletedAtMs === null) continue;
+        const hasUnacknowledgedOwner =
+          dirty?.has(record.draftKey) === true ||
+          strictlyDominates(record, known?.get(record.draftKey));
+        if (hasUnacknowledgedOwner) {
+          pending.push(record);
+        }
+      }
+    }
+    pending.sort((left, right) => {
+      const envCmp = left.environmentId.localeCompare(right.environmentId);
+      return envCmp !== 0 ? envCmp : left.draftKey.localeCompare(right.draftKey);
+    });
     return pending;
   }
 
@@ -169,15 +217,27 @@ export class ComposerDraftSyncEngine {
     const superseded: SyncedComposerDraftRecord[] = [];
     let hasPendingOutbound = false;
     for (const record of records) {
-      const existing = this.recordsByKey.get(record.draftKey);
+      if (!isComposerDraftRecordScopedToEnvironment(record.environmentId, record)) {
+        continue;
+      }
+      const envRecords = this.getOrCreateEnvRecords(record.environmentId);
+      const dirty = this.getOrCreateDirtyKeys(record.environmentId);
+      const existing = envRecords.get(record.draftKey);
       const { winner, changed } = mergeComposerDraftRecord(existing, record);
       if (changed) {
-        this.recordsByKey.set(winner.draftKey, winner);
+        envRecords.set(winner.draftKey, winner);
+        if (winner.deletedAtMs === null) {
+          if (!this.activeOwnerByDraftKey.has(winner.draftKey)) {
+            this.activeOwnerByDraftKey.set(winner.draftKey, winner.environmentId);
+          }
+        } else if (this.activeOwnerByDraftKey.get(winner.draftKey) === winner.environmentId) {
+          this.activeOwnerByDraftKey.delete(winner.draftKey);
+        }
         if (isWithinPayloadLimit(winner)) {
-          this.dirtyKeys.add(winner.draftKey);
+          dirty.add(winner.draftKey);
           hasPendingOutbound = true;
         } else {
-          this.dirtyKeys.delete(winner.draftKey);
+          dirty.delete(winner.draftKey);
         }
         if (
           existing !== undefined &&
@@ -192,8 +252,11 @@ export class ComposerDraftSyncEngine {
     }
     return { superseded, hasPendingOutbound };
   }
+
   recordLocalEdit(input: LocalComposerDraftEditInput): SyncedComposerDraftRecord {
-    const existing = this.recordsByKey.get(input.draftKey);
+    const envRecords = this.getOrCreateEnvRecords(input.environmentId);
+    const dirty = this.getOrCreateDirtyKeys(input.environmentId);
+    const existing = envRecords.get(input.draftKey);
     const nowMs = input.nowMs ?? Date.now();
     const prevTs = existing === undefined ? 0 : effectiveDraftTimestampMs(existing);
     const updatedAtMs = Math.max(nowMs, prevTs + 1);
@@ -208,11 +271,12 @@ export class ComposerDraftSyncEngine {
       deletedReason: null,
       payload: input.payload,
     };
-    this.recordsByKey.set(record.draftKey, record);
+    envRecords.set(record.draftKey, record);
+    this.activeOwnerByDraftKey.set(record.draftKey, record.environmentId);
     if (isWithinPayloadLimit(record)) {
-      this.dirtyKeys.add(record.draftKey);
+      dirty.add(record.draftKey);
     } else {
-      this.dirtyKeys.delete(record.draftKey);
+      dirty.delete(record.draftKey);
     }
     return record;
   }
@@ -224,7 +288,8 @@ export class ComposerDraftSyncEngine {
     readonly record: SyncedComposerDraftRecord;
     readonly outboundByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>>;
   } {
-    const existing = this.recordsByKey.get(input.draftKey);
+    const envRecords = this.getOrCreateEnvRecords(input.environmentId);
+    const existing = envRecords.get(input.draftKey);
     const nowMs = input.nowMs ?? Date.now();
     const prevTs = existing === undefined ? 0 : effectiveDraftTimestampMs(existing);
     const deletedAtMs = Math.max(nowMs, prevTs + 1);
@@ -242,77 +307,102 @@ export class ComposerDraftSyncEngine {
         : {}),
       payload: null,
     };
-    this.recordsByKey.set(record.draftKey, record);
-    this.dirtyKeys.delete(record.draftKey);
+    envRecords.set(record.draftKey, record);
+    if (this.activeOwnerByDraftKey.get(record.draftKey) === record.environmentId) {
+      this.activeOwnerByDraftKey.delete(record.draftKey);
+    }
+    this.dirtyKeysByEnv.get(input.environmentId)?.delete(record.draftKey);
     const outboundByEnv = new Map<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>>();
+    let ownerOperable = false;
     for (const envId of operableEnvs) {
-      const known = this.knownByEnv.get(envId)?.get(record.draftKey);
+      if (envId === input.environmentId) {
+        ownerOperable = true;
+        break;
+      }
+    }
+    if (ownerOperable) {
+      const known = this.knownByEnv.get(input.environmentId)?.get(record.draftKey);
       if (strictlyDominates(record, known)) {
-        outboundByEnv.set(envId, [record]);
+        outboundByEnv.set(input.environmentId, [record]);
       }
     }
     return { record, outboundByEnv };
+  }
+
+  private collectRemoteUpdate(
+    envId: EnvironmentId,
+    existing: SyncedComposerDraftRecord | undefined,
+    winner: SyncedComposerDraftRecord,
+    remoteUpdates: SyncedComposerDraftRecord[],
+  ): void {
+    const currentOwner = this.activeOwnerByDraftKey.get(winner.draftKey);
+    if (currentOwner !== undefined && currentOwner !== envId) {
+      // Another environment currently owns this active draft key: block cross-env hijack or clear.
+      return;
+    }
+    if (winner.deletedAtMs === null) {
+      this.activeOwnerByDraftKey.set(winner.draftKey, envId);
+      remoteUpdates.push(winner);
+      return;
+    }
+    if (currentOwner === envId) {
+      this.activeOwnerByDraftKey.delete(winner.draftKey);
+    }
+    const otherActive = this.findOtherActiveRecord(envId, winner.draftKey);
+    if (
+      otherActive !== undefined &&
+      winner.deletedReason === "deleted" &&
+      existing !== undefined &&
+      existing.deletedAtMs === null
+    ) {
+      this.activeOwnerByDraftKey.set(winner.draftKey, otherActive.environmentId);
+      remoteUpdates.push(otherActive);
+      return;
+    }
+    if (otherActive === undefined) {
+      remoteUpdates.push(winner);
+    }
   }
 
   applyEnvironmentState(
     envId: EnvironmentId,
     incomingRecords: ReadonlyMap<SyncedComposerDraftKey, SyncedComposerDraftRecord>,
     operableEnvs: ReadonlySet<EnvironmentId>,
-    allowedEnvironmentIds?: ReadonlySet<EnvironmentId>,
   ): ComposerDraftConvergenceStep {
-    this.knownByEnv.set(envId, new Map(incomingRecords));
+    const scopedIncoming = new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>();
+    for (const [key, incoming] of incomingRecords) {
+      if (key !== incoming.draftKey) continue;
+      if (!isComposerDraftRecordScopedToEnvironment(envId, incoming)) continue;
+      scopedIncoming.set(key, incoming);
+    }
+    this.knownByEnv.set(envId, scopedIncoming);
 
+    const envRecords = this.getOrCreateEnvRecords(envId);
+    const dirty = this.dirtyKeysByEnv.get(envId);
     const remoteUpdates: SyncedComposerDraftRecord[] = [];
-    const newlyWonKeys = new Set<SyncedComposerDraftKey>();
 
-    for (const incoming of incomingRecords.values()) {
-      if (
-        incoming.deletedAtMs === null &&
-        allowedEnvironmentIds !== undefined &&
-        !allowedEnvironmentIds.has(incoming.environmentId)
-      ) {
-        continue;
-      }
-      const existing = this.recordsByKey.get(incoming.draftKey);
+    for (const incoming of scopedIncoming.values()) {
+      const existing = envRecords.get(incoming.draftKey);
       const { winner, changed } = mergeComposerDraftRecord(existing, incoming);
       if (!changed) continue;
-      this.recordsByKey.set(winner.draftKey, winner);
-      newlyWonKeys.add(winner.draftKey);
+      envRecords.set(winner.draftKey, winner);
       if (winner.originClientId !== this.originClientId) {
-        this.dirtyKeys.delete(winner.draftKey);
-        remoteUpdates.push(winner);
+        dirty?.delete(winner.draftKey);
+        this.collectRemoteUpdate(envId, existing, winner, remoteUpdates);
       }
     }
 
     const outboundByEnv = new Map<EnvironmentId, SyncedComposerDraftRecord[]>();
-    const enqueue = (targetEnv: EnvironmentId, record: SyncedComposerDraftRecord) => {
-      if (!isWithinPayloadLimit(record)) return;
-      const list = outboundByEnv.get(targetEnv) ?? [];
-      list.push(record);
-      outboundByEnv.set(targetEnv, list);
-    };
-
-    // Push any unified records that strictly dominate what `envId` currently holds.
     if (operableEnvs.has(envId)) {
-      const envKnown = this.knownByEnv.get(envId);
-      for (const record of this.recordsByKey.values()) {
-        if (strictlyDominates(record, envKnown?.get(record.draftKey))) {
-          enqueue(envId, record);
+      const records: SyncedComposerDraftRecord[] = [];
+      for (const record of envRecords.values()) {
+        if (!isWithinPayloadLimit(record)) continue;
+        if (strictlyDominates(record, scopedIncoming.get(record.draftKey))) {
+          records.push(record);
         }
       }
-    }
-
-    // Replicate newly won records from `envId` to all other connected operable environments.
-    for (const key of newlyWonKeys) {
-      const record = this.recordsByKey.get(key);
-      if (record === undefined) continue;
-      for (const otherEnv of operableEnvs) {
-        if (otherEnv === envId) continue;
-        const otherKnown = this.knownByEnv.get(otherEnv);
-        if (otherKnown === undefined) continue;
-        if (strictlyDominates(record, otherKnown.get(key))) {
-          enqueue(otherEnv, record);
-        }
+      if (records.length > 0) {
+        outboundByEnv.set(envId, records);
       }
     }
 
@@ -323,16 +413,16 @@ export class ComposerDraftSyncEngine {
     operableEnvs: Iterable<EnvironmentId>,
   ): ReadonlyMap<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>> {
     const outboundByEnv = new Map<EnvironmentId, SyncedComposerDraftRecord[]>();
-    const envs = Array.from(operableEnvs);
-    if (envs.length === 0 || this.dirtyKeys.size === 0) return outboundByEnv;
-    const keys = Array.from(this.dirtyKeys);
-    this.dirtyKeys.clear();
-
-    for (const envId of envs) {
+    for (const envId of operableEnvs) {
+      const dirty = this.dirtyKeysByEnv.get(envId);
+      if (dirty === undefined || dirty.size === 0) continue;
+      const envRecords = this.recordsByEnv.get(envId);
       const envKnown = this.knownByEnv.get(envId);
+      const keys = Array.from(dirty);
+      dirty.clear();
       const records: SyncedComposerDraftRecord[] = [];
       for (const key of keys) {
-        const record = this.recordsByKey.get(key);
+        const record = envRecords?.get(key);
         if (record === undefined || !isWithinPayloadLimit(record)) continue;
         if (strictlyDominates(record, envKnown?.get(key))) {
           records.push(record);
@@ -346,9 +436,11 @@ export class ComposerDraftSyncEngine {
   }
 
   collectOutboundForEnvironment(envId: EnvironmentId): ReadonlyArray<SyncedComposerDraftRecord> {
+    const envRecords = this.recordsByEnv.get(envId);
+    if (envRecords === undefined) return [];
     const envKnown = this.knownByEnv.get(envId);
     const records: SyncedComposerDraftRecord[] = [];
-    for (const [key, record] of this.recordsByKey) {
+    for (const [key, record] of envRecords) {
       if (!isWithinPayloadLimit(record)) continue;
       if (strictlyDominates(record, envKnown?.get(key))) {
         records.push(record);
@@ -361,13 +453,17 @@ export class ComposerDraftSyncEngine {
     envId: EnvironmentId,
     records: ReadonlyArray<SyncedComposerDraftRecord>,
   ): boolean {
+    const envRecords = this.recordsByEnv.get(envId);
+    if (envRecords === undefined) return false;
     const envKnown = this.knownByEnv.get(envId);
+    const dirty = this.getOrCreateDirtyKeys(envId);
     let requeued = false;
     for (const record of records) {
-      const current = this.recordsByKey.get(record.draftKey);
+      if (record.environmentId !== envId) continue;
+      const current = envRecords.get(record.draftKey);
       if (current === undefined || !isWithinPayloadLimit(current)) continue;
       if (strictlyDominates(current, envKnown?.get(record.draftKey))) {
-        this.dirtyKeys.add(record.draftKey);
+        dirty.add(record.draftKey);
         requeued = true;
       }
     }
@@ -378,8 +474,6 @@ export class ComposerDraftSyncEngine {
     envId: EnvironmentId,
     sentRecords: ReadonlyArray<SyncedComposerDraftRecord>,
     returnedRecords: ReadonlyArray<SyncedComposerDraftRecord>,
-    operableEnvs: ReadonlySet<EnvironmentId>,
-    allowedEnvironmentIds?: ReadonlySet<EnvironmentId>,
   ): ComposerDraftConvergenceStep {
     let envKnown = this.knownByEnv.get(envId);
     if (envKnown === undefined) {
@@ -387,60 +481,40 @@ export class ComposerDraftSyncEngine {
       this.knownByEnv.set(envId, envKnown);
     }
     for (const sent of sentRecords) {
+      if (!isComposerDraftRecordScopedToEnvironment(envId, sent)) continue;
       const existingKnown = envKnown.get(sent.draftKey);
       const { winner } = mergeComposerDraftRecord(existingKnown, sent);
       envKnown.set(winner.draftKey, winner);
     }
 
+    const envRecords = this.getOrCreateEnvRecords(envId);
+    const dirty = this.dirtyKeysByEnv.get(envId);
     const remoteUpdates: SyncedComposerDraftRecord[] = [];
-    const newlyWonKeys = new Set<SyncedComposerDraftKey>();
     for (const returned of returnedRecords) {
+      if (!isComposerDraftRecordScopedToEnvironment(envId, returned)) continue;
       const existingKnown = envKnown.get(returned.draftKey);
       envKnown.set(returned.draftKey, mergeComposerDraftRecord(existingKnown, returned).winner);
-      if (
-        returned.deletedAtMs === null &&
-        allowedEnvironmentIds !== undefined &&
-        !allowedEnvironmentIds.has(returned.environmentId)
-      ) {
-        continue;
-      }
 
-      const existing = this.recordsByKey.get(returned.draftKey);
+      const existing = envRecords.get(returned.draftKey);
       const { winner, changed } = mergeComposerDraftRecord(existing, returned);
       if (!changed) continue;
-      this.recordsByKey.set(winner.draftKey, winner);
-      newlyWonKeys.add(winner.draftKey);
+      envRecords.set(winner.draftKey, winner);
       if (winner.originClientId !== this.originClientId) {
-        this.dirtyKeys.delete(winner.draftKey);
-        remoteUpdates.push(winner);
+        dirty?.delete(winner.draftKey);
+        this.collectRemoteUpdate(envId, existing, winner, remoteUpdates);
       }
     }
 
-    const outboundByEnv = new Map<EnvironmentId, SyncedComposerDraftRecord[]>();
-    for (const key of newlyWonKeys) {
-      const record = this.recordsByKey.get(key);
-      if (record === undefined || !isWithinPayloadLimit(record)) continue;
-      for (const otherEnv of operableEnvs) {
-        if (otherEnv === envId) continue;
-        const otherKnown = this.knownByEnv.get(otherEnv);
-        if (otherKnown === undefined) continue;
-        if (strictlyDominates(record, otherKnown.get(key))) {
-          const list = outboundByEnv.get(otherEnv) ?? [];
-          list.push(record);
-          outboundByEnv.set(otherEnv, list);
-        }
-      }
-    }
-
-    return { remoteUpdates, outboundByEnv };
+    return { remoteUpdates, outboundByEnv: new Map() };
   }
 
   forgetEnvironment(envId: EnvironmentId): void {
     this.knownByEnv.delete(envId);
-    for (const [key, record] of Array.from(this.recordsByKey.entries())) {
-      if (record.environmentId === envId) {
-        this.recordsByKey.delete(key);
-        this.dirtyKeys.delete(key);
+    this.recordsByEnv.delete(envId);
+    this.dirtyKeysByEnv.delete(envId);
+    for (const [key, owner] of Array.from(this.activeOwnerByDraftKey.entries())) {
+      if (owner === envId) {
+        this.activeOwnerByDraftKey.delete(key);
       }
     }
   }
@@ -469,7 +543,6 @@ export interface CreateComposerDraftSyncCoordinatorOptions {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly originClientId: string;
   readonly targetsAtom: Atom.Atom<ReadonlyArray<ComposerDraftSyncEnvironmentTarget>>;
-  readonly replicaEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly draftsLiveAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>;
@@ -499,8 +572,8 @@ function chunkRecords(
 }
 
 /**
- * Coordinates live subscriptions and LWW + tombstone replication across all connected
- * capability-advertising environments for a single client runtime.
+ * Coordinates live subscriptions and per-environment LWW + tombstone synchronization
+ * across connected capability-advertising environments for a single client runtime.
  */
 export function createComposerDraftSyncCoordinator(
   options: CreateComposerDraftSyncCoordinatorOptions,
@@ -514,11 +587,7 @@ export function createComposerDraftSyncCoordinator(
   let lastPendingTombstones: ReadonlyArray<SyncedComposerDraftRecord> = [];
   const notifyPendingTombstones = () => {
     if (disposed || options.onPendingTombstonesChange === undefined) return;
-    const replicaEnvIds =
-      options.replicaEnvironmentIdsAtom !== undefined
-        ? options.registry.get(options.replicaEnvironmentIdsAtom)
-        : undefined;
-    const next = engine.getPendingTombstones(replicaEnvIds);
+    const next = engine.getPendingTombstones();
     if (Equal.equals(lastPendingTombstones, next)) return;
     lastPendingTombstones = next;
     options.onPendingTombstonesChange(next);
@@ -559,15 +628,6 @@ export function createComposerDraftSyncCoordinator(
     retryTimers.set(envId, timer);
   };
 
-  const readAllowedEnvironmentIds = (): ReadonlySet<EnvironmentId> | undefined => {
-    if (options.replicaEnvironmentIdsAtom === undefined) return undefined;
-    const allowed = new Set<EnvironmentId>(options.registry.get(options.replicaEnvironmentIdsAtom));
-    for (const target of options.registry.get(options.targetsAtom)) {
-      allowed.add(target.environmentId);
-    }
-    return allowed;
-  };
-
   const dispatchOutbound = (
     outboundByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>>,
   ) => {
@@ -597,13 +657,7 @@ export function createComposerDraftSyncCoordinator(
             return;
           }
           clearRetry(envId);
-          const step = engine.acknowledgeSyncResult(
-            envId,
-            chunk,
-            result.records,
-            operableEnvIds,
-            readAllowedEnvironmentIds(),
-          );
+          const step = engine.acknowledgeSyncResult(envId, chunk, result.records);
           if (step.remoteUpdates.length > 0) {
             options.onRemoteRecords(step.remoteUpdates);
           }
@@ -634,12 +688,7 @@ export function createComposerDraftSyncCoordinator(
     if (value.value.revision === entry.lastRevision) return;
     entry.lastRevision = value.value.revision;
 
-    const step = engine.applyEnvironmentState(
-      envId,
-      value.value.records,
-      operableEnvIds,
-      readAllowedEnvironmentIds(),
-    );
+    const step = engine.applyEnvironmentState(envId, value.value.records, operableEnvIds);
     if (step.remoteUpdates.length > 0) {
       options.onRemoteRecords(step.remoteUpdates);
     }
@@ -708,34 +757,6 @@ export function createComposerDraftSyncCoordinator(
     notifyPendingTombstones();
   };
   const unsubscribeTargets = options.registry.subscribe(options.targetsAtom, syncTargets);
-  let knownReplicaEnvs =
-    options.replicaEnvironmentIdsAtom !== undefined
-      ? new Set<EnvironmentId>(options.registry.get(options.replicaEnvironmentIdsAtom))
-      : null;
-  const unsubscribeReplicas =
-    options.replicaEnvironmentIdsAtom !== undefined
-      ? options.registry.subscribe(options.replicaEnvironmentIdsAtom, () => {
-          if (disposed || options.replicaEnvironmentIdsAtom === undefined) return;
-          const nextReplicas = new Set<EnvironmentId>(
-            options.registry.get(options.replicaEnvironmentIdsAtom),
-          );
-          let addedNewEnv = false;
-          for (const envId of nextReplicas) {
-            if (!knownReplicaEnvs?.has(envId)) {
-              addedNewEnv = true;
-              break;
-            }
-          }
-          knownReplicaEnvs = nextReplicas;
-          if (addedNewEnv) {
-            for (const [subEnvId, sub] of envSubscriptions) {
-              sub.lastRevision = -1;
-              handleEnvAtomUpdate(subEnvId);
-            }
-          }
-          notifyPendingTombstones();
-        })
-      : null;
   syncTargets();
   const flushNow = () => {
     if (flushTimer !== null) {
@@ -815,7 +836,6 @@ export function createComposerDraftSyncCoordinator(
       }
       retryAttempts.clear();
       unsubscribeTargets();
-      unsubscribeReplicas?.();
       for (const sub of envSubscriptions.values()) {
         sub.unsubscribe();
       }

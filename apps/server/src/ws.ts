@@ -2976,12 +2976,16 @@ export const layerWsRpc = (
         [WS_METHODS.composerDraftsSubscribe]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const updates = yield* composerDrafts.subscribeChanges;
-              const records = yield* composerDrafts.list;
+              const environmentId = yield* serverEnvironment.getEnvironmentId;
+              const updates = yield* composerDrafts.subscribeChangesForEnvironment(environmentId);
+              const records = yield* composerDrafts.listForEnvironment(environmentId);
               return Stream.concat(rpcInitialItems([{ type: "snapshot", records }]), updates);
             }),
           ),
-        [WS_METHODS.composerDraftsSync]: (input) => composerDrafts.sync(input),
+        [WS_METHODS.composerDraftsSync]: (input) =>
+          serverEnvironment.getEnvironmentId.pipe(
+            Effect.flatMap((environmentId) => composerDrafts.sync(input, environmentId)),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),
         [WS_METHODS.workflowsSubscribe]: (input) =>

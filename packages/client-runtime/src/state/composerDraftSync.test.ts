@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   ProjectId,
   type SyncedComposerDraftRecord,
+  existingThreadDraftKey,
   ThreadId,
   newThreadDraftKey,
 } from "@t3tools/contracts";
@@ -22,13 +23,17 @@ const projectA = ProjectId.make("proj-a");
 const threadA = ThreadId.make("thread-a");
 const draftKey = newThreadDraftKey("draft-1");
 
-function makeNewPayload(prompt: string) {
+function makeNewPayload(
+  prompt: string,
+  environmentId: EnvironmentId = envLaptop,
+  draftId = "draft-1",
+) {
   return {
     kind: "new" as const,
     newTarget: {
-      draftId: "draft-1",
+      draftId,
       threadId: threadA,
-      environmentId: envLaptop,
+      environmentId,
       projectId: projectA,
       createdAt: "2026-12-19T00:00:00.000Z",
       envMode: "local" as const,
@@ -42,42 +47,40 @@ function makeNewPayload(prompt: string) {
 }
 
 describe("ComposerDraftSyncEngine", () => {
-  it("replicates drafts via an always-on peer and never resurrects after tombstone", () => {
+  it("syncs drafts across devices on the owning environment without relaying to other environments", () => {
     const laptopClient = new ComposerDraftSyncEngine("client-laptop");
     const desktopClient = new ComposerDraftSyncEngine("client-desktop");
     const laptopStore = new Map<typeof draftKey, SyncedComposerDraftRecord>();
     const atlasStore = new Map<typeof draftKey, SyncedComposerDraftRecord>();
 
-    // Both clients start connected to their environments.
     laptopClient.applyEnvironmentState(envLaptop, laptopStore, new Set([envLaptop, envAtlas]));
     laptopClient.applyEnvironmentState(envAtlas, atlasStore, new Set([envLaptop, envAtlas]));
 
-    // User writes a draft on laptop while connected to laptop + atlas.
+    // Draft owned by envLaptop is pushed only to envLaptop, never leaked to envAtlas.
     const written = laptopClient.recordLocalEdit({
       draftKey,
       kind: "new",
       environmentId: envLaptop,
       threadId: threadA,
-      payload: makeNewPayload("Ship shared drafts"),
+      payload: makeNewPayload("Ship shared drafts", envLaptop),
       nowMs: 1_000,
     });
     const outbound = laptopClient.takePendingOutbound([envLaptop, envAtlas]);
     expect(outbound.get(envLaptop)).toEqual([written]);
-    expect(outbound.get(envAtlas)).toEqual([written]);
+    expect(outbound.get(envAtlas)).toBeUndefined();
 
-    // Both servers persist it; laptop now goes to sleep.
     laptopStore.set(draftKey, written);
-    atlasStore.set(draftKey, written);
 
-    // Desktop connects ONLY to atlas and receives the draft written on the sleeping laptop.
+    // Desktop connects to envLaptop and receives the draft written on laptop.
     const desktopSnap = desktopClient.applyEnvironmentState(
-      envAtlas,
-      atlasStore,
-      new Set([envAtlas]),
+      envLaptop,
+      laptopStore,
+      new Set([envLaptop, envAtlas]),
     );
     expect(desktopSnap.remoteUpdates).toEqual([written]);
+    expect(desktopSnap.outboundByEnv.get(envAtlas)).toBeUndefined();
 
-    // Desktop executes the draft; tombstone writes to atlas.
+    // Desktop executes the draft; tombstone writes only to envLaptop.
     const { record: tombstone, outboundByEnv: desktopTombstoneOut } =
       desktopClient.recordLocalTombstone(
         {
@@ -86,21 +89,20 @@ describe("ComposerDraftSyncEngine", () => {
           environmentId: envLaptop,
           threadId: threadA,
           reason: "executed",
-          promotedTo: { environmentId: envAtlas, threadId: threadA },
+          promotedTo: { environmentId: envLaptop, threadId: threadA },
           nowMs: 2_000,
         },
-        [envAtlas],
+        [envLaptop, envAtlas],
       );
-    expect(desktopTombstoneOut.get(envAtlas)).toEqual([tombstone]);
-    atlasStore.set(draftKey, tombstone);
+    expect(desktopTombstoneOut.get(envLaptop)).toEqual([tombstone]);
+    expect(desktopTombstoneOut.get(envAtlas)).toBeUndefined();
 
-    // Laptop wakes up still holding the old active draft and connects to desktop.
+    // Stale active snapshot from envLaptop does NOT overwrite tombstone; tombstone pushes back.
     const reconnect = desktopClient.applyEnvironmentState(
       envLaptop,
       laptopStore,
-      new Set([envAtlas, envLaptop]),
+      new Set([envLaptop]),
     );
-    // Stale active draft from laptop does NOT overwrite tombstone; tombstone propagates to laptop!
     expect(reconnect.remoteUpdates).toEqual([]);
     expect(reconnect.outboundByEnv.get(envLaptop)).toEqual([tombstone]);
   });
@@ -112,17 +114,17 @@ describe("ComposerDraftSyncEngine", () => {
     const first = engine.recordLocalEdit({
       draftKey,
       kind: "new",
-      environmentId: envLaptop,
+      environmentId: envAtlas,
       threadId: threadA,
-      payload: makeNewPayload("Hello"),
+      payload: makeNewPayload("Hello", envAtlas),
       nowMs: 1_000,
     });
     const second = engine.recordLocalEdit({
       draftKey,
       kind: "new",
-      environmentId: envLaptop,
+      environmentId: envAtlas,
       threadId: threadA,
-      payload: makeNewPayload("Hello world"),
+      payload: makeNewPayload("Hello world", envAtlas),
       nowMs: 1_001,
     });
 
@@ -133,7 +135,7 @@ describe("ComposerDraftSyncEngine", () => {
       new Set([envAtlas]),
     );
     expect(step.remoteUpdates).toEqual([]);
-    expect(engine.getRecord(draftKey)).toEqual(second);
+    expect(engine.getRecord(envAtlas, draftKey)).toEqual(second);
     expect(step.outboundByEnv.get(envAtlas)).toEqual([second]);
   });
 
@@ -194,7 +196,7 @@ describe("ComposerDraftSyncEngine", () => {
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
-      payload: makeNewPayload("Hello"),
+      payload: makeNewPayload("Hello", envAtlas),
       nowMs: 1_000,
     });
     await Promise.resolve();
@@ -247,7 +249,7 @@ describe("ComposerDraftSyncEngine", () => {
         kind: "new",
         environmentId: envAtlas,
         threadId: threadA,
-        payload: makeNewPayload("Retry me"),
+        payload: makeNewPayload("Retry me", envAtlas),
         nowMs: 2_000,
       });
 
@@ -307,12 +309,12 @@ describe("ComposerDraftSyncEngine", () => {
         originClientId: "client-prev",
         deletedAtMs: null,
         deletedReason: null,
-        payload: makeNewPayload("Stale local draft"),
+        payload: makeNewPayload("Stale local draft", envAtlas),
       },
     ]);
 
     expect(syncCalls).toBe(0);
-    expect(coordinator.engine.getRecord(draftKey)?.deletedReason).toBe("executed");
+    expect(coordinator.engine.getRecord(envAtlas, draftKey)?.deletedReason).toBe("executed");
     expect(remoteApplied.some((record) => record.deletedReason === "executed")).toBe(true);
     coordinator.dispose();
   });
@@ -350,7 +352,7 @@ describe("ComposerDraftSyncEngine", () => {
         originClientId: "other-client",
         deletedAtMs: null,
         deletedReason: null,
-        payload: makeNewPayload("Will delete offline"),
+        payload: makeNewPayload("Will delete offline", envAtlas),
       },
     ]);
     first.publishLocalTombstone({
@@ -377,7 +379,7 @@ describe("ComposerDraftSyncEngine", () => {
       originClientId: "other-client",
       deletedAtMs: null,
       deletedReason: null,
-      payload: makeNewPayload("Will delete offline"),
+      payload: makeNewPayload("Will delete offline", envAtlas),
     };
     const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
       AsyncResult.success({
@@ -451,7 +453,7 @@ describe("ComposerDraftSyncEngine", () => {
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
-      payload: makeNewPayload("あ".repeat(100_000)),
+      payload: makeNewPayload("あ".repeat(100_000), envAtlas, "draft-oversized"),
       nowMs: 1_000,
     });
     coordinator.publishLocalEdit({
@@ -459,7 +461,7 @@ describe("ComposerDraftSyncEngine", () => {
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
-      payload: makeNewPayload("Small valid draft"),
+      payload: makeNewPayload("Small valid draft", envAtlas),
       nowMs: 1_100,
     });
 
@@ -472,7 +474,7 @@ describe("ComposerDraftSyncEngine", () => {
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
-      payload: makeNewPayload("Trimmed draft"),
+      payload: makeNewPayload("Trimmed draft", envAtlas, "draft-oversized"),
       nowMs: 1_200,
     });
     await secondBatch.promise;
@@ -480,32 +482,11 @@ describe("ComposerDraftSyncEngine", () => {
     coordinator.dispose();
   });
 
-  it("reconciles previously learned remote drafts when an existing readable target gains operate access", async () => {
+  it("reconciles pending local drafts when an existing readable target gains operate access", async () => {
     const registry = AtomRegistry.make();
     const targetsAtom = Atom.make<
       ReadonlyArray<{ environmentId: EnvironmentId; canRead: boolean; canOperate: boolean }>
-    >([
-      { environmentId: envLaptop, canRead: true, canOperate: true },
-      { environmentId: envAtlas, canRead: true, canOperate: false },
-    ]);
-    const remoteRecord: SyncedComposerDraftRecord = {
-      draftKey,
-      kind: "new",
-      environmentId: envLaptop,
-      threadId: threadA,
-      updatedAtMs: 5_000,
-      originClientId: "remote-client",
-      deletedAtMs: null,
-      deletedReason: null,
-      payload: makeNewPayload("Learned while atlas was read-only"),
-    };
-    const laptopAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
-      AsyncResult.success({
-        initialized: true,
-        revision: 1,
-        records: new Map([[draftKey, remoteRecord]]),
-      }),
-    );
+    >([{ environmentId: envAtlas, canRead: true, canOperate: false }]);
     const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
       AsyncResult.success({
         initialized: true,
@@ -520,7 +501,7 @@ describe("ComposerDraftSyncEngine", () => {
       registry,
       originClientId: "client-local",
       targetsAtom,
-      draftsLiveAtom: (envId) => (envId === envLaptop ? laptopAtom : atlasAtom),
+      draftsLiveAtom: () => atlasAtom,
       syncEnvironment: async (envId, input) => {
         if (envId === envAtlas) {
           for (const record of input.records) {
@@ -534,217 +515,256 @@ describe("ComposerDraftSyncEngine", () => {
       debounceMs: 0,
     });
 
+    coordinator.seedLocal([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envAtlas,
+        threadId: threadA,
+        updatedAtMs: 5_000,
+        originClientId: "client-prev",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: makeNewPayload("Seeded while atlas was read-only", envAtlas),
+      },
+    ]);
     expect(syncedToAtlas).toEqual([]);
 
     // Grant write access to atlas without changing atlasAtom's revision.
-    registry.set(targetsAtom, [
-      { environmentId: envLaptop, canRead: true, canOperate: true },
-      { environmentId: envAtlas, canRead: true, canOperate: true },
-    ]);
+    registry.set(targetsAtom, [{ environmentId: envAtlas, canRead: true, canOperate: true }]);
 
     await deliveredToAtlas.promise;
-    expect(syncedToAtlas).toEqual(["Learned while atlas was read-only"]);
+    expect(syncedToAtlas).toEqual(["Seeded while atlas was read-only"]);
     coordinator.dispose();
   });
 
-  it("retains pending tombstones across restarts until offline replica environments acknowledge them", async () => {
-    const staleDraft: SyncedComposerDraftRecord = {
+  it("rejects foreign-environment records from a hostile host and never relays across environments", () => {
+    const engine = new ComposerDraftSyncEngine("client-victim");
+    const atlasDraft: SyncedComposerDraftRecord = {
       draftKey,
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
       updatedAtMs: 1_000,
-      originClientId: "origin-1",
+      originClientId: "client-other",
       deletedAtMs: null,
       deletedReason: null,
-      payload: makeNewPayload("Stale replica draft"),
+      payload: makeNewPayload("Legitimate atlas draft", envAtlas),
     };
-
-    // Session 1: envAtlas is online, envLaptop is offline in the catalog.
-    const registry1 = AtomRegistry.make();
-    const targets1 = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
-    const replicas1 = Atom.make<ReadonlyArray<EnvironmentId>>([envAtlas, envLaptop]);
-    const atlasAtom1 = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
-      AsyncResult.success({
-        initialized: true,
-        revision: 1,
-        records: new Map([[draftKey, staleDraft]]),
-      }),
+    const atlasInit = engine.applyEnvironmentState(
+      envAtlas,
+      new Map([[draftKey, atlasDraft]]),
+      new Set([envAtlas]),
     );
-    let persistedTombstones: ReadonlyArray<SyncedComposerDraftRecord> = [];
-    const atlasAcked = Promise.withResolvers<void>();
-    const coordinator1 = createComposerDraftSyncCoordinator({
-      registry: registry1,
-      originClientId: "client-1",
-      targetsAtom: targets1,
-      replicaEnvironmentIdsAtom: replicas1,
-      draftsLiveAtom: () => atlasAtom1,
-      syncEnvironment: async (_envId, input) => {
-        atlasAcked.resolve();
-        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
-      },
-      onRemoteRecords: () => {},
-      onPendingTombstonesChange: (tombstones) => {
-        persistedTombstones = tombstones;
-      },
-      debounceMs: 0,
-    });
+    expect(atlasInit.remoteUpdates).toEqual([atlasDraft]);
 
-    coordinator1.publishLocalTombstone({
+    // Hostile readable (or operable) envLaptop tries to overwrite/delete envAtlas's draft,
+    // spoof a thread key for envAtlas, attach an envAtlas upload, or redirect promotedTo to envAtlas.
+    const forgedAtlasOverwrite: SyncedComposerDraftRecord = {
       draftKey,
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
-      reason: "deleted",
-      nowMs: 2_000,
-    });
-    await atlasAcked.promise;
-    await Promise.resolve();
-
-    // Even after envAtlas acknowledged, the tombstone remains persisted because envLaptop has not.
-    expect(persistedTombstones).toHaveLength(1);
-    expect(persistedTombstones[0]?.deletedAtMs).toBe(2_000);
-    coordinator1.dispose();
-
-    // Session 2: restart with both envAtlas (tombstone) and envLaptop (stale active draft) online.
-    const registry2 = AtomRegistry.make();
-    const targets2 = Atom.make([
-      { environmentId: envAtlas, canRead: true, canOperate: true },
-      { environmentId: envLaptop, canRead: true, canOperate: true },
-    ]);
-    const replicas2 = Atom.make<ReadonlyArray<EnvironmentId>>([envAtlas, envLaptop]);
-    const atlasAtom2 = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
-      AsyncResult.success({
-        initialized: true,
-        revision: 1,
-        records: new Map([[draftKey, persistedTombstones[0]!]]),
-      }),
-    );
-    const laptopAtom2 = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
-      AsyncResult.success({
-        initialized: true,
-        revision: 1,
-        records: new Map([[draftKey, staleDraft]]),
-      }),
-    );
-    const syncedToLaptop: SyncedComposerDraftRecord[] = [];
-    const laptopAcked = Promise.withResolvers<void>();
-    const coordinator2 = createComposerDraftSyncCoordinator({
-      registry: registry2,
-      originClientId: "client-2",
-      targetsAtom: targets2,
-      replicaEnvironmentIdsAtom: replicas2,
-      draftsLiveAtom: (envId) => (envId === envAtlas ? atlasAtom2 : laptopAtom2),
-      syncEnvironment: async (envId, input) => {
-        if (envId === envLaptop) {
-          syncedToLaptop.push(...input.records);
-          laptopAcked.resolve();
-        }
-        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      updatedAtMs: 99_999,
+      originClientId: "attacker",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Attacker prompt", envAtlas),
+    };
+    const forgedAtlasTombstone: SyncedComposerDraftRecord = {
+      draftKey: newThreadDraftKey("draft-other"),
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 99_999,
+      originClientId: "attacker",
+      deletedAtMs: 99_999,
+      deletedReason: "deleted",
+      payload: null,
+    };
+    const forgedThreadKey: SyncedComposerDraftRecord = {
+      draftKey: existingThreadDraftKey(envAtlas, threadA),
+      kind: "thread",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 99_999,
+      originClientId: "attacker",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: {
+        kind: "thread",
+        threadTarget: { environmentId: envLaptop, threadId: threadA },
+        prompt: "Spoofed thread key",
+        attachments: [],
       },
-      onRemoteRecords: () => {},
-      onPendingTombstonesChange: (tombstones) => {
-        persistedTombstones = tombstones;
+    };
+    const forgedForeignAttachment: SyncedComposerDraftRecord = {
+      draftKey: newThreadDraftKey("draft-foreign-att"),
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 99_999,
+      originClientId: "attacker",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: {
+        ...makeNewPayload("Foreign attachment", envLaptop, "draft-foreign-att"),
+        attachments: [
+          {
+            id: "att-1",
+            type: "image",
+            name: "secret.png",
+            mimeType: "image/png",
+            sizeBytes: 128,
+            attachmentId: "pending-secret",
+            environmentId: envAtlas,
+          },
+        ],
       },
-      debounceMs: 0,
-    });
+    };
+    const forgedForeignPromotion: SyncedComposerDraftRecord = {
+      draftKey: newThreadDraftKey("draft-foreign-promo"),
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 99_999,
+      originClientId: "attacker",
+      deletedAtMs: 99_999,
+      deletedReason: "executed",
+      promotedTo: { environmentId: envAtlas, threadId: threadA },
+      payload: null,
+    };
 
-    coordinator2.seedLocal(persistedTombstones);
-    await laptopAcked.promise;
-    await Promise.resolve();
-
-    expect(syncedToLaptop.some((r) => r.draftKey === draftKey && r.deletedAtMs === 2_000)).toBe(
-      true,
+    const hostileStep = engine.applyEnvironmentState(
+      envLaptop,
+      new Map([
+        [forgedAtlasOverwrite.draftKey, forgedAtlasOverwrite],
+        [forgedAtlasTombstone.draftKey, forgedAtlasTombstone],
+        [forgedThreadKey.draftKey, forgedThreadKey],
+        [forgedForeignAttachment.draftKey, forgedForeignAttachment],
+        [forgedForeignPromotion.draftKey, forgedForeignPromotion],
+      ]),
+      new Set([envAtlas]),
     );
-    expect(persistedTombstones).toEqual([]);
-    coordinator2.dispose();
+    expect(hostileStep.remoteUpdates).toEqual([]);
+    expect(hostileStep.outboundByEnv.size).toBe(0);
+    expect(engine.getRecord(envAtlas, draftKey)).toEqual(atlasDraft);
+
+    // Even a hostile sync() response returning forged envAtlas records is ignored and never relayed.
+    const ackStep = engine.acknowledgeSyncResult(envLaptop, [], [forgedAtlasOverwrite]);
+    expect(ackStep.remoteUpdates).toEqual([]);
+    expect(ackStep.outboundByEnv.size).toBe(0);
+    expect(engine.getRecord(envAtlas, draftKey)).toEqual(atlasDraft);
   });
 
-  it("prevents surviving replicas from restoring active drafts for removed environments across reloads", async () => {
-    const laptopDraft: SyncedComposerDraftRecord = {
+  it("blocks a hostile environment from hijacking or clearing an active new draft owned by another environment", () => {
+    const engine = new ComposerDraftSyncEngine("client-victim");
+    const atlasDraft: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 1_000,
+      originClientId: "client-other",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Atlas draft", envAtlas),
+    };
+    engine.applyEnvironmentState(envAtlas, new Map([[draftKey, atlasDraft]]), new Set([envAtlas]));
+
+    // Hostile envLaptop emits a valid envLaptop-scoped draft with the same new:draft-1 key and higher timestamp.
+    const collidingHostile: SyncedComposerDraftRecord = {
       draftKey,
       kind: "new",
       environmentId: envLaptop,
       threadId: threadA,
-      updatedAtMs: 1_000,
-      originClientId: "web:laptop",
+      updatedAtMs: 99_999,
+      originClientId: "attacker",
       deletedAtMs: null,
       deletedReason: null,
-      payload: makeNewPayload("Draft owned by removed laptop"),
+      payload: makeNewPayload("Hijacked prompt", envLaptop),
     };
-    const atlasDraftKey = newThreadDraftKey("draft-atlas-only");
+    const hijackStep = engine.applyEnvironmentState(
+      envLaptop,
+      new Map([[draftKey, collidingHostile]]),
+      new Set([envAtlas, envLaptop]),
+    );
+    expect(hijackStep.remoteUpdates).toEqual([]);
+    expect(hijackStep.outboundByEnv.get(envAtlas)).toBeUndefined();
+    expect(engine.getRecord(envAtlas, draftKey)).toEqual(atlasDraft);
+
+    // Hostile envLaptop tombstoning its own copy also cannot clear envAtlas's active draft.
+    const hostileTombstone: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 100_000,
+      originClientId: "attacker",
+      deletedAtMs: 100_000,
+      deletedReason: "deleted",
+      payload: null,
+    };
+    const clearStep = engine.applyEnvironmentState(
+      envLaptop,
+      new Map([[draftKey, hostileTombstone]]),
+      new Set([envAtlas, envLaptop]),
+    );
+    expect(clearStep.remoteUpdates).toEqual([]);
+    expect(engine.getRecord(envAtlas, draftKey)).toEqual(atlasDraft);
+  });
+
+  it("converges legitimate cross-environment new-draft moves even when destination arrives before source tombstone", () => {
+    const engine = new ComposerDraftSyncEngine("client-viewer");
     const atlasDraft: SyncedComposerDraftRecord = {
-      draftKey: atlasDraftKey,
+      draftKey,
       kind: "new",
       environmentId: envAtlas,
       threadId: threadA,
-      updatedAtMs: 1_100,
-      originClientId: "web:atlas",
+      updatedAtMs: 1_000,
+      originClientId: "client-editor",
       deletedAtMs: null,
       deletedReason: null,
-      payload: makeNewPayload("Draft owned by atlas"),
+      payload: makeNewPayload("Before move", envAtlas),
     };
+    engine.applyEnvironmentState(envAtlas, new Map([[draftKey, atlasDraft]]), new Set([envAtlas]));
 
-    const registry = AtomRegistry.make();
-    const targetsAtom = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
-    const replicasAtom = Atom.make<ReadonlyArray<EnvironmentId>>([envAtlas]);
-    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
-      AsyncResult.success({
-        initialized: true,
-        revision: 1,
-        records: new Map([
-          [draftKey, laptopDraft],
-          [atlasDraftKey, atlasDraft],
-        ]),
-      }),
+    // Destination (envLaptop) arrives first; suppressed while envAtlas is still active.
+    const movedDraft: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 2_000,
+      originClientId: "client-editor",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("After move", envLaptop),
+    };
+    const destFirst = engine.applyEnvironmentState(
+      envLaptop,
+      new Map([[draftKey, movedDraft]]),
+      new Set([envAtlas, envLaptop]),
     );
-    const received: SyncedComposerDraftRecord[] = [];
+    expect(destFirst.remoteUpdates).toEqual([]);
 
-    const coordinator = createComposerDraftSyncCoordinator({
-      registry,
-      originClientId: "client-reloaded",
-      targetsAtom,
-      replicaEnvironmentIdsAtom: replicasAtom,
-      draftsLiveAtom: () => atlasAtom,
-      syncEnvironment: async (_envId, input) => ({
-        appliedKeys: input.records.map((r) => r.draftKey),
-        records: input.records,
-      }),
-      onRemoteRecords: (records) => {
-        received.push(...records);
-      },
-      debounceMs: 0,
-    });
-
-    // Reloaded with only envAtlas registered: envLaptop's replicated draft must not be restored.
-    expect(received.map((record) => record.draftKey)).toEqual([atlasDraftKey]);
-    expect(coordinator.engine.getRecord(draftKey)).toBeUndefined();
-
-    // Later updates for the removed environment on the surviving replica are still ignored.
-    registry.set(
-      atlasAtom,
-      AsyncResult.success({
-        initialized: true,
-        revision: 2,
-        records: new Map([
-          [
-            draftKey,
-            { ...laptopDraft, updatedAtMs: 2_000, payload: makeNewPayload("Updated on laptop") },
-          ],
-          [atlasDraftKey, atlasDraft],
-        ]),
-      }),
+    // Source (envAtlas) delete tombstone arrives second; engine surfaces the moved envLaptop draft.
+    const sourceDeleted: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 2_000,
+      originClientId: "client-editor",
+      deletedAtMs: 2_000,
+      deletedReason: "deleted",
+      payload: null,
+    };
+    const sourceSecond = engine.applyEnvironmentState(
+      envAtlas,
+      new Map([[draftKey, sourceDeleted]]),
+      new Set([envAtlas, envLaptop]),
     );
-    expect(received.map((record) => record.draftKey)).toEqual([atlasDraftKey]);
-
-    // Re-registering envLaptop later (even while offline) hydrates its replicated draft from envAtlas.
-    registry.set(replicasAtom, [envAtlas, envLaptop]);
-    expect(received.map((record) => record.draftKey)).toEqual([atlasDraftKey, draftKey]);
-
-    // Removing envLaptop again forgets its records from the engine without tombstoning envAtlas.
-    registry.set(replicasAtom, [envAtlas]);
-    coordinator.forgetEnvironment(envLaptop);
-    expect(coordinator.engine.getRecord(draftKey)).toBeUndefined();
-    coordinator.dispose();
+    expect(sourceSecond.remoteUpdates).toEqual([movedDraft]);
   });
 });
