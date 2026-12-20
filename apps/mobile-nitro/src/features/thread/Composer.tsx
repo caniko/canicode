@@ -69,8 +69,10 @@ import {
   clearDraftAttachments,
   type DraftAttachment,
   discardAttachmentFiles,
+  holdDraftAttachments,
   pickDraftAttachments,
   previewDraftAttachments,
+  readDraftAttachments,
   removeDraftAttachment,
   restoreDraftAttachments,
   takeDraftAttachments,
@@ -805,35 +807,91 @@ export function Composer(props: {
     }
     let references: ReadonlyArray<ChatAttachment> = [];
     let restored = sending;
+    let remoteDraftAppliedDuringUpload = false;
     if (sending.length > 0 && props.onSend === undefined) {
+      const unsubscribeRemote = onRemoteComposerDraftApplied((appliedKey) => {
+        if (appliedKey === composerKey) {
+          remoteDraftAppliedDuringUpload = true;
+        }
+      });
       setUploading(true);
-      const uploaded = await uploadAttachmentsForSend(environmentId, sending);
-      setUploading(false);
-      if (uploaded._tag === "Failed") {
-        setError(uploaded.message);
-        return;
+      try {
+        const uploaded = await uploadAttachmentsForSend(environmentId, sending);
+        if (uploaded._tag === "Failed") {
+          setError(uploaded.message);
+          return;
+        }
+        references = uploaded.references;
+        restored = uploaded.draftAttachments;
+      } finally {
+        setUploading(false);
+        unsubscribeRemote();
       }
-      references = uploaded.references;
-      restored = uploaded.draftAttachments;
     }
-    const release =
-      !sideChat && queuedEdit === null
+    const currentDraft = readComposerDraft(composerKey);
+    const submittedUploadIds = new Map(
+      sending.flatMap((attachment, index) => {
+        const uploadId = references[index]?.id ?? attachment.uploadedAttachmentId;
+        return uploadId !== undefined ? [[attachment.id, uploadId] as const] : [];
+      }),
+    );
+    const currentAttachments = readDraftAttachments(composerKey);
+    const attachmentsChangedWhileUploading =
+      sending.length > 0 &&
+      props.onSend === undefined &&
+      sending.some((submitted, index) => {
+        const current = currentAttachments.find((candidate) => candidate.id === submitted.id);
+        if (current === undefined) return false;
+        const expectedUploadId = references[index]?.id ?? submitted.uploadedAttachmentId;
+        if (
+          current.uploadedAttachmentId !== undefined &&
+          expectedUploadId !== undefined &&
+          current.uploadedAttachmentId !== expectedUploadId
+        ) {
+          return true;
+        }
+        if (
+          current.uploadEnvironmentId !== undefined &&
+          submitted.uploadEnvironmentId !== undefined &&
+          current.uploadEnvironmentId !== submitted.uploadEnvironmentId
+        ) {
+          return true;
+        }
+        return false;
+      });
+    const draftChangedWhileUploading =
+      sending.length > 0 &&
+      props.onSend === undefined &&
+      (remoteDraftAppliedDuringUpload ||
+        attachmentsChangedWhileUploading ||
+        (currentDraft.syncUpdatedAtMs ?? 0) > (sendSyncUpdatedAtMs ?? 0) ||
+        (currentDraft.syncUpdatedAtMs !== undefined &&
+          currentDraft.syncUpdatedAtMs === sendSyncUpdatedAtMs &&
+          currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
+        currentDraft.text.trim() !== text);
+    const release = draftChangedWhileUploading
+      ? holdDraftAttachments(environmentId, sending)
+      : !sideChat && queuedEdit === null
         ? runWithNitroComposerDraftSyncSuppressed(() =>
-            takeDraftAttachments(composerKey, environmentId, sending),
+            takeDraftAttachments(composerKey, environmentId, sending, submittedUploadIds),
           )
-        : takeDraftAttachments(composerKey, environmentId, sending);
+        : takeDraftAttachments(composerKey, environmentId, sending, submittedUploadIds);
     const settle = (failure: string | null, restoreText = true) => {
       if (failure === null) {
         release();
-        discardAttachmentFiles(sending);
+        if (!draftChangedWhileUploading) {
+          discardAttachmentFiles(sending);
+        }
         return;
       }
       setError(failure);
-      if (restoreText) {
-        replaceDraft(text);
-        restoreComposerDraft(composerKey, text, records);
+      if (!draftChangedWhileUploading) {
+        if (restoreText) {
+          replaceDraft(text);
+          restoreComposerDraft(composerKey, text, records);
+        }
+        restoreDraftAttachments(composerKey, environmentId, restored);
       }
-      restoreDraftAttachments(composerKey, environmentId, restored);
       release();
     };
     if (queuedEdit !== null) {
@@ -842,15 +900,6 @@ export function Composer(props: {
       settle(failure, false);
       return;
     }
-    const currentDraft = readComposerDraft(composerKey);
-    const draftChangedWhileUploading =
-      sending.length > 0 &&
-      props.onSend === undefined &&
-      ((currentDraft.syncUpdatedAtMs ?? 0) > (sendSyncUpdatedAtMs ?? 0) ||
-        (currentDraft.syncUpdatedAtMs !== undefined &&
-          currentDraft.syncUpdatedAtMs === sendSyncUpdatedAtMs &&
-          currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
-        currentDraft.text.trim() !== text);
     const draftSyncUpdatedAtMs = sendSyncUpdatedAtMs ?? currentDraft.syncUpdatedAtMs;
     let preTakenReviewComments: ReturnType<typeof takeReviewComments> | null = null;
     const consumedDraft =

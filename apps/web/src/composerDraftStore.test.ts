@@ -1792,4 +1792,28 @@ describe("composerDraftStore checkout pull request", () => {
 
     expect(toLink()).toBeNull();
   });
+
+  it("restores pending pullRequestReference when rehydrating persisted draft sessions", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      store().setProjectDraftThreadId(projectRef, draftId, {
+        threadId,
+        envMode: "worktree",
+        branch: checkout.branch,
+        pullRequestReference: url,
+      });
+      store().setPrompt(draftId, "Review fork PR");
+      await vi.advanceTimersByTimeAsync(300);
+
+      resetComposerDraftStore();
+      expect(store().getDraftSession(draftId)).toBeNull();
+
+      await useComposerDraftStore.persist.rehydrate();
+      expect(store().getDraftSession(draftId)?.pullRequestReference).toBe(url);
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+    }
+  });
 });

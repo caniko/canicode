@@ -556,6 +556,17 @@ export function restoreDraftAttachments(
   ]);
 }
 
+/** Keeps `attachments`'s uploads alive until `release` without mutating the draft store. */
+export function holdDraftAttachments(
+  environmentId: EnvironmentId,
+  attachments: ReadonlyArray<DraftAttachment>,
+): () => void {
+  const releases = attachments.map((attachment) => uploads().hold({ environmentId, attachment }));
+  return () => {
+    for (const release of releases) release();
+  };
+}
+
 /**
  * Takes `attachments` out of the draft for a send, keeping their uploads until `release`, so a
  * failed send puts them back ({@linkcode restoreDraftAttachments}) without uploading again.
@@ -564,17 +575,35 @@ export function takeDraftAttachments(
   key: string,
   environmentId: EnvironmentId,
   attachments: ReadonlyArray<DraftAttachment>,
+  expectedUploadIds?: ReadonlyMap<string, string>,
 ): () => void {
-  const releases = attachments.map((attachment) => uploads().hold({ environmentId, attachment }));
-  const ids = new Set(attachments.map((attachment) => attachment.id));
+  const release = holdDraftAttachments(environmentId, attachments);
+  const byId = new Map(attachments.map((attachment) => [attachment.id, attachment] as const));
   setDraft(
     key,
     environmentId,
-    readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id)),
+    readDraftAttachments(key).filter((current) => {
+      const submitted = byId.get(current.id);
+      if (submitted === undefined) return true;
+      const expectedUploadId = expectedUploadIds?.get(current.id) ?? submitted.uploadedAttachmentId;
+      if (
+        current.uploadedAttachmentId !== undefined &&
+        expectedUploadId !== undefined &&
+        current.uploadedAttachmentId !== expectedUploadId
+      ) {
+        return true;
+      }
+      if (
+        current.uploadEnvironmentId !== undefined &&
+        submitted.uploadEnvironmentId !== undefined &&
+        current.uploadEnvironmentId !== submitted.uploadEnvironmentId
+      ) {
+        return true;
+      }
+      return false;
+    }),
   );
-  return () => {
-    for (const release of releases) release();
-  };
+  return release;
 }
 
 /** apps/mobile's composerAttachmentUploadBlockReason: a failed upload blocks send until retried. */
