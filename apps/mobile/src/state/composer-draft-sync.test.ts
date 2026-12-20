@@ -281,5 +281,22 @@ describe("mobile composer draft sync", () => {
       startFromOrigin: true,
     });
     expect(serialized?.payload.newTarget?.workspaceExplicit).toBeUndefined();
+
+    const threadSerialized = serializeMobileDraft(
+      scopedThreadKey(scopeThreadRef(envLaptop, threadA)),
+      {
+        text: "Switch model on started thread",
+        attachments: [],
+        modelSelection: {
+          instanceId: "claudeAgent" as never,
+          model: "claude-opus-4-6",
+        },
+      },
+    );
+    expect(threadSerialized?.payload.modelSelection).toEqual({
+      instanceId: "claudeAgent",
+      model: "claude-opus-4-6",
+    });
+    expect(threadSerialized?.payload.modelSelectionExplicit).toBe(true);
   });
 });

@@ -189,6 +189,9 @@ function serializeWebDraftPayload(
           ...(session.checkoutPullRequest !== undefined
             ? { checkoutPullRequest: session.checkoutPullRequest }
             : {}),
+          ...(session.pullRequestReference !== undefined
+            ? { pullRequestReference: session.pullRequestReference }
+            : {}),
           ...(session.worktreeRepositories !== undefined
             ? { worktreeRepositories: [...session.worktreeRepositories] }
             : {}),
@@ -419,6 +422,9 @@ function hydrateWebDraftSession(record: SyncedComposerDraftRecord): DraftThreadS
     ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
     ...(target.checkoutPullRequest !== undefined
       ? { checkoutPullRequest: target.checkoutPullRequest }
+      : {}),
+    ...(target.pullRequestReference !== undefined
+      ? { pullRequestReference: target.pullRequestReference }
       : {}),
     ...(target.worktreeRepositories !== undefined
       ? { worktreeRepositories: target.worktreeRepositories }

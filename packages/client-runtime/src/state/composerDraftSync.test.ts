@@ -479,4 +479,71 @@ describe("ComposerDraftSyncEngine", () => {
     expect(deliveredKeys).toEqual([draftKey, oversizedKey]);
     coordinator.dispose();
   });
+
+  it("reconciles previously learned remote drafts when an existing readable target gains operate access", async () => {
+    const registry = AtomRegistry.make();
+    const targetsAtom = Atom.make<
+      ReadonlyArray<{ environmentId: EnvironmentId; canRead: boolean; canOperate: boolean }>
+    >([
+      { environmentId: envLaptop, canRead: true, canOperate: true },
+      { environmentId: envAtlas, canRead: true, canOperate: false },
+    ]);
+    const remoteRecord: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 5_000,
+      originClientId: "remote-client",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Learned while atlas was read-only"),
+    };
+    const laptopAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([[draftKey, remoteRecord]]),
+      }),
+    );
+    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map(),
+      }),
+    );
+
+    const syncedToAtlas: string[] = [];
+    const deliveredToAtlas = Promise.withResolvers<void>();
+    const coordinator = createComposerDraftSyncCoordinator({
+      registry,
+      originClientId: "client-local",
+      targetsAtom,
+      draftsLiveAtom: (envId) => (envId === envLaptop ? laptopAtom : atlasAtom),
+      syncEnvironment: async (envId, input) => {
+        if (envId === envAtlas) {
+          for (const record of input.records) {
+            if (record.payload) syncedToAtlas.push(record.payload.prompt);
+          }
+          deliveredToAtlas.resolve();
+        }
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: () => {},
+      debounceMs: 0,
+    });
+
+    expect(syncedToAtlas).toEqual([]);
+
+    // Grant write access to atlas without changing atlasAtom's revision.
+    registry.set(targetsAtom, [
+      { environmentId: envLaptop, canRead: true, canOperate: true },
+      { environmentId: envAtlas, canRead: true, canOperate: true },
+    ]);
+
+    await deliveredToAtlas.promise;
+    expect(syncedToAtlas).toEqual(["Learned while atlas was read-only"]);
+    coordinator.dispose();
+  });
 });

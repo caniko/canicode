@@ -166,12 +166,13 @@ export function serializeMobileDraft(
     prompt: draft.text,
     attachments: [...serializeMobileDraftAttachments(draft.attachments)],
     ...(draft.context !== undefined ? { context: draft.context } : {}),
-    ...(draft.modelSelection !== undefined ? { modelSelection: draft.modelSelection } : {}),
+    ...(draft.modelSelection !== undefined
+      ? { modelSelection: draft.modelSelection, modelSelectionExplicit: true }
+      : {}),
     ...(draft.runtimeMode !== undefined ? { runtimeMode: draft.runtimeMode } : {}),
     ...(draft.interactionMode !== undefined ? { interactionMode: draft.interactionMode } : {}),
     ...(draft.freshContext === true ? { freshContext: true } : {}),
   };
-
   if (isNewTaskDraftKey(draftKey)) {
     if (draft.project === undefined) return null;
     const draftId = draftKey.slice("new-task:".length);

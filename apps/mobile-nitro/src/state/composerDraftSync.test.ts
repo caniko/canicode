@@ -519,12 +519,18 @@ describe("mobile-nitro composer draft sync", () => {
       },
       ready: true,
     });
+    appAtomRegistry.set(composerSettingsAtom(threadRef), {
+      modelSelection: {
+        instanceId: "claudeAgent" as never,
+        model: "claude-opus-4-6",
+      },
+    });
 
     const snapshot = snapshotNitroDrafts();
     expect(snapshot.size).toBe(2);
-    expect(snapshot.get(existingThreadDraftKey(envLaptop, threadA))?.payload.prompt).toBe(
-      "Real unsent follow-up",
-    );
+    const threadEntry = snapshot.get(existingThreadDraftKey(envLaptop, threadA));
+    expect(threadEntry?.payload.prompt).toBe("Real unsent follow-up");
+    expect(threadEntry?.payload.modelSelectionExplicit).toBe(true);
     const newEntry = snapshot.get(newThreadDraftKey("draft-nitro-default"));
     expect(newEntry?.payload.newTarget).toMatchObject({
       envMode: "worktree",

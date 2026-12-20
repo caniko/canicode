@@ -327,6 +327,18 @@ export class ComposerDraftSyncEngine {
     return outboundByEnv;
   }
 
+  collectOutboundForEnvironment(envId: EnvironmentId): ReadonlyArray<SyncedComposerDraftRecord> {
+    const envKnown = this.knownByEnv.get(envId);
+    const records: SyncedComposerDraftRecord[] = [];
+    for (const [key, record] of this.recordsByKey) {
+      if (!isWithinPayloadLimit(record)) continue;
+      if (strictlyDominates(record, envKnown?.get(key))) {
+        records.push(record);
+      }
+    }
+    return records;
+  }
+
   requeueOutbound(
     envId: EnvironmentId,
     records: ReadonlyArray<SyncedComposerDraftRecord>,
@@ -584,6 +596,7 @@ export function createComposerDraftSyncCoordinator(
     if (disposed) return;
     const targets = options.registry.get(options.targetsAtom);
     const nextReadable = new Set<EnvironmentId>();
+    const previouslyOperable = new Set(operableEnvIds);
     operableEnvIds.clear();
     for (const target of targets) {
       if (target.canRead) nextReadable.add(target.environmentId);
@@ -603,8 +616,10 @@ export function createComposerDraftSyncCoordinator(
       }
     }
 
+    const newlySubscribed = new Set<EnvironmentId>();
     for (const envId of nextReadable) {
       if (envSubscriptions.has(envId)) continue;
+      newlySubscribed.add(envId);
       const entry = {
         lastRevision: -1,
         unsubscribe: () => {},
@@ -615,8 +630,25 @@ export function createComposerDraftSyncCoordinator(
       });
       handleEnvAtomUpdate(envId);
     }
-  };
 
+    const newlyOperableOutbound = new Map<
+      EnvironmentId,
+      ReadonlyArray<SyncedComposerDraftRecord>
+    >();
+    for (const envId of operableEnvIds) {
+      if (previouslyOperable.has(envId) || newlySubscribed.has(envId)) continue;
+      const sub = envSubscriptions.get(envId);
+      // Readable targets that have not emitted an initial snapshot yet will reconcile on arrival.
+      if (sub !== undefined && sub.lastRevision < 0) continue;
+      const records = engine.collectOutboundForEnvironment(envId);
+      if (records.length > 0) {
+        newlyOperableOutbound.set(envId, records);
+      }
+    }
+    if (newlyOperableOutbound.size > 0) {
+      dispatchOutbound(newlyOperableOutbound);
+    }
+  };
   const unsubscribeTargets = options.registry.subscribe(options.targetsAtom, syncTargets);
   syncTargets();
 

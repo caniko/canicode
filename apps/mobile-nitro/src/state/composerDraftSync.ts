@@ -742,7 +742,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
           attachments: [...attachments],
           ...(context !== undefined ? { context } : {}),
           ...(settings.modelSelection !== undefined
-            ? { modelSelection: settings.modelSelection }
+            ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
             : {}),
           ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
         },
@@ -776,7 +776,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
           attachments: [...attachments],
           ...(context !== undefined ? { context } : {}),
           ...(settings.modelSelection !== undefined
-            ? { modelSelection: settings.modelSelection }
+            ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
             : {}),
           ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
         },
@@ -807,7 +807,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         attachments: [...attachments],
         ...(context !== undefined ? { context } : {}),
         ...(settings.modelSelection !== undefined
-          ? { modelSelection: settings.modelSelection }
+          ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
           : {}),
         ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
         ...(appAtomRegistry.get(freshSessionAtom(key)) ? { freshContext: true } : {}),

@@ -388,4 +388,50 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
     expect(readFreshSessionArm(existingKey)).toBeUndefined();
     disarmFreshSession(existingKey);
   });
+
+  it("preserves mobile pullRequestReference on web hydration and clears it on manual branch switch", () => {
+    const draftId = DraftId.make("draft-pr-mobile");
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: newThreadDraftKey(draftId),
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 1_000,
+        originClientId: "mobile:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId,
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "worktree",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+            workspaceExplicit: true,
+            pullRequestReference: "https://github.com/caniko/canicode/pull/89",
+          },
+          prompt: "Review fork PR",
+          attachments: [],
+        },
+      },
+    ]);
+
+    expect(useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]).toMatchObject({
+      envMode: "worktree",
+      branch: null,
+      worktreePath: null,
+      pullRequestReference: "https://github.com/caniko/canicode/pull/89",
+    });
+
+    useComposerDraftStore.getState().setDraftThreadContext(draftId, { branch: "main" });
+    expect(
+      useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]?.pullRequestReference,
+    ).toBeUndefined();
+  });
 });
