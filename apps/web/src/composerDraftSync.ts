@@ -75,7 +75,7 @@ import {
   terminalContextRecord,
 } from "./lib/composerContextRecords";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
-import { randomUUID } from "./lib/utils";
+import { newThreadId, randomUUID } from "./lib/utils";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { readProject, readThreadShell } from "./state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "./state/server";
@@ -658,6 +658,7 @@ export function applyRemoteComposerDraftRecordsToWebStore(
           const draftId = record.draftKey.startsWith("new:")
             ? record.draftKey.slice("new:".length)
             : record.draftKey;
+          const inFlightLaunch = inFlightDeferredLaunches.get(draftId);
           if (record.deletedAtMs !== null) {
             const existingSession = draftThreadsByThreadKey[draftId];
             if (
@@ -665,6 +666,13 @@ export function applyRemoteComposerDraftRecordsToWebStore(
               existingSession.environmentId !== record.environmentId
             ) {
               continue;
+            }
+            if (
+              inFlightLaunch !== undefined &&
+              record.environmentId === inFlightLaunch.environmentId &&
+              recordSupersedesInFlightLaunch(record, inFlightLaunch)
+            ) {
+              inFlightLaunch.superseded = true;
             }
             freshSessionUpdates.push({ key: draftId, armed: false });
             const existingDraft = draftsByThreadKey[draftId];
@@ -698,7 +706,25 @@ export function applyRemoteComposerDraftRecordsToWebStore(
             continue;
           }
 
-          const nextSession = hydrateWebDraftSession(record);
+          recentlyExecutedKeys.delete(record.draftKey);
+          const supersededInFlight =
+            inFlightLaunch !== undefined &&
+            record.environmentId === inFlightLaunch.environmentId &&
+            recordSupersedesInFlightLaunch(record, inFlightLaunch);
+          if (supersededInFlight) {
+            inFlightLaunch.superseded = true;
+          }
+          const hydratedSession = hydrateWebDraftSession(record);
+          const nextSession =
+            hydratedSession !== null &&
+            supersededInFlight &&
+            hydratedSession.environmentId === inFlightLaunch.environmentId &&
+            hydratedSession.threadId === inFlightLaunch.threadId
+              ? {
+                  ...hydratedSession,
+                  threadId: (inFlightLaunch.replacementThreadId ??= newThreadId()),
+                }
+              : hydratedSession;
           const nextDraft = hydrateWebDraftState(
             record,
             draftsByThreadKey[draftId],
@@ -838,6 +864,50 @@ const knownActiveByWebKey = new Map<
   }
 >();
 const recentlyExecutedKeys = new Set<SyncedComposerDraftKey>();
+interface InFlightDeferredLaunch {
+  readonly draftKey: SyncedComposerDraftKey;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: DraftThreadState["threadId"];
+  readonly promotedTo: ScopedThreadRef;
+  readonly maxUpdatedAtMs: number;
+  readonly originClientId?: string;
+  superseded: boolean;
+  replacementThreadId?: DraftThreadState["threadId"];
+}
+
+function isOwnExecutedTombstoneRecord(
+  record: SyncedComposerDraftRecord | undefined,
+  promotedTo: ScopedThreadRef,
+): boolean {
+  return (
+    record !== undefined &&
+    record.deletedAtMs !== null &&
+    record.deletedReason === "executed" &&
+    record.promotedTo != null &&
+    record.promotedTo.environmentId === promotedTo.environmentId &&
+    record.promotedTo.threadId === promotedTo.threadId
+  );
+}
+
+function recordSupersedesInFlightLaunch(
+  record: SyncedComposerDraftRecord | undefined,
+  launch: Pick<InFlightDeferredLaunch, "promotedTo" | "maxUpdatedAtMs" | "originClientId">,
+): boolean {
+  if (record === undefined || isOwnExecutedTombstoneRecord(record, launch.promotedTo)) {
+    return false;
+  }
+  if (record.updatedAtMs > launch.maxUpdatedAtMs) {
+    return true;
+  }
+  return (
+    record.updatedAtMs === launch.maxUpdatedAtMs &&
+    launch.maxUpdatedAtMs > 0 &&
+    launch.originClientId !== undefined &&
+    record.originClientId !== launch.originClientId
+  );
+}
+
+const inFlightDeferredLaunches = new Map<string, InFlightDeferredLaunch>();
 
 export function snapshotWebStoreDrafts() {
   const state = useComposerDraftStore.getState();
@@ -998,10 +1068,17 @@ export function notifyComposerDraftExecuted(
 
 export interface DeferredComposerDraftExecution {
   readonly consumedDraft: ConsumedComposerDraft;
-  /** Publishes the executed tombstone (with `promotedTo`) once the destination thread exists. */
-  readonly commit: () => void;
-  /** Releases the deferred suppression if thread launch fails so the restored draft syncs again. */
-  readonly cancel: () => void;
+  /**
+   * Publishes the executed tombstone (with `promotedTo`) once the destination thread exists.
+   * Returns `true` when this launch still owns the draft, or `false` if a newer revision
+   * superseded it while uploads or launch were in flight.
+   */
+  readonly commit: () => boolean;
+  /**
+   * Releases the deferred suppression if thread launch fails so the restored draft syncs again.
+   * Returns `true` if a newer revision already superseded the failed launch.
+   */
+  readonly cancel: () => boolean;
 }
 
 /**
@@ -1033,34 +1110,112 @@ export function prepareDeferredComposerDraftExecution(
     prev?.syncUpdatedAtMs ?? 0,
     state.draftsByThreadKey[webKey]?.syncUpdatedAtMs ?? 0,
   );
+  const originClientId =
+    existing?.originClientId ??
+    prev?.syncOriginClientId ??
+    state.draftsByThreadKey[webKey]?.syncOriginClientId;
+  const inFlightLaunch: InFlightDeferredLaunch = {
+    draftKey,
+    environmentId,
+    threadId,
+    promotedTo,
+    maxUpdatedAtMs,
+    ...(originClientId !== undefined ? { originClientId } : {}),
+    superseded: false,
+  };
   knownActiveByWebKey.delete(webKey);
   recentlyExecutedKeys.add(draftKey);
+  inFlightDeferredLaunches.set(webKey, inFlightLaunch);
+
+  const isSuperseded = (): boolean => {
+    if (inFlightLaunch.superseded) {
+      return true;
+    }
+    const currentCoordinator = activeCoordinator;
+    const latest = currentCoordinator?.engine.getRecord(environmentId, draftKey);
+    if (recordSupersedesInFlightLaunch(latest, inFlightLaunch)) {
+      return true;
+    }
+    const liveDraft = useComposerDraftStore.getState().draftsByThreadKey[webKey];
+    return liveDraft?.syncUpdatedAtMs !== undefined && liveDraft.syncUpdatedAtMs > maxUpdatedAtMs;
+  };
 
   let settled = false;
   return {
     consumedDraft: { draftKey, maxUpdatedAtMs },
     commit: () => {
-      if (settled) return;
+      if (settled) return false;
       settled = true;
+      inFlightDeferredLaunches.delete(webKey);
+      recentlyExecutedKeys.delete(draftKey);
       const currentCoordinator = activeCoordinator;
-      if (currentCoordinator === null) return;
-      const latest = currentCoordinator.engine.getRecord(environmentId, draftKey);
-      if (latest !== undefined && latest.updatedAtMs > maxUpdatedAtMs) {
-        return;
+      if (isSuperseded()) {
+        // Ensure the surviving newer draft does not share the already-created threadId with the
+        // launched conversation, so neither shell promotion nor later sends collide with it.
+        const liveSession = useComposerDraftStore.getState().draftThreadsByThreadKey[webKey];
+        if (
+          liveSession !== undefined &&
+          liveSession.promotedTo == null &&
+          liveSession.environmentId === promotedTo.environmentId &&
+          liveSession.threadId === promotedTo.threadId
+        ) {
+          useComposerDraftStore.setState((current) => {
+            const currentSession = current.draftThreadsByThreadKey[webKey];
+            if (
+              currentSession === undefined ||
+              currentSession.promotedTo != null ||
+              currentSession.environmentId !== promotedTo.environmentId ||
+              currentSession.threadId !== promotedTo.threadId
+            ) {
+              return current;
+            }
+            return {
+              draftThreadsByThreadKey: {
+                ...current.draftThreadsByThreadKey,
+                [webKey]: {
+                  ...currentSession,
+                  threadId: inFlightLaunch.replacementThreadId ?? newThreadId(),
+                },
+              },
+            };
+          });
+        } else if (currentCoordinator !== null) {
+          // Hydration already assigned a fresh threadId while suppressed; publish it now so other
+          // devices also move off the launched threadId.
+          const latest = currentCoordinator.engine.getRecord(environmentId, draftKey);
+          if (
+            latest?.deletedAtMs === null &&
+            latest.payload?.newTarget?.threadId === promotedTo.threadId &&
+            liveSession !== undefined &&
+            liveSession.promotedTo == null &&
+            liveSession.threadId !== promotedTo.threadId
+          ) {
+            knownActiveByWebKey.delete(webKey);
+            handleLocalWebStoreChange();
+          }
+        }
+        return false;
       }
-      currentCoordinator.publishLocalTombstone({
-        draftKey,
-        kind: prev?.kind ?? "new",
-        environmentId,
-        threadId,
-        reason: "executed",
-        promotedTo,
-      });
+      if (currentCoordinator === null) return true;
+      const latest = currentCoordinator.engine.getRecord(environmentId, draftKey);
+      if (!isOwnExecutedTombstoneRecord(latest, promotedTo)) {
+        currentCoordinator.publishLocalTombstone({
+          draftKey,
+          kind: prev?.kind ?? "new",
+          environmentId,
+          threadId,
+          reason: "executed",
+          promotedTo,
+        });
+      }
+      return true;
     },
     cancel: () => {
-      if (settled) return;
+      if (settled) return false;
       settled = true;
+      inFlightDeferredLaunches.delete(webKey);
       recentlyExecutedKeys.delete(draftKey);
+      return isSuperseded();
     },
   };
 }
@@ -1103,6 +1258,11 @@ export function forgetSyncedComposerDraftEnvironment(environmentId: EnvironmentI
   for (const [webKey, entry] of Array.from(knownActiveByWebKey.entries())) {
     if (entry.environmentId === environmentId) {
       knownActiveByWebKey.delete(webKey);
+    }
+  }
+  for (const [webKey, entry] of Array.from(inFlightDeferredLaunches.entries())) {
+    if (entry.environmentId === environmentId) {
+      inFlightDeferredLaunches.delete(webKey);
     }
   }
 }
@@ -1208,5 +1368,6 @@ export function startComposerDraftSync(): () => void {
     }
     knownActiveByWebKey.clear();
     recentlyExecutedKeys.clear();
+    inFlightDeferredLaunches.clear();
   };
 }

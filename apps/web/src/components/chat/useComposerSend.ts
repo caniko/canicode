@@ -1829,8 +1829,13 @@ export function useComposerSend(input: ComposerSendInput) {
           acknowledgeActiveThreadWoke();
           // A draft still on screen finalizes once its thread route takes over.
           if (sentDraftThreadRef) {
-            deferredDraftExecution?.commit();
-            if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+            const draftConsumed = deferredDraftExecution ? deferredDraftExecution.commit() : true;
+            if (!draftConsumed) {
+              clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+            } else if (
+              backgroundDraftOpened ||
+              currentRouteThreadKeyRef.current !== routeThreadKey
+            ) {
               finalizePromotedDraftThreadByRef(sentDraftThreadRef);
             } else {
               clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
@@ -1863,17 +1868,19 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
     if (failure !== null) {
-      deferredDraftExecution?.cancel();
+      const draftSuperseded = deferredDraftExecution?.cancel() ?? false;
       if (loopCaptured) useLoopModeStore.getState().disarm(routeThreadKey);
       if (isLocalDraftThread && draftId && draftThread) {
-        const failureError = squashAtomCommandFailure(failure);
-        restoreFailedDraftThread(
-          draftId,
-          draftThread,
-          wasBootstrapThreadDeleted(failureError) || wasLaunchThreadIdTaken(failureError)
-            ? newThreadId()
-            : threadIdForSend,
-        );
+        if (!draftSuperseded) {
+          const failureError = squashAtomCommandFailure(failure);
+          restoreFailedDraftThread(
+            draftId,
+            draftThread,
+            wasBootstrapThreadDeleted(failureError) || wasLaunchThreadIdTaken(failureError)
+              ? newThreadId()
+              : threadIdForSend,
+          );
+        }
         clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
       }
       // Only an acknowledged send replaces its optimistic row, so a failed one leaves here.
@@ -1991,7 +1998,7 @@ export function useComposerSend(input: ComposerSendInput) {
               : {}),
           }),
         );
-      } else {
+      } else if (!draftSuperseded) {
         const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
@@ -2018,6 +2025,8 @@ export function useComposerSend(input: ComposerSendInput) {
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
         ) {
+          const draftStillExists =
+            useComposerDraftStore.getState().getDraftSession(draftId) !== null;
           toastManager.add(
             stackedThreadToast({
               type: "error",
@@ -2026,12 +2035,16 @@ export function useComposerSend(input: ComposerSendInput) {
                   ? m(msg("Background task failed"))
                   : m(msg("Could not start thread")),
               description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
-              actionProps: {
-                children: m(msg("Open draft")),
-                onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
-              },
+              ...(draftStillExists
+                ? {
+                    actionProps: {
+                      children: m(msg("Open draft")),
+                      onClick: () => {
+                        void navigate({ to: "/draft/$draftId", params: { draftId } });
+                      },
+                    },
+                  }
+                : {}),
             }),
           );
         }

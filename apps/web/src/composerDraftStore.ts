@@ -5221,15 +5221,12 @@ export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): vo
   const draftStore = useComposerDraftStore.getState();
   for (const [draftId, draftThread] of Object.entries(draftStore.draftThreadsByThreadKey)) {
     const promotedRef = draftThread.promotedTo;
-    const matches = promotedRef
-      ? promotedRef.environmentId === threadRef.environmentId &&
-        promotedRef.threadId === threadRef.threadId
-      : draftThread.environmentId === threadRef.environmentId &&
-        draftThread.threadId === threadRef.threadId;
-    if (matches) {
-      const target = DraftId.make(draftId);
-      draftStore.markDraftThreadPromoting(target, threadRef);
-      draftStore.finalizePromotedDraftThread(target);
+    if (
+      promotedRef != null &&
+      promotedRef.environmentId === threadRef.environmentId &&
+      promotedRef.threadId === threadRef.threadId
+    ) {
+      draftStore.finalizePromotedDraftThread(DraftId.make(draftId));
     }
   }
   clearBackgroundDraftSubmissionByRef(threadRef);

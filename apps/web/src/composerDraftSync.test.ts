@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DraftId,
   clearComposerDraftsEnvironment,
+  finalizePromotedDraftThreadByRef,
   markPromotedDraftThreadByRef,
   useComposerDraftStore,
 } from "./composerDraftStore";
@@ -1036,6 +1037,190 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
       expect(snapshotWebStoreDrafts().get(threadKey)?.pendingAttachmentSignature).toBe(
         "image:pending-img-1",
       );
+    } finally {
+      stop();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("preserves a newer remote edit arriving mid-launch on a fresh threadId and skips tombstoning", () => {
+    const draftId = DraftId.make("draft-superseded-mid-launch");
+    const promotedRef = scopeThreadRef(envLaptop, threadA);
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value);
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+    });
+    const nowSpy = vi.spyOn(Date, "now");
+    nowSpy.mockReturnValue(100);
+    const stop = startComposerDraftSync();
+    try {
+      useComposerDraftStore.setState({
+        draftThreadsByThreadKey: {
+          [draftId]: {
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: `${envLaptop}:${projectA}`,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            envMode: "local",
+            startFromOrigin: false,
+            promotedTo: null,
+          },
+        },
+      });
+      useComposerDraftStore.getState().setPrompt(draftId, "Original launch prompt");
+
+      const deferred = prepareDeferredComposerDraftExecution(draftId, promotedRef);
+      expect(deferred).toBeDefined();
+      markPromotedDraftThreadByRef(promotedRef);
+      useComposerDraftStore.getState().setPrompt(draftId, "");
+
+      // Another device edits the same draft while uploads/launch are in flight.
+      applyRemoteComposerDraftRecordsToWebStore([
+        {
+          draftKey: newThreadDraftKey(draftId),
+          kind: "new",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 250,
+          originClientId: "mobile:remote",
+          deletedAtMs: null,
+          deletedReason: null,
+          payload: {
+            kind: "new",
+            prompt: "Newer prompt from mobile",
+            attachments: [],
+            newTarget: {
+              draftId,
+              threadId: threadA,
+              environmentId: envLaptop,
+              projectId: projectA,
+              logicalProjectKey: `${envLaptop}:${projectA}`,
+              createdAt: "2026-12-20T00:00:00.000Z",
+              envMode: "local",
+              branch: null,
+              worktreePath: null,
+              startFromOrigin: false,
+            },
+          },
+        },
+      ]);
+
+      const survivingSession = useComposerDraftStore.getState().draftThreadsByThreadKey[draftId];
+      expect(survivingSession).toBeDefined();
+      expect(survivingSession?.promotedTo).toBeNull();
+      expect(survivingSession?.threadId).not.toBe(threadA);
+      expect(useComposerDraftStore.getState().draftsByThreadKey[draftId]?.prompt).toBe(
+        "Newer prompt from mobile",
+      );
+
+      // Launch succeeds: commit must recognize supersession, return false, and NOT emit a tombstone.
+      expect(deferred?.commit()).toBe(false);
+      expect(storage.get("t3code:composer-draft-pending-tombstones:v1")).toBeUndefined();
+
+      // Finalizing the launched threadRef must never delete an unpromoted surviving draft.
+      finalizePromotedDraftThreadByRef(promotedRef);
+      expect(useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]).toBeDefined();
+      expect(useComposerDraftStore.getState().draftsByThreadKey[draftId]?.prompt).toBe(
+        "Newer prompt from mobile",
+      );
+    } finally {
+      stop();
+      nowSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports supersession on cancel when a remote delete arrives mid-launch, and treats own server executed tombstone as non-superseded on commit", () => {
+    const draftIdA = DraftId.make("draft-remote-deleted-mid-launch");
+    const draftIdB = DraftId.make("draft-server-tombstone-before-commit");
+    const promotedRefA = scopeThreadRef(envLaptop, threadA);
+    const promotedRefB = scopeThreadRef(envLaptop, threadB);
+    const nowSpy = vi.spyOn(Date, "now");
+    nowSpy.mockReturnValue(100);
+    const stop = startComposerDraftSync();
+    try {
+      useComposerDraftStore.setState({
+        draftThreadsByThreadKey: {
+          [draftIdA]: {
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: `${envLaptop}:${projectA}`,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            envMode: "local",
+            startFromOrigin: false,
+            promotedTo: null,
+          },
+          [draftIdB]: {
+            threadId: threadB,
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: `${envLaptop}:${projectA}`,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            envMode: "local",
+            startFromOrigin: false,
+            promotedTo: null,
+          },
+        },
+      });
+      useComposerDraftStore.getState().setPrompt(draftIdA, "Will be deleted remotely");
+      useComposerDraftStore.getState().setPrompt(draftIdB, "Server tombstones before RPC returns");
+
+      const deferredA = prepareDeferredComposerDraftExecution(draftIdA, promotedRefA);
+      markPromotedDraftThreadByRef(promotedRefA);
+      useComposerDraftStore.getState().setPrompt(draftIdA, "");
+      applyRemoteComposerDraftRecordsToWebStore([
+        {
+          draftKey: newThreadDraftKey(draftIdA),
+          kind: "new",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 250,
+          originClientId: "mobile:remote",
+          deletedAtMs: 250,
+          deletedReason: "deleted",
+          payload: null,
+        },
+      ]);
+      expect(deferredA?.cancel()).toBe(true);
+
+      const deferredB = prepareDeferredComposerDraftExecution(draftIdB, promotedRefB);
+      markPromotedDraftThreadByRef(promotedRefB);
+      useComposerDraftStore.getState().setPrompt(draftIdB, "");
+      applyRemoteComposerDraftRecordsToWebStore([
+        {
+          draftKey: newThreadDraftKey(draftIdB),
+          kind: "new",
+          environmentId: envLaptop,
+          threadId: threadB,
+          updatedAtMs: 250,
+          originClientId: `server:${envLaptop}`,
+          deletedAtMs: 250,
+          deletedReason: "executed",
+          promotedTo: promotedRefB,
+          payload: null,
+        },
+      ]);
+      expect(deferredB?.commit()).toBe(true);
     } finally {
       stop();
       nowSpy.mockRestore();
