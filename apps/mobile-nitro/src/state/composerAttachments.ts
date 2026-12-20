@@ -447,6 +447,15 @@ export function retryAttachmentUpload(environmentId: EnvironmentId, attachmentId
   uploads().retry(uploadKey(environmentId, attachmentId));
 }
 
+export function invalidateAttachmentUpload(
+  environmentId: EnvironmentId,
+  attachmentId: string,
+): void {
+  const key = uploadKey(environmentId, attachmentId);
+  normalizedUploads.delete(key);
+  registry?.restart(key);
+}
+
 function setDraft(
   key: string,
   environmentId: EnvironmentId,
@@ -604,7 +613,17 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   const key = uploadKey(request.environmentId, request.attachment.id);
   // An upload that finished earlier can outlive the server's pending-upload sweep.
   const finishedEarlier = queue.status(key)?.status === "ready";
-  const result = yield* queue.upload(request);
+  let result = yield* queue.upload(request);
+  const expectedId =
+    request.attachment.uploadEnvironmentId === request.environmentId
+      ? request.attachment.uploadedAttachmentId
+      : undefined;
+  const resultId = typeof result === "string" ? result : result.id;
+  if (expectedId !== undefined && resultId !== expectedId) {
+    normalizedUploads.delete(key);
+    queue.restart(key);
+    result = yield* queue.upload(request);
+  }
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(request.environmentId));
   if ((typeof result !== "string") !== shouldNormalizeJxl(request.attachment, config)) {
     clearCompletedUpload(request);

@@ -4,12 +4,15 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   COMPOSER_DRAFT_TOMBSTONE_TTL_MS,
+  DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
+  type ProjectId,
   type SyncedComposerDraftAttachment,
   type SyncedComposerDraftKey,
   type SyncedComposerDraftPayload,
   SyncedComposerDraftRecord,
   ThreadId,
+  type ThreadEnvMode,
   existingThreadDraftKey,
   newThreadDraftKey,
 } from "@t3tools/contracts";
@@ -23,7 +26,9 @@ import {
   type ComposerDraftSyncEnvironmentTarget,
   createComposerDraftSyncCoordinator,
 } from "@t3tools/client-runtime/state/composer-draft-sync";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -35,7 +40,10 @@ import type { DraftComposerAttachment } from "../lib/composerImages";
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
+import { invalidateComposerAttachmentUpload } from "./composer-attachment-uploads";
 import { isNewTaskDraftKey, newTaskDraftKey } from "./new-task-draft-key";
+import { projectHasThreadsAtom } from "./project-has-threads";
+import { environmentProjects } from "./projects";
 import { isQueuedEditDraftKey } from "./queued-edit-draft-key";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { environmentSession, sessionHasScope } from "./session";
@@ -103,7 +111,42 @@ function serializeMobileDraftAttachments(
   return result;
 }
 
-function serializeMobileDraft(
+function resolveMobileProjectWorkspaceDefaults(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+): { readonly envMode: ThreadEnvMode; readonly startFromOrigin: boolean } {
+  const serverConfig =
+    appAtomRegistry.get(environmentServerConfigsAtom)?.get(environmentId) ?? null;
+  const project =
+    typeof environmentProjects.projectAtom === "function"
+      ? appAtomRegistry.get(environmentProjects.projectAtom({ environmentId, projectId }))
+      : null;
+  const projectSettings = resolveProjectSettings(
+    serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+    projectId,
+    project,
+    null,
+  );
+  const projectHasThreads =
+    project !== null &&
+    typeof projectHasThreadsAtom === "function" &&
+    appAtomRegistry.get(projectHasThreadsAtom(project.environmentId)(project.id));
+  const envMode: ThreadEnvMode =
+    project !== null && isScratchProject(project, serverConfig?.scratchWorkspaceRoot)
+      ? "local"
+      : resolveNewThreadEnvMode({
+          projectSettings,
+          workspaceRoot: project?.workspaceRoot ?? null,
+          newProjectsRoot: serverConfig?.newProjectsRoot,
+          projectHasThreads,
+        });
+  return {
+    envMode,
+    startFromOrigin: projectSettings.settings.newWorktreesStartFromOrigin,
+  };
+}
+
+export function serializeMobileDraft(
   draftKey: string,
   draft: ComposerDraft,
 ): {
@@ -135,6 +178,10 @@ function serializeMobileDraft(
     if (draftId.length === 0) return null;
     const threadId = ThreadId.make(draftId);
     const ws = draft.workspaceSelection;
+    const defaults = resolveMobileProjectWorkspaceDefaults(
+      draft.project.environmentId,
+      draft.project.projectId,
+    );
     return {
       draftKey: newThreadDraftKey(draftId),
       kind: "new",
@@ -152,10 +199,11 @@ function serializeMobileDraft(
           environmentId: draft.project.environmentId,
           projectId: draft.project.projectId,
           createdAt: draft.project.createdAt,
-          envMode: ws?.mode ?? "local",
+          envMode: ws?.mode ?? defaults.envMode,
           branch: ws?.branch ?? null,
           worktreePath: ws?.worktreePath ?? null,
-          startFromOrigin: ws?.startFromOrigin ?? false,
+          startFromOrigin: ws?.startFromOrigin ?? defaults.startFromOrigin,
+          ...(ws !== undefined ? { workspaceExplicit: true } : {}),
           ...(ws?.pullRequestReference !== undefined
             ? { pullRequestReference: ws.pullRequestReference }
             : {}),
@@ -185,9 +233,15 @@ function serializeMobileDraft(
   };
 }
 
+type UploadInvalidation = {
+  readonly environmentId: EnvironmentId;
+  readonly attachmentId: string;
+};
+
 function hydrateMobileDraft(
   record: SyncedComposerDraftRecord,
   existing: ComposerDraft | undefined,
+  invalidations: UploadInvalidation[],
 ): ComposerDraft | null {
   const payload = record.payload;
   if (payload === null) return null;
@@ -201,41 +255,85 @@ function hydrateMobileDraft(
     const local = existingById.get(synced.id);
     if (synced.type === "image") {
       const localImage = local?.type === "image" ? local : undefined;
+      const incomingUploadId = synced.uploadedDescriptor?.id ?? synced.attachmentId;
+      const localMatchesIncoming =
+        localImage !== undefined &&
+        localImage.uploadedAttachmentId === incomingUploadId &&
+        localImage.uploadEnvironmentId === synced.environmentId;
+      if (local !== undefined && !localMatchesIncoming) {
+        invalidations.push({ environmentId: synced.environmentId, attachmentId: synced.id });
+        if (
+          local.uploadEnvironmentId !== undefined &&
+          local.uploadEnvironmentId !== synced.environmentId
+        ) {
+          invalidations.push({
+            environmentId: local.uploadEnvironmentId,
+            attachmentId: synced.id,
+          });
+        }
+      }
       const source =
         synced.source && "kind" in synced.source && synced.source.kind === "snap-shot"
           ? synced.source
-          : localImage?.source;
+          : localMatchesIncoming
+            ? localImage.source
+            : undefined;
       attachments.push({
         type: "image",
         id: synced.id,
         name: synced.name,
         mimeType: synced.mimeType,
         sizeBytes: synced.sizeBytes,
-        previewUri: localImage?.previewUri ?? "",
-        ...(localImage?.fileUri !== undefined ? { fileUri: localImage.fileUri } : {}),
-        ...(localImage?.dataUrl !== undefined ? { dataUrl: localImage.dataUrl } : {}),
-        ...(localImage?.contentDigest !== undefined
+        previewUri: localMatchesIncoming ? localImage.previewUri : "",
+        ...(localMatchesIncoming && localImage.fileUri !== undefined
+          ? { fileUri: localImage.fileUri }
+          : {}),
+        ...(localMatchesIncoming && localImage.dataUrl !== undefined
+          ? { dataUrl: localImage.dataUrl }
+          : {}),
+        ...(localMatchesIncoming && localImage.contentDigest !== undefined
           ? { contentDigest: localImage.contentDigest }
           : {}),
-        uploadedAttachmentId: synced.attachmentId,
+        uploadedAttachmentId: incomingUploadId,
         uploadEnvironmentId: synced.environmentId,
         ...(synced.uploadedDescriptor !== undefined
           ? { uploadedDescriptor: synced.uploadedDescriptor }
-          : localImage?.uploadedDescriptor !== undefined
+          : localMatchesIncoming && localImage.uploadedDescriptor !== undefined
             ? { uploadedDescriptor: localImage.uploadedDescriptor }
             : {}),
         ...(source !== undefined ? { source } : {}),
       });
     } else {
       const localFile = local?.type === "file" ? local : undefined;
-      const source = synced.source && "_tag" in synced.source ? synced.source : localFile?.source;
+      const localMatchesIncoming =
+        localFile !== undefined &&
+        localFile.uploadedAttachmentId === synced.attachmentId &&
+        localFile.uploadEnvironmentId === synced.environmentId;
+      if (local !== undefined && !localMatchesIncoming) {
+        invalidations.push({ environmentId: synced.environmentId, attachmentId: synced.id });
+        if (
+          local.uploadEnvironmentId !== undefined &&
+          local.uploadEnvironmentId !== synced.environmentId
+        ) {
+          invalidations.push({
+            environmentId: local.uploadEnvironmentId,
+            attachmentId: synced.id,
+          });
+        }
+      }
+      const source =
+        synced.source && "_tag" in synced.source
+          ? synced.source
+          : localMatchesIncoming
+            ? localFile.source
+            : undefined;
       attachments.push({
         type: "file",
         id: synced.id,
         name: synced.name,
         mimeType: synced.mimeType,
         sizeBytes: synced.sizeBytes,
-        fileUri: localFile?.fileUri ?? "",
+        fileUri: localMatchesIncoming ? localFile.fileUri : "",
         uploadedAttachmentId: synced.attachmentId,
         uploadEnvironmentId: synced.environmentId,
         ...(source !== undefined ? { source } : {}),
@@ -244,12 +342,50 @@ function hydrateMobileDraft(
   }
 
   for (const local of existing?.attachments ?? []) {
-    if (!syncedIds.has(local.id) && local.uploadedAttachmentId === undefined) {
+    if (syncedIds.has(local.id)) continue;
+    if (local.uploadedAttachmentId === undefined) {
       attachments.push(local);
+    } else {
+      invalidations.push({
+        environmentId: local.uploadEnvironmentId ?? record.environmentId,
+        attachmentId: local.id,
+      });
     }
   }
 
   const newTarget = payload.newTarget;
+  const workspaceSelection = (() => {
+    if (newTarget === undefined) return undefined;
+    const hasExplicitWorkspace =
+      newTarget.workspaceExplicit === true ||
+      newTarget.branch !== null ||
+      newTarget.worktreePath !== null ||
+      newTarget.pullRequestReference !== undefined ||
+      newTarget.worktreeRepositories !== undefined;
+    const defaults = hasExplicitWorkspace
+      ? null
+      : resolveMobileProjectWorkspaceDefaults(newTarget.environmentId, newTarget.projectId);
+    if (
+      !hasExplicitWorkspace &&
+      defaults !== null &&
+      newTarget.envMode === defaults.envMode &&
+      newTarget.startFromOrigin === defaults.startFromOrigin
+    ) {
+      return undefined;
+    }
+    return {
+      mode: newTarget.envMode,
+      branch: newTarget.branch,
+      worktreePath: newTarget.worktreePath,
+      startFromOrigin: newTarget.startFromOrigin,
+      ...(newTarget.pullRequestReference !== undefined
+        ? { pullRequestReference: newTarget.pullRequestReference }
+        : {}),
+      ...(newTarget.worktreeRepositories !== undefined
+        ? { repositories: newTarget.worktreeRepositories }
+        : {}),
+    };
+  })();
   return {
     text: payload.prompt,
     ...(payload.context !== undefined ? { context: payload.context } : {}),
@@ -280,18 +416,7 @@ function hydrateMobileDraft(
             projectId: newTarget.projectId,
             createdAt: newTarget.createdAt,
           },
-          workspaceSelection: {
-            mode: newTarget.envMode,
-            branch: newTarget.branch,
-            worktreePath: newTarget.worktreePath,
-            ...(newTarget.startFromOrigin ? { startFromOrigin: true } : {}),
-            ...(newTarget.pullRequestReference !== undefined
-              ? { pullRequestReference: newTarget.pullRequestReference }
-              : {}),
-            ...(newTarget.worktreeRepositories !== undefined
-              ? { repositories: newTarget.worktreeRepositories }
-              : {}),
-          },
+          ...(workspaceSelection !== undefined ? { workspaceSelection } : {}),
         }
       : {}),
     syncUpdatedAtMs: record.updatedAtMs,
@@ -307,6 +432,7 @@ export function applyRemoteComposerDraftRecordsToMobileStore(
     const current = appAtomRegistry.get(composerDraftsAtom);
     let next: Record<string, ComposerDraft> | null = null;
     const resetKeys: string[] = [];
+    const invalidations: UploadInvalidation[] = [];
 
     for (const record of records) {
       const mobileKey =
@@ -319,7 +445,14 @@ export function applyRemoteComposerDraftRecordsToMobileStore(
           : scopedThreadKey(scopeThreadRef(record.environmentId, record.threadId));
 
       if (record.deletedAtMs !== null) {
-        if ((next ?? current)[mobileKey] !== undefined) {
+        const existingDraft = (next ?? current)[mobileKey];
+        if (existingDraft !== undefined) {
+          for (const attachment of existingDraft.attachments) {
+            invalidations.push({
+              environmentId: attachment.uploadEnvironmentId ?? record.environmentId,
+              attachmentId: attachment.id,
+            });
+          }
           next ??= { ...current };
           delete next[mobileKey];
           resetKeys.push(mobileKey);
@@ -327,7 +460,7 @@ export function applyRemoteComposerDraftRecordsToMobileStore(
         continue;
       }
 
-      const hydrated = hydrateMobileDraft(record, (next ?? current)[mobileKey]);
+      const hydrated = hydrateMobileDraft(record, (next ?? current)[mobileKey], invalidations);
       if (hydrated === null || Equal.equals((next ?? current)[mobileKey], hydrated)) {
         continue;
       }
@@ -344,6 +477,9 @@ export function applyRemoteComposerDraftRecordsToMobileStore(
         markComposerDraftReset(key);
       }
       schedulePersistComposerState();
+    }
+    for (const invalidation of invalidations) {
+      invalidateComposerAttachmentUpload(invalidation.environmentId, invalidation.attachmentId);
     }
   });
 }

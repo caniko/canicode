@@ -1,6 +1,8 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  type ServerConfig,
   type SyncedComposerDraftRecord,
   ThreadId,
   existingThreadDraftKey,
@@ -8,7 +10,13 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
+import { Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mockState = vi.hoisted(() => ({
+  serverConfigsAtom: null as unknown as Atom.Writable<ReadonlyMap<EnvironmentId, ServerConfig>>,
+  invalidateComposerAttachmentUpload: vi.fn(),
+}));
 
 vi.mock("react-native", () => ({
   AppState: {
@@ -17,7 +25,33 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid-1" }));
 vi.mock("../connection/catalog", () => ({ environmentCatalog: {} }));
-vi.mock("./server", () => ({ environmentServerConfigsAtom: {}, serverEnvironment: {} }));
+vi.mock("./server", async () => {
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  mockState.serverConfigsAtom = ReactivityAtom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
+    new Map(),
+  ).pipe(ReactivityAtom.keepAlive);
+  return {
+    environmentServerConfigsAtom: mockState.serverConfigsAtom,
+    serverEnvironment: {},
+  };
+});
+vi.mock("./projects", async () => {
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  const empty = ReactivityAtom.make(null).pipe(ReactivityAtom.keepAlive);
+  return {
+    environmentProjects: { projectAtom: () => empty },
+  };
+});
+vi.mock("./project-has-threads", async () => {
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  const noThreads = ReactivityAtom.make(false).pipe(ReactivityAtom.keepAlive);
+  return {
+    projectHasThreadsAtom: () => () => noThreads,
+  };
+});
+vi.mock("./composer-attachment-uploads", () => ({
+  invalidateComposerAttachmentUpload: mockState.invalidateComposerAttachmentUpload,
+}));
 vi.mock("./session", () => ({ environmentSession: {}, sessionHasScope: () => false }));
 vi.mock("expo-file-system", () => ({
   Directory: vi.fn(),
@@ -27,7 +61,10 @@ vi.mock("expo-file-system", () => ({
 
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { appAtomRegistry } from "./atom-registry";
-import { applyRemoteComposerDraftRecordsToMobileStore } from "./composer-draft-sync";
+import {
+  applyRemoteComposerDraftRecordsToMobileStore,
+  serializeMobileDraft,
+} from "./composer-draft-sync";
 import { newTaskDraftKey } from "./new-task-draft-key";
 import { composerDraftsAtom } from "./use-composer-drafts";
 
@@ -38,6 +75,8 @@ const decodeAttachment = Schema.decodeUnknownSync(DraftComposerAttachmentSchema)
 
 beforeEach(() => {
   appAtomRegistry.set(composerDraftsAtom, {});
+  appAtomRegistry.set(mockState.serverConfigsAtom, new Map());
+  mockState.invalidateComposerAttachmentUpload.mockReset();
 });
 
 describe("mobile composer draft sync", () => {
@@ -137,5 +176,110 @@ describe("mobile composer draft sync", () => {
       },
     ]);
     expect(appAtomRegistry.get(composerDraftsAtom)[newTaskDraftKey("draft-1")]).toBeUndefined();
+  });
+
+  it("drops stale local image data and invalidates upload cache when remote upload ID changes", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    appAtomRegistry.set(composerDraftsAtom, {
+      [threadKey]: {
+        text: "Original image",
+        attachments: [
+          {
+            type: "image",
+            id: "img-edited",
+            name: "shot.png",
+            mimeType: "image/png",
+            sizeBytes: 256,
+            previewUri: "file:///old-preview.png",
+            fileUri: "file:///old.png",
+            dataUrl: "data:image/png;base64,old",
+            contentDigest: "digest-old",
+            uploadedAttachmentId: "att-v1",
+            uploadEnvironmentId: envLaptop,
+          },
+        ],
+      },
+    });
+
+    applyRemoteComposerDraftRecordsToMobileStore([
+      {
+        draftKey: existingThreadDraftKey(envLaptop, threadA),
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 2_500,
+        originClientId: "web:2",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "Edited image",
+          attachments: [
+            {
+              id: "img-edited",
+              type: "image",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 512,
+              attachmentId: "att-v2",
+              environmentId: envLaptop,
+            },
+          ],
+        },
+      },
+    ]);
+
+    const updated = appAtomRegistry.get(composerDraftsAtom)[threadKey];
+    expect(updated?.attachments).toEqual([
+      {
+        type: "image",
+        id: "img-edited",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 512,
+        previewUri: "",
+        uploadedAttachmentId: "att-v2",
+        uploadEnvironmentId: envLaptop,
+      },
+    ]);
+    expect(mockState.invalidateComposerAttachmentUpload).toHaveBeenCalledWith(
+      envLaptop,
+      "img-edited",
+    );
+  });
+
+  it("resolves project workspace defaults when serializing a new-task draft without workspaceSelection", () => {
+    appAtomRegistry.set(
+      mockState.serverConfigsAtom,
+      new Map([
+        [
+          envLaptop,
+          {
+            settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              defaultThreadEnvMode: "worktree",
+              newWorktreesStartFromOrigin: true,
+            },
+          } as unknown as ServerConfig,
+        ],
+      ]),
+    );
+
+    const serialized = serializeMobileDraft(newTaskDraftKey("draft-inherited"), {
+      text: "Run in default worktree",
+      attachments: [],
+      project: {
+        environmentId: envLaptop,
+        projectId: projectA,
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    });
+
+    expect(serialized?.payload.newTarget).toMatchObject({
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+    expect(serialized?.payload.newTarget?.workspaceExplicit).toBeUndefined();
   });
 });

@@ -19,6 +19,18 @@ import { appAtomRegistry } from "./registry.ts";
  */
 const DRAFTS_FILE = "composer-drafts.json";
 const SAVE_DELAY_MS = 300;
+const QUEUED_EDIT_PREFIX = "queued-edit:";
+
+export function queuedEditDraftKey(ref: {
+  readonly environmentId: string;
+  readonly threadId: string;
+}): string {
+  return `${QUEUED_EDIT_PREFIX}${ref.environmentId}:${ref.threadId}`;
+}
+
+export function isQueuedEditDraftKey(key: string): boolean {
+  return key.startsWith(QUEUED_EDIT_PREFIX);
+}
 
 export interface ComposerDraft {
   readonly text: string;
@@ -177,7 +189,10 @@ function scheduleSave() {
       .then(() => {
         const drafts = Object.fromEntries(
           Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
-            draft.text.trim() === "" && draft.records.length === 0 && draft.newTarget === undefined
+            isQueuedEditDraftKey(key) ||
+            (draft.text.trim() === "" &&
+              draft.records.length === 0 &&
+              draft.newTarget === undefined)
               ? []
               : [
                   [

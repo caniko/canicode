@@ -27,6 +27,7 @@ import {
   type ComposerDraftSyncEnvironmentTarget,
   createComposerDraftSyncCoordinator,
 } from "@t3tools/client-runtime/state/composer-draft-sync";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
@@ -38,6 +39,7 @@ import { randomUUID, t3Platform } from "../platform/native.ts";
 import {
   type DraftAttachment,
   composerDraftAttachmentsAtom,
+  invalidateAttachmentUpload,
   setRemoteDraftAttachments,
 } from "./composerAttachments.ts";
 import {
@@ -46,13 +48,20 @@ import {
   freshSessionAtom,
   freshSessionRevisionAtom,
   isNitroComposerDraftSyncSuppressed,
+  isQueuedEditDraftKey,
   runWithNitroComposerDraftSyncSuppressed,
   setFreshSessionPending,
   stampNitroComposerDraftSyncRevision,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { environmentCatalog } from "./environmentCatalog.ts";
-import { type NewChatDraft, newChatDraftAtom, onNewChatExecuted } from "./newChat.ts";
+import {
+  type NewChatDraft,
+  defaultWorkspaceMode,
+  newChatDraftAtom,
+  onNewChatExecuted,
+  projectSettingsOf,
+} from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { environmentServerConfigsAtom } from "./threadList.ts";
@@ -60,8 +69,8 @@ import {
   applyRemoteComposerSettings,
   composerSettingsAtom,
   composerSettingsRevisionAtom,
+  environmentProjects,
 } from "./threads.ts";
-
 export interface SyncedNewChatDraft {
   readonly draftId: string;
   readonly threadId: ThreadId;
@@ -71,6 +80,7 @@ export interface SyncedNewChatDraft {
   readonly workspaceMode: "local" | "worktree";
   readonly baseBranch: string | null;
   readonly startFromOrigin: boolean;
+  readonly workspaceExplicit?: boolean;
   readonly repositories: ReadonlyArray<string> | null;
   readonly pullRequestReference?: string;
   readonly createdAt: string;
@@ -88,29 +98,107 @@ export const syncedNewChatDraftsAtom = Atom.make<ReadonlyArray<SyncedNewChatDraf
   Atom.withLabel("nitro:synced-new-chat-drafts"),
 );
 
+type NitroUploadInvalidation = {
+  readonly environmentId: EnvironmentId;
+  readonly attachmentId: string;
+};
+
+function resolveNitroProjectWorkspaceDefaults(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+): { readonly workspaceMode: "local" | "worktree"; readonly startFromOrigin: boolean } {
+  const project =
+    typeof environmentProjects.projectAtom === "function"
+      ? appAtomRegistry.get(environmentProjects.projectAtom({ environmentId, projectId }))
+      : null;
+  const config =
+    typeof serverEnvironment.configValueAtom === "function"
+      ? appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))
+      : null;
+  const workspaceMode =
+    project !== null && isScratchProject(project, config?.scratchWorkspaceRoot)
+      ? "local"
+      : defaultWorkspaceMode(config, project);
+  return {
+    workspaceMode,
+    startFromOrigin: projectSettingsOf(config, project).newWorktreesStartFromOrigin,
+  };
+}
+
+function nitroDraftWorkspaceFields(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly workspaceMode: "local" | "worktree";
+  readonly baseBranch: string | null;
+  readonly startFromOrigin: boolean;
+  readonly workspaceExplicit?: boolean;
+  readonly pullRequestReference?: string;
+  readonly repositories: ReadonlyArray<string> | null;
+}): {
+  readonly workspaceMode: "local" | "worktree" | null;
+  readonly startFromOrigin: boolean | null;
+} {
+  const hasExplicitWorkspace =
+    input.workspaceExplicit === true ||
+    input.baseBranch !== null ||
+    input.pullRequestReference !== undefined ||
+    input.repositories !== null;
+  if (hasExplicitWorkspace) {
+    return { workspaceMode: input.workspaceMode, startFromOrigin: input.startFromOrigin };
+  }
+  const defaults = resolveNitroProjectWorkspaceDefaults(input.environmentId, input.projectId);
+  return {
+    workspaceMode: input.workspaceMode === defaults.workspaceMode ? null : input.workspaceMode,
+    startFromOrigin:
+      input.startFromOrigin === defaults.startFromOrigin ? null : input.startFromOrigin,
+  };
+}
+
 function mergeRemoteNitroAttachments(
   key: string,
+  environmentId: EnvironmentId,
   attachments: ReadonlyArray<SyncedComposerDraftAttachment>,
-): ReadonlyArray<DraftAttachment> {
+): {
+  readonly merged: ReadonlyArray<DraftAttachment>;
+  readonly invalidations: ReadonlyArray<NitroUploadInvalidation>;
+} {
   const existing = appAtomRegistry.get(composerDraftAttachmentsAtom)[key]?.attachments ?? [];
   const existingById = new Map(existing.map((attachment) => [attachment.id, attachment] as const));
   const syncedIds = new Set<string>();
   const merged: DraftAttachment[] = [];
+  const invalidations: NitroUploadInvalidation[] = [];
 
   for (const attachment of attachments) {
     syncedIds.add(attachment.id);
     const local = existingById.get(attachment.id);
+    const incomingUploadId = attachment.uploadedDescriptor?.id ?? attachment.attachmentId;
+    const localMatchesIncoming =
+      local !== undefined &&
+      local.uploadedAttachmentId === incomingUploadId &&
+      local.uploadEnvironmentId === attachment.environmentId;
+    if (local !== undefined && !localMatchesIncoming) {
+      invalidations.push({ environmentId: attachment.environmentId, attachmentId: attachment.id });
+      if (
+        local.uploadEnvironmentId !== undefined &&
+        local.uploadEnvironmentId !== attachment.environmentId
+      ) {
+        invalidations.push({
+          environmentId: local.uploadEnvironmentId,
+          attachmentId: attachment.id,
+        });
+      }
+    }
     merged.push({
       id: attachment.id,
       kind: attachment.type === "image" ? "image" : "file",
-      path: local?.path ?? "",
+      path: localMatchesIncoming ? local.path : "",
       name: attachment.name,
       mimeType: attachment.mimeType,
       sizeBytes: attachment.sizeBytes,
-      width: local?.width ?? 0,
-      height: local?.height ?? 0,
-      thumbnailPath: local?.thumbnailPath ?? "",
-      uploadedAttachmentId: attachment.attachmentId,
+      width: localMatchesIncoming ? local.width : 0,
+      height: localMatchesIncoming ? local.height : 0,
+      thumbnailPath: localMatchesIncoming ? local.thumbnailPath : "",
+      uploadedAttachmentId: incomingUploadId,
       uploadEnvironmentId: attachment.environmentId,
       ...(attachment.uploadedDescriptor !== undefined
         ? {
@@ -119,7 +207,7 @@ function mergeRemoteNitroAttachments(
               descriptor: attachment.uploadedDescriptor,
             },
           }
-        : local?.normalizedUpload !== undefined
+        : localMatchesIncoming && local.normalizedUpload !== undefined
           ? { normalizedUpload: local.normalizedUpload }
           : {}),
     });
@@ -127,11 +215,37 @@ function mergeRemoteNitroAttachments(
 
   // Retain local uploads that have not completed yet so remote text edits do not cancel them.
   for (const local of existing) {
-    if (!syncedIds.has(local.id) && local.path !== "" && local.uploadedAttachmentId === undefined) {
+    if (syncedIds.has(local.id)) continue;
+    if (local.path !== "" && local.uploadedAttachmentId === undefined) {
       merged.push(local);
+    } else {
+      invalidations.push({
+        environmentId: local.uploadEnvironmentId ?? environmentId,
+        attachmentId: local.id,
+      });
     }
   }
-  return merged;
+  return { merged, invalidations };
+}
+
+function applyRemoteNitroAttachments(
+  key: string,
+  environmentId: EnvironmentId,
+  attachments: ReadonlyArray<SyncedComposerDraftAttachment>,
+): void {
+  const { merged, invalidations } = mergeRemoteNitroAttachments(key, environmentId, attachments);
+  setRemoteDraftAttachments(key, environmentId, merged);
+  for (const invalidation of invalidations) {
+    invalidateAttachmentUpload(invalidation.environmentId, invalidation.attachmentId);
+  }
+}
+
+function clearRemoteNitroAttachments(key: string, environmentId: EnvironmentId): void {
+  const existing = appAtomRegistry.get(composerDraftAttachmentsAtom)[key]?.attachments ?? [];
+  setRemoteDraftAttachments(key, environmentId, []);
+  for (const attachment of existing) {
+    invalidateAttachmentUpload(attachment.uploadEnvironmentId ?? environmentId, attachment.id);
+  }
 }
 
 function serializeNitroAttachments(
@@ -175,6 +289,7 @@ function syncedNewDraftToTarget(draft: SyncedNewChatDraft): SyncedNewThreadDraft
     branch: draft.baseBranch,
     worktreePath: null,
     startFromOrigin: draft.startFromOrigin,
+    ...(draft.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
     ...(draft.pullRequestReference !== undefined
       ? { pullRequestReference: draft.pullRequestReference }
       : {}),
@@ -198,6 +313,7 @@ function syncedNewChatDraftFromPayload(
     workspaceMode: target.envMode,
     baseBranch: target.branch,
     startFromOrigin: target.startFromOrigin,
+    ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
     repositories: target.worktreeRepositories ?? null,
     ...(target.pullRequestReference !== undefined
       ? { pullRequestReference: target.pullRequestReference }
@@ -219,14 +335,15 @@ function syncedNewChatDraftFromPayload(
 
 export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
   const latest = syncedNewDraftsById.get(draft.draftId) ?? draft;
+  const workspace = nitroDraftWorkspaceFields(latest);
   const nextDraft: NewChatDraft = {
     draftId: latest.draftId,
     threadId: latest.threadId,
     environmentId: latest.environmentId,
     projectId: latest.projectId,
-    workspaceMode: latest.workspaceMode,
+    workspaceMode: workspace.workspaceMode,
     baseBranch: latest.baseBranch,
-    startFromOrigin: latest.startFromOrigin,
+    startFromOrigin: workspace.startFromOrigin,
     repositories: latest.repositories,
     ...(latest.pullRequestReference !== undefined
       ? { pullRequestReference: latest.pullRequestReference }
@@ -251,11 +368,7 @@ export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
         ? { syncOriginClientId: latest.syncOriginClientId }
         : {}),
     });
-    setRemoteDraftAttachments(
-      key,
-      latest.environmentId,
-      mergeRemoteNitroAttachments(key, latest.attachments),
-    );
+    applyRemoteNitroAttachments(key, latest.environmentId, latest.attachments);
     applyRemoteComposerSettings(
       { environmentId: latest.environmentId, threadId: latest.threadId },
       {
@@ -310,7 +423,7 @@ function clearLocalNitroNewDraft(
     }
     for (const [key, ref] of targets) {
       applyRemoteComposerDraft(key, null);
-      setRemoteDraftAttachments(key, ref.environmentId, []);
+      clearRemoteNitroAttachments(key, ref.environmentId);
       applyRemoteComposerSettings(ref, {});
     }
     if (activeMatches) {
@@ -366,6 +479,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
           workspaceMode: target.envMode,
           baseBranch: target.branch,
           startFromOrigin: target.startFromOrigin,
+          ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
           repositories: target.worktreeRepositories ?? null,
           ...(target.pullRequestReference !== undefined
             ? { pullRequestReference: target.pullRequestReference }
@@ -400,21 +514,22 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             );
             if (previousKey !== key) {
               applyRemoteComposerDraft(previousKey, null);
-              setRemoteDraftAttachments(previousKey, activeNew.environmentId, []);
+              clearRemoteNitroAttachments(previousKey, activeNew.environmentId);
               applyRemoteComposerSettings(
                 { environmentId: activeNew.environmentId, threadId: activeNew.threadId },
                 {},
               );
             }
           }
+          const workspace = nitroDraftWorkspaceFields(synced);
           appAtomRegistry.set(newChatDraftAtom, {
             draftId,
             threadId: target.threadId,
             environmentId: target.environmentId,
             projectId: target.projectId,
-            workspaceMode: target.envMode,
+            workspaceMode: workspace.workspaceMode,
             baseBranch: target.branch,
-            startFromOrigin: target.startFromOrigin,
+            startFromOrigin: workspace.startFromOrigin,
             repositories: target.worktreeRepositories ?? null,
             ...(target.pullRequestReference !== undefined
               ? { pullRequestReference: target.pullRequestReference }
@@ -429,11 +544,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             syncUpdatedAtMs: record.updatedAtMs,
             syncOriginClientId: record.originClientId,
           });
-          setRemoteDraftAttachments(
-            key,
-            target.environmentId,
-            mergeRemoteNitroAttachments(key, synced.attachments),
-          );
+          applyRemoteNitroAttachments(key, target.environmentId, synced.attachments);
           applyRemoteComposerSettings(
             { environmentId: target.environmentId, threadId: target.threadId },
             {
@@ -450,7 +561,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
       const threadKey = scopedThreadKey(scopeThreadRef(record.environmentId, record.threadId));
       if (record.deletedAtMs !== null) {
         applyRemoteComposerDraft(threadKey, null);
-        setRemoteDraftAttachments(threadKey, record.environmentId, []);
+        clearRemoteNitroAttachments(threadKey, record.environmentId);
         applyRemoteComposerSettings(
           { environmentId: record.environmentId, threadId: record.threadId },
           {},
@@ -466,11 +577,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
         syncUpdatedAtMs: record.updatedAtMs,
         syncOriginClientId: record.originClientId,
       });
-      setRemoteDraftAttachments(
-        threadKey,
-        record.environmentId,
-        mergeRemoteNitroAttachments(threadKey, payload.attachments),
-      );
+      applyRemoteNitroAttachments(threadKey, record.environmentId, payload.attachments);
       applyRemoteComposerSettings(
         { environmentId: record.environmentId, threadId: record.threadId },
         {
@@ -550,7 +657,7 @@ function saveNitroPendingTombstones(tombstones: ReadonlyArray<SyncedComposerDraf
     .catch(() => undefined);
 }
 
-function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshotEntry> {
+export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshotEntry> {
   const { drafts } = appAtomRegistry.get(composerDraftsAtom);
   const attachmentsByKey = appAtomRegistry.get(composerDraftAttachmentsAtom);
   const activeNew = appAtomRegistry.get(newChatDraftAtom);
@@ -563,6 +670,7 @@ function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshotEntry> 
 
   const allKeys = new Set([...Object.keys(drafts), ...Object.keys(attachmentsByKey)]);
   for (const key of allKeys) {
+    if (isQueuedEditDraftKey(key)) continue;
     const draft = drafts[key] ?? { text: "", records: [] };
     const attachments = serializeNitroAttachments(attachmentsByKey[key]?.attachments ?? []);
     if (draft.text.trim().length === 0 && draft.records.length === 0 && attachments.length === 0) {
@@ -583,6 +691,16 @@ function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshotEntry> 
           threadId: activeNew.threadId,
         }),
       );
+      const defaults = resolveNitroProjectWorkspaceDefaults(
+        activeNew.environmentId,
+        activeNew.projectId,
+      );
+      const workspaceExplicit =
+        activeNew.workspaceMode !== null ||
+        activeNew.startFromOrigin !== null ||
+        activeNew.baseBranch !== null ||
+        activeNew.pullRequestReference !== undefined ||
+        activeNew.repositories !== null;
       const draftKey = newThreadDraftKey(draftId);
       entries.set(draftKey, {
         nitroKey: key,
@@ -608,10 +726,11 @@ function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshotEntry> 
                 : {}),
             createdAt:
               draft.newTarget?.createdAt ?? existingSynced?.createdAt ?? new Date().toISOString(),
-            envMode: activeNew.workspaceMode ?? "local",
+            envMode: activeNew.workspaceMode ?? defaults.workspaceMode,
             branch: activeNew.baseBranch,
             worktreePath: null,
-            startFromOrigin: activeNew.startFromOrigin ?? false,
+            startFromOrigin: activeNew.startFromOrigin ?? defaults.startFromOrigin,
+            ...(workspaceExplicit ? { workspaceExplicit: true } : {}),
             ...(activeNew.pullRequestReference !== undefined
               ? { pullRequestReference: activeNew.pullRequestReference }
               : {}),

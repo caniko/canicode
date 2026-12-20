@@ -82,7 +82,9 @@ import {
   clearComposerDraft,
   composerDraftContext,
   freshSessionAtom,
+  isQueuedEditDraftKey,
   onRemoteComposerDraftApplied,
+  queuedEditDraftKey,
   readComposerDraft,
   restoreComposerDraft,
   setComposerDraftText,
@@ -385,9 +387,12 @@ const citationInserters = new Map<string, (citation: AssistantCitation) => void>
 
 const draftKeyOf = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`;
 
-/** Puts `text` in the thread's composer, if it is on screen. */
+/** Puts `text` in the thread's queued-edit composer draft (isolated from synced drafts). */
 export function loadComposerDraft(ref: ScopedThreadRef, text: string): void {
-  draftLoaders.get(draftKeyOf(ref))?.(text);
+  const key = queuedEditDraftKey(ref);
+  const loader = draftLoaders.get(key);
+  if (loader) loader(text);
+  else setComposerDraftText(key, text);
 }
 
 /** Puts `text` in the thread's composer now if it is on screen, else its saved draft. */
@@ -470,7 +475,9 @@ export function Composer(props: {
       : props.bottomInset + 8;
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const editor = useRef<ComposerEditorHandle | null>(null);
-  const composerKey = draftKeyOf(props.threadRef);
+  const threadDraftKey = draftKeyOf(props.threadRef);
+  const queuedEdit = useQueuedRunEdit(props.run ? props.threadRef : null);
+  const composerKey = queuedEdit !== null ? queuedEditDraftKey(props.threadRef) : threadDraftKey;
   const [draft, setDraft] = useState(() => readComposerDraft(composerKey).text);
   const draftRef = useRef(draft);
   const selection = useRef<Selection | null>(null);
@@ -488,7 +495,6 @@ export function Composer(props: {
     expanded: false,
     inlineWidth: 0,
   });
-  const queuedEdit = useQueuedRunEdit(props.run ? props.threadRef : null);
   const savingEdit = useQueuedRunEditSaving(props.threadRef);
   const local = useComposerLocalCommands(props.threadRef, props.run !== undefined);
   const picks = useThreadPicks(props.threadRef);
@@ -605,6 +611,17 @@ export function Composer(props: {
       applyDraftToEditor(text, text.length, false);
     };
   });
+  const prevComposerKeyRef = useRef(composerKey);
+  useEffect(() => {
+    if (prevComposerKeyRef.current === composerKey) return;
+    const prevKey = prevComposerKeyRef.current;
+    prevComposerKeyRef.current = composerKey;
+    if (isQueuedEditDraftKey(prevKey)) {
+      clearComposerDraft(prevKey);
+      clearDraftAttachments(prevKey, props.threadRef.environmentId);
+    }
+    latestApplyRemoteDraft.current(readComposerDraft(composerKey).text);
+  }, [composerKey, props.threadRef.environmentId]);
   useEffect(
     () =>
       onRemoteComposerDraftApplied((key, nextDraft) => {
@@ -614,7 +631,7 @@ export function Composer(props: {
     [composerKey],
   );
   const environmentId = props.threadRef.environmentId;
-  const freshSession = useAtomValue(freshSessionAtom(composerKey));
+  const freshSession = useAtomValue(freshSessionAtom(threadDraftKey));
   const connected = useAtomValue(
     environmentPresentations.presentationAtom(environmentId),
     (presentation) => presentation?.connection.phase === "connected",
@@ -703,7 +720,7 @@ export function Composer(props: {
   const showStop = empty && controls?.interruptibleRunId != null && queuedEdit === null;
   const showResume =
     empty && !showStop && !workspaceBlocked && queuedEdit === null && controls?.canResume === true;
-  const compaction = useCompactBeforeSend(props.threadRef, composerKey, {
+  const compaction = useCompactBeforeSend(props.threadRef, threadDraftKey, {
     enabled:
       props.run !== undefined &&
       props.onSend === undefined &&
@@ -761,7 +778,7 @@ export function Composer(props: {
       records.length === 0 &&
       isClearComposerCommand(text)
     ) {
-      setFreshSessionPending(composerKey, true);
+      setFreshSessionPending(threadDraftKey, true);
       clearDraft();
       return;
     }
@@ -813,7 +830,7 @@ export function Composer(props: {
     };
     if (queuedEdit !== null) {
       const failure = await saveQueuedRunEdit(props.threadRef, text, references);
-      if (failure === null) clearDraft();
+      if (failure === null) clearComposerDraft(composerKey);
       settle(failure, false);
       return;
     }
@@ -900,8 +917,8 @@ export function Composer(props: {
           : null;
     if (failure !== null) reviewComments.restore();
     else {
-      if (freshContext) setFreshSessionPending(composerKey, false);
-      setKeepFullHistory(composerKey, false);
+      if (freshContext) setFreshSessionPending(threadDraftKey, false);
+      setKeepFullHistory(threadDraftKey, false);
       const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef));
       const project = shell
         ? appAtomRegistry
@@ -1182,9 +1199,9 @@ export function Composer(props: {
           <Pressable
             onPress={() => {
               if (savingEdit) return;
-              endQueuedRunEdit(props.threadRef);
-              replaceDraft("");
+              clearComposerDraft(composerKey);
               clearDraftAttachments(composerKey, environmentId);
+              endQueuedRunEdit(props.threadRef);
             }}
             layout={{ height: 36, justifyContent: "center", paddingLeft: 8, paddingRight: 8 }}
           >
@@ -1225,7 +1242,7 @@ export function Composer(props: {
               "Your next message starts a fresh session. The agent won't see earlier messages in this thread.",
             ),
           )}
-          onDismiss={() => setFreshSessionPending(composerKey, false)}
+          onDismiss={() => setFreshSessionPending(threadDraftKey, false)}
         />
       ) : null}
       {usageOpenedAt === null ? null : (

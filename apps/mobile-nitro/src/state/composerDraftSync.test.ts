@@ -1,13 +1,20 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  type ServerConfig,
   type SyncedComposerDraftRecord,
   ThreadId,
   existingThreadDraftKey,
   newThreadDraftKey,
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mockNitroState = vi.hoisted(() => ({
+  serverConfigAtom: null as unknown as Atom.Writable<ServerConfig | null>,
+}));
 vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
 vi.mock("nitro-core", () => ({}));
 vi.mock("./preferences.ts", () => ({
@@ -53,11 +60,19 @@ vi.mock("../platform/native.ts", () => ({
   }),
 }));
 vi.mock("./environmentCatalog.ts", () => ({ environmentCatalog: {} }));
-vi.mock("./server.ts", () => ({
-  environmentSession: {},
-  serverEnvironment: {},
-  sessionHasScope: () => false,
-}));
+vi.mock("./server.ts", async () => {
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  mockNitroState.serverConfigAtom = ReactivityAtom.make<ServerConfig | null>(null).pipe(
+    ReactivityAtom.keepAlive,
+  );
+  return {
+    environmentSession: {},
+    serverEnvironment: {
+      configValueAtom: () => mockNitroState.serverConfigAtom,
+    },
+    sessionHasScope: () => false,
+  };
+});
 vi.mock("./threadList.ts", () => ({ environmentServerConfigsAtom: {} }));
 
 import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
@@ -65,17 +80,18 @@ import {
   composerDraftsAtom,
   isNitroComposerDraftSyncSuppressed,
   onRemoteComposerDraftApplied,
+  queuedEditDraftKey,
   setComposerDraftText,
 } from "./composerDrafts.ts";
 import {
   applyRemoteComposerDraftRecordsToNitroStore,
   openSyncedNewChatDraft,
+  snapshotNitroDrafts,
   syncedNewChatDraftsAtom,
 } from "./composerDraftSync.ts";
 import { newChatDraftAtom } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { composerSettingsAtom } from "./threads.ts";
-
 const envLaptop = EnvironmentId.make("env-laptop");
 const projectA = ProjectId.make("proj-a");
 const threadA = ThreadId.make("thread-a");
@@ -85,6 +101,7 @@ beforeEach(() => {
   appAtomRegistry.set(composerDraftAttachmentsAtom, {});
   appAtomRegistry.set(newChatDraftAtom, null);
   appAtomRegistry.set(syncedNewChatDraftsAtom, []);
+  appAtomRegistry.set(mockNitroState.serverConfigAtom, null);
 });
 
 describe("mobile-nitro composer draft sync", () => {
@@ -402,5 +419,117 @@ describe("mobile-nitro composer draft sync", () => {
     } finally {
       unsub();
     }
+  });
+
+  it("drops stale local image path and thumbnail when a remote attachment revision changes", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    appAtomRegistry.set(composerDraftAttachmentsAtom, {
+      [threadKey]: {
+        environmentId: envLaptop,
+        attachments: [
+          {
+            id: "img-nitro-edit",
+            kind: "image",
+            path: "composer-attachments/old.png",
+            name: "shot.png",
+            mimeType: "image/png",
+            sizeBytes: 200,
+            width: 100,
+            height: 80,
+            thumbnailPath: "composer-attachments/old-thumb.png",
+            uploadedAttachmentId: "att-v1",
+            uploadEnvironmentId: envLaptop,
+          },
+        ],
+      },
+    });
+
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey: existingThreadDraftKey(envLaptop, threadA),
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 2_500,
+        originClientId: "web:2",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "Updated screenshot",
+          attachments: [
+            {
+              id: "img-nitro-edit",
+              type: "image",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 400,
+              attachmentId: "att-v2",
+              environmentId: envLaptop,
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]?.attachments).toEqual([
+      expect.objectContaining({
+        id: "img-nitro-edit",
+        path: "",
+        thumbnailPath: "",
+        width: 0,
+        height: 0,
+        uploadedAttachmentId: "att-v2",
+        uploadEnvironmentId: envLaptop,
+      }),
+    ]);
+  });
+
+  it("isolates queued-edit drafts from snapshotNitroDrafts and resolves inherited workspace defaults", () => {
+    const threadRef = scopeThreadRef(envLaptop, threadA);
+    const threadKey = scopedThreadKey(threadRef);
+    const queuedKey = queuedEditDraftKey(threadRef);
+
+    appAtomRegistry.set(mockNitroState.serverConfigAtom, {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultThreadEnvMode: "worktree",
+        newWorktreesStartFromOrigin: true,
+      },
+    } as unknown as ServerConfig);
+
+    const newThreadId = ThreadId.make("thread-new-default");
+    const newKey = scopedThreadKey(scopeThreadRef(envLaptop, newThreadId));
+    appAtomRegistry.set(newChatDraftAtom, {
+      draftId: "draft-nitro-default",
+      threadId: newThreadId,
+      environmentId: envLaptop,
+      projectId: projectA,
+      workspaceMode: null,
+      baseBranch: null,
+      startFromOrigin: null,
+      repositories: null,
+    });
+    appAtomRegistry.set(composerDraftsAtom, {
+      drafts: {
+        [threadKey]: { text: "Real unsent follow-up", records: [] },
+        [queuedKey]: { text: "Editing already-queued prompt", records: [] },
+        [newKey]: { text: "New task inheriting worktree", records: [] },
+      },
+      ready: true,
+    });
+
+    const snapshot = snapshotNitroDrafts();
+    expect(snapshot.size).toBe(2);
+    expect(snapshot.get(existingThreadDraftKey(envLaptop, threadA))?.payload.prompt).toBe(
+      "Real unsent follow-up",
+    );
+    const newEntry = snapshot.get(newThreadDraftKey("draft-nitro-default"));
+    expect(newEntry?.payload.newTarget).toMatchObject({
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+    expect(newEntry?.payload.newTarget?.workspaceExplicit).toBeUndefined();
   });
 });
