@@ -1882,6 +1882,7 @@ export function clearComposerDraftContentState(
   const {
     importedShareIds: _importedShareIds,
     context: _context,
+    interactionMode: _interactionMode,
     modelSelection,
     workspaceSelection,
     project: _project,
