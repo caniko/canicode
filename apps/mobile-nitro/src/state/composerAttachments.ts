@@ -464,7 +464,7 @@ function setDraft(
     if (next.normalizedUpload === undefined) return next;
     if (
       next.normalizedUpload.environmentId === environmentId &&
-      (config === null || shouldNormalizeJxl(next, config))
+      (next.path === "" || config === null || shouldNormalizeJxl(next, config))
     ) {
       return next;
     }

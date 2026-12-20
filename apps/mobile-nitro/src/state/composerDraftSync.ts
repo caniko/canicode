@@ -158,39 +158,86 @@ function syncedNewDraftToTarget(draft: SyncedNewChatDraft): SyncedNewThreadDraft
     ...(draft.repositories !== null ? { worktreeRepositories: [...draft.repositories] } : {}),
   };
 }
+function syncedNewChatDraftFromPayload(
+  payload: SyncedComposerDraftPayload,
+  target: SyncedNewThreadDraftTarget,
+  syncUpdatedAtMs?: number,
+  syncOriginClientId?: string,
+): SyncedNewChatDraft {
+  return {
+    draftId: target.draftId,
+    threadId: target.threadId,
+    environmentId: target.environmentId,
+    projectId: target.projectId,
+    ...(target.logicalProjectKey !== undefined
+      ? { logicalProjectKey: target.logicalProjectKey }
+      : {}),
+    workspaceMode: target.envMode,
+    baseBranch: target.branch,
+    startFromOrigin: target.startFromOrigin,
+    repositories: target.worktreeRepositories ?? null,
+    ...(target.pullRequestReference !== undefined
+      ? { pullRequestReference: target.pullRequestReference }
+      : {}),
+    createdAt: target.createdAt,
+    prompt: payload.prompt,
+    records: payload.context?.records ?? [],
+    attachments: payload.attachments,
+    ...(payload.modelSelection !== undefined && payload.modelSelection !== null
+      ? { modelSelection: payload.modelSelection }
+      : {}),
+    ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
+      ? { runtimeMode: payload.runtimeMode }
+      : {}),
+    ...(syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs } : {}),
+    ...(syncOriginClientId !== undefined ? { syncOriginClientId } : {}),
+  };
+}
 
 export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
+  const latest = syncedNewDraftsById.get(draft.draftId) ?? draft;
   const nextDraft: NewChatDraft = {
-    draftId: draft.draftId,
-    threadId: draft.threadId,
-    environmentId: draft.environmentId,
-    projectId: draft.projectId,
-    workspaceMode: draft.workspaceMode,
-    baseBranch: draft.baseBranch,
-    startFromOrigin: draft.startFromOrigin,
-    repositories: draft.repositories,
-    ...(draft.pullRequestReference !== undefined
-      ? { pullRequestReference: draft.pullRequestReference }
+    draftId: latest.draftId,
+    threadId: latest.threadId,
+    environmentId: latest.environmentId,
+    projectId: latest.projectId,
+    workspaceMode: latest.workspaceMode,
+    baseBranch: latest.baseBranch,
+    startFromOrigin: latest.startFromOrigin,
+    repositories: latest.repositories,
+    ...(latest.pullRequestReference !== undefined
+      ? { pullRequestReference: latest.pullRequestReference }
       : {}),
   };
   runWithNitroComposerDraftSyncSuppressed(() => {
     appAtomRegistry.set(newChatDraftAtom, nextDraft);
-    const key = scopedThreadKey(scopeThreadRef(draft.environmentId, draft.threadId));
+    const key = scopedThreadKey(scopeThreadRef(latest.environmentId, latest.threadId));
+    const localDraft = appAtomRegistry.get(composerDraftsAtom).drafts[key];
+    const localIsCurrent =
+      localDraft?.newTarget?.draftId === latest.draftId &&
+      (localDraft.syncUpdatedAtMs ?? 0) >= (latest.syncUpdatedAtMs ?? 0);
+    if (localIsCurrent) {
+      return;
+    }
     applyRemoteComposerDraft(key, {
-      text: draft.prompt,
-      records: draft.records,
-      newTarget: syncedNewDraftToTarget(draft),
-      ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
-      ...(draft.syncOriginClientId !== undefined
-        ? { syncOriginClientId: draft.syncOriginClientId }
+      text: latest.prompt,
+      records: latest.records,
+      newTarget: syncedNewDraftToTarget(latest),
+      ...(latest.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: latest.syncUpdatedAtMs } : {}),
+      ...(latest.syncOriginClientId !== undefined
+        ? { syncOriginClientId: latest.syncOriginClientId }
         : {}),
     });
-    setRemoteDraftAttachments(key, draft.environmentId, toNitroDraftAttachments(draft.attachments));
+    setRemoteDraftAttachments(
+      key,
+      latest.environmentId,
+      toNitroDraftAttachments(latest.attachments),
+    );
     applyRemoteComposerSettings(
-      { environmentId: draft.environmentId, threadId: draft.threadId },
+      { environmentId: latest.environmentId, threadId: latest.threadId },
       {
-        ...(draft.modelSelection !== undefined ? { modelSelection: draft.modelSelection } : {}),
-        ...(draft.runtimeMode !== undefined ? { runtimeMode: draft.runtimeMode } : {}),
+        ...(latest.modelSelection !== undefined ? { modelSelection: latest.modelSelection } : {}),
+        ...(latest.runtimeMode !== undefined ? { runtimeMode: latest.runtimeMode } : {}),
       },
     );
   });
@@ -209,171 +256,175 @@ function clearLocalNitroNewDraft(
   draftId: string,
   fallbackRef?: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
 ): void {
-  const targets = new Map<
-    string,
-    { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
-  >();
-  const activeNew = appAtomRegistry.get(newChatDraftAtom);
-  if (
-    activeNew !== null &&
-    activeNew.environmentId !== null &&
-    (activeNew.draftId ?? activeNew.threadId) === draftId
-  ) {
-    const key = scopedThreadKey(scopeThreadRef(activeNew.environmentId, activeNew.threadId));
-    targets.set(key, { environmentId: activeNew.environmentId, threadId: activeNew.threadId });
-  }
-  for (const [key, draft] of Object.entries(appAtomRegistry.get(composerDraftsAtom).drafts)) {
-    if (draft.newTarget?.draftId === draftId) {
-      targets.set(key, {
-        environmentId: draft.newTarget.environmentId,
-        threadId: draft.newTarget.threadId,
-      });
-    }
-  }
-  if (fallbackRef !== undefined) {
-    const key = scopedThreadKey(scopeThreadRef(fallbackRef.environmentId, fallbackRef.threadId));
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const targets = new Map<
+      string,
+      { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
+    >();
+    const activeNew = appAtomRegistry.get(newChatDraftAtom);
     if (
-      appAtomRegistry.get(composerDraftsAtom).drafts[key] !== undefined ||
-      appAtomRegistry.get(composerDraftAttachmentsAtom)[key] !== undefined
+      activeNew !== null &&
+      activeNew.environmentId !== null &&
+      (activeNew.draftId ?? activeNew.threadId) === draftId
     ) {
-      targets.set(key, fallbackRef);
+      const key = scopedThreadKey(scopeThreadRef(activeNew.environmentId, activeNew.threadId));
+      targets.set(key, { environmentId: activeNew.environmentId, threadId: activeNew.threadId });
     }
-  }
-  for (const [key, ref] of targets) {
-    applyRemoteComposerDraft(key, null);
-    setRemoteDraftAttachments(key, ref.environmentId, []);
-    applyRemoteComposerSettings(ref, {});
-  }
+    for (const [key, draft] of Object.entries(appAtomRegistry.get(composerDraftsAtom).drafts)) {
+      if (draft.newTarget?.draftId === draftId) {
+        targets.set(key, {
+          environmentId: draft.newTarget.environmentId,
+          threadId: draft.newTarget.threadId,
+        });
+      }
+    }
+    if (fallbackRef !== undefined) {
+      const key = scopedThreadKey(scopeThreadRef(fallbackRef.environmentId, fallbackRef.threadId));
+      if (
+        appAtomRegistry.get(composerDraftsAtom).drafts[key] !== undefined ||
+        appAtomRegistry.get(composerDraftAttachmentsAtom)[key] !== undefined
+      ) {
+        targets.set(key, fallbackRef);
+      }
+    }
+    for (const [key, ref] of targets) {
+      applyRemoteComposerDraft(key, null);
+      setRemoteDraftAttachments(key, ref.environmentId, []);
+      applyRemoteComposerSettings(ref, {});
+    }
+  });
 }
 
 export function applyRemoteComposerDraftRecordsToNitroStore(
   records: ReadonlyArray<SyncedComposerDraftRecord>,
 ): void {
   if (records.length === 0) return;
-  let newDraftsChanged = false;
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    let newDraftsChanged = false;
 
-  for (const record of records) {
-    if (record.kind === "new") {
-      const draftId = record.draftKey.startsWith("new:")
-        ? record.draftKey.slice("new:".length)
-        : record.draftKey;
-      if (record.deletedAtMs !== null) {
-        if (syncedNewDraftsById.delete(draftId)) {
+    for (const record of records) {
+      if (record.kind === "new") {
+        const draftId = record.draftKey.startsWith("new:")
+          ? record.draftKey.slice("new:".length)
+          : record.draftKey;
+        if (record.deletedAtMs !== null) {
+          if (syncedNewDraftsById.delete(draftId)) {
+            newDraftsChanged = true;
+          }
+          clearLocalNitroNewDraft(draftId, {
+            environmentId: record.environmentId,
+            threadId: record.threadId,
+          });
+          continue;
+        }
+
+        const payload = record.payload;
+        const target = payload?.newTarget;
+        if (payload === null || target === undefined) continue;
+        const synced: SyncedNewChatDraft = {
+          draftId,
+          threadId: target.threadId,
+          environmentId: target.environmentId,
+          projectId: target.projectId,
+          ...(target.logicalProjectKey !== undefined
+            ? { logicalProjectKey: target.logicalProjectKey }
+            : {}),
+          workspaceMode: target.envMode,
+          baseBranch: target.branch,
+          startFromOrigin: target.startFromOrigin,
+          repositories: target.worktreeRepositories ?? null,
+          ...(target.pullRequestReference !== undefined
+            ? { pullRequestReference: target.pullRequestReference }
+            : {}),
+          createdAt: target.createdAt,
+          prompt: payload.prompt,
+          records: payload.context?.records ?? [],
+          attachments: payload.attachments,
+          ...(payload.modelSelection !== undefined && payload.modelSelection !== null
+            ? { modelSelection: payload.modelSelection }
+            : {}),
+          ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
+            ? { runtimeMode: payload.runtimeMode }
+            : {}),
+          syncUpdatedAtMs: record.updatedAtMs,
+          syncOriginClientId: record.originClientId,
+        };
+        if (!Equal.equals(syncedNewDraftsById.get(draftId), synced)) {
+          syncedNewDraftsById.set(draftId, synced);
           newDraftsChanged = true;
         }
-        clearLocalNitroNewDraft(draftId, {
-          environmentId: record.environmentId,
-          threadId: record.threadId,
-        });
+        const activeNew = appAtomRegistry.get(newChatDraftAtom);
+        const key = scopedThreadKey(scopeThreadRef(target.environmentId, target.threadId));
+        const isActiveNew =
+          activeNew !== null && (activeNew.draftId ?? activeNew.threadId) === draftId;
+        const hasLocalDraft =
+          appAtomRegistry.get(composerDraftsAtom).drafts[key]?.newTarget?.draftId === draftId;
+        if (isActiveNew || hasLocalDraft) {
+          applyRemoteComposerDraft(key, {
+            text: synced.prompt,
+            records: synced.records,
+            newTarget: target,
+            syncUpdatedAtMs: record.updatedAtMs,
+            syncOriginClientId: record.originClientId,
+          });
+          setRemoteDraftAttachments(
+            key,
+            target.environmentId,
+            toNitroDraftAttachments(synced.attachments),
+          );
+          applyRemoteComposerSettings(
+            { environmentId: target.environmentId, threadId: target.threadId },
+            {
+              ...(synced.modelSelection !== undefined
+                ? { modelSelection: synced.modelSelection }
+                : {}),
+              ...(synced.runtimeMode !== undefined ? { runtimeMode: synced.runtimeMode } : {}),
+            },
+          );
+        }
         continue;
       }
 
+      const threadKey = scopedThreadKey(scopeThreadRef(record.environmentId, record.threadId));
+      if (record.deletedAtMs !== null) {
+        applyRemoteComposerDraft(threadKey, null);
+        setRemoteDraftAttachments(threadKey, record.environmentId, []);
+        applyRemoteComposerSettings(
+          { environmentId: record.environmentId, threadId: record.threadId },
+          {},
+        );
+        continue;
+      }
       const payload = record.payload;
-      const target = payload?.newTarget;
-      if (payload === null || target === undefined) continue;
-      const synced: SyncedNewChatDraft = {
-        draftId,
-        threadId: target.threadId,
-        environmentId: target.environmentId,
-        projectId: target.projectId,
-        ...(target.logicalProjectKey !== undefined
-          ? { logicalProjectKey: target.logicalProjectKey }
-          : {}),
-        workspaceMode: target.envMode,
-        baseBranch: target.branch,
-        startFromOrigin: target.startFromOrigin,
-        repositories: target.worktreeRepositories ?? null,
-        ...(target.pullRequestReference !== undefined
-          ? { pullRequestReference: target.pullRequestReference }
-          : {}),
-        createdAt: target.createdAt,
-        prompt: payload.prompt,
+      if (payload === null) continue;
+      applyRemoteComposerDraft(threadKey, {
+        text: payload.prompt,
         records: payload.context?.records ?? [],
-        attachments: payload.attachments,
-        ...(payload.modelSelection !== undefined && payload.modelSelection !== null
-          ? { modelSelection: payload.modelSelection }
-          : {}),
-        ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
-          ? { runtimeMode: payload.runtimeMode }
-          : {}),
         syncUpdatedAtMs: record.updatedAtMs,
         syncOriginClientId: record.originClientId,
-      };
-      if (!Equal.equals(syncedNewDraftsById.get(draftId), synced)) {
-        syncedNewDraftsById.set(draftId, synced);
-        newDraftsChanged = true;
-      }
-      const activeNew = appAtomRegistry.get(newChatDraftAtom);
-      const key = scopedThreadKey(scopeThreadRef(target.environmentId, target.threadId));
-      const isActiveNew =
-        activeNew !== null && (activeNew.draftId ?? activeNew.threadId) === draftId;
-      const hasLocalDraft =
-        appAtomRegistry.get(composerDraftsAtom).drafts[key]?.newTarget?.draftId === draftId;
-      if (isActiveNew || hasLocalDraft) {
-        applyRemoteComposerDraft(key, {
-          text: synced.prompt,
-          records: synced.records,
-          newTarget: target,
-          syncUpdatedAtMs: record.updatedAtMs,
-          syncOriginClientId: record.originClientId,
-        });
-        setRemoteDraftAttachments(
-          key,
-          target.environmentId,
-          toNitroDraftAttachments(synced.attachments),
-        );
-        applyRemoteComposerSettings(
-          { environmentId: target.environmentId, threadId: target.threadId },
-          {
-            ...(synced.modelSelection !== undefined
-              ? { modelSelection: synced.modelSelection }
-              : {}),
-            ...(synced.runtimeMode !== undefined ? { runtimeMode: synced.runtimeMode } : {}),
-          },
-        );
-      }
-      continue;
-    }
-
-    const threadKey = scopedThreadKey(scopeThreadRef(record.environmentId, record.threadId));
-    if (record.deletedAtMs !== null) {
-      applyRemoteComposerDraft(threadKey, null);
-      setRemoteDraftAttachments(threadKey, record.environmentId, []);
+      });
+      setRemoteDraftAttachments(
+        threadKey,
+        record.environmentId,
+        toNitroDraftAttachments(payload.attachments),
+      );
       applyRemoteComposerSettings(
         { environmentId: record.environmentId, threadId: record.threadId },
-        {},
+        {
+          ...(payload.modelSelection !== undefined && payload.modelSelection !== null
+            ? { modelSelection: payload.modelSelection }
+            : {}),
+          ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
+            ? { runtimeMode: payload.runtimeMode }
+            : {}),
+        },
       );
-      continue;
     }
-    const payload = record.payload;
-    if (payload === null) continue;
-    applyRemoteComposerDraft(threadKey, {
-      text: payload.prompt,
-      records: payload.context?.records ?? [],
-      syncUpdatedAtMs: record.updatedAtMs,
-      syncOriginClientId: record.originClientId,
-    });
-    setRemoteDraftAttachments(
-      threadKey,
-      record.environmentId,
-      toNitroDraftAttachments(payload.attachments),
-    );
-    applyRemoteComposerSettings(
-      { environmentId: record.environmentId, threadId: record.threadId },
-      {
-        ...(payload.modelSelection !== undefined && payload.modelSelection !== null
-          ? { modelSelection: payload.modelSelection }
-          : {}),
-        ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
-          ? { runtimeMode: payload.runtimeMode }
-          : {}),
-      },
-    );
-  }
 
-  if (newDraftsChanged) {
-    publishSyncedNewDraftsAtom();
-  }
+    if (newDraftsChanged) {
+      publishSyncedNewDraftsAtom();
+    }
+  });
 }
 
 const nitroComposerDraftSyncTargetsAtom = Atom.make((get) => {
@@ -589,6 +640,7 @@ function handleLocalNitroChange(): void {
     return;
   }
   const current = snapshotNitroDrafts();
+  let newDraftsChanged = false;
   for (const [draftKey, next] of current) {
     const prev = knownActiveByDraftKey.get(draftKey);
     if (
@@ -617,10 +669,29 @@ function handleLocalNitroChange(): void {
       record.originClientId,
       next.payload.kind === "new" ? next.payload.newTarget : undefined,
     );
+    if (next.payload.kind === "new" && next.payload.newTarget !== undefined) {
+      const synced = syncedNewChatDraftFromPayload(
+        next.payload,
+        next.payload.newTarget,
+        record.updatedAtMs,
+        record.originClientId,
+      );
+      if (!Equal.equals(syncedNewDraftsById.get(synced.draftId), synced)) {
+        syncedNewDraftsById.set(synced.draftId, synced);
+        newDraftsChanged = true;
+      }
+    }
   }
   for (const [draftKey, prev] of Array.from(knownActiveByDraftKey.entries())) {
     if (current.has(draftKey)) continue;
     knownActiveByDraftKey.delete(draftKey);
+    if (
+      prev.payload.kind === "new" &&
+      prev.payload.newTarget !== undefined &&
+      syncedNewDraftsById.delete(prev.payload.newTarget.draftId)
+    ) {
+      newDraftsChanged = true;
+    }
     coordinator.publishLocalTombstone({
       draftKey: prev.draftKey,
       kind: prev.kind,
@@ -628,6 +699,9 @@ function handleLocalNitroChange(): void {
       threadId: prev.threadId,
       reason: "deleted",
     });
+  }
+  if (newDraftsChanged) {
+    publishSyncedNewDraftsAtom();
   }
 }
 
@@ -723,8 +797,21 @@ export function startComposerDraftSync(): () => void {
       if (disposed || activeCoordinator !== coordinator) return;
       const initial = snapshotNitroDrafts();
       const seedRecords: SyncedComposerDraftRecord[] = [];
+      let newDraftsChanged = false;
       for (const [draftKey, entry] of initial) {
         knownActiveByDraftKey.set(draftKey, entry);
+        if (entry.payload.kind === "new" && entry.payload.newTarget !== undefined) {
+          const synced = syncedNewChatDraftFromPayload(
+            entry.payload,
+            entry.payload.newTarget,
+            entry.syncUpdatedAtMs,
+            entry.syncOriginClientId,
+          );
+          if (!syncedNewDraftsById.has(synced.draftId)) {
+            syncedNewDraftsById.set(synced.draftId, synced);
+            newDraftsChanged = true;
+          }
+        }
         seedRecords.push({
           draftKey: entry.draftKey,
           kind: entry.kind,
@@ -736,6 +823,9 @@ export function startComposerDraftSync(): () => void {
           deletedReason: null,
           payload: entry.payload,
         });
+      }
+      if (newDraftsChanged) {
+        publishSyncedNewDraftsAtom();
       }
       if (seedRecords.length > 0 || pendingTombstones.length > 0) {
         coordinator.seedLocal([...seedRecords, ...pendingTombstones]);

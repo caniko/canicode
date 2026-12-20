@@ -61,7 +61,12 @@ vi.mock("./server.ts", () => ({
 vi.mock("./threadList.ts", () => ({ environmentServerConfigsAtom: {} }));
 
 import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
-import { composerDraftsAtom, onRemoteComposerDraftApplied } from "./composerDrafts.ts";
+import {
+  composerDraftsAtom,
+  isNitroComposerDraftSyncSuppressed,
+  onRemoteComposerDraftApplied,
+  setComposerDraftText,
+} from "./composerDrafts.ts";
 import {
   applyRemoteComposerDraftRecordsToNitroStore,
   openSyncedNewChatDraft,
@@ -241,6 +246,95 @@ describe("mobile-nitro composer draft sync", () => {
       expect(observed).toEqual(["Updated from web", null]);
     } finally {
       stop();
+    }
+  });
+
+  it("keeps sync suppressed during remote attachment hydration and preserves local edits on reopen", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const suppressedStates: boolean[] = [];
+    const unsub = appAtomRegistry.subscribe(composerDraftAttachmentsAtom, () => {
+      suppressedStates.push(isNitroComposerDraftSyncSuppressed());
+    });
+    try {
+      applyRemoteComposerDraftRecordsToNitroStore([
+        {
+          draftKey: existingThreadDraftKey(envLaptop, threadA),
+          kind: "thread",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 900,
+          originClientId: "web:1",
+          deletedAtMs: null,
+          deletedReason: null,
+          payload: {
+            kind: "thread",
+            threadTarget: { environmentId: envLaptop, threadId: threadA },
+            prompt: "Thread prompt with image",
+            attachments: [
+              {
+                id: "img-thread-1",
+                type: "image",
+                name: "thread.png",
+                mimeType: "image/png",
+                sizeBytes: 200,
+                attachmentId: "pending-thread-img",
+                environmentId: envLaptop,
+              },
+            ],
+          },
+        },
+        {
+          draftKey: newThreadDraftKey("draft-nitro-reopen"),
+          kind: "new",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 1_000,
+          originClientId: "web:1",
+          deletedAtMs: null,
+          deletedReason: null,
+          payload: {
+            kind: "new",
+            newTarget: {
+              draftId: "draft-nitro-reopen",
+              threadId: threadA,
+              environmentId: envLaptop,
+              projectId: projectA,
+              createdAt: "2026-12-20T00:00:00.000Z",
+              envMode: "local",
+              branch: null,
+              worktreePath: null,
+              startFromOrigin: false,
+            },
+            prompt: "Initial remote prompt",
+            attachments: [
+              {
+                id: "img-1",
+                type: "image",
+                name: "shot.png",
+                mimeType: "image/png",
+                sizeBytes: 300,
+                attachmentId: "pending-reopen-img",
+                environmentId: envLaptop,
+              },
+            ],
+          },
+        },
+      ]);
+      expect(suppressedStates).toEqual([true]);
+
+      const synced = appAtomRegistry.get(syncedNewChatDraftsAtom)[0]!;
+      openSyncedNewChatDraft(synced);
+      expect(suppressedStates).toEqual([true, true]);
+
+      // Edit locally, leave the screen, and reopen via the synced draft row.
+      setComposerDraftText(threadKey, "Edited locally on Nitro");
+      appAtomRegistry.set(newChatDraftAtom, null);
+      openSyncedNewChatDraft(synced);
+      expect(appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]?.text).toBe(
+        "Edited locally on Nitro",
+      );
+    } finally {
+      unsub();
     }
   });
 });

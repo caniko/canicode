@@ -233,12 +233,12 @@ function hydrateWebDraftState(
       images.push({
         type: "image",
         id: attachment.id,
-        name: attachment.name,
-        mimeType: attachment.mimeType,
-        sizeBytes: attachment.sizeBytes,
+        name: attachment.uploadedDescriptor?.name ?? attachment.name,
+        mimeType: attachment.uploadedDescriptor?.mimeType ?? attachment.mimeType,
+        sizeBytes: attachment.uploadedDescriptor?.sizeBytes ?? attachment.sizeBytes,
         previewUrl: local?.previewUrl ?? "",
         file: local?.file ?? null,
-        uploadedAttachmentId: attachment.attachmentId,
+        uploadedAttachmentId: attachment.uploadedDescriptor?.id ?? attachment.attachmentId,
         uploadEnvironmentId: attachment.environmentId,
         ...(source ? { source } : {}),
       });

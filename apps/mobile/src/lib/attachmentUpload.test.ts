@@ -649,4 +649,41 @@ describe("prepareTurnAttachments", () => {
       );
     }),
   );
+
+  it.effect(
+    "reuses canonical uploadedDescriptor for synced JXL images without a local fileUri",
+    () =>
+      Effect.gen(function* () {
+        const canonical = {
+          type: "image" as const,
+          id: "pending-jxl-normalized",
+          name: "photo.png",
+          mimeType: "image/png",
+          sizeBytes: 12_345,
+        };
+
+        const prepared = yield* prepare({
+          environmentId,
+          attachments: [
+            {
+              type: "image",
+              id: "jxl-1",
+              name: "photo.jxl",
+              mimeType: "image/jxl",
+              sizeBytes: 4_000,
+              previewUri: "",
+              uploadedAttachmentId: canonical.id,
+              uploadEnvironmentId: environmentId,
+              uploadedDescriptor: canonical,
+            },
+          ],
+          supportsImageUploads: true,
+        });
+
+        expect(mocks.upload).not.toHaveBeenCalled();
+        expect(prepared.status).toBe("ready");
+        if (prepared.status !== "ready") return;
+        expect(prepared.attachments).toEqual([canonical]);
+      }),
+  );
 });
