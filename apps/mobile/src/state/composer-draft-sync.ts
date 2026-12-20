@@ -678,10 +678,14 @@ export function forgetSyncedMobileComposerDraftEnvironment(environmentId: Enviro
 
 export function installComposerDraftSync(): () => void {
   const originClientId = `mobile:${uuidv4()}`;
+  const seedReadyAtom = Atom.make(false);
+  const gatedTargetsAtom = Atom.make((get) =>
+    get(seedReadyAtom) ? get(mobileComposerDraftSyncTargetsAtom) : [],
+  );
   const coordinator = createComposerDraftSyncCoordinator({
     registry: appAtomRegistry,
     originClientId,
-    targetsAtom: mobileComposerDraftSyncTargetsAtom,
+    targetsAtom: gatedTargetsAtom,
     replicaEnvironmentIdsAtom: mobileComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
@@ -742,8 +746,12 @@ export function installComposerDraftSync(): () => void {
         coordinator.seedLocal([...seedRecords, ...pendingTombstones]);
       }
     })
-    .catch(() => undefined);
-
+    .catch(() => undefined)
+    .finally(() => {
+      if (!disposed && activeCoordinator === coordinator) {
+        appAtomRegistry.set(seedReadyAtom, true);
+      }
+    });
   const unsubscribeDrafts = appAtomRegistry.subscribe(
     composerDraftsAtom,
     handleLocalMobileDraftsChange,

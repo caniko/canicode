@@ -596,4 +596,79 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
     expect(hydrated.runtimeMode).toBeNull();
     expect(hydrated.interactionMode).toBeNull();
   });
+
+  it("removes stale logical-project mappings when a remote new draft moves projects", () => {
+    const draftId = DraftId.make("draft-move-project");
+    const projectB = ProjectId.make("proj-b");
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: newThreadDraftKey(draftId),
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 1_000,
+        originClientId: "mobile:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId,
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: `${envLaptop}:${projectA}`,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Draft for project A",
+          attachments: [],
+        },
+      },
+    ]);
+
+    expect(
+      useComposerDraftStore.getState().logicalProjectDraftThreadKeyByLogicalProjectKey[
+        `${envLaptop}:${projectA}`
+      ],
+    ).toBe(draftId);
+
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: newThreadDraftKey(draftId),
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 2_000,
+        originClientId: "mobile:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId,
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectB,
+            logicalProjectKey: `${envLaptop}:${projectB}`,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Moved to project B",
+          attachments: [],
+        },
+      },
+    ]);
+
+    const mappings =
+      useComposerDraftStore.getState().logicalProjectDraftThreadKeyByLogicalProjectKey;
+    expect(mappings[`${envLaptop}:${projectA}`]).toBeUndefined();
+    expect(mappings[`${envLaptop}:${projectB}`]).toBe(draftId);
+  });
 });

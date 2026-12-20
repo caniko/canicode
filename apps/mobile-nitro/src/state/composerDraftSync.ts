@@ -1086,10 +1086,14 @@ export function hydratePersistedNitroSyncPayloads(): void {
 
 export function startComposerDraftSync(): () => void {
   const originClientId = `mobile-nitro:${randomUUID()}`;
+  const seedReadyAtom = Atom.make(false);
+  const gatedTargetsAtom = Atom.make((get) =>
+    get(seedReadyAtom) ? get(nitroComposerDraftSyncTargetsAtom) : [],
+  );
   const coordinator = createComposerDraftSyncCoordinator({
     registry: appAtomRegistry,
     originClientId,
-    targetsAtom: nitroComposerDraftSyncTargetsAtom,
+    targetsAtom: gatedTargetsAtom,
     replicaEnvironmentIdsAtom: nitroComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
@@ -1189,8 +1193,12 @@ export function startComposerDraftSync(): () => void {
         handleLocalNitroChange();
       }
     })
-    .catch(() => undefined);
-
+    .catch(() => undefined)
+    .finally(() => {
+      if (!disposed && activeCoordinator === coordinator) {
+        appAtomRegistry.set(seedReadyAtom, true);
+      }
+    });
   const unsubscribeDrafts = appAtomRegistry.subscribe(composerDraftsAtom, handleLocalNitroChange);
   const unsubscribeNewChat = appAtomRegistry.subscribe(newChatDraftAtom, handleLocalNitroChange);
   const unsubscribeAttachments = appAtomRegistry.subscribe(

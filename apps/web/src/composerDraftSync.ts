@@ -613,6 +613,14 @@ export function applyRemoteComposerDraftRecordsToWebStore(
             ensureDraftsCopy();
             draftsByThreadKey[draftId] = nextDraft;
           }
+          for (const [logicalKey, mappedDraftId] of Object.entries(
+            logicalProjectDraftThreadKeyByLogicalProjectKey,
+          )) {
+            if (mappedDraftId === draftId && logicalKey !== nextSession.logicalProjectKey) {
+              ensureLogicalCopy();
+              delete logicalProjectDraftThreadKeyByLogicalProjectKey[logicalKey];
+            }
+          }
           if (!(nextSession.logicalProjectKey in logicalProjectDraftThreadKeyByLogicalProjectKey)) {
             ensureLogicalCopy();
             logicalProjectDraftThreadKeyByLogicalProjectKey[nextSession.logicalProjectKey] =
