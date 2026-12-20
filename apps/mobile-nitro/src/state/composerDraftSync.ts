@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  type ChatAttachment,
   COMPOSER_DRAFT_TOMBSTONE_TTL_MS,
   type ComposerContextRecord,
   type ConsumedComposerDraft,
@@ -45,6 +46,7 @@ import {
   setRemoteDraftAttachments,
 } from "./composerAttachments.ts";
 import {
+  type ComposerDraft,
   applyRemoteComposerDraft,
   composerDraftsAtom,
   freshSessionAtom,
@@ -1229,6 +1231,76 @@ export function hydratePersistedNitroSyncPayloads(): void {
       }
     }
   });
+}
+
+export function didNitroDraftChangeWhileUploading(input: {
+  readonly remoteDraftApplied: boolean;
+  readonly submittedText: string;
+  readonly submittedDraft: ComposerDraft;
+  readonly currentDraft: ComposerDraft;
+  readonly submittedAttachments: ReadonlyArray<DraftAttachment>;
+  readonly currentAttachments: ReadonlyArray<DraftAttachment>;
+  readonly uploadedReferences: ReadonlyArray<ChatAttachment>;
+  readonly environmentId: EnvironmentId;
+  readonly localOriginClientId?: string | null;
+}): boolean {
+  if (input.remoteDraftApplied) return true;
+  if (input.currentDraft.text.trim() !== input.submittedText) return true;
+  if (!Equal.equals(input.currentDraft.records, input.submittedDraft.records)) return true;
+
+  if (input.currentAttachments.length !== input.submittedAttachments.length) return true;
+  for (let index = 0; index < input.submittedAttachments.length; index += 1) {
+    const submitted = input.submittedAttachments[index]!;
+    const current = input.currentAttachments.find((candidate) => candidate.id === submitted.id);
+    if (current === undefined) return true;
+    const expectedUploadId = input.uploadedReferences[index]?.id ?? submitted.uploadedAttachmentId;
+    if (
+      current.uploadedAttachmentId !== undefined &&
+      expectedUploadId !== undefined &&
+      current.uploadedAttachmentId !== expectedUploadId
+    ) {
+      return true;
+    }
+    const expectedEnvId = submitted.uploadEnvironmentId ?? input.environmentId;
+    if (
+      current.uploadEnvironmentId !== undefined &&
+      current.uploadEnvironmentId !== expectedEnvId
+    ) {
+      return true;
+    }
+  }
+
+  const submittedUpdatedAtMs = input.submittedDraft.syncUpdatedAtMs;
+  const currentUpdatedAtMs = input.currentDraft.syncUpdatedAtMs;
+  const revisionChanged =
+    (currentUpdatedAtMs ?? 0) > (submittedUpdatedAtMs ?? 0) ||
+    (currentUpdatedAtMs !== undefined &&
+      currentUpdatedAtMs === submittedUpdatedAtMs &&
+      input.currentDraft.syncOriginClientId !== input.submittedDraft.syncOriginClientId);
+  if (!revisionChanged) return false;
+
+  // Allow revision advances caused solely by this send's own local upload completion.
+  const originClientId = input.localOriginClientId ?? activeCoordinator?.originClientId ?? null;
+  if (originClientId === null || input.currentDraft.syncOriginClientId !== originClientId) {
+    return true;
+  }
+  const currentPayload = input.currentDraft.syncPayload;
+  if (currentPayload === undefined) return true;
+  const submittedPayload = input.submittedDraft.syncPayload;
+  if (submittedPayload === undefined) {
+    if (
+      currentPayload.prompt.trim() !== input.submittedText ||
+      (currentPayload.context?.records.length ?? 0) > 0 ||
+      currentPayload.freshContext === true
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return !Equal.equals(
+    { ...submittedPayload, attachments: [] },
+    { ...currentPayload, attachments: [] },
+  );
 }
 
 export async function forgetSyncedNitroComposerDraftEnvironment(

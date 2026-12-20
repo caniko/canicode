@@ -96,7 +96,10 @@ import {
   setKeepFullHistory,
   useComposerDraftsReady,
 } from "../../state/composerDrafts.ts";
-import { notifyNitroThreadDraftExecuted } from "../../state/composerDraftSync.ts";
+import {
+  didNitroDraftChangeWhileUploading,
+  notifyNitroThreadDraftExecuted,
+} from "../../state/composerDraftSync.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -837,39 +840,25 @@ export function Composer(props: {
         }),
       );
       const currentAttachments = readDraftAttachments(composerKey);
-      const attachmentsChangedWhileUploading =
-        sending.length > 0 &&
-        props.onSend === undefined &&
-        sending.some((submitted, index) => {
-          const current = currentAttachments.find((candidate) => candidate.id === submitted.id);
-          if (current === undefined) return false;
-          const expectedUploadId = references[index]?.id ?? submitted.uploadedAttachmentId;
-          if (
-            current.uploadedAttachmentId !== undefined &&
-            expectedUploadId !== undefined &&
-            current.uploadedAttachmentId !== expectedUploadId
-          ) {
-            return true;
-          }
-          if (
-            current.uploadEnvironmentId !== undefined &&
-            submitted.uploadEnvironmentId !== undefined &&
-            current.uploadEnvironmentId !== submitted.uploadEnvironmentId
-          ) {
-            return true;
-          }
-          return false;
-        });
       const draftChangedWhileUploading =
         sending.length > 0 &&
         props.onSend === undefined &&
-        (remoteDraftAppliedDuringSend ||
-          attachmentsChangedWhileUploading ||
-          (currentDraft.syncUpdatedAtMs ?? 0) > (sendSyncUpdatedAtMs ?? 0) ||
-          (currentDraft.syncUpdatedAtMs !== undefined &&
-            currentDraft.syncUpdatedAtMs === sendSyncUpdatedAtMs &&
-            currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
-          currentDraft.text.trim() !== text);
+        didNitroDraftChangeWhileUploading({
+          remoteDraftApplied: remoteDraftAppliedDuringSend,
+          submittedText: text,
+          submittedDraft: sendDraftSnapshot,
+          currentDraft,
+          submittedAttachments: sending,
+          currentAttachments,
+          uploadedReferences: references,
+          environmentId,
+        });
+      const effectiveSendSyncUpdatedAtMs = draftChangedWhileUploading
+        ? sendSyncUpdatedAtMs
+        : (currentDraft.syncUpdatedAtMs ?? sendSyncUpdatedAtMs);
+      const effectiveSendSyncOriginClientId = draftChangedWhileUploading
+        ? sendSyncOriginClientId
+        : (currentDraft.syncOriginClientId ?? sendSyncOriginClientId);
       const release = draftChangedWhileUploading
         ? holdDraftAttachments(environmentId, sending)
         : !sideChat && queuedEdit === null
@@ -881,11 +870,11 @@ export function Composer(props: {
         draftChangedWhileUploading ||
         hasNewerSyncedComposerDraftRevision({
           key: composerKey,
-          ...(sendSyncUpdatedAtMs !== undefined
-            ? { submittedSyncUpdatedAtMs: sendSyncUpdatedAtMs }
+          ...(effectiveSendSyncUpdatedAtMs !== undefined
+            ? { submittedSyncUpdatedAtMs: effectiveSendSyncUpdatedAtMs }
             : {}),
-          ...(sendSyncOriginClientId !== undefined
-            ? { submittedSyncOriginClientId: sendSyncOriginClientId }
+          ...(effectiveSendSyncOriginClientId !== undefined
+            ? { submittedSyncOriginClientId: effectiveSendSyncOriginClientId }
             : {}),
           remoteDraftApplied: remoteDraftAppliedDuringSend,
         });
@@ -913,7 +902,7 @@ export function Composer(props: {
         settle(failure, false);
         return;
       }
-      const draftSyncUpdatedAtMs = sendSyncUpdatedAtMs ?? currentDraft.syncUpdatedAtMs;
+      const draftSyncUpdatedAtMs = effectiveSendSyncUpdatedAtMs;
       let preTakenReviewComments: ReturnType<typeof takeReviewComments> | null = null;
       const consumedDraft =
         !sideChat && props.onSend === undefined && !draftChangedWhileUploading
@@ -921,7 +910,10 @@ export function Composer(props: {
               if (approvals.length === 0) {
                 preTakenReviewComments = takeReviewComments(props.threadRef, text);
               }
-              const consumed = notifyNitroThreadDraftExecuted(props.threadRef, sendSyncUpdatedAtMs);
+              const consumed = notifyNitroThreadDraftExecuted(
+                props.threadRef,
+                effectiveSendSyncUpdatedAtMs,
+              );
               clearDraft();
               return consumed;
             })

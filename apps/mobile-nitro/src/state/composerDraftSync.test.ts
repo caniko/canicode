@@ -165,6 +165,7 @@ import {
 } from "./composerDrafts.ts";
 import {
   applyRemoteComposerDraftRecordsToNitroStore,
+  didNitroDraftChangeWhileUploading,
   hydratePersistedNitroSyncPayloads,
   openSyncedNewChatDraft,
   snapshotNitroDrafts,
@@ -1598,5 +1599,132 @@ describe("mobile-nitro composer draft sync", () => {
       ],
     ).toBeUndefined();
     expect(mockNitroState.syncCalls).toEqual([]);
+  });
+
+  it("excludes local upload-completion revisions from the concurrent-edit guard while catching real edits", () => {
+    const env = EnvironmentId.make("env-upload-guard");
+    const thread = ThreadId.make("thread-upload-guard");
+    const localOrigin = "mobile-nitro:local-client";
+    const pendingAttachment = {
+      id: "att-1",
+      kind: "image" as const,
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 512,
+      path: "composer/photo.png",
+      width: 100,
+      height: 100,
+      thumbnailPath: "",
+    };
+    const uploadedAttachment = {
+      ...pendingAttachment,
+      uploadedAttachmentId: "pending-upload-1",
+      uploadEnvironmentId: env,
+    };
+    const uploadedReference = {
+      type: "image" as const,
+      id: "pending-upload-1",
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 512,
+    };
+    const basePayload = {
+      kind: "thread" as const,
+      threadTarget: { environmentId: env, threadId: thread },
+      prompt: "Ship with screenshot",
+      attachments: [],
+    };
+    const submittedDraft = {
+      text: "Ship with screenshot",
+      records: [],
+      syncUpdatedAtMs: 1_000,
+      syncOriginClientId: localOrigin,
+      syncPayload: basePayload,
+    };
+    const afterUploadDraft = {
+      text: "Ship with screenshot",
+      records: [],
+      syncUpdatedAtMs: 1_001,
+      syncOriginClientId: localOrigin,
+      syncPayload: {
+        ...basePayload,
+        attachments: [
+          {
+            id: "att-1",
+            type: "image" as const,
+            name: "photo.png",
+            mimeType: "image/png",
+            sizeBytes: 512,
+            attachmentId: "pending-upload-1",
+            environmentId: env,
+          },
+        ],
+      },
+    };
+
+    // Local upload completion advances syncUpdatedAtMs but must NOT count as a concurrent edit.
+    expect(
+      didNitroDraftChangeWhileUploading({
+        remoteDraftApplied: false,
+        submittedText: "Ship with screenshot",
+        submittedDraft,
+        currentDraft: afterUploadDraft,
+        submittedAttachments: [pendingAttachment],
+        currentAttachments: [uploadedAttachment],
+        uploadedReferences: [uploadedReference],
+        environmentId: env,
+        localOriginClientId: localOrigin,
+      }),
+    ).toBe(false);
+
+    // Attachment-only draft (no prior syncPayload) completing its own upload is also allowed.
+    expect(
+      didNitroDraftChangeWhileUploading({
+        remoteDraftApplied: false,
+        submittedText: "",
+        submittedDraft: { text: "", records: [] },
+        currentDraft: {
+          ...afterUploadDraft,
+          text: "",
+          syncPayload: { ...afterUploadDraft.syncPayload, prompt: "" },
+        },
+        submittedAttachments: [pendingAttachment],
+        currentAttachments: [uploadedAttachment],
+        uploadedReferences: [uploadedReference],
+        environmentId: env,
+        localOriginClientId: localOrigin,
+      }),
+    ).toBe(false);
+
+    // Remote edit or non-attachment payload edit during upload IS flagged as a concurrent edit.
+    expect(
+      didNitroDraftChangeWhileUploading({
+        remoteDraftApplied: true,
+        submittedText: "Ship with screenshot",
+        submittedDraft,
+        currentDraft: { ...afterUploadDraft, syncOriginClientId: "web:other" },
+        submittedAttachments: [pendingAttachment],
+        currentAttachments: [uploadedAttachment],
+        uploadedReferences: [uploadedReference],
+        environmentId: env,
+        localOriginClientId: localOrigin,
+      }),
+    ).toBe(true);
+    expect(
+      didNitroDraftChangeWhileUploading({
+        remoteDraftApplied: false,
+        submittedText: "Ship with screenshot",
+        submittedDraft,
+        currentDraft: {
+          ...afterUploadDraft,
+          syncPayload: { ...afterUploadDraft.syncPayload, freshContext: true },
+        },
+        submittedAttachments: [pendingAttachment],
+        currentAttachments: [uploadedAttachment],
+        uploadedReferences: [uploadedReference],
+        environmentId: env,
+        localOriginClientId: localOrigin,
+      }),
+    ).toBe(true);
   });
 });
