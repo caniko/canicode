@@ -304,21 +304,27 @@ export function stampComposerDraftSyncRevision(
   threadKey: string,
   updatedAtMs: number,
   originClientId: string,
+  freshContext?: boolean,
 ): void {
   runWithComposerDraftSyncSuppressed(() => {
     useComposerDraftStore.setState((state) => {
       const existing = state.draftsByThreadKey[threadKey];
+      const nextFreshContext = freshContext === true ? true : undefined;
       if (
         existing === undefined ||
-        (existing.syncUpdatedAtMs === updatedAtMs && existing.syncOriginClientId === originClientId)
+        (existing.syncUpdatedAtMs === updatedAtMs &&
+          existing.syncOriginClientId === originClientId &&
+          existing.freshContext === nextFreshContext)
       ) {
         return state;
       }
+      const { freshContext: _prevFresh, ...rest } = existing;
       return {
         draftsByThreadKey: {
           ...state.draftsByThreadKey,
           [threadKey]: {
-            ...existing,
+            ...rest,
+            ...(nextFreshContext === true ? { freshContext: true } : {}),
             syncUpdatedAtMs: updatedAtMs,
             syncOriginClientId: originClientId,
           },
@@ -416,6 +422,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  freshContext: Schema.optionalKey(Schema.Boolean),
   syncUpdatedAtMs: Schema.optionalKey(Schema.Number),
   syncOriginClientId: Schema.optionalKey(Schema.String),
 });
@@ -550,6 +557,7 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
+  freshContext?: boolean;
   syncUpdatedAtMs?: number;
   syncOriginClientId?: string;
 }
@@ -2688,6 +2696,7 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
+      ...(draft.freshContext === true ? { freshContext: true } : {}),
       ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
       ...(draft.syncOriginClientId !== undefined
         ? { syncOriginClientId: draft.syncOriginClientId }
@@ -2979,6 +2988,7 @@ function toHydratedThreadDraft(
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
+    ...(persistedDraft.freshContext === true ? { freshContext: true } : {}),
     ...(persistedDraft.syncUpdatedAtMs !== undefined
       ? { syncUpdatedAtMs: persistedDraft.syncUpdatedAtMs }
       : {}),

@@ -1,4 +1,5 @@
 import {
+  ComposerContextId,
   EnvironmentId,
   ProjectId,
   type SyncedComposerDraftRecord,
@@ -19,8 +20,12 @@ import {
   freshSessionArmsAtom,
   readFreshSessionArm,
 } from "./components/chat/freshSessionArms";
-import { applyRemoteComposerDraftRecordsToWebStore } from "./composerDraftSync";
+import {
+  applyRemoteComposerDraftRecordsToWebStore,
+  restorePersistedWebFreshSessionArms,
+} from "./composerDraftSync";
 import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
+import { buildMessageContext } from "./lib/composerContextRecords";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 
 const envLaptop = EnvironmentId.make("env-laptop");
@@ -433,5 +438,110 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
     expect(
       useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]?.pullRequestReference,
     ).toBeUndefined();
+  });
+
+  it("persists freshContext on the web draft and restores freshSessionArmsAtom on reload", () => {
+    const existingKey = scopedThreadKey(scopeThreadRef(envAtlas, threadB));
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 4_000,
+        originClientId: "mobile:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envAtlas, threadId: threadB },
+          prompt: "Start fresh after reload",
+          attachments: [],
+          freshContext: true,
+        },
+      },
+    ]);
+
+    expect(useComposerDraftStore.getState().draftsByThreadKey[existingKey]?.freshContext).toBe(
+      true,
+    );
+    expect(readFreshSessionArm(existingKey)).toBeDefined();
+
+    // Simulate browser reload where freshSessionArmsAtom resets while persisted drafts remain.
+    appAtomRegistry.set(freshSessionArmsAtom, {});
+    expect(readFreshSessionArm(existingKey)).toBeUndefined();
+
+    restorePersistedWebFreshSessionArms();
+    expect(readFreshSessionArm(existingKey)).toBeDefined();
+  });
+
+  it("rebinds unprefixed mobile terminal and review-comment context IDs on web hydration", () => {
+    const existingKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const terminalUuid = ComposerContextId.make("11111111-2222-3333-4444-555555555555");
+    const reviewUuid = ComposerContextId.make("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envLaptop, threadA),
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 5_000,
+        originClientId: "mobile:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: `Inspect [Terminal L1](t3-context://v1/terminal/${terminalUuid}) and [a.ts L4](t3-context://v1/review-comment/${reviewUuid})`,
+          attachments: [],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "terminal",
+                contextId: terminalUuid,
+                label: "Terminal L1",
+                terminalId: "term-1",
+                terminalLabel: "Terminal",
+                lineStart: 1,
+                lineEnd: 2,
+                text: "error: boom",
+              },
+              {
+                version: 1,
+                kind: "review-comment",
+                contextId: reviewUuid,
+                label: "a.ts L4",
+                sectionId: "file:a.ts",
+                sectionTitle: "File comment",
+                filePath: "src/a.ts",
+                startIndex: 4,
+                endIndex: 4,
+                rangeLabel: "L4",
+                text: "Check edge case",
+                diff: "+const x = 1;",
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    const hydrated = useComposerDraftStore.getState().draftsByThreadKey[existingKey]!;
+    const rebuilt = buildMessageContext({
+      terminalContexts: hydrated.terminalContexts,
+      reviewComments: hydrated.reviewComments,
+      previewAnnotations: hydrated.previewAnnotations,
+      threadContexts: hydrated.threadContexts,
+      environmentContexts: hydrated.environmentContexts,
+      replyTo: hydrated.replyTo,
+    });
+    const rebuiltIds = rebuilt?.records.map((r) => r.contextId) ?? [];
+    expect(rebuiltIds).toEqual([`terminal_${terminalUuid}`, `review-comment_${reviewUuid}`]);
+    expect(hydrated.prompt).toContain(`t3-context://v1/terminal/terminal_${terminalUuid}`);
+    expect(hydrated.prompt).toContain(
+      `t3-context://v1/review-comment/review-comment_${reviewUuid}`,
+    );
   });
 });

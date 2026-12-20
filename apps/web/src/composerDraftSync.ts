@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   COMPOSER_DRAFT_TOMBSTONE_TTL_MS,
+  type ComposerContextId,
   type ConsumedComposerDraft,
   type EnvironmentContextRecord,
   type EnvironmentId,
@@ -15,6 +16,11 @@ import {
   existingThreadDraftKey,
   newThreadDraftKey,
 } from "@t3tools/contracts";
+import {
+  formatComposerContextReference,
+  replaceComposerContextReferences,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
 import {
   parseScopedThreadKey,
   scopeProjectRef,
@@ -59,9 +65,12 @@ import {
 import {
   asKnownContextRecord,
   buildMessageContext,
+  previewAnnotationContextId,
   previewAnnotationFromRecord,
+  reviewCommentContextId,
   reviewCommentFromRecord,
   terminalContextDraftFromRecord,
+  terminalContextRecord,
 } from "./lib/composerContextRecords";
 import { randomUUID } from "./lib/utils";
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -339,20 +348,77 @@ function hydrateWebDraftState(
   const threadContexts: ThreadContextRecord[] = [];
   const environmentContexts: EnvironmentContextRecord[] = [];
   let replyTo: ResponseContextRecord | null = null;
+  const reboundContextIds = new Map<string, ComposerContextId>();
+  const registerRebind = (kind: string, fromId: string, toId: ComposerContextId) => {
+    if (fromId !== toId) {
+      reboundContextIds.set(`${kind}:${fromId}`, toId);
+    }
+  };
+  for (const image of images) {
+    registerRebind("image", image.id, toKindScopedComposerContextId("image", image.id));
+  }
+  for (const file of files) {
+    registerRebind("file", file.id, toKindScopedComposerContextId("file", file.id));
+  }
 
   for (const rawRecord of payload.context?.records ?? []) {
     const known = asKnownContextRecord(rawRecord);
     if (!known) continue;
     switch (known.kind) {
-      case "terminal":
-        terminalContexts.push(terminalContextDraftFromRecord(known, record.threadId));
+      case "terminal": {
+        const terminalDraft = terminalContextDraftFromRecord(known, record.threadId);
+        terminalContexts.push(terminalDraft);
+        registerRebind("terminal", known.contextId, terminalContextRecord(terminalDraft).contextId);
         break;
-      case "review-comment":
-        reviewComments.push(reviewCommentFromRecord(known));
+      }
+      case "review-comment": {
+        const comment = reviewCommentFromRecord(known);
+        reviewComments.push(comment);
+        registerRebind("review-comment", known.contextId, reviewCommentContextId(comment.id));
         break;
-      case "preview-annotation":
-        previewAnnotations.push(previewAnnotationFromRecord(known));
+      }
+      case "preview-annotation": {
+        const annotation = previewAnnotationFromRecord(known);
+        previewAnnotations.push(annotation);
+        registerRebind(
+          "preview-annotation",
+          known.contextId,
+          previewAnnotationContextId(annotation.id),
+        );
         break;
+      }
+      case "image": {
+        const matchedImage = images.find(
+          (img) =>
+            img.id === known.attachmentId ||
+            img.id === known.contextId ||
+            img.uploadedAttachmentId === known.attachmentId,
+        );
+        if (matchedImage !== undefined) {
+          registerRebind(
+            "image",
+            known.contextId,
+            toKindScopedComposerContextId("image", matchedImage.id),
+          );
+        }
+        break;
+      }
+      case "file": {
+        const matchedFile = files.find(
+          (file) =>
+            file.id === known.attachmentId ||
+            file.id === known.contextId ||
+            file.uploadedAttachmentId === known.attachmentId,
+        );
+        if (matchedFile !== undefined) {
+          registerRebind(
+            "file",
+            known.contextId,
+            toKindScopedComposerContextId("file", matchedFile.id),
+          );
+        }
+        break;
+      }
       case "thread":
         threadContexts.push(known);
         break;
@@ -367,6 +433,19 @@ function hydrateWebDraftState(
     }
   }
 
+  const prompt =
+    reboundContextIds.size === 0
+      ? payload.prompt
+      : replaceComposerContextReferences(payload.prompt, (occurrence) => {
+          const nextId = reboundContextIds.get(`${occurrence.kind}:${occurrence.contextId}`);
+          if (nextId === undefined) return occurrence.source;
+          return formatComposerContextReference({
+            kind: occurrence.kind,
+            contextId: nextId,
+            label: occurrence.label,
+          });
+        });
+
   const modelSelectionByProvider = { ...existing?.modelSelectionByProvider };
   let activeProvider = existing?.activeProvider ?? null;
   if (payload.modelSelection !== undefined && payload.modelSelection !== null) {
@@ -375,7 +454,7 @@ function hydrateWebDraftState(
   }
 
   return {
-    prompt: payload.prompt,
+    prompt,
     images,
     files,
     nonPersistedImageIds: existing?.nonPersistedImageIds ?? [],
@@ -393,6 +472,7 @@ function hydrateWebDraftState(
     ...(payload.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
     runtimeMode: payload.runtimeMode ?? existing?.runtimeMode ?? null,
     interactionMode: payload.interactionMode ?? existing?.interactionMode ?? null,
+    ...(payload.freshContext === true ? { freshContext: true } : {}),
     syncUpdatedAtMs: record.updatedAtMs,
     syncOriginClientId: record.originClientId,
   };
@@ -682,7 +762,12 @@ function handleLocalWebStoreChange(): void {
       syncUpdatedAtMs: record.updatedAtMs,
       syncOriginClientId: record.originClientId,
     });
-    stampComposerDraftSyncRevision(webKey, record.updatedAtMs, record.originClientId);
+    stampComposerDraftSyncRevision(
+      webKey,
+      record.updatedAtMs,
+      record.originClientId,
+      next.payload.freshContext === true,
+    );
   }
 
   for (const [webKey, prev] of Array.from(knownActiveByWebKey.entries())) {
@@ -812,6 +897,17 @@ export function forgetSyncedComposerDraftEnvironment(environmentId: EnvironmentI
   }
 }
 
+export function restorePersistedWebFreshSessionArms(): void {
+  runWithComposerDraftSyncSuppressed(() => {
+    const { draftsByThreadKey } = useComposerDraftStore.getState();
+    for (const [key, draft] of Object.entries(draftsByThreadKey)) {
+      if (draft.freshContext === true && readFreshSessionArm(key) === undefined) {
+        armFreshSession(key);
+      }
+    }
+  });
+}
+
 export function startComposerDraftSync(): () => void {
   const originClientId = `web:${randomUUID()}`;
   const coordinator = createComposerDraftSyncCoordinator({
@@ -840,6 +936,8 @@ export function startComposerDraftSync(): () => void {
     onPendingTombstonesChange: savePendingWebTombstones,
   });
   activeCoordinator = coordinator;
+
+  restorePersistedWebFreshSessionArms();
 
   // Seed pre-existing local drafts using their persisted revision (or epoch 0 for pre-sync drafts)
   // along with any undelivered local tombstones so stale drafts never resurrect on reload.
