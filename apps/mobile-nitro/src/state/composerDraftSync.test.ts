@@ -77,6 +77,7 @@ vi.mock("./threadList.ts", () => ({ environmentServerConfigsAtom: {} }));
 
 import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
 import {
+  clearComposerDraft,
   composerDraftsAtom,
   isNitroComposerDraftSyncSuppressed,
   onRemoteComposerDraftApplied,
@@ -92,6 +93,11 @@ import {
 } from "./composerDraftSync.ts";
 import { newChatDraftAtom } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
+import {
+  addReviewComment,
+  pendingReviewCommentsAtom,
+  setRemoteReviewComments,
+} from "./reviewComments.ts";
 import { composerSettingsAtom } from "./threads.ts";
 const envLaptop = EnvironmentId.make("env-laptop");
 const projectA = ProjectId.make("proj-a");
@@ -103,8 +109,8 @@ beforeEach(() => {
   appAtomRegistry.set(newChatDraftAtom, null);
   appAtomRegistry.set(syncedNewChatDraftsAtom, []);
   appAtomRegistry.set(mockNitroState.serverConfigAtom, null);
+  setRemoteReviewComments({ environmentId: envLaptop, threadId: threadA }, []);
 });
-
 describe("mobile-nitro composer draft sync", () => {
   it("hydrates synced new-thread and existing-thread drafts, opens them, and deletes on tombstone", () => {
     const newRecord: SyncedComposerDraftRecord = {
@@ -694,5 +700,101 @@ describe("mobile-nitro composer draft sync", () => {
       environmentSelection: "manual",
       loadBalancedEnvironmentId: envLaptop,
     });
+  });
+
+  it("preserves attachment source, clears attachment-only sync payloads, and syncs pending review comments", () => {
+    const threadRef = { environmentId: envLaptop, threadId: threadA };
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const draftKey = existingThreadDraftKey(envLaptop, threadA);
+
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey,
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 7_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: threadRef,
+          prompt: "",
+          attachments: [
+            {
+              id: "paste-1",
+              type: "file",
+              name: "pasted-text.txt",
+              mimeType: "text/plain;charset=utf-8",
+              sizeBytes: 1024,
+              attachmentId: "att-paste-1",
+              environmentId: envLaptop,
+              source: { _tag: "pasted-text" },
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(
+      appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]?.attachments[0]?.source,
+    ).toEqual({
+      _tag: "pasted-text",
+    });
+    expect(snapshotNitroDrafts().get(draftKey)?.payload.attachments[0]?.source).toEqual({
+      _tag: "pasted-text",
+    });
+
+    // Clearing an attachment-only draft must also drop its persisted syncPayload.
+    clearComposerDraft(threadKey);
+    appAtomRegistry.set(composerDraftAttachmentsAtom, {});
+    expect(appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]?.syncPayload).toBeUndefined();
+    hydratePersistedNitroSyncPayloads();
+    expect(appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]).toBeUndefined();
+
+    // Pending Nitro review comments synchronize even without typed text.
+    expect(
+      addReviewComment(
+        threadRef,
+        {
+          filePath: "src/app.ts",
+          lines: [
+            {
+              change: "add",
+              oldLineNumber: null,
+              newLineNumber: 4,
+              oldPosition: 4,
+              newPosition: 4,
+              content: "const x = 1;",
+            },
+          ],
+          startIndex: 0,
+          endIndex: 0,
+          sectionId: "file:src/app.ts",
+          sectionTitle: "File comment",
+        },
+        "Rename x",
+      ),
+    ).toBe(true);
+    const withComment = snapshotNitroDrafts().get(draftKey);
+    expect(withComment?.payload.prompt).toContain("t3-context://v1/review-comment/");
+    expect(withComment?.payload.context?.records).toHaveLength(1);
+
+    // A remote tombstone clears pending review comments as well.
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey,
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 8_000,
+        originClientId: "web:2",
+        deletedAtMs: 8_000,
+        deletedReason: "executed",
+        payload: null,
+      },
+    ]);
+    expect(appAtomRegistry.get(pendingReviewCommentsAtom(threadRef))).toEqual([]);
   });
 });

@@ -103,7 +103,12 @@ export function stampNitroComposerDraftSyncRevision(
   runWithNitroComposerDraftSyncSuppressed(() => {
     const current = appAtomRegistry.get(state);
     const existing = current.drafts[key];
-    if (existing === undefined && newTarget === undefined && syncPayload.attachments.length === 0) {
+    if (
+      existing === undefined &&
+      newTarget === undefined &&
+      syncPayload.attachments.length === 0 &&
+      (syncPayload.context?.records.length ?? 0) === 0
+    ) {
       return;
     }
     const base = existing ?? EMPTY_DRAFT;
@@ -140,7 +145,9 @@ export function applyRemoteComposerDraft(key: string, nextDraft: ComposerDraft |
     const nextDrafts = { ...current.drafts };
     const hasPersistedPayload =
       nextDraft?.newTarget !== undefined ||
-      (nextDraft?.syncPayload !== undefined && nextDraft.syncPayload.attachments.length > 0);
+      (nextDraft?.syncPayload !== undefined &&
+        (nextDraft.syncPayload.attachments.length > 0 ||
+          (nextDraft.syncPayload.context?.records.length ?? 0) > 0));
     const normalized =
       nextDraft === null ||
       (nextDraft.text.trim() === "" && nextDraft.records.length === 0 && !hasPersistedPayload)
@@ -207,7 +214,9 @@ function scheduleSave() {
             (draft.text.trim() === "" &&
               draft.records.length === 0 &&
               draft.newTarget === undefined &&
-              (draft.syncPayload === undefined || draft.syncPayload.attachments.length === 0))
+              (draft.syncPayload === undefined ||
+                (draft.syncPayload.attachments.length === 0 &&
+                  (draft.syncPayload.context?.records.length ?? 0) === 0)))
               ? []
               : [
                   [
@@ -293,7 +302,16 @@ export function composerDraftContext(
 
 export function clearComposerDraft(key: string): void {
   const draft = readComposerDraft(key);
-  if (draft.text === "" && draft.records.length === 0 && draft.newTarget === undefined) return;
+  if (
+    draft.text === "" &&
+    draft.records.length === 0 &&
+    draft.newTarget === undefined &&
+    draft.syncPayload === undefined &&
+    draft.syncUpdatedAtMs === undefined &&
+    draft.syncOriginClientId === undefined
+  ) {
+    return;
+  }
   update(key, () => EMPTY_DRAFT);
 }
 

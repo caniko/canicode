@@ -791,15 +791,27 @@ export function useComposerStash(input: {
         for (const comment of composerReviewComments) {
           removeComposerDraftReviewComment(stashTarget, comment.id);
         }
+        const stashOwnedUploadIds = new Set(
+          images
+            .filter(
+              (image) =>
+                image.file === null &&
+                Boolean(image.uploadedAttachmentId) &&
+                Boolean(image.uploadEnvironmentId),
+            )
+            .map((image) => image.id),
+        );
         for (const annotation of composerPreviewAnnotations) {
-          releaseAttachmentUpload(annotation.id);
+          if (!stashOwnedUploadIds.has(annotation.id)) {
+            releaseAttachmentUpload(annotation.id);
+          }
           removeComposerDraftPreviewAnnotation(stashTarget, annotation.id);
         }
         setComposerDraftPrompt(stashTarget, "");
         for (const image of images) {
           // Remotely hydrated images are stashed by upload reference rather than dataUrl;
           // transfer ownership to the stash instead of deleting their pending server upload.
-          if (image.file === null && image.uploadedAttachmentId && image.uploadEnvironmentId) {
+          if (stashOwnedUploadIds.has(image.id)) {
             continue;
           }
           releaseAttachmentUpload(image.id);

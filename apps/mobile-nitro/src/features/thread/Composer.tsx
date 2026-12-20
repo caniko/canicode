@@ -741,8 +741,10 @@ export function Composer(props: {
     const sending = attachments;
     const text = draftRef.current.trim();
     const records = composerDraftContext(composerKey, text);
+    const sendDraftSnapshot = readComposerDraft(composerKey);
+    const sendSyncUpdatedAtMs = sendDraftSnapshot.syncUpdatedAtMs;
+    const sendSyncOriginClientId = sendDraftSnapshot.syncOriginClientId;
     const approvals = props.run?.approvals ?? [];
-    // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
       props.run !== undefined &&
       props.onSend === undefined &&
@@ -834,12 +836,23 @@ export function Composer(props: {
       settle(failure, false);
       return;
     }
-    const draftSyncUpdatedAtMs = readComposerDraft(composerKey).syncUpdatedAtMs;
+    const currentDraft = readComposerDraft(composerKey);
+    const draftChangedWhileUploading =
+      sending.length > 0 &&
+      props.onSend === undefined &&
+      ((currentDraft.syncUpdatedAtMs ?? 0) > (sendSyncUpdatedAtMs ?? 0) ||
+        (currentDraft.syncUpdatedAtMs !== undefined &&
+          currentDraft.syncUpdatedAtMs === sendSyncUpdatedAtMs &&
+          currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
+        currentDraft.text.trim() !== text);
+    const draftSyncUpdatedAtMs = sendSyncUpdatedAtMs ?? currentDraft.syncUpdatedAtMs;
     const consumedDraft =
-      !sideChat && props.onSend === undefined
-        ? notifyNitroThreadDraftExecuted(props.threadRef)
+      !sideChat && props.onSend === undefined && !draftChangedWhileUploading
+        ? notifyNitroThreadDraftExecuted(props.threadRef, sendSyncUpdatedAtMs)
         : undefined;
-    clearDraft();
+    if (!draftChangedWhileUploading) {
+      clearDraft();
+    }
     editor.current?.blur();
     const context: OrchestrationMessageContext | undefined =
       records.length > 0 ? { version: 1, records } : undefined;
@@ -935,7 +948,7 @@ export function Composer(props: {
         projectTitle: project?.title ?? "",
       });
     }
-    settle(failure);
+    settle(failure, !draftChangedWhileUploading);
   };
 
   const resume = async () => {

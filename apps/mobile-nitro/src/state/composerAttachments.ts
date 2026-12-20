@@ -29,6 +29,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ServerConfig,
+  type SyncedComposerDraftAttachmentSource,
 } from "@t3tools/contracts";
 import { T3UIKit, type PickedAttachment } from "app-t3uikit";
 import * as Effect from "effect/Effect";
@@ -58,6 +59,7 @@ export type DraftAttachment = PickedAttachment & {
   readonly kind: "image" | "video" | "file";
   readonly uploadedAttachmentId?: string;
   readonly uploadEnvironmentId?: EnvironmentId;
+  readonly source?: SyncedComposerDraftAttachmentSource;
   readonly normalizedUpload?: {
     readonly environmentId: EnvironmentId;
     readonly descriptor: ChatImageAttachment;
@@ -186,9 +188,25 @@ function attachmentReference(
   id: string,
 ): ChatImageAttachment | ChatFileAttachment {
   const fields = { id, name: attachment.name, sizeBytes: attachment.sizeBytes };
-  return attachment.kind === "image"
-    ? { type: "image", ...fields, mimeType: imageMimeType(attachment) }
-    : { type: "file", ...fields, mimeType: attachment.mimeType };
+  if (attachment.kind === "image") {
+    const source =
+      attachment.source && "kind" in attachment.source && attachment.source.kind === "snap-shot"
+        ? attachment.source
+        : undefined;
+    return {
+      type: "image",
+      ...fields,
+      mimeType: imageMimeType(attachment),
+      ...(source !== undefined ? { source } : {}),
+    };
+  }
+  const source = attachment.source && "_tag" in attachment.source ? attachment.source : undefined;
+  return {
+    type: "file",
+    ...fields,
+    mimeType: attachment.mimeType,
+    ...(source !== undefined ? { source } : {}),
+  };
 }
 
 const UPLOAD_STALL_CHECK_MS = 10_000;
@@ -680,9 +698,21 @@ export async function uploadAttachmentsForSend(
       Effect.match({
         onSuccess: (results) => ({
           _tag: "Ready" as const,
-          references: results.map((result, index) =>
-            typeof result === "string" ? attachmentReference(attachments[index]!, result) : result,
-          ),
+          references: results.map((result, index) => {
+            const attachment = attachments[index]!;
+            if (typeof result === "string") {
+              return attachmentReference(attachment, result);
+            }
+            const imageSource =
+              attachment.source &&
+              "kind" in attachment.source &&
+              attachment.source.kind === "snap-shot"
+                ? attachment.source
+                : undefined;
+            return imageSource !== undefined && result.source === undefined
+              ? { ...result, source: imageSource }
+              : result;
+          }),
           draftAttachments: attachments.map((attachment, index) => {
             const result = results[index]!;
             if (typeof result !== "string") {
@@ -827,6 +857,7 @@ export async function addPastedTextAttachment(input: {
       width: 0,
       height: 0,
       thumbnailPath: "",
+      source: { _tag: "pasted-text" },
     },
   ]);
   return true;

@@ -64,6 +64,12 @@ import {
   projectSettingsOf,
 } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
+import {
+  pendingReviewCommentsAtom,
+  pendingReviewCommentsRevisionAtom,
+  readPendingReviewCommentRefs,
+  setRemoteReviewComments,
+} from "./reviewComments.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { environmentServerConfigsAtom } from "./threadList.ts";
 import {
@@ -210,6 +216,11 @@ function mergeRemoteNitroAttachments(
       thumbnailPath: localMatchesIncoming ? local.thumbnailPath : "",
       uploadedAttachmentId: incomingUploadId,
       uploadEnvironmentId: attachment.environmentId,
+      ...(attachment.source !== undefined
+        ? { source: attachment.source }
+        : localMatchesIncoming && local.source !== undefined
+          ? { source: local.source }
+          : {}),
       ...(attachment.uploadedDescriptor !== undefined
         ? {
             normalizedUpload: {
@@ -277,6 +288,7 @@ function serializeNitroAttachments(
       sizeBytes: attachment.sizeBytes,
       attachmentId: attachment.uploadedAttachmentId,
       environmentId: attachment.uploadEnvironmentId,
+      ...(attachment.source !== undefined ? { source: attachment.source } : {}),
       ...(attachment.normalizedUpload !== undefined
         ? { uploadedDescriptor: attachment.normalizedUpload.descriptor }
         : {}),
@@ -465,6 +477,7 @@ function clearLocalNitroNewDraft(
       applyRemoteComposerDraft(key, null);
       clearRemoteNitroAttachments(key, ref.environmentId);
       applyRemoteComposerSettings(ref, {});
+      setRemoteReviewComments(ref, []);
     }
     if (activeMatches) {
       const nextId = randomUUID();
@@ -577,6 +590,10 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
                 : {}),
             },
           );
+          setRemoteReviewComments(
+            { environmentId: target.environmentId, threadId: target.threadId },
+            [],
+          );
         }
         continue;
       }
@@ -588,6 +605,10 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
         applyRemoteComposerSettings(
           { environmentId: record.environmentId, threadId: record.threadId },
           {},
+        );
+        setRemoteReviewComments(
+          { environmentId: record.environmentId, threadId: record.threadId },
+          [],
         );
         setFreshSessionPending(threadKey, false);
         continue;
@@ -615,6 +636,10 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             ? { interactionMode: payload.interactionMode }
             : {}),
         },
+      );
+      setRemoteReviewComments(
+        { environmentId: record.environmentId, threadId: record.threadId },
+        [],
       );
       setFreshSessionPending(threadKey, payload.freshContext === true);
     }
@@ -700,17 +725,48 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
 
   const entries = new Map<SyncedComposerDraftKey, NitroSnapshotEntry>();
 
-  const allKeys = new Set([...Object.keys(drafts), ...Object.keys(attachmentsByKey)]);
+  const pendingCommentRefs = readPendingReviewCommentRefs();
+  const allKeys = new Set([
+    ...Object.keys(drafts),
+    ...Object.keys(attachmentsByKey),
+    ...pendingCommentRefs.map(([k]) => k),
+  ]);
   for (const key of allKeys) {
     if (isQueuedEditDraftKey(key)) continue;
     const draft = drafts[key] ?? { text: "", records: [] };
     const attachments = serializeNitroAttachments(attachmentsByKey[key]?.attachments ?? []);
-    if (draft.text.trim().length === 0 && draft.records.length === 0 && attachments.length === 0) {
+    const keyRef =
+      activeNew !== null && activeNewKey === key && activeNew.environmentId !== null
+        ? { environmentId: activeNew.environmentId, threadId: activeNew.threadId }
+        : draft.newTarget !== undefined
+          ? { environmentId: draft.newTarget.environmentId, threadId: draft.newTarget.threadId }
+          : parseScopedThreadKey(key);
+    const pendingComments =
+      keyRef !== null ? appAtomRegistry.get(pendingReviewCommentsAtom(keyRef)) : [];
+    if (
+      draft.text.trim().length === 0 &&
+      draft.records.length === 0 &&
+      attachments.length === 0 &&
+      pendingComments.length === 0
+    ) {
       continue;
     }
+    const missingCommentRefs = pendingComments
+      .map((comment) => comment.reference)
+      .filter((reference) => !draft.text.includes(reference));
+    const prompt =
+      missingCommentRefs.length === 0
+        ? draft.text
+        : [draft.text, ...missingCommentRefs].filter((part) => part.length > 0).join("\n\n");
+    const seenRecordIds = new Set(draft.records.map((record) => record.contextId));
+    const mergedRecords = [
+      ...draft.records,
+      ...pendingComments
+        .map((comment) => comment.record)
+        .filter((record) => !seenRecordIds.has(record.contextId)),
+    ];
     const context =
-      draft.records.length > 0 ? { version: 1 as const, records: draft.records } : undefined;
-
+      mergedRecords.length > 0 ? { version: 1 as const, records: mergedRecords } : undefined;
     if (activeNew !== null && activeNewKey === key) {
       if (activeNew.environmentId === null || activeNew.projectId === null) {
         continue;
@@ -800,7 +856,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
                 : {}),
             };
           })(),
-          prompt: draft.text,
+          prompt,
           attachments: [...attachments],
           ...(context !== undefined ? { context } : {}),
           ...(settings.modelSelection !== undefined
@@ -838,7 +894,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         payload: {
           kind: "new",
           newTarget: target,
-          prompt: draft.text,
+          prompt,
           attachments: [...attachments],
           ...(context !== undefined ? { context } : {}),
           ...(settings.modelSelection !== undefined
@@ -873,7 +929,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
       payload: {
         kind: "thread",
         threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
-        prompt: draft.text,
+        prompt,
         attachments: [...attachments],
         ...(context !== undefined ? { context } : {}),
         ...(settings.modelSelection !== undefined
@@ -992,10 +1048,13 @@ export function deleteSyncedNewChatDraft(draftId: string): void {
   }
 }
 
-export function notifyNitroThreadDraftExecuted(ref: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-}): ConsumedComposerDraft | undefined {
+export function notifyNitroThreadDraftExecuted(
+  ref: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+  },
+  expectedMaxUpdatedAtMs?: number,
+): ConsumedComposerDraft | undefined {
   const coordinator = activeCoordinator;
   if (coordinator === null) return undefined;
   const key = scopedThreadKey(scopeThreadRef(ref.environmentId, ref.threadId));
@@ -1006,11 +1065,15 @@ export function notifyNitroThreadDraftExecuted(ref: {
       : existingThreadDraftKey(ref.environmentId, ref.threadId);
   const prev = knownActiveByDraftKey.get(draftKey);
   const existing = coordinator.engine.getRecord(draftKey);
-  const maxUpdatedAtMs = Math.max(
+  const currentUpdatedAtMs = Math.max(
     existing?.updatedAtMs ?? 0,
     prev?.syncUpdatedAtMs ?? 0,
     localDraft?.syncUpdatedAtMs ?? 0,
   );
+  if (expectedMaxUpdatedAtMs !== undefined && currentUpdatedAtMs > expectedMaxUpdatedAtMs) {
+    return undefined;
+  }
+  const maxUpdatedAtMs = expectedMaxUpdatedAtMs ?? currentUpdatedAtMs;
   knownActiveByDraftKey.delete(draftKey);
   coordinator.publishLocalTombstone({
     draftKey,
@@ -1213,6 +1276,10 @@ export function startComposerDraftSync(): () => void {
     freshSessionRevisionAtom,
     handleLocalNitroChange,
   );
+  const unsubscribeReviewComments = appAtomRegistry.subscribe(
+    pendingReviewCommentsRevisionAtom,
+    handleLocalNitroChange,
+  );
   const unsubscribeExecuted = onNewChatExecuted(({ draftId, environmentId, threadId }) => {
     const draftKey = newThreadDraftKey(draftId);
     knownActiveByDraftKey.delete(draftKey);
@@ -1242,6 +1309,7 @@ export function startComposerDraftSync(): () => void {
     unsubscribeAttachments();
     unsubscribeSettings();
     unsubscribeFreshSession();
+    unsubscribeReviewComments();
     unsubscribeExecuted();
     unsubscribeAppState();
     coordinator.dispose();
