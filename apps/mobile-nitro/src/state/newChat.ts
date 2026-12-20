@@ -26,7 +26,12 @@ import { armLiveActivityForLocalWork } from "../features/notifications/pushRegis
 import { m as mNow } from "../i18n/messages.ts";
 import { randomUUID } from "../platform/native.ts";
 import type { DraftAttachment } from "./composerAttachments.ts";
-import { readComposerDraft, runWithNitroComposerDraftSyncSuppressed } from "./composerDrafts.ts";
+import {
+  hasNewerSyncedComposerDraftRevision,
+  onRemoteComposerDraftApplied,
+  readComposerDraft,
+  runWithNitroComposerDraftSyncSuppressed,
+} from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -306,35 +311,60 @@ export async function startNewChat(input: {
     },
     mNow,
   );
-  const outcome = await enqueueNewChat({
-    environmentId,
-    threadId: draft.threadId,
-    messageId: MessageId.make(randomUUID()),
-    commandId: CommandId.make(randomUUID()),
-    text: chips.text,
-    ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
-    ...(draft.pullRequestReference ? { pullRequestReference: draft.pullRequestReference } : {}),
-    attachments: input.attachments,
-    title,
-    modelSelection,
-    runtimeMode,
-    interactionMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
-    projectId: project.id,
-    projectTitle: project.title,
-    projectCwd: project.workspaceRoot,
-    workspaceMode,
-    branch,
-    ...(existingWorktreePath !== null ? { worktreePath: existingWorktreePath } : {}),
-    startFromOrigin,
-    ...(existingWorktreePath === null && workspaceMode === "worktree" && draft.repositories !== null
-      ? { repositories: draft.repositories }
-      : {}),
-    ...(input.consumedDraft !== undefined ? { consumedDraft: input.consumedDraft } : {}),
-    createdAt: new Date().toISOString(),
+  const draftKey = scopedThreadKey(scopeThreadRef(environmentId, draft.threadId));
+  let remoteDraftAppliedDuringSend = false;
+  const unsubscribeRemoteDuringSend = onRemoteComposerDraftApplied((appliedKey) => {
+    if (appliedKey === draftKey) {
+      remoteDraftAppliedDuringSend = true;
+    }
   });
-  if (outcome._tag === "Failed") {
-    chips.restore();
-    return { failure: outcome.message };
+  let queued = false;
+  try {
+    const outcome = await enqueueNewChat({
+      environmentId,
+      threadId: draft.threadId,
+      messageId: MessageId.make(randomUUID()),
+      commandId: CommandId.make(randomUUID()),
+      text: chips.text,
+      ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
+      ...(draft.pullRequestReference ? { pullRequestReference: draft.pullRequestReference } : {}),
+      attachments: input.attachments,
+      title,
+      modelSelection,
+      runtimeMode,
+      interactionMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+      projectId: project.id,
+      projectTitle: project.title,
+      projectCwd: project.workspaceRoot,
+      workspaceMode,
+      branch,
+      ...(existingWorktreePath !== null ? { worktreePath: existingWorktreePath } : {}),
+      startFromOrigin,
+      ...(existingWorktreePath === null &&
+      workspaceMode === "worktree" &&
+      draft.repositories !== null
+        ? { repositories: draft.repositories }
+        : {}),
+      ...(input.consumedDraft !== undefined ? { consumedDraft: input.consumedDraft } : {}),
+      createdAt: new Date().toISOString(),
+    });
+    if (outcome._tag === "Failed") {
+      if (
+        !hasNewerSyncedComposerDraftRevision({
+          key: draftKey,
+          ...(input.consumedDraft !== undefined
+            ? { submittedSyncUpdatedAtMs: input.consumedDraft.maxUpdatedAtMs }
+            : {}),
+          remoteDraftApplied: remoteDraftAppliedDuringSend,
+        })
+      ) {
+        chips.restore();
+      }
+      return { failure: outcome.message };
+    }
+    queued = outcome._tag === "Queued";
+  } finally {
+    unsubscribeRemoteDuringSend();
   }
   armLiveActivityForLocalWork({
     environmentId,
@@ -379,5 +409,5 @@ export async function startNewChat(input: {
       );
     });
   }
-  return { failure: null, queued: outcome._tag === "Queued" };
+  return { failure: null, queued };
 }

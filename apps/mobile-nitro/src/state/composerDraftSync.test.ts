@@ -155,9 +155,11 @@ import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
 import {
   clearComposerDraft,
   composerDraftsAtom,
+  hasNewerSyncedComposerDraftRevision,
   isNitroComposerDraftSyncSuppressed,
   onRemoteComposerDraftApplied,
   queuedEditDraftKey,
+  runWithNitroComposerDraftSyncSuppressed,
   setComposerDraftText,
 } from "./composerDrafts.ts";
 import {
@@ -1341,5 +1343,177 @@ describe("mobile-nitro composer draft sync", () => {
         prompt: "Moved to atlas prompt",
       },
     });
+  });
+
+  it("preserves newer synchronized new-chat revisions when delivery fails", async () => {
+    const serverConfig = {
+      environment: {
+        environmentId: envLaptop,
+        capabilities: { composerDraftSync: true },
+      },
+      settings: DEFAULT_SERVER_SETTINGS,
+    } as unknown as ServerConfig;
+    const project = {
+      id: projectA,
+      environmentId: envLaptop,
+      title: "Project A",
+      workspaceRoot: "/repo",
+    } as unknown as EnvironmentProject;
+    const draftId = "draft-fail-race";
+    const draftKey = newThreadDraftKey(draftId);
+    const threadRef = { environmentId: envLaptop, threadId: threadA };
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const v1Record: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 1_000,
+      originClientId: "web:1",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: {
+        kind: "new",
+        newTarget: {
+          draftId,
+          threadId: threadA,
+          environmentId: envLaptop,
+          projectId: projectA,
+          createdAt: "2026-12-20T00:00:00.000Z",
+          envMode: "local",
+          branch: null,
+          worktreePath: null,
+          startFromOrigin: false,
+        },
+        prompt: "Original prompt",
+        attachments: [],
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.3-codex" },
+      },
+    };
+
+    appAtomRegistry.set(mockNitroState.serverConfigAtom, serverConfig);
+    appAtomRegistry.set(mockNitroState.serverConfigsAtom, new Map([[envLaptop, serverConfig]]));
+    appAtomRegistry.set(mockNitroState.catalogValueAtom, { entries: new Map([[envLaptop, {}]]) });
+    appAtomRegistry.set(
+      mockNitroState.catalogStateAtom,
+      AsyncResult.success({ phase: "connected" }),
+    );
+    appAtomRegistry.set(mockNitroState.projectAtom, project);
+    appAtomRegistry.set(
+      mockNitroState.draftsLiveAtom,
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>([[draftKey, v1Record]]),
+      }),
+    );
+
+    const stop = startComposerDraftSync();
+    try {
+      await vi.waitFor(() => {
+        expect(
+          appAtomRegistry.get(syncedNewChatDraftsAtom).find((entry) => entry.draftId === draftId),
+        ).toBeDefined();
+      });
+      const syncedV1 = appAtomRegistry
+        .get(syncedNewChatDraftsAtom)
+        .find((entry) => entry.draftId === draftId)!;
+      openSyncedNewChatDraft(syncedV1);
+      const activeDraft = appAtomRegistry.get(newChatDraftAtom)!;
+      addReviewComment(
+        threadRef,
+        {
+          filePath: "src/app.ts",
+          lines: [
+            {
+              change: "add",
+              oldLineNumber: null,
+              newLineNumber: 1,
+              oldPosition: 1,
+              newPosition: 1,
+              content: "const ok = true;",
+            },
+          ],
+          startIndex: 0,
+          endIndex: 0,
+          sectionId: "file:src/app.ts",
+          sectionTitle: "Diff",
+        },
+        "Old comment",
+      );
+      const submittedDraft = appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]!;
+      const submittedUpdatedAtMs = submittedDraft.syncUpdatedAtMs!;
+      const submittedOrigin = submittedDraft.syncOriginClientId!;
+      runWithNitroComposerDraftSyncSuppressed(() => {
+        clearComposerDraft(threadKey);
+      });
+
+      // Before any remote update arrives, a normal failed send is allowed to restore.
+      expect(
+        hasNewerSyncedComposerDraftRevision({
+          key: threadKey,
+          submittedSyncUpdatedAtMs: submittedUpdatedAtMs,
+          submittedSyncOriginClientId: submittedOrigin,
+        }),
+      ).toBe(false);
+
+      let resolveEnqueue!: (value: { readonly _tag: "Failed"; readonly message: string }) => void;
+      vi.mocked(enqueueNewChat).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveEnqueue = resolve;
+          }),
+      );
+
+      const sendPromise = startNewChat({
+        draft: activeDraft,
+        text: "Original prompt",
+        attachments: [],
+        currentBranch: "main",
+        isGitRepo: true,
+        tracksGitRepositories: false,
+        consumedDraft: { draftKey, maxUpdatedAtMs: submittedUpdatedAtMs },
+      });
+
+      const v2Record: SyncedComposerDraftRecord = {
+        ...v1Record,
+        updatedAtMs: submittedUpdatedAtMs + 1_000,
+        originClientId: "web:2",
+        payload: {
+          ...v1Record.payload!,
+          prompt: "Newer remote prompt",
+        },
+      };
+
+      // Another device updates the draft while delivery is in flight, and delivery then fails.
+      appAtomRegistry.set(
+        mockNitroState.draftsLiveAtom,
+        AsyncResult.success({
+          initialized: true,
+          revision: 2,
+          records: new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>([
+            [draftKey, v2Record],
+          ]),
+        }),
+      );
+      resolveEnqueue({ _tag: "Failed", message: "Workspace setup failed" });
+      expect(await sendPromise).toEqual({ failure: "Workspace setup failed" });
+
+      // Failed send must not restore stale review comments or overwrite the newer synchronized draft.
+      expect(appAtomRegistry.get(pendingReviewCommentsAtom(threadRef))).toEqual([]);
+      expect(
+        hasNewerSyncedComposerDraftRevision({
+          key: threadKey,
+          submittedSyncUpdatedAtMs: submittedUpdatedAtMs,
+          submittedSyncOriginClientId: submittedOrigin,
+        }),
+      ).toBe(true);
+      expect(appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]).toMatchObject({
+        text: "Newer remote prompt",
+        syncUpdatedAtMs: submittedUpdatedAtMs + 1_000,
+      });
+    } finally {
+      stop();
+    }
   });
 });

@@ -165,6 +165,28 @@ export function applyRemoteComposerDraft(key: string, nextDraft: ComposerDraft |
     }
   });
 }
+
+export function hasNewerSyncedComposerDraftRevision(input: {
+  readonly key: string;
+  readonly submittedSyncUpdatedAtMs?: number;
+  readonly submittedSyncOriginClientId?: string;
+  readonly remoteDraftApplied?: boolean;
+}): boolean {
+  if (input.remoteDraftApplied === true) return true;
+  const latest = readComposerDraft(input.key);
+  if (input.submittedSyncUpdatedAtMs !== undefined) {
+    return (
+      (latest.syncUpdatedAtMs ?? 0) > input.submittedSyncUpdatedAtMs ||
+      (input.submittedSyncOriginClientId !== undefined &&
+        latest.syncUpdatedAtMs === input.submittedSyncUpdatedAtMs &&
+        latest.syncOriginClientId !== input.submittedSyncOriginClientId)
+    );
+  }
+  return (
+    latest.syncUpdatedAtMs !== undefined &&
+    (latest.text.trim().length > 0 || latest.records.length > 0)
+  );
+}
 let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;

@@ -84,6 +84,7 @@ import {
   clearComposerDraft,
   composerDraftContext,
   freshSessionAtom,
+  hasNewerSyncedComposerDraftRevision,
   isQueuedEditDraftKey,
   onRemoteComposerDraftApplied,
   queuedEditDraftKey,
@@ -807,217 +808,236 @@ export function Composer(props: {
     }
     let references: ReadonlyArray<ChatAttachment> = [];
     let restored = sending;
-    let remoteDraftAppliedDuringUpload = false;
-    if (sending.length > 0 && props.onSend === undefined) {
-      const unsubscribeRemote = onRemoteComposerDraftApplied((appliedKey) => {
-        if (appliedKey === composerKey) {
-          remoteDraftAppliedDuringUpload = true;
+    let remoteDraftAppliedDuringSend = false;
+    const unsubscribeRemoteDuringSend = onRemoteComposerDraftApplied((appliedKey) => {
+      if (appliedKey === composerKey) {
+        remoteDraftAppliedDuringSend = true;
+      }
+    });
+    try {
+      if (sending.length > 0 && props.onSend === undefined) {
+        setUploading(true);
+        try {
+          const uploaded = await uploadAttachmentsForSend(environmentId, sending);
+          if (uploaded._tag === "Failed") {
+            setError(uploaded.message);
+            return;
+          }
+          references = uploaded.references;
+          restored = uploaded.draftAttachments;
+        } finally {
+          setUploading(false);
         }
-      });
-      setUploading(true);
-      try {
-        const uploaded = await uploadAttachmentsForSend(environmentId, sending);
-        if (uploaded._tag === "Failed") {
-          setError(uploaded.message);
+      }
+      const currentDraft = readComposerDraft(composerKey);
+      const submittedUploadIds = new Map(
+        sending.flatMap((attachment, index) => {
+          const uploadId = references[index]?.id ?? attachment.uploadedAttachmentId;
+          return uploadId !== undefined ? [[attachment.id, uploadId] as const] : [];
+        }),
+      );
+      const currentAttachments = readDraftAttachments(composerKey);
+      const attachmentsChangedWhileUploading =
+        sending.length > 0 &&
+        props.onSend === undefined &&
+        sending.some((submitted, index) => {
+          const current = currentAttachments.find((candidate) => candidate.id === submitted.id);
+          if (current === undefined) return false;
+          const expectedUploadId = references[index]?.id ?? submitted.uploadedAttachmentId;
+          if (
+            current.uploadedAttachmentId !== undefined &&
+            expectedUploadId !== undefined &&
+            current.uploadedAttachmentId !== expectedUploadId
+          ) {
+            return true;
+          }
+          if (
+            current.uploadEnvironmentId !== undefined &&
+            submitted.uploadEnvironmentId !== undefined &&
+            current.uploadEnvironmentId !== submitted.uploadEnvironmentId
+          ) {
+            return true;
+          }
+          return false;
+        });
+      const draftChangedWhileUploading =
+        sending.length > 0 &&
+        props.onSend === undefined &&
+        (remoteDraftAppliedDuringSend ||
+          attachmentsChangedWhileUploading ||
+          (currentDraft.syncUpdatedAtMs ?? 0) > (sendSyncUpdatedAtMs ?? 0) ||
+          (currentDraft.syncUpdatedAtMs !== undefined &&
+            currentDraft.syncUpdatedAtMs === sendSyncUpdatedAtMs &&
+            currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
+          currentDraft.text.trim() !== text);
+      const release = draftChangedWhileUploading
+        ? holdDraftAttachments(environmentId, sending)
+        : !sideChat && queuedEdit === null
+          ? runWithNitroComposerDraftSyncSuppressed(() =>
+              takeDraftAttachments(composerKey, environmentId, sending, submittedUploadIds),
+            )
+          : takeDraftAttachments(composerKey, environmentId, sending, submittedUploadIds);
+      const preserveCurrentDraft = () =>
+        draftChangedWhileUploading ||
+        hasNewerSyncedComposerDraftRevision({
+          key: composerKey,
+          ...(sendSyncUpdatedAtMs !== undefined
+            ? { submittedSyncUpdatedAtMs: sendSyncUpdatedAtMs }
+            : {}),
+          ...(sendSyncOriginClientId !== undefined
+            ? { submittedSyncOriginClientId: sendSyncOriginClientId }
+            : {}),
+          remoteDraftApplied: remoteDraftAppliedDuringSend,
+        });
+      const settle = (failure: string | null, restoreText = true) => {
+        if (failure === null) {
+          release();
+          if (!preserveCurrentDraft()) {
+            discardAttachmentFiles(sending);
+          }
           return;
         }
-        references = uploaded.references;
-        restored = uploaded.draftAttachments;
-      } finally {
-        setUploading(false);
-        unsubscribeRemote();
-      }
-    }
-    const currentDraft = readComposerDraft(composerKey);
-    const submittedUploadIds = new Map(
-      sending.flatMap((attachment, index) => {
-        const uploadId = references[index]?.id ?? attachment.uploadedAttachmentId;
-        return uploadId !== undefined ? [[attachment.id, uploadId] as const] : [];
-      }),
-    );
-    const currentAttachments = readDraftAttachments(composerKey);
-    const attachmentsChangedWhileUploading =
-      sending.length > 0 &&
-      props.onSend === undefined &&
-      sending.some((submitted, index) => {
-        const current = currentAttachments.find((candidate) => candidate.id === submitted.id);
-        if (current === undefined) return false;
-        const expectedUploadId = references[index]?.id ?? submitted.uploadedAttachmentId;
-        if (
-          current.uploadedAttachmentId !== undefined &&
-          expectedUploadId !== undefined &&
-          current.uploadedAttachmentId !== expectedUploadId
-        ) {
-          return true;
+        setError(failure);
+        if (!preserveCurrentDraft()) {
+          if (restoreText) {
+            replaceDraft(text);
+            restoreComposerDraft(composerKey, text, records);
+          }
+          restoreDraftAttachments(composerKey, environmentId, restored);
         }
-        if (
-          current.uploadEnvironmentId !== undefined &&
-          submitted.uploadEnvironmentId !== undefined &&
-          current.uploadEnvironmentId !== submitted.uploadEnvironmentId
-        ) {
-          return true;
-        }
-        return false;
-      });
-    const draftChangedWhileUploading =
-      sending.length > 0 &&
-      props.onSend === undefined &&
-      (remoteDraftAppliedDuringUpload ||
-        attachmentsChangedWhileUploading ||
-        (currentDraft.syncUpdatedAtMs ?? 0) > (sendSyncUpdatedAtMs ?? 0) ||
-        (currentDraft.syncUpdatedAtMs !== undefined &&
-          currentDraft.syncUpdatedAtMs === sendSyncUpdatedAtMs &&
-          currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
-        currentDraft.text.trim() !== text);
-    const release = draftChangedWhileUploading
-      ? holdDraftAttachments(environmentId, sending)
-      : !sideChat && queuedEdit === null
-        ? runWithNitroComposerDraftSyncSuppressed(() =>
-            takeDraftAttachments(composerKey, environmentId, sending, submittedUploadIds),
-          )
-        : takeDraftAttachments(composerKey, environmentId, sending, submittedUploadIds);
-    const settle = (failure: string | null, restoreText = true) => {
-      if (failure === null) {
         release();
-        if (!draftChangedWhileUploading) {
-          discardAttachmentFiles(sending);
-        }
+      };
+      if (queuedEdit !== null) {
+        const failure = await saveQueuedRunEdit(props.threadRef, text, references);
+        if (failure === null) clearComposerDraft(composerKey);
+        settle(failure, false);
         return;
       }
-      setError(failure);
-      if (!draftChangedWhileUploading) {
-        if (restoreText) {
-          replaceDraft(text);
-          restoreComposerDraft(composerKey, text, records);
-        }
-        restoreDraftAttachments(composerKey, environmentId, restored);
-      }
-      release();
-    };
-    if (queuedEdit !== null) {
-      const failure = await saveQueuedRunEdit(props.threadRef, text, references);
-      if (failure === null) clearComposerDraft(composerKey);
-      settle(failure, false);
-      return;
-    }
-    const draftSyncUpdatedAtMs = sendSyncUpdatedAtMs ?? currentDraft.syncUpdatedAtMs;
-    let preTakenReviewComments: ReturnType<typeof takeReviewComments> | null = null;
-    const consumedDraft =
-      !sideChat && props.onSend === undefined && !draftChangedWhileUploading
-        ? runWithNitroComposerDraftSyncSuppressed(() => {
-            if (approvals.length === 0) {
-              preTakenReviewComments = takeReviewComments(props.threadRef, text);
-            }
-            const consumed = notifyNitroThreadDraftExecuted(props.threadRef, sendSyncUpdatedAtMs);
+      const draftSyncUpdatedAtMs = sendSyncUpdatedAtMs ?? currentDraft.syncUpdatedAtMs;
+      let preTakenReviewComments: ReturnType<typeof takeReviewComments> | null = null;
+      const consumedDraft =
+        !sideChat && props.onSend === undefined && !draftChangedWhileUploading
+          ? runWithNitroComposerDraftSyncSuppressed(() => {
+              if (approvals.length === 0) {
+                preTakenReviewComments = takeReviewComments(props.threadRef, text);
+              }
+              const consumed = notifyNitroThreadDraftExecuted(props.threadRef, sendSyncUpdatedAtMs);
+              clearDraft();
+              return consumed;
+            })
+          : undefined;
+      if (!draftChangedWhileUploading && (sideChat || props.onSend !== undefined)) {
+        if (props.onSend !== undefined) {
+          runWithNitroComposerDraftSyncSuppressed(() => {
             clearDraft();
-            return consumed;
-          })
-        : undefined;
-    if (!draftChangedWhileUploading && (sideChat || props.onSend !== undefined)) {
-      if (props.onSend !== undefined) {
-        runWithNitroComposerDraftSyncSuppressed(() => {
+          });
+        } else {
           clearDraft();
+        }
+      }
+      editor.current?.blur();
+      const context: OrchestrationMessageContext | undefined =
+        records.length > 0 ? { version: 1, records } : undefined;
+      if (sideChat) {
+        const started = await startSideChat({
+          source: props.threadRef,
+          prompt: restoreAttachmentOnlyBootstrapPrompt(sideChat.prompt, references.length > 0),
+          attachments: references,
+          context,
+          modelSelection: picks.selection,
+          runtimeMode: picks.runtimeMode,
         });
-      } else {
-        clearDraft();
+        if (started._tag === "Failed") {
+          settle(started.message ?? "Could not start a side chat.");
+          return;
+        }
+        settle(null);
+        navigation.push("Thread", {
+          ...started.ref,
+          title: m(msg("Side chat")),
+          subtitle: "",
+        });
+        return;
       }
-    }
-    editor.current?.blur();
-    const context: OrchestrationMessageContext | undefined =
-      records.length > 0 ? { version: 1, records } : undefined;
-    if (sideChat) {
-      const started = await startSideChat({
-        source: props.threadRef,
-        prompt: restoreAttachmentOnlyBootstrapPrompt(sideChat.prompt, references.length > 0),
+      if (props.onSend) {
+        // Held until it answers, so an upload already running finishes for its send.
+        const failure = await props.onSend(text, sending, context, draftSyncUpdatedAtMs);
+        if (failure === null) release();
+        else settle(failure);
+        return;
+      }
+      if (approvals.length > 0) {
+        const declined = await declineForSend(props.threadRef, approvals, text);
+        // Feedback answered the request with the text alone, so the attachments stay for later.
+        if (declined === "responded") {
+          if (!preserveCurrentDraft()) {
+            restoreDraftAttachments(composerKey, environmentId, restored);
+          }
+          release();
+          return;
+        }
+        if (!declined) {
+          if (!preserveCurrentDraft()) {
+            replaceDraft(text);
+            restoreComposerDraft(composerKey, text, records);
+            restoreDraftAttachments(composerKey, environmentId, restored);
+          }
+          release();
+          return;
+        }
+      }
+      // Review comments ride on a send to the thread, after its text, like apps/mobile's draft chips.
+      const reviewComments = preTakenReviewComments ?? takeReviewComments(props.threadRef, text);
+      const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
+      // A redirect belongs to the approval it answers; the armed session waits for the next message.
+      const freshContext = freshSession && local.offersFreshSession && approvals.length === 0;
+      // A fresh session drops what a compaction would summarize; a picked follow-up mode sends as is.
+      const compactFirst =
+        !freshContext &&
+        approvals.length === 0 &&
+        followUp === undefined &&
+        compaction.compactsOnSend(reviewComments.text);
+      const result = await sendMessage({
+        ...props.threadRef,
+        text: reviewComments.text,
         attachments: references,
-        context,
-        modelSelection: picks.selection,
-        runtimeMode: picks.runtimeMode,
+        ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
+        ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
+        ...(controls ? { canSteer: controls.canSteer } : {}),
+        ...(freshContext ? { freshContext: true } : {}),
+        ...(compactFirst ? { compactFirst: true } : {}),
+        ...(consumedDraft !== undefined ? { consumedDraft } : {}),
       });
-      if (started._tag === "Failed") {
-        settle(started.message ?? "Could not start a side chat.");
-        return;
+      const failure =
+        result === null
+          ? "This thread is still loading."
+          : result._tag === "Failure"
+            ? failureText(result.cause)
+            : null;
+      if (failure !== null && !preserveCurrentDraft()) reviewComments.restore();
+      else if (failure === null) {
+        if (freshContext) setFreshSessionPending(threadDraftKey, false);
+        setKeepFullHistory(threadDraftKey, false);
+        const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef));
+        const project = shell
+          ? appAtomRegistry
+              .get(environmentProjects.projectsAtom)
+              .find(
+                (entry) =>
+                  entry.environmentId === props.threadRef.environmentId &&
+                  entry.id === shell.projectId,
+              )
+          : undefined;
+        armLiveActivityForLocalWork({
+          environmentId: props.threadRef.environmentId,
+          threadTitle: shell?.title || reviewComments.text.split("\n")[0]?.slice(0, 60) || "",
+          projectTitle: project?.title ?? "",
+        });
       }
-      settle(null);
-      navigation.push("Thread", {
-        ...started.ref,
-        title: m(msg("Side chat")),
-        subtitle: "",
-      });
-      return;
+      settle(failure, !draftChangedWhileUploading);
+    } finally {
+      unsubscribeRemoteDuringSend();
     }
-    if (props.onSend) {
-      // Held until it answers, so an upload already running finishes for its send.
-      const failure = await props.onSend(text, sending, context, draftSyncUpdatedAtMs);
-      if (failure === null) release();
-      else settle(failure);
-      return;
-    }
-    if (approvals.length > 0) {
-      const declined = await declineForSend(props.threadRef, approvals, text);
-      // Feedback answered the request with the text alone, so the attachments stay for later.
-      if (declined === "responded") {
-        restoreDraftAttachments(composerKey, environmentId, restored);
-        release();
-        return;
-      }
-      if (!declined) {
-        replaceDraft(text);
-        restoreComposerDraft(composerKey, text, records);
-        restoreDraftAttachments(composerKey, environmentId, restored);
-        release();
-        return;
-      }
-    }
-    // Review comments ride on a send to the thread, after its text, like apps/mobile's draft chips.
-    const reviewComments = preTakenReviewComments ?? takeReviewComments(props.threadRef, text);
-    const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
-    // A redirect belongs to the approval it answers; the armed session waits for the next message.
-    const freshContext = freshSession && local.offersFreshSession && approvals.length === 0;
-    // A fresh session drops what a compaction would summarize; a picked follow-up mode sends as is.
-    const compactFirst =
-      !freshContext &&
-      approvals.length === 0 &&
-      followUp === undefined &&
-      compaction.compactsOnSend(reviewComments.text);
-    const result = await sendMessage({
-      ...props.threadRef,
-      text: reviewComments.text,
-      attachments: references,
-      ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
-      ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
-      ...(controls ? { canSteer: controls.canSteer } : {}),
-      ...(freshContext ? { freshContext: true } : {}),
-      ...(compactFirst ? { compactFirst: true } : {}),
-      ...(consumedDraft !== undefined ? { consumedDraft } : {}),
-    });
-    const failure =
-      result === null
-        ? "This thread is still loading."
-        : result._tag === "Failure"
-          ? failureText(result.cause)
-          : null;
-    if (failure !== null) reviewComments.restore();
-    else {
-      if (freshContext) setFreshSessionPending(threadDraftKey, false);
-      setKeepFullHistory(threadDraftKey, false);
-      const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef));
-      const project = shell
-        ? appAtomRegistry
-            .get(environmentProjects.projectsAtom)
-            .find(
-              (entry) =>
-                entry.environmentId === props.threadRef.environmentId &&
-                entry.id === shell.projectId,
-            )
-        : undefined;
-      armLiveActivityForLocalWork({
-        environmentId: props.threadRef.environmentId,
-        threadTitle: shell?.title || reviewComments.text.split("\n")[0]?.slice(0, 60) || "",
-        projectTitle: project?.title ?? "",
-      });
-    }
-    settle(failure, !draftChangedWhileUploading);
   };
 
   const resume = async () => {
