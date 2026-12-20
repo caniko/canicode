@@ -137,4 +137,28 @@ describe("SyncedComposerDraftRecord", () => {
     expect(mergeComposerDraftRecord(tieA, tieB).winner).toEqual(tieB);
     expect(mergeComposerDraftRecord(tieB, tieA).winner).toEqual(tieB);
   });
+
+  it("breaks equal-revision ties antisymmetrically so upgraded legacy drafts converge", () => {
+    const base = makeActiveNewDraft({ updatedAtMs: 0, originClientId: "legacy" });
+    const legacyA: SyncedComposerDraftRecord = {
+      ...base,
+      payload: { ...base.payload!, prompt: "Alpha legacy draft" },
+    };
+    const legacyB: SyncedComposerDraftRecord = {
+      ...base,
+      payload: { ...base.payload!, prompt: "Beta legacy draft" },
+    };
+
+    const ab = compareComposerDraftRecords(legacyA, legacyB);
+    const ba = compareComposerDraftRecords(legacyB, legacyA);
+    expect(ab).not.toBe(0);
+    expect(ab).toBe(-ba);
+
+    const mergedAB = mergeComposerDraftRecord(legacyA, legacyB);
+    const mergedBA = mergeComposerDraftRecord(legacyB, legacyA);
+    expect(mergedAB.winner).toEqual(mergedBA.winner);
+    expect(mergedAB.changed).not.toBe(mergedBA.changed);
+    expect(mergeComposerDraftRecord(mergedAB.winner, legacyA).changed).toBe(false);
+    expect(mergeComposerDraftRecord(mergedAB.winner, legacyB).changed).toBe(false);
+  });
 });

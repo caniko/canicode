@@ -43,8 +43,11 @@ import {
 import {
   applyRemoteComposerDraft,
   composerDraftsAtom,
+  freshSessionAtom,
+  freshSessionRevisionAtom,
   isNitroComposerDraftSyncSuppressed,
   runWithNitroComposerDraftSyncSuppressed,
+  setFreshSessionPending,
   stampNitroComposerDraftSyncRevision,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
@@ -452,6 +455,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
           { environmentId: record.environmentId, threadId: record.threadId },
           {},
         );
+        setFreshSessionPending(threadKey, false);
         continue;
       }
       const payload = record.payload;
@@ -478,8 +482,8 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             : {}),
         },
       );
+      setFreshSessionPending(threadKey, payload.freshContext === true);
     }
-
     if (newDraftsChanged) {
       publishSyncedNewDraftsAtom();
     }
@@ -687,6 +691,7 @@ function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshotEntry> 
           ? { modelSelection: settings.modelSelection }
           : {}),
         ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
+        ...(appAtomRegistry.get(freshSessionAtom(key)) ? { freshContext: true } : {}),
       },
     });
   }
@@ -902,6 +907,10 @@ export function startComposerDraftSync(): () => void {
     composerSettingsRevisionAtom,
     handleLocalNitroChange,
   );
+  const unsubscribeFreshSession = appAtomRegistry.subscribe(
+    freshSessionRevisionAtom,
+    handleLocalNitroChange,
+  );
   const unsubscribeExecuted = onNewChatExecuted(({ draftId, environmentId, threadId }) => {
     const draftKey = newThreadDraftKey(draftId);
     knownActiveByDraftKey.delete(draftKey);
@@ -929,9 +938,9 @@ export function startComposerDraftSync(): () => void {
     unsubscribeNewChat();
     unsubscribeAttachments();
     unsubscribeSettings();
+    unsubscribeFreshSession();
     unsubscribeExecuted();
     unsubscribeAppState();
-    coordinator.dispose();
     if (activeCoordinator === coordinator) {
       activeCoordinator = null;
     }

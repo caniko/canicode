@@ -394,8 +394,16 @@ export function startAttachmentUpload(input: {
   readonly force?: boolean;
 }): void {
   if (!canOperate(input.environmentId)) return;
+  const expectedPersistedId =
+    !input.force && input.image.uploadEnvironmentId === input.environmentId
+      ? input.image.uploadedAttachmentId
+      : undefined;
   const existingHold = heldUploads.get(input.image.id);
-  if (existingHold?.job.environmentId === input.environmentId) {
+  if (
+    existingHold?.job.environmentId === input.environmentId &&
+    (expectedPersistedId === undefined ||
+      existingHold.job.persistedAttachmentId === expectedPersistedId)
+  ) {
     return;
   }
 
@@ -403,20 +411,26 @@ export function startAttachmentUpload(input: {
   if (
     !input.force &&
     existing?.status === "ready" &&
-    existing.environmentId === input.environmentId
+    existing.environmentId === input.environmentId &&
+    (expectedPersistedId === undefined || existing.attachmentId === expectedPersistedId)
   ) {
     // A file restored into a draft after its upload finished (stash, failed send) missed the
     // completion stamp; stamping here keeps it from re-uploading after a reload.
     stampDraftFileUpload(input, existing.attachmentId);
     return;
   }
-  if (existing?.status === "failed" && existing.environmentId === input.environmentId) {
+  if (
+    existing?.status === "failed" &&
+    existing.environmentId === input.environmentId &&
+    (expectedPersistedId === undefined || existing.attachmentId === expectedPersistedId)
+  ) {
     return;
   }
   if (
     existing &&
     "previous" in existing &&
-    existing.previous?.environmentId === input.environmentId
+    existing.previous?.environmentId === input.environmentId &&
+    (expectedPersistedId === undefined || existing.previous.attachmentId === expectedPersistedId)
   ) {
     cancelAttachmentUpload(input.image.id);
     if (existing.status === "failed" && existing.attachmentId) {
@@ -430,8 +444,23 @@ export function startAttachmentUpload(input: {
 
   if (existingHold) {
     cancelAttachmentUpload(input.image.id);
+    uploads.invalidate(jobKey(existingHold.job));
   }
-  const previous = existing?.status === "ready" ? existing : existing?.previous;
+  if (
+    expectedPersistedId !== undefined &&
+    existing?.environmentId === input.environmentId &&
+    (existing.status !== "ready" || existing.attachmentId !== expectedPersistedId)
+  ) {
+    uploads.invalidate(`${input.environmentId}:${input.image.id}`);
+  }
+  const previous =
+    existing?.status === "ready"
+      ? existing.environmentId === input.environmentId &&
+        expectedPersistedId !== undefined &&
+        existing.attachmentId !== expectedPersistedId
+        ? undefined
+        : existing
+      : existing?.previous;
   const job: UploadJob = {
     image: input.image,
     environmentId: input.environmentId,
@@ -517,6 +546,23 @@ export function releaseAttachmentUpload(imageId: string): void {
     }
     if (upload.previous) {
       deletePendingUpload(upload.previous.environmentId, upload.previous.attachmentId);
+    }
+  }
+  clearUploadState(imageId);
+}
+
+/** Drops local cached/in-flight upload state without deleting server-side pending uploads. */
+export function invalidateCachedAttachmentUpload(imageId: string): void {
+  const held = heldUploads.get(imageId);
+  const existing = readAttachmentUpload(imageId);
+  cancelAttachmentUpload(imageId);
+  if (held) {
+    uploads.invalidate(jobKey(held.job));
+  }
+  if (existing) {
+    uploads.invalidate(`${existing.environmentId}:${imageId}`);
+    if ("previous" in existing && existing.previous) {
+      uploads.invalidate(`${existing.previous.environmentId}:${imageId}`);
     }
   }
   clearUploadState(imageId);

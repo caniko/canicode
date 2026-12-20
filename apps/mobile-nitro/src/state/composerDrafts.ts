@@ -283,6 +283,10 @@ export function restoreComposerDraft(
 }
 
 const freshSessionFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));
+export const freshSessionRevisionAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:fresh-session-revision"),
+);
 
 /** Set while `/clear` is armed: the thread's next message starts a fresh provider session. */
 export function freshSessionAtom(key: string) {
@@ -290,7 +294,10 @@ export function freshSessionAtom(key: string) {
 }
 
 export function setFreshSessionPending(key: string, pending: boolean): void {
-  appAtomRegistry.set(freshSessionFamily(key), pending);
+  const atom = freshSessionFamily(key);
+  if (appAtomRegistry.get(atom) === pending) return;
+  appAtomRegistry.set(atom, pending);
+  appAtomRegistry.set(freshSessionRevisionAtom, appAtomRegistry.get(freshSessionRevisionAtom) + 1);
 }
 
 const keepFullHistoryFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));

@@ -14,7 +14,14 @@ import {
   clearComposerDraftsEnvironment,
   useComposerDraftStore,
 } from "./composerDraftStore";
+import {
+  disarmFreshSession,
+  freshSessionArmsAtom,
+  readFreshSessionArm,
+} from "./components/chat/freshSessionArms";
 import { applyRemoteComposerDraftRecordsToWebStore } from "./composerDraftSync";
+import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
+import { appAtomRegistry } from "./rpc/atomRegistry";
 
 const envLaptop = EnvironmentId.make("env-laptop");
 const envAtlas = EnvironmentId.make("env-atlas");
@@ -29,6 +36,8 @@ beforeEach(() => {
     logicalProjectDraftThreadKeyByLogicalProjectKey: {},
     promotedDraftRedirects: {},
   });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+  appAtomRegistry.set(freshSessionArmsAtom, {});
 });
 
 describe("applyRemoteComposerDraftRecordsToWebStore", () => {
@@ -173,5 +182,210 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
     useComposerDraftStore.getState().setPrompt(scopeThreadRef(envLaptop, threadA), "Local only");
     clearComposerDraftsEnvironment(envLaptop);
     expect(useComposerDraftStore.getState().draftsByThreadKey[existingKey]).toBeUndefined();
+  });
+
+  it("invalidates cached uploads and drops stale local previews when a remote image revision changes", () => {
+    const existingKey = scopedThreadKey(scopeThreadRef(envAtlas, threadB));
+    const originalFile = new File(["old"], "shot.png", { type: "image/png" });
+    useComposerDraftStore.setState({
+      draftsByThreadKey: {
+        [existingKey]: {
+          prompt: "Inspect screenshot",
+          images: [
+            {
+              type: "image",
+              id: "img-edited",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 3,
+              previewUrl: "blob:stale-preview",
+              file: originalFile,
+              uploadedAttachmentId: "att-v1",
+              uploadEnvironmentId: envAtlas,
+            },
+          ],
+          files: [],
+          nonPersistedImageIds: [],
+          persistedAttachments: [
+            {
+              id: "img-edited",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 3,
+              dataUrl: "data:image/png;base64,old",
+            },
+          ],
+          terminalContexts: [],
+          previewAnnotations: [],
+          reviewComments: [],
+          threadContexts: [],
+          environmentContexts: [],
+          replyTo: null,
+          modelSelectionByProvider: {},
+          activeProvider: null,
+          runtimeMode: null,
+          interactionMode: null,
+        },
+      },
+    });
+    useAttachmentUploadStore.setState({
+      uploadsByImageId: {
+        "img-edited": {
+          status: "ready",
+          environmentId: envAtlas,
+          attachmentId: "att-v1",
+        },
+      },
+    });
+
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 3_000,
+        originClientId: "client-other",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envAtlas, threadId: threadB },
+          prompt: "Inspect edited screenshot",
+          attachments: [
+            {
+              id: "img-edited",
+              type: "image",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 128,
+              attachmentId: "att-v2",
+              environmentId: envAtlas,
+            },
+          ],
+        },
+      },
+    ]);
+
+    const draft = useComposerDraftStore.getState().draftsByThreadKey[existingKey];
+    expect(draft?.images).toEqual([
+      expect.objectContaining({
+        id: "img-edited",
+        previewUrl: "",
+        file: null,
+        uploadedAttachmentId: "att-v2",
+        uploadEnvironmentId: envAtlas,
+      }),
+    ]);
+    expect(draft?.persistedAttachments).toEqual([]);
+    expect(readAttachmentUpload("img-edited")).toBeUndefined();
+  });
+
+  it("hydrates and disarms freshContext across remote thread draft updates and tombstones", () => {
+    const existingKey = scopedThreadKey(scopeThreadRef(envAtlas, threadB));
+
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 1_000,
+        originClientId: "client-mobile",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envAtlas, threadId: threadB },
+          prompt: "Start fresh after /clear",
+          attachments: [],
+          freshContext: true,
+        },
+      },
+    ]);
+
+    const initialArm = readFreshSessionArm(existingKey);
+    expect(initialArm).toBeDefined();
+
+    // Subsequent remote edit that still has freshContext: true preserves the existing arm.
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 1_500,
+        originClientId: "client-mobile",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envAtlas, threadId: threadB },
+          prompt: "Start fresh after /clear (edited)",
+          attachments: [],
+          freshContext: true,
+        },
+      },
+    ]);
+    expect(readFreshSessionArm(existingKey)).toBe(initialArm);
+
+    // Remote edit clearing freshContext disarms it.
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 2_000,
+        originClientId: "client-mobile",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envAtlas, threadId: threadB },
+          prompt: "Continue existing session",
+          attachments: [],
+        },
+      },
+    ]);
+    expect(readFreshSessionArm(existingKey)).toBeUndefined();
+
+    // Re-arm remotely then clear on tombstone.
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 2_500,
+        originClientId: "client-mobile",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envAtlas, threadId: threadB },
+          prompt: "Arm again",
+          attachments: [],
+          freshContext: true,
+        },
+      },
+    ]);
+    expect(readFreshSessionArm(existingKey)).toBeDefined();
+
+    applyRemoteComposerDraftRecordsToWebStore([
+      {
+        draftKey: existingThreadDraftKey(envAtlas, threadB),
+        kind: "thread",
+        environmentId: envAtlas,
+        threadId: threadB,
+        updatedAtMs: 3_000,
+        originClientId: "client-mobile",
+        deletedAtMs: 3_000,
+        deletedReason: "executed",
+        payload: null,
+      },
+    ]);
+    expect(readFreshSessionArm(existingKey)).toBeUndefined();
+    disarmFreshSession(existingKey);
   });
 });

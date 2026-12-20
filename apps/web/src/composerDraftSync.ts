@@ -45,7 +45,17 @@ import {
   runWithComposerDraftSyncSuppressed,
   useComposerDraftStore,
 } from "./composerDraftStore";
+import {
+  armFreshSession,
+  disarmFreshSession,
+  freshSessionArmsAtom,
+  readFreshSessionArm,
+} from "./components/chat/freshSessionArms";
 import { environmentCatalog } from "./connection/catalog";
+import {
+  invalidateCachedAttachmentUpload,
+  readAttachmentUpload,
+} from "./lib/attachmentUploadQueue";
 import {
   asKnownContextRecord,
   buildMessageContext,
@@ -139,6 +149,7 @@ function serializeWebDraftPayload(
     ...(draft.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
     ...(draft.runtimeMode !== null ? { runtimeMode: draft.runtimeMode } : {}),
     ...(draft.interactionMode !== null ? { interactionMode: draft.interactionMode } : {}),
+    ...(readFreshSessionArm(key) !== undefined ? { freshContext: true } : {}),
   };
 
   if (session !== undefined) {
@@ -209,6 +220,7 @@ function serializeWebDraftPayload(
 function hydrateWebDraftState(
   record: SyncedComposerDraftRecord,
   existing: ComposerThreadDraftState | undefined,
+  uploadIdsToInvalidate: Set<string>,
 ): ComposerThreadDraftState | null {
   const payload = record.payload;
   if (payload === null) return null;
@@ -219,6 +231,7 @@ function hydrateWebDraftState(
   );
   const syncedImageIds = new Set<string>();
   const syncedFileIds = new Set<string>();
+  const retainedLocalImageIds = new Set<string>();
   const images: ComposerImageAttachment[] = [];
   const files: ComposerFileAttachment[] = [];
 
@@ -226,35 +239,72 @@ function hydrateWebDraftState(
     if (attachment.type === "image") {
       syncedImageIds.add(attachment.id);
       const local = existingImagesById.get(attachment.id);
+      const incomingUploadId = attachment.uploadedDescriptor?.id ?? attachment.attachmentId;
+      const cachedUpload = readAttachmentUpload(attachment.id);
+      const localMatchesIncoming =
+        local !== undefined &&
+        local.uploadedAttachmentId === incomingUploadId &&
+        local.uploadEnvironmentId === attachment.environmentId;
+      const cacheConflictsWithIncoming =
+        cachedUpload !== undefined &&
+        (cachedUpload.environmentId !== attachment.environmentId ||
+          (cachedUpload.status === "ready" && cachedUpload.attachmentId !== incomingUploadId) ||
+          (cachedUpload.status === "uploading" && !localMatchesIncoming));
+      if (cacheConflictsWithIncoming || (local !== undefined && !localMatchesIncoming)) {
+        uploadIdsToInvalidate.add(attachment.id);
+      }
+      if (localMatchesIncoming) {
+        retainedLocalImageIds.add(attachment.id);
+      }
       const source =
         attachment.source && "kind" in attachment.source && attachment.source.kind === "snap-shot"
           ? attachment.source
-          : local?.source;
+          : localMatchesIncoming
+            ? local.source
+            : undefined;
       images.push({
         type: "image",
         id: attachment.id,
         name: attachment.uploadedDescriptor?.name ?? attachment.name,
         mimeType: attachment.uploadedDescriptor?.mimeType ?? attachment.mimeType,
         sizeBytes: attachment.uploadedDescriptor?.sizeBytes ?? attachment.sizeBytes,
-        previewUrl: local?.previewUrl ?? "",
-        file: local?.file ?? null,
-        uploadedAttachmentId: attachment.uploadedDescriptor?.id ?? attachment.attachmentId,
+        previewUrl: localMatchesIncoming ? local.previewUrl : "",
+        file: localMatchesIncoming ? local.file : null,
+        uploadedAttachmentId: incomingUploadId,
         uploadEnvironmentId: attachment.environmentId,
         ...(source ? { source } : {}),
       });
     } else {
       syncedFileIds.add(attachment.id);
       const local = existingFilesById.get(attachment.id);
+      const incomingUploadId = attachment.attachmentId;
+      const cachedUpload = readAttachmentUpload(attachment.id);
+      const localMatchesIncoming =
+        local !== undefined &&
+        local.uploadedAttachmentId === incomingUploadId &&
+        local.uploadEnvironmentId === attachment.environmentId;
+      const cacheConflictsWithIncoming =
+        cachedUpload !== undefined &&
+        (cachedUpload.environmentId !== attachment.environmentId ||
+          (cachedUpload.status === "ready" && cachedUpload.attachmentId !== incomingUploadId) ||
+          (cachedUpload.status === "uploading" && !localMatchesIncoming));
+      if (cacheConflictsWithIncoming || (local !== undefined && !localMatchesIncoming)) {
+        uploadIdsToInvalidate.add(attachment.id);
+      }
       const source =
-        attachment.source && "_tag" in attachment.source ? attachment.source : local?.source;
+        attachment.source && "_tag" in attachment.source
+          ? attachment.source
+          : localMatchesIncoming
+            ? local.source
+            : undefined;
       files.push({
         type: "file",
         id: attachment.id,
         name: attachment.name,
         mimeType: attachment.mimeType,
         sizeBytes: attachment.sizeBytes,
-        file: local?.file ?? null,
-        uploadedAttachmentId: attachment.attachmentId,
+        file: localMatchesIncoming ? local.file : null,
+        uploadedAttachmentId: incomingUploadId,
         uploadEnvironmentId: attachment.environmentId,
         ...(source ? { source } : {}),
       });
@@ -263,21 +313,20 @@ function hydrateWebDraftState(
 
   // Retain local attachments that are still uploading on this browser so remote text edits don't drop them.
   for (const localImage of existing?.images ?? []) {
-    if (
-      !syncedImageIds.has(localImage.id) &&
-      localImage.file !== null &&
-      localImage.uploadedAttachmentId === undefined
-    ) {
+    if (syncedImageIds.has(localImage.id)) continue;
+    if (localImage.file !== null && localImage.uploadedAttachmentId === undefined) {
       images.push(localImage);
+      retainedLocalImageIds.add(localImage.id);
+    } else {
+      uploadIdsToInvalidate.add(localImage.id);
     }
   }
   for (const localFile of existing?.files ?? []) {
-    if (
-      !syncedFileIds.has(localFile.id) &&
-      localFile.file !== null &&
-      localFile.uploadedAttachmentId === undefined
-    ) {
+    if (syncedFileIds.has(localFile.id)) continue;
+    if (localFile.file !== null && localFile.uploadedAttachmentId === undefined) {
       files.push(localFile);
+    } else {
+      uploadIdsToInvalidate.add(localFile.id);
     }
   }
 
@@ -328,7 +377,7 @@ function hydrateWebDraftState(
     files,
     nonPersistedImageIds: existing?.nonPersistedImageIds ?? [],
     persistedAttachments: (existing?.persistedAttachments ?? []).filter((attachment) =>
-      images.some((img) => img.id === attachment.id),
+      retainedLocalImageIds.has(attachment.id),
     ),
     terminalContexts,
     previewAnnotations,
@@ -383,6 +432,9 @@ export function applyRemoteComposerDraftRecordsToWebStore(
 ): void {
   if (records.length === 0) return;
   runWithComposerDraftSyncSuppressed(() => {
+    const uploadIdsToInvalidate = new Set<string>();
+    const freshSessionUpdates: Array<{ readonly key: string; readonly armed: boolean }> = [];
+
     useComposerDraftStore.setState((state) => {
       let draftsByThreadKey = state.draftsByThreadKey;
       let draftThreadsByThreadKey = state.draftThreadsByThreadKey;
@@ -427,7 +479,11 @@ export function applyRemoteComposerDraftRecordsToWebStore(
             ? record.draftKey.slice("new:".length)
             : record.draftKey;
           if (record.deletedAtMs !== null) {
-            if (draftId in draftsByThreadKey) {
+            freshSessionUpdates.push({ key: draftId, armed: false });
+            const existingDraft = draftsByThreadKey[draftId];
+            if (existingDraft !== undefined) {
+              for (const image of existingDraft.images) uploadIdsToInvalidate.add(image.id);
+              for (const file of existingDraft.files) uploadIdsToInvalidate.add(file.id);
               ensureDraftsCopy();
               delete draftsByThreadKey[draftId];
             }
@@ -451,8 +507,16 @@ export function applyRemoteComposerDraftRecordsToWebStore(
           }
 
           const nextSession = hydrateWebDraftSession(record);
-          const nextDraft = hydrateWebDraftState(record, draftsByThreadKey[draftId]);
+          const nextDraft = hydrateWebDraftState(
+            record,
+            draftsByThreadKey[draftId],
+            uploadIdsToInvalidate,
+          );
           if (nextSession === null || nextDraft === null) continue;
+          freshSessionUpdates.push({
+            key: draftId,
+            armed: record.payload?.freshContext === true,
+          });
           if (!Equal.equals(draftThreadsByThreadKey[draftId], nextSession)) {
             ensureSessionsCopy();
             draftThreadsByThreadKey[draftId] = nextSession;
@@ -471,16 +535,30 @@ export function applyRemoteComposerDraftRecordsToWebStore(
 
         const threadKey = scopedThreadKey(scopeThreadRef(record.environmentId, record.threadId));
         if (record.deletedAtMs !== null) {
-          if (threadKey in draftsByThreadKey) {
+          freshSessionUpdates.push({ key: threadKey, armed: false });
+          const existingDraft = draftsByThreadKey[threadKey];
+          if (existingDraft !== undefined) {
+            for (const image of existingDraft.images) uploadIdsToInvalidate.add(image.id);
+            for (const file of existingDraft.files) uploadIdsToInvalidate.add(file.id);
             ensureDraftsCopy();
             delete draftsByThreadKey[threadKey];
           }
           continue;
         }
-        const nextDraft = hydrateWebDraftState(record, draftsByThreadKey[threadKey]);
-        if (nextDraft !== null && !Equal.equals(draftsByThreadKey[threadKey], nextDraft)) {
-          ensureDraftsCopy();
-          draftsByThreadKey[threadKey] = nextDraft;
+        const nextDraft = hydrateWebDraftState(
+          record,
+          draftsByThreadKey[threadKey],
+          uploadIdsToInvalidate,
+        );
+        if (nextDraft !== null) {
+          freshSessionUpdates.push({
+            key: threadKey,
+            armed: record.payload?.freshContext === true,
+          });
+          if (!Equal.equals(draftsByThreadKey[threadKey], nextDraft)) {
+            ensureDraftsCopy();
+            draftsByThreadKey[threadKey] = nextDraft;
+          }
         }
       }
 
@@ -492,6 +570,19 @@ export function applyRemoteComposerDraftRecordsToWebStore(
         promotedDraftRedirects,
       };
     });
+
+    for (const imageId of uploadIdsToInvalidate) {
+      invalidateCachedAttachmentUpload(imageId);
+    }
+    for (const update of freshSessionUpdates) {
+      if (update.armed) {
+        if (readFreshSessionArm(update.key) === undefined) {
+          armFreshSession(update.key);
+        }
+      } else {
+        disarmFreshSession(update.key);
+      }
+    }
   });
 }
 
@@ -764,6 +855,10 @@ export function startComposerDraftSync(): () => void {
   }
 
   const unsubscribeStore = useComposerDraftStore.subscribe(handleLocalWebStoreChange);
+  const unsubscribeFreshSession = appAtomRegistry.subscribe(
+    freshSessionArmsAtom,
+    handleLocalWebStoreChange,
+  );
   const handleVisibility = () => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       coordinator.flushNow();
@@ -781,8 +876,8 @@ export function startComposerDraftSync(): () => void {
 
   return () => {
     unsubscribeStore();
+    unsubscribeFreshSession();
     if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", handleVisibility);
     }
     if (typeof window !== "undefined") {
       window.removeEventListener("beforeunload", handleBeforeUnload);

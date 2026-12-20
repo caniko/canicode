@@ -212,12 +212,23 @@ export function effectiveDraftTimestampMs(
   return Math.max(record.updatedAtMs, record.deletedAtMs ?? 0);
 }
 
-/**
- * Total order over revisions of the same draft key:
- * 1. Higher effective timestamp wins.
- * 2. On equal timestamp, tombstones beat active records so execute/delete never resurrects.
- * 3. Lexicographically greater `originClientId` breaks remaining ties deterministically.
- */
+/** Canonical JSON (sorted keys, `undefined` omitted) for deterministic equal-revision tie-breaking. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? "null" : canonicalJson(item))).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([leftKey], [rightKey]) => (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0));
+  return `{${entries
+    .map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJson(entryValue)}`)
+    .join(",")}}`;
+}
+
+/** Total order over revisions: timestamp > tombstone > originClientId > canonical JSON. */
 export function compareComposerDraftRecords(
   left: SyncedComposerDraftRecord,
   right: SyncedComposerDraftRecord,
@@ -235,7 +246,15 @@ export function compareComposerDraftRecords(
   if (left.originClientId !== right.originClientId) {
     return left.originClientId > right.originClientId ? 1 : -1;
   }
-  return Equal.equals(left, right) ? 0 : 1;
+  if (Equal.equals(left, right)) {
+    return 0;
+  }
+  const leftCanonical = canonicalJson(left);
+  const rightCanonical = canonicalJson(right);
+  if (leftCanonical !== rightCanonical) {
+    return leftCanonical > rightCanonical ? 1 : -1;
+  }
+  return 0;
 }
 
 export function mergeComposerDraftRecord(
