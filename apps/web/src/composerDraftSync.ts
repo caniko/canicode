@@ -74,6 +74,7 @@ import {
   terminalContextDraftFromRecord,
   terminalContextRecord,
 } from "./lib/composerContextRecords";
+import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import { randomUUID } from "./lib/utils";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { readProject, readThreadShell } from "./state/entities";
@@ -379,10 +380,18 @@ function hydrateWebDraftState(
   const threadContexts: ThreadContextRecord[] = [];
   const environmentContexts: EnvironmentContextRecord[] = [];
   let replyTo: ResponseContextRecord | null = null;
-  const reboundContextIds = new Map<string, ComposerContextId>();
-  const registerRebind = (kind: string, fromId: string, toId: ComposerContextId) => {
-    if (fromId !== toId) {
-      reboundContextIds.set(`${kind}:${fromId}`, toId);
+  const reboundContextIds = new Map<
+    string,
+    { readonly kind: "preview-annotation" | null; readonly contextId: ComposerContextId }
+  >();
+  const registerRebind = (
+    kind: string,
+    fromId: string,
+    toId: ComposerContextId,
+    nextKind: "preview-annotation" | null = null,
+  ) => {
+    if (fromId !== toId || nextKind !== null) {
+      reboundContextIds.set(`${kind}:${fromId}`, { kind: nextKind, contextId: toId });
     }
   };
   for (const image of images) {
@@ -415,6 +424,24 @@ function hydrateWebDraftState(
           "preview-annotation",
           known.contextId,
           previewAnnotationContextId(annotation.id),
+        );
+        break;
+      }
+      case "element": {
+        const strippedId = known.contextId.startsWith("element_")
+          ? known.contextId.slice("element_".length)
+          : known.contextId;
+        const annotation = elementContextToPreviewAnnotation(
+          known,
+          strippedId.length > 0 ? strippedId : known.contextId,
+          new Date(record.updatedAtMs).toISOString(),
+        );
+        previewAnnotations.push(annotation);
+        registerRebind(
+          "element",
+          known.contextId,
+          previewAnnotationContextId(annotation.id),
+          "preview-annotation",
         );
         break;
       }
@@ -468,15 +495,14 @@ function hydrateWebDraftState(
     reboundContextIds.size === 0
       ? payload.prompt
       : replaceComposerContextReferences(payload.prompt, (occurrence) => {
-          const nextId = reboundContextIds.get(`${occurrence.kind}:${occurrence.contextId}`);
-          if (nextId === undefined) return occurrence.source;
+          const rebound = reboundContextIds.get(`${occurrence.kind}:${occurrence.contextId}`);
+          if (rebound === undefined) return occurrence.source;
           return formatComposerContextReference({
-            kind: occurrence.kind,
-            contextId: nextId,
+            kind: rebound.kind ?? occurrence.kind,
+            contextId: rebound.contextId,
             label: occurrence.label,
           });
         });
-
   const modelSelectionByProvider: ComposerThreadDraftState["modelSelectionByProvider"] =
     payload.modelSelection !== undefined && payload.modelSelection !== null
       ? { [payload.modelSelection.instanceId]: payload.modelSelection }

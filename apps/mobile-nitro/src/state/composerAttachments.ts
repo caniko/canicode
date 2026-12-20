@@ -556,6 +556,23 @@ export function restoreDraftAttachments(
   ]);
 }
 
+/** Moves draft attachments between keys without deleting their cached files or uploads. */
+export function moveDraftAttachments(
+  fromKey: string,
+  toKey: string,
+  environmentId: EnvironmentId,
+): void {
+  const attachments = readDraftAttachments(fromKey);
+  if (attachments.length === 0) return;
+  const release = holdDraftAttachments(environmentId, attachments);
+  try {
+    restoreDraftAttachments(toKey, environmentId, attachments);
+    setDraft(fromKey, environmentId, EMPTY);
+  } finally {
+    release();
+  }
+}
+
 /** Keeps `attachments`'s uploads alive until `release` without mutating the draft store. */
 export function holdDraftAttachments(
   environmentId: EnvironmentId,

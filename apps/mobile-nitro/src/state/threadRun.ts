@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   makeQueuedRunEditStore,
   makeQueuedRunsAtom,
+  resolveQueuedEditExit,
 } from "@t3tools/client-runtime/queued-run-edit";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -28,6 +29,17 @@ import { msg } from "gt-i18n";
 
 import { m as mNow } from "../i18n/messages.ts";
 import { randomUUID } from "../platform/native.ts";
+import {
+  clearDraftAttachments,
+  moveDraftAttachments,
+  readDraftAttachments,
+} from "./composerAttachments.ts";
+import {
+  clearComposerDraft,
+  queuedEditDraftKey,
+  readComposerDraft,
+  restoreComposerDraft,
+} from "./composerDrafts.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentThreadDetails, threadEnvironment } from "./threads.ts";
 
@@ -152,6 +164,7 @@ export interface QueuedRunEdit {
   readonly messageId: MessageId;
   readonly originalText: string;
   readonly existingAttachments: ReadonlyArray<ChatAttachment>;
+  readonly removedExistingAttachment?: boolean;
   readonly modelSelection: ModelSelection;
   readonly followsThreadSelection: boolean;
 }
@@ -177,6 +190,35 @@ export function useQueuedRunEditSaving(ref: ThreadRef): boolean {
   return useAtomValue(savingAtomFamily(threadKey(ref)));
 }
 
+export function recoverQueuedRunEdit(
+  ref: ThreadRef,
+  edit: QueuedRunEdit,
+): "kept" | "discarded" | "clean" {
+  const editKey = queuedEditDraftKey(ref);
+  const dstKey = threadKey(ref);
+  const editDraft = readComposerDraft(editKey);
+  const editAttachments = readDraftAttachments(editKey);
+  const threadDraft = readComposerDraft(dstKey);
+  const threadAttachments = readDraftAttachments(dstKey);
+  const editRestorable = editDraft.text.trim().length > 0 || editAttachments.length > 0;
+  const recovery = resolveQueuedEditExit({
+    editChanged:
+      editDraft.text.trim() !== edit.originalText.trim() ||
+      editAttachments.length > 0 ||
+      edit.removedExistingAttachment === true,
+    threadDraftEmpty:
+      editRestorable && threadDraft.text.trim().length === 0 && threadAttachments.length === 0,
+  });
+  if (recovery === "kept") {
+    restoreComposerDraft(dstKey, editDraft.text, editDraft.records);
+    moveDraftAttachments(editKey, dstKey, ref.environmentId);
+  } else {
+    clearDraftAttachments(editKey, ref.environmentId);
+  }
+  clearComposerDraft(editKey);
+  return recovery;
+}
+
 /** Opens a queued message in the composer; the edit ends by itself if the run starts. */
 export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
   queuedRunEdits.begin(threadKey(ref), edit, {
@@ -188,7 +230,9 @@ export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
         (get) => get(environmentThreadDetails.quietThreadAtom(ref))?.projection.runs ?? null,
       ),
     }),
-    onRunLeftQueue: () => {},
+    onRunLeftQueue: (_key, leavingEdit) => {
+      recoverQueuedRunEdit(ref, leavingEdit);
+    },
   });
 }
 
@@ -200,6 +244,7 @@ export function endQueuedRunEdit(ref: ThreadRef) {
 export function removeQueuedRunEditAttachment(ref: ThreadRef, attachmentId: string) {
   queuedRunEdits.update(threadKey(ref), (edit) => ({
     ...edit,
+    removedExistingAttachment: true,
     existingAttachments: edit.existingAttachments.filter(
       (attachment) => attachment.id !== attachmentId,
     ),

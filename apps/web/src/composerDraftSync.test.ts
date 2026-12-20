@@ -8,6 +8,7 @@ import {
   newThreadDraftKey,
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -821,5 +822,78 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
     } finally {
       readThreadShellSpy.mockRestore();
     }
+  });
+
+  it("preserves element context records as preview annotations and rewrites references on web hydration", () => {
+    const threadRef = scopeThreadRef(envLaptop, threadA);
+    const threadKey = scopedThreadKey(threadRef);
+    const elementContextId = ComposerContextId.make("element_el-42");
+    const elementRef = formatComposerContextReference({
+      kind: "element",
+      contextId: elementContextId,
+      label: "<button>",
+    });
+    const record: SyncedComposerDraftRecord = {
+      draftKey: existingThreadDraftKey(envLaptop, threadA),
+      kind: "thread",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 5_000,
+      originClientId: "mobile:1",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: {
+        kind: "thread",
+        threadTarget: { environmentId: envLaptop, threadId: threadA },
+        prompt: `Inspect ${elementRef}`,
+        attachments: [],
+        context: {
+          version: 1,
+          records: [
+            {
+              version: 1,
+              label: "<button>",
+              kind: "element",
+              contextId: elementContextId,
+              pageUrl: "http://localhost:3000",
+              pageTitle: "Home",
+              tagName: "button",
+              selector: "button.cta",
+              htmlPreview: "<button class='cta'>Save</button>",
+              componentName: "SaveButton",
+              source: null,
+              styles: "color: red;",
+            },
+          ],
+        },
+      },
+    };
+
+    applyRemoteComposerDraftRecordsToWebStore([record]);
+
+    const draft = useComposerDraftStore.getState().draftsByThreadKey[threadKey];
+    expect(draft?.previewAnnotations).toHaveLength(1);
+    expect(draft?.previewAnnotations[0]).toMatchObject({
+      id: "el-42",
+      pageUrl: "http://localhost:3000",
+      elements: [
+        expect.objectContaining({
+          element: expect.objectContaining({
+            tagName: "button",
+            selector: "button.cta",
+            componentName: "SaveButton",
+          }),
+        }),
+      ],
+    });
+    expect(draft?.prompt).toContain("t3-context://v1/preview-annotation/preview-annotation_el-42");
+
+    const serialized = snapshotWebStoreDrafts().get(threadKey);
+    expect(serialized?.payload.context?.records).toEqual([
+      expect.objectContaining({
+        kind: "preview-annotation",
+        pageUrl: "http://localhost:3000",
+      }),
+    ]);
   });
 });
