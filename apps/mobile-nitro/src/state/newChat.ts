@@ -1,3 +1,4 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -25,6 +26,7 @@ import { armLiveActivityForLocalWork } from "../features/notifications/pushRegis
 import { m as mNow } from "../i18n/messages.ts";
 import { randomUUID } from "../platform/native.ts";
 import type { DraftAttachment } from "./composerAttachments.ts";
+import { readComposerDraft, runWithNitroComposerDraftSyncSuppressed } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -75,7 +77,8 @@ type NewChatExecutedListener = (input: {
   readonly draftId: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-}) => void;
+  readonly expectedMaxUpdatedAtMs?: number;
+}) => boolean | void;
 const newChatExecutedListeners = new Set<NewChatExecutedListener>();
 
 export function onNewChatExecuted(listener: NewChatExecutedListener): () => void {
@@ -282,14 +285,23 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
-  const chips = takeReviewComments({ environmentId, threadId: draft.threadId }, text);
+  const chips = runWithNitroComposerDraftSyncSuppressed(() =>
+    takeReviewComments({ environmentId, threadId: draft.threadId }, text),
+  );
   const records = [...(input.mentions?.records ?? []), ...(chips.context?.records ?? [])];
   const title = deriveThreadTitleSeed(
     {
       text,
       attachments: input.attachments.map((attachment) => ({
-        type: attachment.kind === "image" ? "image" : "file",
-        name: attachment.name,
+        type:
+          attachment.normalizedUpload?.environmentId === environmentId ||
+          attachment.kind === "image"
+            ? "image"
+            : "file",
+        name:
+          attachment.normalizedUpload?.environmentId === environmentId
+            ? attachment.normalizedUpload.descriptor.name
+            : attachment.name,
       })),
     },
     mNow,
@@ -336,12 +348,36 @@ export async function startNewChat(input: {
     }
   }
   const executedDraftId = draft.draftId ?? draft.threadId;
-  for (const listener of newChatExecutedListeners) {
-    listener({ draftId: executedDraftId, environmentId, threadId: draft.threadId });
-  }
-  appAtomRegistry.set(
-    newChatDraftAtom,
-    readPreferences().useLastProjectForNewThreads ? freshDraft(draft) : freshDraft(),
+  const expectedMaxUpdatedAtMs = input.consumedDraft?.maxUpdatedAtMs;
+  const localDraft = readComposerDraft(
+    scopedThreadKey(scopeThreadRef(environmentId, draft.threadId)),
   );
+  let preservedNewerDraft =
+    expectedMaxUpdatedAtMs !== undefined &&
+    (localDraft.syncUpdatedAtMs ?? 0) > expectedMaxUpdatedAtMs;
+  for (const listener of newChatExecutedListeners) {
+    if (
+      listener({
+        draftId: executedDraftId,
+        environmentId,
+        threadId: draft.threadId,
+        ...(expectedMaxUpdatedAtMs !== undefined ? { expectedMaxUpdatedAtMs } : {}),
+      }) === false
+    ) {
+      preservedNewerDraft = true;
+    }
+  }
+  const currentActiveDraft = appAtomRegistry.get(newChatDraftAtom);
+  const stillSameActiveDraft =
+    currentActiveDraft !== null &&
+    (currentActiveDraft.draftId ?? currentActiveDraft.threadId) === executedDraftId;
+  if (!preservedNewerDraft && stillSameActiveDraft) {
+    runWithNitroComposerDraftSyncSuppressed(() => {
+      appAtomRegistry.set(
+        newChatDraftAtom,
+        readPreferences().useLastProjectForNewThreads ? freshDraft(draft) : freshDraft(),
+      );
+    });
+  }
   return { failure: null, queued: outcome._tag === "Queued" };
 }

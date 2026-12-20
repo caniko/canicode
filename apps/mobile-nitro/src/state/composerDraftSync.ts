@@ -204,16 +204,22 @@ function mergeRemoteNitroAttachments(
         });
       }
     }
+    const preserveLocalFile = localMatchesIncoming && local.path !== "";
+    const effectiveName = attachment.uploadedDescriptor?.name ?? attachment.name;
+    const effectiveMimeType = attachment.uploadedDescriptor?.mimeType ?? attachment.mimeType;
+    const effectiveSizeBytes = attachment.uploadedDescriptor?.sizeBytes ?? attachment.sizeBytes;
+    const effectiveKind =
+      attachment.type === "image" || attachment.uploadedDescriptor !== undefined ? "image" : "file";
     merged.push({
       id: attachment.id,
-      kind: attachment.type === "image" ? "image" : "file",
-      path: localMatchesIncoming ? local.path : "",
-      name: attachment.name,
-      mimeType: attachment.mimeType,
-      sizeBytes: attachment.sizeBytes,
-      width: localMatchesIncoming ? local.width : 0,
-      height: localMatchesIncoming ? local.height : 0,
-      thumbnailPath: localMatchesIncoming ? local.thumbnailPath : "",
+      kind: preserveLocalFile ? local.kind : effectiveKind,
+      path: preserveLocalFile ? local.path : "",
+      name: preserveLocalFile ? local.name : effectiveName,
+      mimeType: preserveLocalFile ? local.mimeType : effectiveMimeType,
+      sizeBytes: preserveLocalFile ? local.sizeBytes : effectiveSizeBytes,
+      width: preserveLocalFile ? local.width : 0,
+      height: preserveLocalFile ? local.height : 0,
+      thumbnailPath: preserveLocalFile ? local.thumbnailPath : "",
       uploadedAttachmentId: incomingUploadId,
       uploadEnvironmentId: attachment.environmentId,
       ...(attachment.source !== undefined
@@ -280,18 +286,20 @@ function serializeNitroAttachments(
     ) {
       continue;
     }
+    const normalizedDescriptor =
+      attachment.normalizedUpload?.environmentId === attachment.uploadEnvironmentId
+        ? attachment.normalizedUpload.descriptor
+        : undefined;
     result.push({
       id: attachment.id,
-      type: attachment.kind === "image" ? "image" : "file",
-      name: attachment.name,
-      mimeType: attachment.mimeType,
-      sizeBytes: attachment.sizeBytes,
-      attachmentId: attachment.uploadedAttachmentId,
+      type: normalizedDescriptor !== undefined || attachment.kind === "image" ? "image" : "file",
+      name: normalizedDescriptor?.name ?? attachment.name,
+      mimeType: normalizedDescriptor?.mimeType ?? attachment.mimeType,
+      sizeBytes: normalizedDescriptor?.sizeBytes ?? attachment.sizeBytes,
+      attachmentId: normalizedDescriptor?.id ?? attachment.uploadedAttachmentId,
       environmentId: attachment.uploadEnvironmentId,
       ...(attachment.source !== undefined ? { source: attachment.source } : {}),
-      ...(attachment.normalizedUpload !== undefined
-        ? { uploadedDescriptor: attachment.normalizedUpload.descriptor }
-        : {}),
+      ...(normalizedDescriptor !== undefined ? { uploadedDescriptor: normalizedDescriptor } : {}),
     });
   }
   return result;
@@ -1280,21 +1288,59 @@ export function startComposerDraftSync(): () => void {
     pendingReviewCommentsRevisionAtom,
     handleLocalNitroChange,
   );
-  const unsubscribeExecuted = onNewChatExecuted(({ draftId, environmentId, threadId }) => {
-    const draftKey = newThreadDraftKey(draftId);
-    knownActiveByDraftKey.delete(draftKey);
-    if (syncedNewDraftsById.delete(draftId)) {
-      publishSyncedNewDraftsAtom();
-    }
-    coordinator.publishLocalTombstone({
-      draftKey,
-      kind: "new",
-      environmentId,
-      threadId,
-      reason: "executed",
-      promotedTo: { environmentId, threadId },
-    });
-  });
+  const unsubscribeExecuted = onNewChatExecuted(
+    ({ draftId, environmentId, threadId, expectedMaxUpdatedAtMs }) => {
+      const draftKey = newThreadDraftKey(draftId);
+      const prev = knownActiveByDraftKey.get(draftKey);
+      const existing = coordinator.engine.getRecord(draftKey);
+      const syncedNew = syncedNewDraftsById.get(draftId);
+      const drafts = appAtomRegistry.get(composerDraftsAtom).drafts;
+      const localKey = scopedThreadKey(scopeThreadRef(environmentId, threadId));
+      const localDraft = drafts[localKey];
+      const syncedKey =
+        syncedNew !== undefined
+          ? scopedThreadKey(scopeThreadRef(syncedNew.environmentId, syncedNew.threadId))
+          : undefined;
+      const syncedLocalDraft = syncedKey !== undefined ? drafts[syncedKey] : undefined;
+      const currentActiveUpdatedAtMs = Math.max(
+        existing !== undefined && existing.deletedAtMs === null ? existing.updatedAtMs : 0,
+        prev?.syncUpdatedAtMs ?? 0,
+        syncedNew?.syncUpdatedAtMs ?? 0,
+        localDraft?.syncUpdatedAtMs ?? 0,
+        syncedLocalDraft?.syncUpdatedAtMs ?? 0,
+      );
+      if (
+        expectedMaxUpdatedAtMs !== undefined &&
+        currentActiveUpdatedAtMs > expectedMaxUpdatedAtMs
+      ) {
+        return false;
+      }
+      knownActiveByDraftKey.delete(draftKey);
+      if (syncedNewDraftsById.delete(draftId)) {
+        publishSyncedNewDraftsAtom();
+      }
+      runWithNitroComposerDraftSyncSuppressed(() => {
+        applyRemoteComposerDraft(localKey, null);
+      });
+      if (
+        !(
+          existing !== undefined &&
+          existing.deletedAtMs !== null &&
+          existing.deletedReason === "executed"
+        )
+      ) {
+        coordinator.publishLocalTombstone({
+          draftKey,
+          kind: "new",
+          environmentId,
+          threadId,
+          reason: "executed",
+          promotedTo: { environmentId, threadId },
+        });
+      }
+      return true;
+    },
+  );
   const unsubscribeAppState = onAppStateChange((state) => {
     if (state === "background" || state === "inactive") {
       coordinator.flushNow();

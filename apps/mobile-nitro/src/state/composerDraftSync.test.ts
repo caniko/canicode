@@ -1,20 +1,61 @@
 import {
+  type ComposerDraftsSyncInput,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   type ServerConfig,
+  type SyncedComposerDraftKey,
   type SyncedComposerDraftRecord,
   ThreadId,
   existingThreadDraftKey,
   newThreadDraftKey,
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { Atom } from "effect/reactivity";
+import type { EnvironmentComposerDraftsState } from "@t3tools/client-runtime/state/composer-draft-sync";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { AsyncResult, type Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mockNitroState = vi.hoisted(() => ({
   serverConfigAtom: null as unknown as Atom.Writable<ServerConfig | null>,
+  catalogValueAtom: null as unknown as Atom.Writable<{
+    readonly entries: ReadonlyMap<EnvironmentId, unknown>;
+  }>,
+  catalogStateAtom: null as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<{ readonly phase: string }, unknown>
+  >,
+  serverConfigsAtom: null as unknown as Atom.Writable<ReadonlyMap<EnvironmentId, ServerConfig>>,
+  draftsLiveAtom: null as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>
+  >,
+  projectAtom: null as unknown as Atom.Writable<EnvironmentProject | null>,
+  sessionStateAtom: null as unknown as Atom.Writable<unknown>,
+  syncCalls: [] as Array<{
+    readonly environmentId: EnvironmentId;
+    readonly input: ComposerDraftsSyncInput;
+  }>,
 }));
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>();
+  return {
+    ...actual,
+    runAtomCommand: async (
+      _registry: unknown,
+      _command: unknown,
+      args: { readonly environmentId: EnvironmentId; readonly input: ComposerDraftsSyncInput },
+    ) => {
+      mockNitroState.syncCalls.push(args);
+      return {
+        _tag: "Success" as const,
+        value: {
+          appliedKeys: args.input.records.map((record) => record.draftKey),
+          records: args.input.records,
+        },
+      };
+    },
+  };
+});
 vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
 vi.mock("nitro-core", () => ({}));
 vi.mock("./preferences.ts", () => ({
@@ -43,7 +84,9 @@ vi.mock("./threads.ts", async () => {
     ) => {
       appAtomRegistry.set(composerSettingsAtom(ref), settings);
     },
-    environmentProjects: {},
+    environmentProjects: {
+      projectAtom: () => mockNitroState.projectAtom,
+    },
   };
 });
 vi.mock("./threadOutbox.ts", () => ({ enqueueNewChat: vi.fn() }));
@@ -57,24 +100,57 @@ vi.mock("../platform/native.ts", () => ({
   t3Platform: () => ({
     readCacheFile: async () => undefined,
     writeCacheFile: async () => undefined,
+    setAppStateListener: vi.fn(),
   }),
 }));
-vi.mock("./environmentCatalog.ts", () => ({ environmentCatalog: {} }));
+vi.mock("./environmentCatalog.ts", async () => {
+  const { AsyncResult: Result, Atom: ReactivityAtom } = await import("effect/reactivity");
+  mockNitroState.catalogValueAtom = ReactivityAtom.make<{
+    readonly entries: ReadonlyMap<EnvironmentId, unknown>;
+  }>({ entries: new Map() }).pipe(ReactivityAtom.keepAlive);
+  mockNitroState.catalogStateAtom = ReactivityAtom.make<
+    AsyncResult.AsyncResult<{ readonly phase: string }, unknown>
+  >(Result.success({ phase: "disconnected" })).pipe(ReactivityAtom.keepAlive);
+  return {
+    environmentCatalog: {
+      catalogValueAtom: mockNitroState.catalogValueAtom,
+      stateAtom: () => mockNitroState.catalogStateAtom,
+    },
+  };
+});
 vi.mock("./server.ts", async () => {
-  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  const { AsyncResult: Result, Atom: ReactivityAtom } = await import("effect/reactivity");
   mockNitroState.serverConfigAtom = ReactivityAtom.make<ServerConfig | null>(null).pipe(
     ReactivityAtom.keepAlive,
   );
+  mockNitroState.draftsLiveAtom = ReactivityAtom.make<
+    AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>
+  >(Result.success({ initialized: false, revision: 0, records: new Map() })).pipe(
+    ReactivityAtom.keepAlive,
+  );
+  mockNitroState.sessionStateAtom = ReactivityAtom.make<unknown>({}).pipe(ReactivityAtom.keepAlive);
+  mockNitroState.projectAtom = ReactivityAtom.make<EnvironmentProject | null>(null).pipe(
+    ReactivityAtom.keepAlive,
+  );
   return {
-    environmentSession: {},
+    environmentSession: {
+      sessionStateAtom: () => mockNitroState.sessionStateAtom,
+    },
     serverEnvironment: {
       configValueAtom: () => mockNitroState.serverConfigAtom,
+      composerDraftsLive: () => mockNitroState.draftsLiveAtom,
+      syncComposerDrafts: {},
     },
-    sessionHasScope: () => false,
+    sessionHasScope: () => true,
   };
 });
-vi.mock("./threadList.ts", () => ({ environmentServerConfigsAtom: {} }));
-
+vi.mock("./threadList.ts", async () => {
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  mockNitroState.serverConfigsAtom = ReactivityAtom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
+    new Map(),
+  ).pipe(ReactivityAtom.keepAlive);
+  return { environmentServerConfigsAtom: mockNitroState.serverConfigsAtom };
+});
 import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
 import {
   clearComposerDraft,
@@ -89,15 +165,17 @@ import {
   hydratePersistedNitroSyncPayloads,
   openSyncedNewChatDraft,
   snapshotNitroDrafts,
+  startComposerDraftSync,
   syncedNewChatDraftsAtom,
 } from "./composerDraftSync.ts";
-import { newChatDraftAtom } from "./newChat.ts";
+import { newChatDraftAtom, startNewChat } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
 import {
   addReviewComment,
   pendingReviewCommentsAtom,
   setRemoteReviewComments,
 } from "./reviewComments.ts";
+import { enqueueNewChat } from "./threadOutbox.ts";
 import { composerSettingsAtom } from "./threads.ts";
 const envLaptop = EnvironmentId.make("env-laptop");
 const projectA = ProjectId.make("proj-a");
@@ -109,6 +187,19 @@ beforeEach(() => {
   appAtomRegistry.set(newChatDraftAtom, null);
   appAtomRegistry.set(syncedNewChatDraftsAtom, []);
   appAtomRegistry.set(mockNitroState.serverConfigAtom, null);
+  appAtomRegistry.set(mockNitroState.catalogValueAtom, { entries: new Map() });
+  appAtomRegistry.set(
+    mockNitroState.catalogStateAtom,
+    AsyncResult.success({ phase: "disconnected" }),
+  );
+  appAtomRegistry.set(mockNitroState.serverConfigsAtom, new Map());
+  appAtomRegistry.set(
+    mockNitroState.draftsLiveAtom,
+    AsyncResult.success({ initialized: false, revision: 0, records: new Map() }),
+  );
+  appAtomRegistry.set(mockNitroState.projectAtom, null);
+  mockNitroState.syncCalls.length = 0;
+  vi.mocked(enqueueNewChat).mockReset();
   setRemoteReviewComments({ environmentId: envLaptop, threadId: threadA }, []);
 });
 describe("mobile-nitro composer draft sync", () => {
@@ -796,5 +887,301 @@ describe("mobile-nitro composer draft sync", () => {
       },
     ]);
     expect(appAtomRegistry.get(pendingReviewCommentsAtom(threadRef))).toEqual([]);
+  });
+
+  it("serializes normalized Android JXL uploads as image attachments and preserves local file metadata on round-trip", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const draftKey = existingThreadDraftKey(envLaptop, threadA);
+    const normalizedDescriptor = {
+      type: "image" as const,
+      id: "att-normalized-png",
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 9876,
+    };
+    appAtomRegistry.set(composerDraftAttachmentsAtom, {
+      [threadKey]: {
+        environmentId: envLaptop,
+        attachments: [
+          {
+            id: "local-jxl-1",
+            kind: "file",
+            path: "/cache/photo.jxl",
+            name: "photo.jxl",
+            mimeType: "image/jxl",
+            sizeBytes: 5120,
+            width: 0,
+            height: 0,
+            thumbnailPath: "",
+            uploadedAttachmentId: normalizedDescriptor.id,
+            uploadEnvironmentId: envLaptop,
+            normalizedUpload: {
+              environmentId: envLaptop,
+              descriptor: normalizedDescriptor,
+            },
+          },
+        ],
+      },
+    });
+
+    const serialized = snapshotNitroDrafts().get(draftKey)?.payload.attachments;
+    expect(serialized).toEqual([
+      {
+        id: "local-jxl-1",
+        type: "image",
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 9876,
+        attachmentId: "att-normalized-png",
+        environmentId: envLaptop,
+        uploadedDescriptor: normalizedDescriptor,
+      },
+    ]);
+
+    // Round-tripping a remote text edit back to the originating Nitro device keeps the local JXL file intact.
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey,
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 9_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "Edited on web",
+          attachments: serialized!,
+        },
+      },
+    ]);
+
+    const retainedLocal = appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]
+      ?.attachments[0];
+    expect(retainedLocal).toMatchObject({
+      id: "local-jxl-1",
+      kind: "file",
+      path: "/cache/photo.jxl",
+      name: "photo.jxl",
+      mimeType: "image/jxl",
+      sizeBytes: 5120,
+      uploadedAttachmentId: "att-normalized-png",
+      normalizedUpload: {
+        environmentId: envLaptop,
+        descriptor: normalizedDescriptor,
+      },
+    });
+
+    // Hydrating the same record on another Nitro device without the local file yields a remote image attachment.
+    appAtomRegistry.set(composerDraftAttachmentsAtom, {});
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey,
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 9_001,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "Opened on second Nitro device",
+          attachments: serialized!,
+        },
+      },
+    ]);
+    const hydratedRemote = appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]
+      ?.attachments[0];
+    expect(hydratedRemote).toMatchObject({
+      id: "local-jxl-1",
+      kind: "image",
+      path: "",
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 9876,
+      uploadedAttachmentId: "att-normalized-png",
+      normalizedUpload: {
+        environmentId: envLaptop,
+        descriptor: normalizedDescriptor,
+      },
+    });
+  });
+
+  it("preserves newer synchronized new-chat revisions arriving while startNewChat awaits enqueueNewChat", async () => {
+    const serverConfig = {
+      environment: {
+        environmentId: envLaptop,
+        capabilities: { composerDraftSync: true },
+      },
+      settings: DEFAULT_SERVER_SETTINGS,
+    } as unknown as ServerConfig;
+    const project = {
+      id: projectA,
+      environmentId: envLaptop,
+      title: "Project A",
+      workspaceRoot: "/repo",
+    } as unknown as EnvironmentProject;
+    const draftId = "draft-race-1";
+    const draftKey = newThreadDraftKey(draftId);
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const baseTarget = {
+      draftId,
+      threadId: threadA,
+      environmentId: envLaptop,
+      projectId: projectA,
+      createdAt: "2026-12-20T00:00:00.000Z",
+      envMode: "local" as const,
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: false,
+    };
+    const v1Record: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 1_000,
+      originClientId: "web:1",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: {
+        kind: "new",
+        newTarget: baseTarget,
+        prompt: "Initial prompt",
+        attachments: [],
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.3-codex" },
+      },
+    };
+    const v2Record: SyncedComposerDraftRecord = {
+      ...v1Record,
+      updatedAtMs: 2_000,
+      originClientId: "web:2",
+      payload: {
+        ...v1Record.payload!,
+        prompt: "Newer prompt from web",
+      },
+    };
+
+    appAtomRegistry.set(mockNitroState.serverConfigAtom, serverConfig);
+    appAtomRegistry.set(mockNitroState.serverConfigsAtom, new Map([[envLaptop, serverConfig]]));
+    appAtomRegistry.set(mockNitroState.catalogValueAtom, { entries: new Map([[envLaptop, {}]]) });
+    appAtomRegistry.set(
+      mockNitroState.catalogStateAtom,
+      AsyncResult.success({ phase: "connected" }),
+    );
+    appAtomRegistry.set(mockNitroState.projectAtom, project);
+    appAtomRegistry.set(
+      mockNitroState.draftsLiveAtom,
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>([[draftKey, v1Record]]),
+      }),
+    );
+
+    const stop = startComposerDraftSync();
+    try {
+      await vi.waitFor(() => {
+        expect(
+          appAtomRegistry.get(syncedNewChatDraftsAtom).find((entry) => entry.draftId === draftId),
+        ).toBeDefined();
+      });
+      const syncedV1 = appAtomRegistry
+        .get(syncedNewChatDraftsAtom)
+        .find((entry) => entry.draftId === draftId)!;
+      openSyncedNewChatDraft(syncedV1);
+      const activeDraft = appAtomRegistry.get(newChatDraftAtom)!;
+
+      let resolveEnqueue!: (value: { readonly _tag: "Delivered" }) => void;
+      vi.mocked(enqueueNewChat).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveEnqueue = resolve;
+          }),
+      );
+
+      const sendPromise = startNewChat({
+        draft: activeDraft,
+        text: "Initial prompt",
+        attachments: [],
+        currentBranch: "main",
+        isGitRepo: true,
+        tracksGitRepositories: false,
+        consumedDraft: { draftKey, maxUpdatedAtMs: 1_000 },
+      });
+
+      // Another device updates the draft while enqueueNewChat is in flight.
+      appAtomRegistry.set(
+        mockNitroState.draftsLiveAtom,
+        AsyncResult.success({
+          initialized: true,
+          revision: 2,
+          records: new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>([
+            [draftKey, v2Record],
+          ]),
+        }),
+      );
+
+      resolveEnqueue({ _tag: "Delivered" });
+      expect(await sendPromise).toEqual({ failure: null, queued: false });
+
+      expect(
+        appAtomRegistry.get(syncedNewChatDraftsAtom).find((entry) => entry.draftId === draftId),
+      ).toMatchObject({
+        draftId,
+        prompt: "Newer prompt from web",
+        syncUpdatedAtMs: 2_000,
+      });
+      expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
+        draftId,
+        threadId: threadA,
+      });
+      expect(appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]).toMatchObject({
+        text: "Newer prompt from web",
+        syncUpdatedAtMs: 2_000,
+      });
+      const tombstonesSent = mockNitroState.syncCalls.flatMap((call) =>
+        call.input.records.filter(
+          (record) => record.draftKey === draftKey && record.deletedAtMs !== null,
+        ),
+      );
+      expect(tombstonesSent).toHaveLength(0);
+
+      // Sending again at the latest revision consumes the draft and resets the active composer.
+      vi.mocked(enqueueNewChat).mockResolvedValueOnce({ _tag: "Delivered" });
+      const latestDraft = appAtomRegistry.get(newChatDraftAtom)!;
+      expect(
+        await startNewChat({
+          draft: latestDraft,
+          text: "Newer prompt from web",
+          attachments: [],
+          currentBranch: "main",
+          isGitRepo: true,
+          tracksGitRepositories: false,
+          consumedDraft: { draftKey, maxUpdatedAtMs: 2_000 },
+        }),
+      ).toEqual({ failure: null, queued: false });
+
+      expect(
+        appAtomRegistry.get(syncedNewChatDraftsAtom).find((entry) => entry.draftId === draftId),
+      ).toBeUndefined();
+      expect(appAtomRegistry.get(newChatDraftAtom)?.draftId).not.toBe(draftId);
+      const executedTombstones = mockNitroState.syncCalls.flatMap((call) =>
+        call.input.records.filter(
+          (record) => record.draftKey === draftKey && record.deletedReason === "executed",
+        ),
+      );
+      expect(executedTombstones).toHaveLength(1);
+      expect(executedTombstones[0]?.promotedTo).toEqual({
+        environmentId: envLaptop,
+        threadId: threadA,
+      });
+    } finally {
+      stop();
+    }
   });
 });
