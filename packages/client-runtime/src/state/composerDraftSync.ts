@@ -1,6 +1,7 @@
 // @effect-diagnostics globalDate:off globalTimers:off -- sync coordinator runs outside an Effect runtime
 import {
   COMPOSER_DRAFT_SYNC_BATCH_LIMIT,
+  MAX_SYNCED_COMPOSER_DRAFT_PAYLOAD_BYTES,
   type ComposerDraftsStreamEvent,
   type ComposerDraftsSyncInput,
   type ComposerDraftsSyncResult,
@@ -19,6 +20,20 @@ import {
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+
+const textEncoder = new TextEncoder();
+
+function isWithinPayloadLimit(record: SyncedComposerDraftRecord): boolean {
+  if (record.payload === null) return true;
+  try {
+    return (
+      textEncoder.encode(JSON.stringify(record.payload)).byteLength <=
+      MAX_SYNCED_COMPOSER_DRAFT_PAYLOAD_BYTES
+    );
+  } catch {
+    return false;
+  }
+}
 
 export interface EnvironmentComposerDraftsState {
   readonly initialized: boolean;
@@ -148,8 +163,12 @@ export class ComposerDraftSyncEngine {
       const { winner, changed } = mergeComposerDraftRecord(existing, record);
       if (changed) {
         this.recordsByKey.set(winner.draftKey, winner);
-        this.dirtyKeys.add(winner.draftKey);
-        hasPendingOutbound = true;
+        if (isWithinPayloadLimit(winner)) {
+          this.dirtyKeys.add(winner.draftKey);
+          hasPendingOutbound = true;
+        } else {
+          this.dirtyKeys.delete(winner.draftKey);
+        }
         if (
           existing !== undefined &&
           existing.deletedAtMs === null &&
@@ -180,7 +199,11 @@ export class ComposerDraftSyncEngine {
       payload: input.payload,
     };
     this.recordsByKey.set(record.draftKey, record);
-    this.dirtyKeys.add(record.draftKey);
+    if (isWithinPayloadLimit(record)) {
+      this.dirtyKeys.add(record.draftKey);
+    } else {
+      this.dirtyKeys.delete(record.draftKey);
+    }
     return record;
   }
 
@@ -245,6 +268,7 @@ export class ComposerDraftSyncEngine {
 
     const outboundByEnv = new Map<EnvironmentId, SyncedComposerDraftRecord[]>();
     const enqueue = (targetEnv: EnvironmentId, record: SyncedComposerDraftRecord) => {
+      if (!isWithinPayloadLimit(record)) return;
       const list = outboundByEnv.get(targetEnv) ?? [];
       list.push(record);
       outboundByEnv.set(targetEnv, list);
@@ -291,7 +315,7 @@ export class ComposerDraftSyncEngine {
       const records: SyncedComposerDraftRecord[] = [];
       for (const key of keys) {
         const record = this.recordsByKey.get(key);
-        if (record === undefined) continue;
+        if (record === undefined || !isWithinPayloadLimit(record)) continue;
         if (strictlyDominates(record, envKnown?.get(key))) {
           records.push(record);
         }
@@ -311,7 +335,7 @@ export class ComposerDraftSyncEngine {
     let requeued = false;
     for (const record of records) {
       const current = this.recordsByKey.get(record.draftKey);
-      if (current === undefined) continue;
+      if (current === undefined || !isWithinPayloadLimit(current)) continue;
       if (strictlyDominates(current, envKnown?.get(record.draftKey))) {
         this.dirtyKeys.add(record.draftKey);
         requeued = true;
@@ -357,7 +381,7 @@ export class ComposerDraftSyncEngine {
     const outboundByEnv = new Map<EnvironmentId, SyncedComposerDraftRecord[]>();
     for (const key of newlyWonKeys) {
       const record = this.recordsByKey.get(key);
-      if (record === undefined) continue;
+      if (record === undefined || !isWithinPayloadLimit(record)) continue;
       for (const otherEnv of operableEnvs) {
         if (otherEnv === envId) continue;
         const otherKnown = this.knownByEnv.get(otherEnv);

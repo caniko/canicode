@@ -13,7 +13,7 @@ import {
   type SyncedComposerDraftPayload,
   SyncedComposerDraftRecord,
   type SyncedNewThreadDraftTarget,
-  type ThreadId,
+  ThreadId,
   existingThreadDraftKey,
   newThreadDraftKey,
 } from "@t3tools/contracts";
@@ -85,30 +85,50 @@ export const syncedNewChatDraftsAtom = Atom.make<ReadonlyArray<SyncedNewChatDraf
   Atom.withLabel("nitro:synced-new-chat-drafts"),
 );
 
-function toNitroDraftAttachments(
+function mergeRemoteNitroAttachments(
+  key: string,
   attachments: ReadonlyArray<SyncedComposerDraftAttachment>,
 ): ReadonlyArray<DraftAttachment> {
-  return attachments.map((attachment) => ({
-    id: attachment.id,
-    kind: attachment.type === "image" ? "image" : "file",
-    path: "",
-    name: attachment.name,
-    mimeType: attachment.mimeType,
-    sizeBytes: attachment.sizeBytes,
-    width: 0,
-    height: 0,
-    thumbnailPath: "",
-    uploadedAttachmentId: attachment.attachmentId,
-    uploadEnvironmentId: attachment.environmentId,
-    ...(attachment.uploadedDescriptor !== undefined
-      ? {
-          normalizedUpload: {
-            environmentId: attachment.environmentId,
-            descriptor: attachment.uploadedDescriptor,
-          },
-        }
-      : {}),
-  }));
+  const existing = appAtomRegistry.get(composerDraftAttachmentsAtom)[key]?.attachments ?? [];
+  const existingById = new Map(existing.map((attachment) => [attachment.id, attachment] as const));
+  const syncedIds = new Set<string>();
+  const merged: DraftAttachment[] = [];
+
+  for (const attachment of attachments) {
+    syncedIds.add(attachment.id);
+    const local = existingById.get(attachment.id);
+    merged.push({
+      id: attachment.id,
+      kind: attachment.type === "image" ? "image" : "file",
+      path: local?.path ?? "",
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+      width: local?.width ?? 0,
+      height: local?.height ?? 0,
+      thumbnailPath: local?.thumbnailPath ?? "",
+      uploadedAttachmentId: attachment.attachmentId,
+      uploadEnvironmentId: attachment.environmentId,
+      ...(attachment.uploadedDescriptor !== undefined
+        ? {
+            normalizedUpload: {
+              environmentId: attachment.environmentId,
+              descriptor: attachment.uploadedDescriptor,
+            },
+          }
+        : local?.normalizedUpload !== undefined
+          ? { normalizedUpload: local.normalizedUpload }
+          : {}),
+    });
+  }
+
+  // Retain local uploads that have not completed yet so remote text edits do not cancel them.
+  for (const local of existing) {
+    if (!syncedIds.has(local.id) && local.path !== "" && local.uploadedAttachmentId === undefined) {
+      merged.push(local);
+    }
+  }
+  return merged;
 }
 
 function serializeNitroAttachments(
@@ -231,7 +251,7 @@ export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
     setRemoteDraftAttachments(
       key,
       latest.environmentId,
-      toNitroDraftAttachments(latest.attachments),
+      mergeRemoteNitroAttachments(key, latest.attachments),
     );
     applyRemoteComposerSettings(
       { environmentId: latest.environmentId, threadId: latest.threadId },
@@ -262,11 +282,9 @@ function clearLocalNitroNewDraft(
       { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
     >();
     const activeNew = appAtomRegistry.get(newChatDraftAtom);
-    if (
-      activeNew !== null &&
-      activeNew.environmentId !== null &&
-      (activeNew.draftId ?? activeNew.threadId) === draftId
-    ) {
+    const activeMatches =
+      activeNew !== null && (activeNew.draftId ?? activeNew.threadId) === draftId;
+    if (activeMatches && activeNew.environmentId !== null) {
       const key = scopedThreadKey(scopeThreadRef(activeNew.environmentId, activeNew.threadId));
       targets.set(key, { environmentId: activeNew.environmentId, threadId: activeNew.threadId });
     }
@@ -291,6 +309,19 @@ function clearLocalNitroNewDraft(
       applyRemoteComposerDraft(key, null);
       setRemoteDraftAttachments(key, ref.environmentId, []);
       applyRemoteComposerSettings(ref, {});
+    }
+    if (activeMatches) {
+      const nextId = randomUUID();
+      appAtomRegistry.set(newChatDraftAtom, {
+        draftId: nextId,
+        threadId: ThreadId.make(nextId),
+        environmentId: activeNew.environmentId,
+        projectId: activeNew.projectId,
+        workspaceMode: activeNew.workspaceMode,
+        baseBranch: activeNew.baseBranch,
+        startFromOrigin: activeNew.startFromOrigin,
+        repositories: activeNew.repositories,
+      });
     }
   });
 }
@@ -370,7 +401,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
           setRemoteDraftAttachments(
             key,
             target.environmentId,
-            toNitroDraftAttachments(synced.attachments),
+            mergeRemoteNitroAttachments(key, synced.attachments),
           );
           applyRemoteComposerSettings(
             { environmentId: target.environmentId, threadId: target.threadId },
@@ -406,7 +437,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
       setRemoteDraftAttachments(
         threadKey,
         record.environmentId,
-        toNitroDraftAttachments(payload.attachments),
+        mergeRemoteNitroAttachments(threadKey, payload.attachments),
       );
       applyRemoteComposerSettings(
         { environmentId: record.environmentId, threadId: record.threadId },

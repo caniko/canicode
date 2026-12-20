@@ -17,6 +17,27 @@ export function normalizedComposerImageSource(
     : null;
 }
 
+export function remoteComposerImageSource(
+  attachment: DraftComposerAttachment | undefined,
+  environmentId?: EnvironmentId,
+) {
+  const normalized = normalizedComposerImageSource(attachment, environmentId);
+  if (normalized !== null) return normalized;
+  if (
+    attachment?.type === "image" &&
+    attachment.mimeType !== "image/jxl" &&
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId !== undefined &&
+    (environmentId === undefined || attachment.uploadEnvironmentId === environmentId)
+  ) {
+    return remoteAttachmentImageSource(
+      attachment.uploadEnvironmentId,
+      attachment.uploadedAttachmentId,
+      attachment,
+    );
+  }
+  return null;
+}
 export function composerImageGallery(
   attachments: readonly DraftComposerAttachment[],
   environmentId?: EnvironmentId,

@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { FilePreviewGallery, useFilePreviewGallery } from "./ui/FilePreviewGallery";
-import { composerImageGallery, normalizedComposerImageSource } from "../lib/composerImageGallery";
+import { composerImageGallery, remoteComposerImageSource } from "../lib/composerImageGallery";
 import { useAssetUrl } from "../state/assets";
 import { SymbolView } from "./ui/AppSymbol";
 import { wholeUploadPercent } from "@t3tools/client-runtime/upload-progress";
@@ -151,16 +151,19 @@ function ComposerImageAttachment(
   const style = { width: props.size, height: props.size, borderRadius: props.borderRadius };
   const localPreviewUri = useComposerImagePreviewUri(attachment);
   const normalized = attachment.mimeType === "image/jxl";
-  const remote = normalizedComposerImageSource(attachment, props.environmentId);
+  const usesRemotePreview = normalized || localPreviewUri === null || localPreviewUri === "";
+  const remote = usesRemotePreview
+    ? remoteComposerImageSource(attachment, props.environmentId)
+    : null;
   const remoteUrl = useAssetUrl(remote?.environmentId ?? null, remote?.resource ?? null);
-  const previewUri = normalized ? remoteUrl : localPreviewUri;
+  const previewUri = usesRemotePreview ? remoteUrl : localPreviewUri;
   const sourceIdentifier = `draft-image:${attachment.id}`;
   return (
     <PresentationSource identifier={sourceIdentifier}>
       <Pressable
         accessibilityRole="imagebutton"
         accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
-        disabled={!props.onPressPreview || (normalized && remoteUrl === null)}
+        disabled={!props.onPressPreview || (usesRemotePreview && remoteUrl === null)}
         onPress={() =>
           props.onPressPreview?.(
             withGallery(

@@ -205,8 +205,13 @@ describe("mobile-nitro composer draft sync", () => {
     expect(
       appAtomRegistry.get(composerSettingsAtom({ environmentId: envLaptop, threadId: threadA })),
     ).toEqual({});
+    expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
+      draftId: "nitro-uuid",
+      threadId: ThreadId.make("nitro-uuid"),
+      environmentId: envLaptop,
+      projectId: projectA,
+    });
   });
-
   it("notifies mounted editor listeners when remote edits or tombstones arrive", () => {
     const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
     const observed: Array<string | null> = [];
@@ -333,6 +338,60 @@ describe("mobile-nitro composer draft sync", () => {
       expect(appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]?.text).toBe(
         "Edited locally on Nitro",
       );
+
+      // An in-flight local upload without uploadedAttachmentId survives remote text updates.
+      appAtomRegistry.set(composerDraftAttachmentsAtom, {
+        [threadKey]: {
+          environmentId: envLaptop,
+          attachments: [
+            {
+              id: "local-uploading-1",
+              kind: "image",
+              path: "composer-attachments/local.png",
+              name: "local.png",
+              mimeType: "image/png",
+              sizeBytes: 512,
+              width: 10,
+              height: 10,
+              thumbnailPath: "composer-attachments/local-thumb.png",
+            },
+          ],
+        },
+      });
+      applyRemoteComposerDraftRecordsToNitroStore([
+        {
+          draftKey: newThreadDraftKey("draft-nitro-reopen"),
+          kind: "new",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 2_000,
+          originClientId: "web:2",
+          deletedAtMs: null,
+          deletedReason: null,
+          payload: {
+            kind: "new",
+            newTarget: {
+              draftId: "draft-nitro-reopen",
+              threadId: threadA,
+              environmentId: envLaptop,
+              projectId: projectA,
+              createdAt: "2026-12-20T00:00:00.000Z",
+              envMode: "local",
+              branch: null,
+              worktreePath: null,
+              startFromOrigin: false,
+            },
+            prompt: "Remote update while Nitro uploads",
+            attachments: [],
+          },
+        },
+      ]);
+      expect(appAtomRegistry.get(composerDraftAttachmentsAtom)[threadKey]?.attachments).toEqual([
+        expect.objectContaining({
+          id: "local-uploading-1",
+          path: "composer-attachments/local.png",
+        }),
+      ]);
     } finally {
       unsub();
     }

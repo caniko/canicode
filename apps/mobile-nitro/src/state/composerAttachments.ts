@@ -813,6 +813,30 @@ export async function addPastedTextAttachment(input: {
   return true;
 }
 
+export function remoteDraftImageDescriptor(
+  attachment: DraftAttachment,
+  environmentId: EnvironmentId,
+): ChatImageAttachment | undefined {
+  if (attachment.normalizedUpload?.environmentId === environmentId) {
+    return attachment.normalizedUpload.descriptor;
+  }
+  if (
+    attachment.kind === "image" &&
+    attachment.path === "" &&
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId === environmentId
+  ) {
+    return {
+      type: "image",
+      id: attachment.uploadedAttachmentId,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+  }
+  return undefined;
+}
+
 export function previewDraftAttachments(
   attachments: ReadonlyArray<DraftAttachment>,
   id: string,
@@ -821,13 +845,14 @@ export function previewDraftAttachments(
 ): void {
   const selected = attachments.find((attachment) => attachment.id === id);
   if (selected === undefined) return;
-  const uploaded = selected.normalizedUpload;
-  if (uploaded?.environmentId === environmentId) {
+  const uploadedDescriptor = remoteDraftImageDescriptor(selected, environmentId);
+  if (uploadedDescriptor !== undefined) {
     openUploaded(
-      uploaded.descriptor,
-      attachments.flatMap(({ normalizedUpload }) =>
-        normalizedUpload?.environmentId === environmentId ? [normalizedUpload.descriptor] : [],
-      ),
+      uploadedDescriptor,
+      attachments.flatMap((attachment) => {
+        const descriptor = remoteDraftImageDescriptor(attachment, environmentId);
+        return descriptor !== undefined ? [descriptor] : [];
+      }),
     );
     return;
   }

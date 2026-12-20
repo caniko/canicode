@@ -9,6 +9,7 @@ import { t3Platform } from "../../platform/native.ts";
 import { useAssetUrl } from "../../state/assets.ts";
 import {
   type DraftAttachment,
+  remoteDraftImageDescriptor,
   retryAttachmentUpload,
   useAttachmentUploadStatus,
 } from "../../state/composerAttachments.ts";
@@ -185,9 +186,7 @@ function DraftTile(props: {
   const theme = useTheme();
   const { attachment } = props;
   const preview = attachment.thumbnailPath || (attachment.kind === "image" ? attachment.path : "");
-  const uploaded = attachment.normalizedUpload;
-  const descriptor =
-    uploaded?.environmentId === props.environmentId ? uploaded.descriptor : undefined;
+  const descriptor = remoteDraftImageDescriptor(attachment, props.environmentId);
   const url = useAssetUrl(
     props.environmentId,
     descriptor

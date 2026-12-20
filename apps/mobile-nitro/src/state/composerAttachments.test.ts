@@ -252,6 +252,35 @@ describe("Android composer JPEG XL uploads", () => {
     previewDraftAttachments(draft, jxl.id, second, openUploaded);
     expect(native.openCacheFile).toHaveBeenCalledExactlyOnceWith(jxl.path, jxl.name);
     expect(native.previewCacheFiles).toHaveBeenCalledTimes(1);
+
+    const syncedPng = {
+      ...localPng,
+      id: "synced-png",
+      path: "",
+      thumbnailPath: "",
+      uploadedAttachmentId: "pending-synced-png",
+      uploadEnvironmentId: first,
+    };
+    const openSynced = vi.fn();
+    previewDraftAttachments([syncedPng], syncedPng.id, first, openSynced);
+    expect(openSynced).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: "image",
+        id: "pending-synced-png",
+        name: syncedPng.name,
+        mimeType: syncedPng.mimeType,
+        sizeBytes: syncedPng.sizeBytes,
+      },
+      [
+        {
+          type: "image",
+          id: "pending-synced-png",
+          name: syncedPng.name,
+          mimeType: syncedPng.mimeType,
+          sizeBytes: syncedPng.sizeBytes,
+        },
+      ],
+    );
   });
 
   it.each([

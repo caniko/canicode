@@ -415,4 +415,68 @@ describe("ComposerDraftSyncEngine", () => {
     expect(persistedTombstones).toEqual([]);
     second.dispose();
   });
+
+  it("isolates permanently oversized drafts so valid drafts still sync", async () => {
+    const registry = AtomRegistry.make();
+    const targetsAtom = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map(),
+      }),
+    );
+    const oversizedKey = newThreadDraftKey("draft-oversized");
+    const deliveredKeys: string[] = [];
+    const firstBatch = Promise.withResolvers<void>();
+    const secondBatch = Promise.withResolvers<void>();
+
+    const coordinator = createComposerDraftSyncCoordinator({
+      registry,
+      originClientId: "client-1",
+      targetsAtom,
+      draftsLiveAtom: () => atlasAtom,
+      syncEnvironment: async (_envId, input) => {
+        deliveredKeys.push(...input.records.map((r) => r.draftKey));
+        if (deliveredKeys.length === 1) firstBatch.resolve();
+        if (deliveredKeys.length === 2) secondBatch.resolve();
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: () => {},
+      debounceMs: 0,
+    });
+
+    coordinator.publishLocalEdit({
+      draftKey: oversizedKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      payload: makeNewPayload("あ".repeat(100_000)),
+      nowMs: 1_000,
+    });
+    coordinator.publishLocalEdit({
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      payload: makeNewPayload("Small valid draft"),
+      nowMs: 1_100,
+    });
+
+    await firstBatch.promise;
+    expect(deliveredKeys).toEqual([draftKey]);
+
+    // Once trimmed back under the limit, the previously oversized draft syncs normally.
+    coordinator.publishLocalEdit({
+      draftKey: oversizedKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      payload: makeNewPayload("Trimmed draft"),
+      nowMs: 1_200,
+    });
+    await secondBatch.promise;
+    expect(deliveredKeys).toEqual([draftKey, oversizedKey]);
+    coordinator.dispose();
+  });
 });
