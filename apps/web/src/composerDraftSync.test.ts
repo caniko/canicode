@@ -896,4 +896,45 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
       }),
     ]);
   });
+
+  it("revokes local blob preview URLs when a remote tombstone discards browser images", () => {
+    const threadRef = scopeThreadRef(envLaptop, threadA);
+    const threadKey = scopedThreadKey(threadRef);
+    const blobUrl = "blob:https://app.t3.codes/remote-tombstone-preview";
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    try {
+      useComposerDraftStore.getState().addImages(threadRef, [
+        {
+          type: "image",
+          id: "img-local-blob",
+          name: "shot.png",
+          mimeType: "image/png",
+          sizeBytes: 128,
+          previewUrl: blobUrl,
+          file: new File(["png"], "shot.png", { type: "image/png" }),
+          uploadedAttachmentId: "att-1",
+          uploadEnvironmentId: envLaptop,
+        },
+      ]);
+
+      applyRemoteComposerDraftRecordsToWebStore([
+        {
+          draftKey: existingThreadDraftKey(envLaptop, threadA),
+          kind: "thread",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 9_000,
+          originClientId: "mobile:1",
+          deletedAtMs: 9_000,
+          deletedReason: "executed",
+          payload: null,
+        },
+      ]);
+
+      expect(useComposerDraftStore.getState().draftsByThreadKey[threadKey]).toBeUndefined();
+      expect(revokeSpy).toHaveBeenCalledWith(blobUrl);
+    } finally {
+      revokeSpy.mockRestore();
+    }
+  });
 });

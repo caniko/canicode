@@ -282,6 +282,39 @@ describe("Android composer JPEG XL uploads", () => {
         },
       ],
     );
+
+    const syncedPdf = {
+      ...localPng,
+      id: "synced-pdf",
+      kind: "file" as const,
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      path: "",
+      thumbnailPath: "",
+      uploadedAttachmentId: "pending-synced-pdf",
+      uploadEnvironmentId: first,
+    };
+    const openSyncedPdf = vi.fn();
+    previewDraftAttachments([syncedPdf], syncedPdf.id, first, openSyncedPdf);
+    expect(openSyncedPdf).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: "file",
+        id: "pending-synced-pdf",
+        name: "spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: syncedPdf.sizeBytes,
+      },
+      [
+        {
+          type: "file",
+          id: "pending-synced-pdf",
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: syncedPdf.sizeBytes,
+        },
+      ],
+    );
+    expect(native.previewCacheFiles).toHaveBeenCalledTimes(1);
   });
 
   it.each([

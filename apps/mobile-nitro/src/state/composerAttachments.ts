@@ -21,6 +21,7 @@ import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import {
   type AttachmentCreateUploadUrlInput,
   AuthOrchestrationOperateScope,
+  type ChatAttachment,
   type ChatFileAttachment,
   type ChatImageAttachment,
   type EnvironmentId,
@@ -933,25 +934,50 @@ export function remoteDraftImageDescriptor(
   return undefined;
 }
 
+export function remoteDraftAttachmentDescriptor(
+  attachment: DraftAttachment,
+  environmentId: EnvironmentId,
+): ChatAttachment | undefined {
+  const imageDescriptor = remoteDraftImageDescriptor(attachment, environmentId);
+  if (imageDescriptor !== undefined) {
+    return imageDescriptor;
+  }
+  if (
+    attachment.path === "" &&
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId === environmentId
+  ) {
+    return {
+      type: "file",
+      id: attachment.uploadedAttachmentId,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+  }
+  return undefined;
+}
+
 export function previewDraftAttachments(
   attachments: ReadonlyArray<DraftAttachment>,
   id: string,
   environmentId: EnvironmentId,
-  openUploaded: (image: ChatImageAttachment, gallery: ChatImageAttachment[]) => void,
+  openUploaded: (attachment: ChatAttachment, gallery: ChatAttachment[]) => void,
 ): void {
   const selected = attachments.find((attachment) => attachment.id === id);
   if (selected === undefined) return;
-  const uploadedDescriptor = remoteDraftImageDescriptor(selected, environmentId);
+  const uploadedDescriptor = remoteDraftAttachmentDescriptor(selected, environmentId);
   if (uploadedDescriptor !== undefined) {
     openUploaded(
       uploadedDescriptor,
       attachments.flatMap((attachment) => {
-        const descriptor = remoteDraftImageDescriptor(attachment, environmentId);
+        const descriptor = remoteDraftAttachmentDescriptor(attachment, environmentId);
         return descriptor !== undefined ? [descriptor] : [];
       }),
     );
     return;
   }
+  if (selected.path === "") return;
   const isRawJxl = (attachment: DraftAttachment) =>
     isAndroidRawJxl(attachment) || isAndroidRawJxl({ name: attachment.path });
   picker ??= new T3UIKit();
@@ -959,14 +985,15 @@ export function previewDraftAttachments(
     picker.openCacheFile(selected.path, selected.name);
     return;
   }
-  const local =
-    Platform.OS === "android"
-      ? attachments.filter((attachment) => !isRawJxl(attachment))
-      : attachments;
+  const local = attachments.filter(
+    (attachment) => attachment.path !== "" && (Platform.OS !== "android" || !isRawJxl(attachment)),
+  );
+  const selectedIndex = local.indexOf(selected);
+  if (selectedIndex < 0) return;
   picker.previewCacheFiles(
     local.map((attachment) => attachment.path),
     local.map((attachment) => attachment.name),
-    local.indexOf(selected),
+    selectedIndex,
   );
 }
 

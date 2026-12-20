@@ -265,6 +265,7 @@ function hydrateWebDraftState(
   record: SyncedComposerDraftRecord,
   existing: ComposerThreadDraftState | undefined,
   uploadIdsToInvalidate: Set<string>,
+  candidateRevokeBlobUrls: Set<string>,
 ): ComposerThreadDraftState | null {
   const payload = record.payload;
   if (payload === null) return null;
@@ -296,6 +297,9 @@ function hydrateWebDraftState(
           (cachedUpload.status === "uploading" && !localMatchesIncoming));
       if (cacheConflictsWithIncoming || (local !== undefined && !localMatchesIncoming)) {
         uploadIdsToInvalidate.add(attachment.id);
+        if (local !== undefined && !localMatchesIncoming && local.previewUrl.startsWith("blob:")) {
+          candidateRevokeBlobUrls.add(local.previewUrl);
+        }
       }
       if (localMatchesIncoming) {
         retainedLocalImageIds.add(attachment.id);
@@ -363,6 +367,9 @@ function hydrateWebDraftState(
       retainedLocalImageIds.add(localImage.id);
     } else {
       uploadIdsToInvalidate.add(localImage.id);
+      if (localImage.previewUrl.startsWith("blob:")) {
+        candidateRevokeBlobUrls.add(localImage.previewUrl);
+      }
     }
   }
   for (const localFile of existing?.files ?? []) {
@@ -578,8 +585,8 @@ export function applyRemoteComposerDraftRecordsToWebStore(
   if (records.length === 0) return;
   runWithComposerDraftSyncSuppressed(() => {
     const uploadIdsToInvalidate = new Set<string>();
+    const candidateRevokeBlobUrls = new Set<string>();
     const freshSessionUpdates: Array<{ readonly key: string; readonly armed: boolean }> = [];
-
     useComposerDraftStore.setState((state) => {
       let draftsByThreadKey = state.draftsByThreadKey;
       let draftThreadsByThreadKey = state.draftThreadsByThreadKey;
@@ -634,7 +641,12 @@ export function applyRemoteComposerDraftRecordsToWebStore(
             freshSessionUpdates.push({ key: draftId, armed: false });
             const existingDraft = draftsByThreadKey[draftId];
             if (existingDraft !== undefined) {
-              for (const image of existingDraft.images) uploadIdsToInvalidate.add(image.id);
+              for (const image of existingDraft.images) {
+                uploadIdsToInvalidate.add(image.id);
+                if (image.previewUrl.startsWith("blob:")) {
+                  candidateRevokeBlobUrls.add(image.previewUrl);
+                }
+              }
               for (const file of existingDraft.files) uploadIdsToInvalidate.add(file.id);
               ensureDraftsCopy();
               delete draftsByThreadKey[draftId];
@@ -663,6 +675,7 @@ export function applyRemoteComposerDraftRecordsToWebStore(
             record,
             draftsByThreadKey[draftId],
             uploadIdsToInvalidate,
+            candidateRevokeBlobUrls,
           );
           if (nextSession === null || nextDraft === null) continue;
           freshSessionUpdates.push({
@@ -698,7 +711,12 @@ export function applyRemoteComposerDraftRecordsToWebStore(
           freshSessionUpdates.push({ key: threadKey, armed: false });
           const existingDraft = draftsByThreadKey[threadKey];
           if (existingDraft !== undefined) {
-            for (const image of existingDraft.images) uploadIdsToInvalidate.add(image.id);
+            for (const image of existingDraft.images) {
+              uploadIdsToInvalidate.add(image.id);
+              if (image.previewUrl.startsWith("blob:")) {
+                candidateRevokeBlobUrls.add(image.previewUrl);
+              }
+            }
             for (const file of existingDraft.files) uploadIdsToInvalidate.add(file.id);
             ensureDraftsCopy();
             delete draftsByThreadKey[threadKey];
@@ -709,6 +727,7 @@ export function applyRemoteComposerDraftRecordsToWebStore(
           record,
           draftsByThreadKey[threadKey],
           uploadIdsToInvalidate,
+          candidateRevokeBlobUrls,
         );
         if (nextDraft !== null) {
           freshSessionUpdates.push({
@@ -733,6 +752,18 @@ export function applyRemoteComposerDraftRecordsToWebStore(
 
     for (const imageId of uploadIdsToInvalidate) {
       invalidateCachedAttachmentUpload(imageId);
+    }
+    if (candidateRevokeBlobUrls.size > 0 && typeof URL.revokeObjectURL === "function") {
+      const retainedBlobUrls = new Set(
+        Object.values(useComposerDraftStore.getState().draftsByThreadKey).flatMap((draft) =>
+          draft.images.map((image) => image.previewUrl),
+        ),
+      );
+      for (const blobUrl of candidateRevokeBlobUrls) {
+        if (!retainedBlobUrls.has(blobUrl)) {
+          URL.revokeObjectURL(blobUrl);
+        }
+      }
     }
     for (const update of freshSessionUpdates) {
       if (update.armed) {
