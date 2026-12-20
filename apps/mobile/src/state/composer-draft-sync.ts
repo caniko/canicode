@@ -229,6 +229,20 @@ function rebindMobileHydratedContextAttachments(
   return changed ? { ...context, records } : context;
 }
 
+function pendingMobileAttachmentSignature(
+  attachments: ReadonlyArray<DraftComposerAttachment>,
+  targetEnvironmentId: EnvironmentId,
+): string {
+  return attachments
+    .filter(
+      (attachment) =>
+        attachment.uploadedAttachmentId === undefined ||
+        attachment.uploadEnvironmentId !== targetEnvironmentId,
+    )
+    .map((attachment) => `${attachment.type}:${attachment.id}`)
+    .join("\0");
+}
+
 export function serializeMobileDraft(
   draftKey: string,
   draft: ComposerDraft,
@@ -238,6 +252,7 @@ export function serializeMobileDraft(
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly payload: SyncedComposerDraftPayload;
+  readonly pendingAttachmentSignature: string;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
 } | null {
@@ -271,6 +286,10 @@ export function serializeMobileDraft(
     ...(draft.interactionMode !== undefined ? { interactionMode: draft.interactionMode } : {}),
     ...(draft.freshContext === true ? { freshContext: true } : {}),
   };
+  const pendingAttachmentSignature = pendingMobileAttachmentSignature(
+    draft.attachments,
+    targetEnvironmentId,
+  );
   if (isNewTaskDraftKey(draftKey)) {
     if (draft.project === undefined) return null;
     const draftId = draftKey.slice("new-task:".length);
@@ -288,6 +307,7 @@ export function serializeMobileDraft(
       kind: "new",
       environmentId: draft.project.environmentId,
       threadId,
+      pendingAttachmentSignature,
       ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
       ...(draft.syncOriginClientId !== undefined
         ? { syncOriginClientId: draft.syncOriginClientId }
@@ -339,6 +359,7 @@ export function serializeMobileDraft(
     kind: "thread",
     environmentId: existingThreadRef.environmentId,
     threadId: existingThreadRef.threadId,
+    pendingAttachmentSignature,
     ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
     ...(draft.syncOriginClientId !== undefined
       ? { syncOriginClientId: draft.syncOriginClientId }
@@ -650,6 +671,7 @@ const knownActiveByMobileKey = new Map<
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly payload: SyncedComposerDraftPayload;
+    readonly pendingAttachmentSignature: string;
     readonly syncUpdatedAtMs?: number;
     readonly syncOriginClientId?: string;
   }
@@ -665,6 +687,7 @@ function snapshotMobileDrafts() {
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
       readonly payload: SyncedComposerDraftPayload;
+      readonly pendingAttachmentSignature: string;
       readonly syncUpdatedAtMs?: number;
       readonly syncOriginClientId?: string;
     }
@@ -691,7 +714,8 @@ function handleLocalMobileDraftsChange(): void {
       prev.draftKey === next.draftKey &&
       prev.environmentId === next.environmentId &&
       prev.threadId === next.threadId &&
-      Equal.equals(prev.payload, next.payload)
+      Equal.equals(prev.payload, next.payload) &&
+      prev.pendingAttachmentSignature === next.pendingAttachmentSignature
     ) {
       continue;
     }

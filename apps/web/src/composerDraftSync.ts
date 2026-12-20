@@ -125,6 +125,30 @@ function serializeDraftAttachments(
   return attachments;
 }
 
+function pendingWebAttachmentSignature(
+  draft: ComposerThreadDraftState,
+  targetEnvironmentId: EnvironmentId,
+): string {
+  const pending: string[] = [];
+  for (const image of draft.images) {
+    if (
+      image.uploadedAttachmentId === undefined ||
+      image.uploadEnvironmentId !== targetEnvironmentId
+    ) {
+      pending.push(`image:${image.id}`);
+    }
+  }
+  for (const file of draft.files) {
+    if (
+      file.uploadedAttachmentId === undefined ||
+      file.uploadEnvironmentId !== targetEnvironmentId
+    ) {
+      pending.push(`file:${file.id}`);
+    }
+  }
+  return pending.join("\0");
+}
+
 function serializeWebDraftPayload(
   key: string,
   draft: ComposerThreadDraftState,
@@ -135,6 +159,7 @@ function serializeWebDraftPayload(
   readonly environmentId: EnvironmentId;
   readonly threadId: DraftThreadState["threadId"];
   readonly payload: SyncedComposerDraftPayload;
+  readonly pendingAttachmentSignature: string;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
 } | null {
@@ -193,6 +218,7 @@ function serializeWebDraftPayload(
     ...(effectiveInteractionMode !== null ? { interactionMode: effectiveInteractionMode } : {}),
     ...(readFreshSessionArm(key) !== undefined ? { freshContext: true } : {}),
   };
+  const pendingAttachmentSignature = pendingWebAttachmentSignature(draft, targetEnvironmentId);
   if (session !== undefined) {
     if (session.promotedTo != null) return null;
     const project = readProject(scopeProjectRef(session.environmentId, session.projectId));
@@ -202,6 +228,7 @@ function serializeWebDraftPayload(
       kind: "new",
       environmentId: session.environmentId,
       threadId: session.threadId,
+      pendingAttachmentSignature,
       ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
       ...(draft.syncOriginClientId !== undefined
         ? { syncOriginClientId: draft.syncOriginClientId }
@@ -249,6 +276,7 @@ function serializeWebDraftPayload(
     kind: "thread",
     environmentId: ref.environmentId,
     threadId: ref.threadId,
+    pendingAttachmentSignature,
     ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
     ...(draft.syncOriginClientId !== undefined
       ? { syncOriginClientId: draft.syncOriginClientId }
@@ -804,6 +832,7 @@ const knownActiveByWebKey = new Map<
     readonly environmentId: EnvironmentId;
     readonly threadId: DraftThreadState["threadId"];
     readonly payload: SyncedComposerDraftPayload;
+    readonly pendingAttachmentSignature: string;
     readonly syncUpdatedAtMs?: number;
     readonly syncOriginClientId?: string;
   }
@@ -820,6 +849,7 @@ export function snapshotWebStoreDrafts() {
       readonly environmentId: EnvironmentId;
       readonly threadId: DraftThreadState["threadId"];
       readonly payload: SyncedComposerDraftPayload;
+      readonly pendingAttachmentSignature: string;
       readonly syncUpdatedAtMs?: number;
       readonly syncOriginClientId?: string;
     }
@@ -847,7 +877,8 @@ function handleLocalWebStoreChange(): void {
       prev.draftKey === next.draftKey &&
       prev.environmentId === next.environmentId &&
       prev.threadId === next.threadId &&
-      Equal.equals(prev.payload, next.payload)
+      Equal.equals(prev.payload, next.payload) &&
+      prev.pendingAttachmentSignature === next.pendingAttachmentSignature
     ) {
       continue;
     }
@@ -965,6 +996,74 @@ export function notifyComposerDraftExecuted(
   return undefined;
 }
 
+export interface DeferredComposerDraftExecution {
+  readonly consumedDraft: ConsumedComposerDraft;
+  /** Publishes the executed tombstone (with `promotedTo`) once the destination thread exists. */
+  readonly commit: () => void;
+  /** Releases the deferred suppression if thread launch fails so the restored draft syncs again. */
+  readonly cancel: () => void;
+}
+
+/**
+ * Prepares a synchronized new-draft promotion without publishing its executed tombstone yet, so
+ * other devices do not navigate to a destination thread before uploads and launch create it.
+ */
+export function prepareDeferredComposerDraftExecution(
+  target: ComposerThreadTarget,
+  promotedTo: ScopedThreadRef,
+): DeferredComposerDraftExecution | undefined {
+  const coordinator = activeCoordinator;
+  if (coordinator === null) return undefined;
+  const state = useComposerDraftStore.getState();
+  const webKey = resolveComposerDraftKey(state, target);
+  if (webKey === null || isTransientDraftKey(webKey)) return undefined;
+
+  const prev = knownActiveByWebKey.get(webKey);
+  const session = state.draftThreadsByThreadKey[webKey];
+  const environmentId = prev?.environmentId ?? session?.environmentId;
+  const threadId = prev?.threadId ?? session?.threadId;
+  const draftKey = prev?.draftKey ?? (session !== undefined ? newThreadDraftKey(webKey) : null);
+  if (environmentId === undefined || threadId === undefined || draftKey === null) {
+    return undefined;
+  }
+
+  const existing = coordinator.engine.getRecord(environmentId, draftKey);
+  const maxUpdatedAtMs = Math.max(
+    existing?.updatedAtMs ?? 0,
+    prev?.syncUpdatedAtMs ?? 0,
+    state.draftsByThreadKey[webKey]?.syncUpdatedAtMs ?? 0,
+  );
+  knownActiveByWebKey.delete(webKey);
+  recentlyExecutedKeys.add(draftKey);
+
+  let settled = false;
+  return {
+    consumedDraft: { draftKey, maxUpdatedAtMs },
+    commit: () => {
+      if (settled) return;
+      settled = true;
+      const currentCoordinator = activeCoordinator;
+      if (currentCoordinator === null) return;
+      const latest = currentCoordinator.engine.getRecord(environmentId, draftKey);
+      if (latest !== undefined && latest.updatedAtMs > maxUpdatedAtMs) {
+        return;
+      }
+      currentCoordinator.publishLocalTombstone({
+        draftKey,
+        kind: prev?.kind ?? "new",
+        environmentId,
+        threadId,
+        reason: "executed",
+        promotedTo,
+      });
+    },
+    cancel: () => {
+      if (settled) return;
+      settled = true;
+      recentlyExecutedKeys.delete(draftKey);
+    },
+  };
+}
 const WEB_PENDING_TOMBSTONES_STORAGE_KEY = "t3code:composer-draft-pending-tombstones:v1";
 const PendingTombstonesJson = Schema.fromJsonString(Schema.Array(SyncedComposerDraftRecord));
 const decodePendingTombstones = Schema.decodeUnknownOption(PendingTombstonesJson);

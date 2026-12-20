@@ -95,7 +95,10 @@ import {
   useComposerDraftStore,
   DraftId,
 } from "../../composerDraftStore";
-import { notifyComposerDraftExecuted } from "../../composerDraftSync";
+import {
+  notifyComposerDraftExecuted,
+  prepareDeferredComposerDraftExecution,
+} from "../../composerDraftSync";
 import type { TerminalContextDraft } from "../../lib/terminalContext";
 import {
   collectInlineContextIds,
@@ -1597,11 +1600,17 @@ export function useComposerSend(input: ComposerSendInput) {
     const sentDraftThreadRef = isLocalDraftThread
       ? scopeThreadRef(environmentId, threadIdForSend)
       : null;
+    // Defer publishing new-draft promotion until launch succeeds so other devices do not 404
+    // while attachments upload or a worktree prepares.
+    const deferredDraftExecution = sentDraftThreadRef
+      ? prepareDeferredComposerDraftExecution(composerDraftTarget, sentDraftThreadRef)
+      : undefined;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    const consumedDraft = notifyComposerDraftExecuted(composerDraftTarget, sentDraftThreadRef);
+    const consumedDraft = sentDraftThreadRef
+      ? deferredDraftExecution?.consumedDraft
+      : notifyComposerDraftExecuted(composerDraftTarget);
     clearComposerDraftContent(composerDraftTarget);
-    // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       promptRef.current = "";
       composerRef.current?.resetCursorState();
@@ -1820,6 +1829,7 @@ export function useComposerSend(input: ComposerSendInput) {
           acknowledgeActiveThreadWoke();
           // A draft still on screen finalizes once its thread route takes over.
           if (sentDraftThreadRef) {
+            deferredDraftExecution?.commit();
             if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
               finalizePromotedDraftThreadByRef(sentDraftThreadRef);
             } else {
@@ -1853,6 +1863,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
     if (failure !== null) {
+      deferredDraftExecution?.cancel();
       if (loopCaptured) useLoopModeStore.getState().disarm(routeThreadKey);
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);

@@ -107,6 +107,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { declineForSend } from "../../state/threadRequests.ts";
 import {
+  activeComposerDraftKey,
   endQueuedRunEdit,
   removeQueuedRunEditAttachment,
   saveQueuedRunEdit,
@@ -415,14 +416,14 @@ export function queueComposerDraft(ref: ScopedThreadRef, text: string): void {
   else setComposerDraftText(draftKeyOf(ref), text);
 }
 
-/** Inserts an assistant citation chip into the thread's composer and focuses it. */
+/** Inserts an assistant citation chip into the thread's active composer and focuses it. */
 export function insertComposerCitation(ref: ScopedThreadRef, citation: AssistantCitation): void {
-  const inserter = citationInserters.get(draftKeyOf(ref));
+  const key = activeComposerDraftKey(ref);
+  const inserter = citationInserters.get(key);
   if (inserter) {
     inserter(citation);
     return;
   }
-  const key = draftKeyOf(ref);
   const current = readComposerDraft(key).text;
   const prefix = current.length > 0 && !/\s$/.test(current) ? " " : "";
   const next = `${current}${prefix}${serializeAssistantCitation(citation)} `;

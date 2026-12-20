@@ -753,6 +753,7 @@ interface NitroSnapshotEntry {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly payload: SyncedComposerDraftPayload;
+  readonly pendingAttachmentSignature: string;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
   readonly syncPayload?: SyncedComposerDraftPayload;
@@ -815,16 +816,27 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         : draft.newTarget !== undefined
           ? { environmentId: draft.newTarget.environmentId, threadId: draft.newTarget.threadId }
           : parseScopedThreadKey(key);
+    const localAttachments = attachmentsByKey[key]?.attachments ?? [];
     const attachments =
+      keyRef !== null ? serializeNitroAttachments(localAttachments, keyRef.environmentId) : [];
+    const pendingAttachmentSignature =
       keyRef !== null
-        ? serializeNitroAttachments(attachmentsByKey[key]?.attachments ?? [], keyRef.environmentId)
-        : [];
+        ? localAttachments
+            .filter(
+              (attachment) =>
+                attachment.uploadedAttachmentId === undefined ||
+                attachment.uploadEnvironmentId !== keyRef.environmentId,
+            )
+            .map((attachment) => `${attachment.kind}:${attachment.id}`)
+            .join("\0")
+        : "";
     const pendingComments =
       keyRef !== null ? appAtomRegistry.get(pendingReviewCommentsAtom(keyRef)) : [];
     if (
       draft.text.trim().length === 0 &&
       draft.records.length === 0 &&
       attachments.length === 0 &&
+      pendingAttachmentSignature.length === 0 &&
       pendingComments.length === 0
     ) {
       continue;
@@ -878,6 +890,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         kind: "new",
         environmentId: activeNew.environmentId,
         threadId: activeNew.threadId,
+        pendingAttachmentSignature,
         ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
         ...(draft.syncOriginClientId !== undefined
           ? { syncOriginClientId: draft.syncOriginClientId }
@@ -967,6 +980,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         kind: "new",
         environmentId: target.environmentId,
         threadId: target.threadId,
+        pendingAttachmentSignature,
         ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
         ...(draft.syncOriginClientId !== undefined
           ? { syncOriginClientId: draft.syncOriginClientId }
@@ -1011,6 +1025,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
       kind: "thread",
       environmentId: ref.environmentId,
       threadId: ref.threadId,
+      pendingAttachmentSignature,
       ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
       ...(draft.syncOriginClientId !== undefined
         ? { syncOriginClientId: draft.syncOriginClientId }
@@ -1049,7 +1064,8 @@ function handleLocalNitroChange(): void {
       prev !== undefined &&
       prev.environmentId === next.environmentId &&
       prev.threadId === next.threadId &&
-      Equal.equals(prev.payload, next.payload)
+      Equal.equals(prev.payload, next.payload) &&
+      prev.pendingAttachmentSignature === next.pendingAttachmentSignature
     ) {
       continue;
     }

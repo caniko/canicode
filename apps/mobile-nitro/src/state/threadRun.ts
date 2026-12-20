@@ -182,6 +182,14 @@ const savingAtomFamily = Atom.family((key: string) =>
   Atom.make((get) => key in get(queuedRunEdits.savingAtom)),
 );
 
+export function getQueuedRunEdit(ref: ThreadRef): QueuedRunEdit | null {
+  return queuedRunEdits.get(threadKey(ref));
+}
+
+export function activeComposerDraftKey(ref: ThreadRef): string {
+  return getQueuedRunEdit(ref) !== null ? queuedEditDraftKey(ref) : threadKey(ref);
+}
+
 export function useQueuedRunEdit(ref: ThreadRef | null): QueuedRunEdit | null {
   return useAtomValue(ref === null ? NO_EDIT : editAtomFamily(threadKey(ref)));
 }
@@ -189,7 +197,6 @@ export function useQueuedRunEdit(ref: ThreadRef | null): QueuedRunEdit | null {
 export function useQueuedRunEditSaving(ref: ThreadRef): boolean {
   return useAtomValue(savingAtomFamily(threadKey(ref)));
 }
-
 export function recoverQueuedRunEdit(
   ref: ThreadRef,
   edit: QueuedRunEdit,

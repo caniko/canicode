@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DraftId,
   clearComposerDraftsEnvironment,
+  markPromotedDraftThreadByRef,
   useComposerDraftStore,
 } from "./composerDraftStore";
 import {
@@ -23,8 +24,10 @@ import {
 } from "./components/chat/freshSessionArms";
 import {
   applyRemoteComposerDraftRecordsToWebStore,
+  prepareDeferredComposerDraftExecution,
   restorePersistedWebFreshSessionArms,
   snapshotWebStoreDrafts,
+  startComposerDraftSync,
 } from "./composerDraftSync";
 import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
 import { buildMessageContext } from "./lib/composerContextRecords";
@@ -935,6 +938,107 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
       expect(revokeSpy).toHaveBeenCalledWith(blobUrl);
     } finally {
       revokeSpy.mockRestore();
+    }
+  });
+
+  it("defers publishing new-draft promotion tombstones until launch commits", () => {
+    const draftId = DraftId.make("draft-deferred-promo");
+    const promotedRef = scopeThreadRef(envLaptop, threadA);
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value);
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+    });
+    const stop = startComposerDraftSync();
+    try {
+      useComposerDraftStore.setState({
+        draftThreadsByThreadKey: {
+          [draftId]: {
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectA,
+            logicalProjectKey: `${envLaptop}:${projectA}`,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            envMode: "local",
+            startFromOrigin: false,
+            promotedTo: null,
+          },
+        },
+      });
+      useComposerDraftStore.getState().setPrompt(draftId, "Launch with attachment");
+
+      const deferred = prepareDeferredComposerDraftExecution(draftId, promotedRef);
+      expect(deferred?.consumedDraft.draftKey).toBe(newThreadDraftKey(draftId));
+
+      // Marking the draft promoted and clearing local content before launch completes must NOT
+      // emit a tombstone yet.
+      markPromotedDraftThreadByRef(promotedRef);
+      useComposerDraftStore.getState().setPrompt(draftId, "");
+      expect(storage.get("t3code:composer-draft-pending-tombstones:v1")).toBeUndefined();
+
+      // Once launch succeeds, committing publishes the executed tombstone with promotedTo.
+      deferred?.commit();
+      const persisted = JSON.parse(
+        storage.get("t3code:composer-draft-pending-tombstones:v1") ?? "[]",
+      ) as ReadonlyArray<SyncedComposerDraftRecord>;
+      expect(persisted).toEqual([
+        expect.objectContaining({
+          draftKey: newThreadDraftKey(draftId),
+          deletedReason: "executed",
+          promotedTo: promotedRef,
+        }),
+      ]);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("advances local revision when a pending local attachment is added so older tombstones do not erase it", () => {
+    const threadRef = scopeThreadRef(envLaptop, threadA);
+    const threadKey = scopedThreadKey(threadRef);
+    const nowSpy = vi.spyOn(Date, "now");
+    nowSpy.mockReturnValue(100);
+    const stop = startComposerDraftSync();
+    try {
+      useComposerDraftStore.getState().setPrompt(threadRef, "Existing draft");
+      const initialRevision =
+        useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.syncUpdatedAtMs;
+      expect(initialRevision).toBe(100);
+
+      // Adding a local unuploaded attachment at t=300 must advance syncUpdatedAtMs even though
+      // wire payload.attachments stays empty until upload finishes.
+      nowSpy.mockReturnValue(300);
+      useComposerDraftStore.getState().addImages(threadRef, [
+        {
+          type: "image",
+          id: "pending-img-1",
+          name: "uploading.png",
+          mimeType: "image/png",
+          sizeBytes: 256,
+          previewUrl: "blob:uploading-preview",
+          file: new File(["png"], "uploading.png", { type: "image/png" }),
+        },
+      ]);
+
+      const afterPendingRevision =
+        useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.syncUpdatedAtMs;
+      expect(afterPendingRevision).toBe(300);
+      expect(snapshotWebStoreDrafts().get(threadKey)?.pendingAttachmentSignature).toBe(
+        "image:pending-img-1",
+      );
+    } finally {
+      stop();
+      nowSpy.mockRestore();
     }
   });
 });
