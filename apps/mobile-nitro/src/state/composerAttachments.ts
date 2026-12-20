@@ -276,7 +276,7 @@ const uploadAttachment = Effect.fn("ComposerAttachments.upload")(function* (
     });
     if (verification.status === "verified") return saved.descriptor;
     if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
-    recordNormalizedUpload(request);
+    clearCompletedUpload(request);
   }
   const checkHttpOrigin = () => {
     void runAtomCommand(appAtomRegistry, attachmentCommands.checkHttpOrigin, environmentId, {
@@ -339,30 +339,80 @@ const uploadRequestsAtom = Atom.make((get) =>
     }
     const config = get(serverEnvironment.configValueAtom(environmentId));
     return attachments
-      .filter((attachment) => canUpload(attachment, config))
+      .filter((attachment) => attachment.path !== "" && canUpload(attachment, config))
       .map((attachment) => ({ environmentId, attachment }));
   }),
 ).pipe(Atom.withLabel("nitro:composer-attachment-upload-requests"));
 
-function recordNormalizedUpload(request: UploadRequest, descriptor?: ChatImageAttachment): void {
+function clearCompletedUpload(request: UploadRequest): void {
+  const { environmentId, attachment } = request;
+  normalizedUploads.delete(uploadKey(environmentId, attachment.id));
+  const drafts = appAtomRegistry.get(draftsAtom);
+  for (const [draftKey, draft] of Object.entries(drafts)) {
+    if (draft.environmentId !== environmentId) continue;
+    const current = draft.attachments.find((candidate) => candidate.id === attachment.id);
+    if (
+      current === undefined ||
+      (current.normalizedUpload === undefined &&
+        current.uploadedAttachmentId === undefined &&
+        current.uploadEnvironmentId === undefined)
+    ) {
+      continue;
+    }
+    appAtomRegistry.set(draftsAtom, {
+      ...appAtomRegistry.get(draftsAtom),
+      [draftKey]: {
+        ...draft,
+        attachments: draft.attachments.map((candidate) => {
+          if (candidate !== current) return candidate;
+          const {
+            normalizedUpload: _clearedNormalized,
+            uploadedAttachmentId: _clearedId,
+            uploadEnvironmentId: _clearedEnv,
+            ...rest
+          } = candidate;
+          return rest;
+        }),
+      },
+    });
+  }
+}
+
+function recordCompletedUpload(request: UploadRequest, result: UploadResult): void {
   const { environmentId, attachment } = request;
   const key = uploadKey(environmentId, attachment.id);
+  const descriptor = typeof result === "string" ? undefined : result;
+  const uploadedAttachmentId = typeof result === "string" ? result : result.id;
   if (descriptor === undefined) normalizedUploads.delete(key);
   else normalizedUploads.set(key, descriptor);
   const drafts = appAtomRegistry.get(draftsAtom);
   for (const [draftKey, draft] of Object.entries(drafts)) {
     if (draft.environmentId !== environmentId) continue;
     const current = draft.attachments.find((candidate) => candidate.id === attachment.id);
-    if (current === undefined || current.normalizedUpload?.descriptor === descriptor) continue;
+    if (
+      current === undefined ||
+      (current.uploadedAttachmentId === uploadedAttachmentId &&
+        current.uploadEnvironmentId === environmentId &&
+        current.normalizedUpload?.descriptor === descriptor)
+    ) {
+      continue;
+    }
     appAtomRegistry.set(draftsAtom, {
       ...appAtomRegistry.get(draftsAtom),
       [draftKey]: {
         ...draft,
-        attachments: draft.attachments.map((candidate) =>
-          candidate === current
-            ? { ...candidate, normalizedUpload: descriptor && { environmentId, descriptor } }
-            : candidate,
-        ),
+        attachments: draft.attachments.map((candidate) => {
+          if (candidate !== current) return candidate;
+          const { normalizedUpload: _previousNormalized, ...rest } = candidate;
+          return {
+            ...rest,
+            uploadedAttachmentId,
+            uploadEnvironmentId: environmentId,
+            ...(descriptor !== undefined
+              ? { normalizedUpload: { environmentId, descriptor } }
+              : {}),
+          };
+        }),
       },
     });
   }
@@ -375,10 +425,7 @@ function createRegistry() {
     environmentId: (request) => request.environmentId,
     concurrencyPerEnvironment: 3,
     upload: uploadAttachment,
-    onUploaded: (request, result) =>
-      Effect.sync(() =>
-        recordNormalizedUpload(request, typeof result === "string" ? undefined : result),
-      ),
+    onUploaded: (request, result) => Effect.sync(() => recordCompletedUpload(request, result)),
     onChange: (statuses) => {
       for (const key of normalizedUploads.keys()) {
         if (statuses[key] === undefined) normalizedUploads.delete(key);
@@ -409,14 +456,19 @@ function setDraft(
   const { [key]: _previous, ...rest } = appAtomRegistry.get(draftsAtom);
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
   const scoped = attachments.map((attachment) => {
-    if (attachment.normalizedUpload === undefined) return attachment;
-    if (
-      attachment.normalizedUpload.environmentId === environmentId &&
-      (config === null || shouldNormalizeJxl(attachment, config))
-    ) {
-      return attachment;
+    let next = attachment;
+    if (next.uploadEnvironmentId !== undefined && next.uploadEnvironmentId !== environmentId) {
+      const { uploadedAttachmentId: _id, uploadEnvironmentId: _env, ...local } = next;
+      next = local;
     }
-    const { normalizedUpload: _reference, ...local } = attachment;
+    if (next.normalizedUpload === undefined) return next;
+    if (
+      next.normalizedUpload.environmentId === environmentId &&
+      (config === null || shouldNormalizeJxl(next, config))
+    ) {
+      return next;
+    }
+    const { normalizedUpload: _reference, ...local } = next;
     return local;
   });
   appAtomRegistry.set(
@@ -526,6 +578,7 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   request: UploadRequest,
 ) {
   if (
+    request.attachment.path === "" &&
     request.attachment.uploadedAttachmentId !== undefined &&
     request.attachment.uploadEnvironmentId === request.environmentId
   ) {
@@ -536,16 +589,16 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
       attachmentId: request.attachment.uploadedAttachmentId,
     });
     if (verification.status === "verified") {
-      return request.attachment.uploadedAttachmentId;
+      return request.attachment.normalizedUpload?.environmentId === request.environmentId
+        ? request.attachment.normalizedUpload.descriptor
+        : request.attachment.uploadedAttachmentId;
     }
     if (verification.status === "failed") {
       return yield* attachmentUploadError(verification.error);
     }
-    if (request.attachment.path === "") {
-      return yield* attachmentUploadError(
-        new Error(mNow(msg("This attachment is no longer available. Attach the file again."))),
-      );
-    }
+    return yield* attachmentUploadError(
+      new Error(mNow(msg("This attachment is no longer available. Attach the file again."))),
+    );
   }
   const queue = uploads();
   const key = uploadKey(request.environmentId, request.attachment.id);
@@ -554,7 +607,7 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   const result = yield* queue.upload(request);
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(request.environmentId));
   if ((typeof result !== "string") !== shouldNormalizeJxl(request.attachment, config)) {
-    recordNormalizedUpload(request);
+    clearCompletedUpload(request);
     queue.restart(key);
     return yield* queue.upload({
       ...request,
@@ -570,7 +623,7 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   });
   if (verification.status === "verified") return result;
   if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
-  if (typeof result !== "string") recordNormalizedUpload(request);
+  clearCompletedUpload(request);
   queue.restart(key);
   return yield* queue.upload({
     ...request,

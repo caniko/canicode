@@ -495,6 +495,20 @@ export function useComposerStash(input: {
           chipFreePrompt,
           toKindScopedComposerContextId("image", attachment.id),
         ).prompt;
+        if (durable && attachment.attachmentId && attachment.environmentId) {
+          const retainedElsewhere = (getComposerDraft(composerDraftTarget)?.images ?? []).some(
+            (image) =>
+              image.uploadedAttachmentId === attachment.attachmentId &&
+              image.uploadEnvironmentId === attachment.environmentId,
+          );
+          if (!retainedElsewhere) {
+            releasePersistedAttachmentUpload({
+              id: attachment.id,
+              environmentId: attachment.environmentId,
+              attachmentId: attachment.attachmentId,
+            });
+          }
+        }
       }
       if (chipFreePrompt !== promptRef.current) {
         promptRef.current = chipFreePrompt;
@@ -568,6 +582,15 @@ export function useComposerStash(input: {
           environmentId: file.environmentId,
           attachmentId: file.attachmentId,
         });
+      }
+      for (const attachment of removed.attachments) {
+        if (attachment.attachmentId && attachment.environmentId) {
+          releasePersistedAttachmentUpload({
+            id: attachment.id,
+            environmentId: attachment.environmentId,
+            attachmentId: attachment.attachmentId,
+          });
+        }
       }
     }
     if (!durable) {
@@ -765,6 +788,11 @@ export function useComposerStash(input: {
         }
         setComposerDraftPrompt(stashTarget, "");
         for (const image of images) {
+          // Remotely hydrated images are stashed by upload reference rather than dataUrl;
+          // transfer ownership to the stash instead of deleting their pending server upload.
+          if (image.file === null && image.uploadedAttachmentId && image.uploadEnvironmentId) {
+            continue;
+          }
           releaseAttachmentUpload(image.id);
         }
         if (targetOpen) {
@@ -834,6 +862,19 @@ export function useComposerStash(input: {
         droppedImageNames: [...oversizedImageNames, ...droppedNames],
         unreadableImageNames,
       });
+      const keptIds = new Set(kept.map((attachment) => attachment.id));
+      for (const image of images) {
+        if (image.file !== null || !image.uploadedAttachmentId || !image.uploadEnvironmentId) {
+          continue;
+        }
+        if (!attached || !keptIds.has(image.id)) {
+          releasePersistedAttachmentUpload({
+            id: image.id,
+            environmentId: image.uploadEnvironmentId,
+            attachmentId: image.uploadedAttachmentId,
+          });
+        }
+      }
       if (attached) {
         if (!imagesDurable && durable && images.length > 0) {
           toastManager.add({

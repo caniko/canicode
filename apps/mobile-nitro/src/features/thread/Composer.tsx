@@ -82,6 +82,7 @@ import {
   clearComposerDraft,
   composerDraftContext,
   freshSessionAtom,
+  onRemoteComposerDraftApplied,
   readComposerDraft,
   restoreComposerDraft,
   setComposerDraftText,
@@ -89,6 +90,7 @@ import {
   setKeepFullHistory,
   useComposerDraftsReady,
 } from "../../state/composerDrafts.ts";
+import { notifyNitroThreadDraftExecuted } from "../../state/composerDraftSync.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -422,6 +424,7 @@ export function Composer(props: {
     attachments: ReadonlyArray<DraftAttachment>,
     /** The records the text's mention chips name. */
     context: OrchestrationMessageContext | undefined,
+    consumedDraftUpdatedAtMs?: number,
   ) => Promise<string | null>;
   readonly placeholder?: string;
   /** True when the thread's workspace folder is missing; blocks sending new messages. */
@@ -539,18 +542,18 @@ export function Composer(props: {
     setTrigger((current) => (sameTrigger(current, next) ? current : next));
   };
 
-  const replaceDraft = (text: string, caret = text.length) => {
+  const applyDraftToEditor = (text: string, caret = text.length, persist = true) => {
     draftRef.current = text;
     track(text, { start: caret, end: caret });
     setDraft(text);
-    setComposerDraftText(composerKey, text);
+    if (persist) setComposerDraftText(composerKey, text);
     if (text === "") setTextSize((size) => ({ ...size, expanded: false }));
     editor.current?.setDocument(
       { text, selectionStart: caret, selectionEnd: caret },
       chipsFor(text),
     );
   };
-  // The text and the mention records it named both leave with a send.
+  const replaceDraft = (text: string, caret = text.length) => applyDraftToEditor(text, caret, true);
   const clearDraft = () => {
     replaceDraft("");
     clearComposerDraft(composerKey);
@@ -586,6 +589,30 @@ export function Composer(props: {
     const saved = readComposerDraft(composerKey).text;
     if (saved !== "") latestReplaceDraft.current(saved);
   }, [draftsReady, composerKey]);
+  const latestApplyRemoteDraft = useRef((text: string) => {
+    if (draftRef.current === text) {
+      editor.current?.setChips(text, latestChipsFor.current(text));
+      return;
+    }
+    applyDraftToEditor(text, text.length, false);
+  });
+  useLayoutEffect(() => {
+    latestApplyRemoteDraft.current = (text: string) => {
+      if (draftRef.current === text) {
+        editor.current?.setChips(text, latestChipsFor.current(text));
+        return;
+      }
+      applyDraftToEditor(text, text.length, false);
+    };
+  });
+  useEffect(
+    () =>
+      onRemoteComposerDraftApplied((key, nextDraft) => {
+        if (key !== composerKey) return;
+        latestApplyRemoteDraft.current(nextDraft?.text ?? "");
+      }),
+    [composerKey],
+  );
   const environmentId = props.threadRef.environmentId;
   const freshSession = useAtomValue(freshSessionAtom(composerKey));
   const connected = useAtomValue(
@@ -790,6 +817,11 @@ export function Composer(props: {
       settle(failure, false);
       return;
     }
+    const draftSyncUpdatedAtMs = readComposerDraft(composerKey).syncUpdatedAtMs;
+    const consumedDraft =
+      !sideChat && props.onSend === undefined
+        ? notifyNitroThreadDraftExecuted(props.threadRef)
+        : undefined;
     clearDraft();
     editor.current?.blur();
     const context: OrchestrationMessageContext | undefined =
@@ -817,7 +849,7 @@ export function Composer(props: {
     }
     if (props.onSend) {
       // Held until it answers, so an upload already running finishes for its send.
-      const failure = await props.onSend(text, sending, context);
+      const failure = await props.onSend(text, sending, context, draftSyncUpdatedAtMs);
       if (failure === null) release();
       else settle(failure);
       return;
@@ -858,6 +890,7 @@ export function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
+      ...(consumedDraft !== undefined ? { consumedDraft } : {}),
     });
     const failure =
       result === null
@@ -1321,9 +1354,11 @@ export function Composer(props: {
                       };
                     }}
                     onChange={(state) => {
-                      draftRef.current = state.text;
-                      setDraft(state.text);
-                      setComposerDraftText(composerKey, state.text);
+                      if (state.text !== draftRef.current) {
+                        draftRef.current = state.text;
+                        setDraft(state.text);
+                        setComposerDraftText(composerKey, state.text);
+                      }
                       track(state.text, { start: state.selectionStart, end: state.selectionEnd });
                       editor.current?.setChips(state.text, chipsFor(state.text));
                     }}

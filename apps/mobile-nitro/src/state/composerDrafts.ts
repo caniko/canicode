@@ -22,6 +22,8 @@ const SAVE_DELAY_MS = 300;
 export interface ComposerDraft {
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
@@ -30,7 +32,12 @@ const DraftsDocument = Schema.Struct({
   version: Schema.Literal(1),
   drafts: Schema.Record(
     Schema.String,
-    Schema.Struct({ text: Schema.String, context: Schema.optional(OrchestrationMessageContext) }),
+    Schema.Struct({
+      text: Schema.String,
+      context: Schema.optional(OrchestrationMessageContext),
+      syncUpdatedAtMs: Schema.optional(Schema.Number),
+      syncOriginClientId: Schema.optional(Schema.String),
+    }),
   ),
 });
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(DraftsDocument));
@@ -57,17 +64,63 @@ export function runWithNitroComposerDraftSyncSuppressed<T>(fn: () => T): T {
   }
 }
 
+type RemoteComposerDraftListener = (key: string, nextDraft: ComposerDraft | null) => void;
+const remoteDraftListeners = new Set<RemoteComposerDraftListener>();
+
+export function onRemoteComposerDraftApplied(listener: RemoteComposerDraftListener): () => void {
+  remoteDraftListeners.add(listener);
+  return () => {
+    remoteDraftListeners.delete(listener);
+  };
+}
+
+export function stampNitroComposerDraftSyncRevision(
+  key: string,
+  updatedAtMs: number,
+  originClientId: string,
+): void {
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(state);
+    const existing = current.drafts[key];
+    if (
+      existing === undefined ||
+      (existing.syncUpdatedAtMs === updatedAtMs && existing.syncOriginClientId === originClientId)
+    ) {
+      return;
+    }
+    appAtomRegistry.set(state, {
+      ...current,
+      drafts: {
+        ...current.drafts,
+        [key]: {
+          ...existing,
+          syncUpdatedAtMs: updatedAtMs,
+          syncOriginClientId: originClientId,
+        },
+      },
+    });
+    scheduleSave();
+  });
+}
+
 export function applyRemoteComposerDraft(key: string, nextDraft: ComposerDraft | null): void {
   runWithNitroComposerDraftSyncSuppressed(() => {
     const current = appAtomRegistry.get(state);
     const nextDrafts = { ...current.drafts };
-    if (nextDraft === null || (nextDraft.text.trim() === "" && nextDraft.records.length === 0)) {
+    const normalized =
+      nextDraft === null || (nextDraft.text.trim() === "" && nextDraft.records.length === 0)
+        ? null
+        : nextDraft;
+    if (normalized === null) {
       delete nextDrafts[key];
     } else {
-      nextDrafts[key] = nextDraft;
+      nextDrafts[key] = normalized;
     }
     appAtomRegistry.set(state, { ...current, drafts: nextDrafts });
     scheduleSave();
+    for (const listener of remoteDraftListeners) {
+      listener(key, normalized);
+    }
   });
 }
 let loading: Promise<void> | undefined;
@@ -83,7 +136,16 @@ function load() {
       const saved: Record<string, ComposerDraft> = {};
       if (document?._tag === "Some") {
         for (const [key, draft] of Object.entries(document.value.drafts)) {
-          saved[key] = { text: draft.text, records: draft.context?.records ?? [] };
+          saved[key] = {
+            text: draft.text,
+            records: draft.context?.records ?? [],
+            ...(draft.syncUpdatedAtMs !== undefined
+              ? { syncUpdatedAtMs: draft.syncUpdatedAtMs }
+              : {}),
+            ...(draft.syncOriginClientId !== undefined
+              ? { syncOriginClientId: draft.syncOriginClientId }
+              : {}),
+          };
         }
       }
       // Edits made before the file was read win over what it holds.
@@ -111,6 +173,12 @@ function scheduleSave() {
                       text: draft.text,
                       ...(draft.records.length > 0
                         ? { context: { version: 1 as const, records: draft.records } }
+                        : {}),
+                      ...(draft.syncUpdatedAtMs !== undefined
+                        ? { syncUpdatedAtMs: draft.syncUpdatedAtMs }
+                        : {}),
+                      ...(draft.syncOriginClientId !== undefined
+                        ? { syncOriginClientId: draft.syncOriginClientId }
                         : {}),
                     },
                   ] as const,

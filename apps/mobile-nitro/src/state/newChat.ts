@@ -3,6 +3,7 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import {
   CommandId,
+  type ConsumedComposerDraft,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -214,6 +215,7 @@ export async function startNewChat(input: {
   readonly isGitRepo: boolean | null;
   /** A non-Git project folder whose tracked Git repositories can still get a worktree. */
   readonly tracksGitRepositories: boolean;
+  readonly consumedDraft?: ConsumedComposerDraft;
 }): Promise<{ readonly failure: string } | { readonly failure: null; readonly queued: boolean }> {
   const { draft, text } = input;
   if (draft.environmentId === null || draft.projectId === null) {
@@ -281,6 +283,7 @@ export async function startNewChat(input: {
     ...(workspaceMode === "worktree" && draft.repositories !== null
       ? { repositories: draft.repositories }
       : {}),
+    ...(input.consumedDraft !== undefined ? { consumedDraft: input.consumedDraft } : {}),
     createdAt: new Date().toISOString(),
   });
   if (outcome._tag === "Failed") {

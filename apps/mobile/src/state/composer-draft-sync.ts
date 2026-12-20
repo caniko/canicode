@@ -41,6 +41,7 @@ import {
   markComposerDraftReset,
   runWithMobileComposerDraftSyncSuppressed,
   schedulePersistComposerState,
+  stampMobileComposerDraftSyncRevision,
   waitForComposerDraftsLoaded,
 } from "./use-composer-drafts";
 
@@ -106,6 +107,8 @@ function serializeMobileDraft(
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly payload: SyncedComposerDraftPayload;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
 } | null {
   if (isMobileTransientDraftKey(draftKey) || !mobileDraftHasUserContent(draft)) {
     return null;
@@ -132,6 +135,10 @@ function serializeMobileDraft(
       kind: "new",
       environmentId: draft.project.environmentId,
       threadId,
+      ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+      ...(draft.syncOriginClientId !== undefined
+        ? { syncOriginClientId: draft.syncOriginClientId }
+        : {}),
       payload: {
         kind: "new",
         newTarget: {
@@ -161,6 +168,10 @@ function serializeMobileDraft(
     kind: "thread",
     environmentId: ref.environmentId,
     threadId: ref.threadId,
+    ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+    ...(draft.syncOriginClientId !== undefined
+      ? { syncOriginClientId: draft.syncOriginClientId }
+      : {}),
     payload: {
       kind: "thread",
       threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
@@ -278,6 +289,8 @@ function hydrateMobileDraft(
           },
         }
       : {}),
+    syncUpdatedAtMs: record.updatedAtMs,
+    syncOriginClientId: record.originClientId,
   };
 }
 
@@ -357,6 +370,8 @@ const knownActiveByMobileKey = new Map<
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly payload: SyncedComposerDraftPayload;
+    readonly syncUpdatedAtMs?: number;
+    readonly syncOriginClientId?: string;
   }
 >();
 
@@ -370,6 +385,8 @@ function snapshotMobileDrafts() {
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
       readonly payload: SyncedComposerDraftPayload;
+      readonly syncUpdatedAtMs?: number;
+      readonly syncOriginClientId?: string;
     }
   >();
   for (const [mobileKey, draft] of Object.entries(drafts)) {
@@ -398,14 +415,19 @@ function handleLocalMobileDraftsChange(): void {
     ) {
       continue;
     }
-    knownActiveByMobileKey.set(mobileKey, next);
-    coordinator.publishLocalEdit({
+    const record = coordinator.publishLocalEdit({
       draftKey: next.draftKey,
       kind: next.kind,
       environmentId: next.environmentId,
       threadId: next.threadId,
       payload: next.payload,
     });
+    knownActiveByMobileKey.set(mobileKey, {
+      ...next,
+      syncUpdatedAtMs: record.updatedAtMs,
+      syncOriginClientId: record.originClientId,
+    });
+    stampMobileComposerDraftSyncRevision(mobileKey, record.updatedAtMs, record.originClientId);
   }
   for (const [mobileKey, prev] of Array.from(knownActiveByMobileKey.entries())) {
     if (current.has(mobileKey)) continue;
@@ -460,7 +482,6 @@ export function installComposerDraftSync(): () => void {
     .then(() => {
       if (disposed || activeCoordinator !== coordinator) return;
       const initial = snapshotMobileDrafts();
-      const seedNow = Date.now();
       const seedRecords: SyncedComposerDraftRecord[] = [];
       for (const [mobileKey, entry] of initial) {
         knownActiveByMobileKey.set(mobileKey, entry);
@@ -469,8 +490,8 @@ export function installComposerDraftSync(): () => void {
           kind: entry.kind,
           environmentId: entry.environmentId,
           threadId: entry.threadId,
-          updatedAtMs: seedNow,
-          originClientId,
+          updatedAtMs: entry.syncUpdatedAtMs ?? 0,
+          originClientId: entry.syncOriginClientId ?? "legacy",
           deletedAtMs: null,
           deletedReason: null,
           payload: entry.payload,

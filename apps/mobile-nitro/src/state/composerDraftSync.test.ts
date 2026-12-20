@@ -41,7 +41,7 @@ vi.mock("./server.ts", () => ({
 vi.mock("./threadList.ts", () => ({ environmentServerConfigsAtom: {} }));
 
 import { composerDraftAttachmentsAtom } from "./composerAttachments.ts";
-import { composerDraftsAtom } from "./composerDrafts.ts";
+import { composerDraftsAtom, onRemoteComposerDraftApplied } from "./composerDrafts.ts";
 import {
   applyRemoteComposerDraftRecordsToNitroStore,
   openSyncedNewChatDraft,
@@ -158,5 +158,47 @@ describe("mobile-nitro composer draft sync", () => {
       },
     ]);
     expect(appAtomRegistry.get(syncedNewChatDraftsAtom)).toHaveLength(0);
+  });
+
+  it("notifies mounted editor listeners when remote edits or tombstones arrive", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const observed: Array<string | null> = [];
+    const stop = onRemoteComposerDraftApplied((key, nextDraft) => {
+      if (key === threadKey) observed.push(nextDraft?.text ?? null);
+    });
+    try {
+      applyRemoteComposerDraftRecordsToNitroStore([
+        {
+          draftKey: existingThreadDraftKey(envLaptop, threadA),
+          kind: "thread",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 2_000,
+          originClientId: "web:2",
+          deletedAtMs: null,
+          deletedReason: null,
+          payload: {
+            kind: "thread",
+            threadTarget: { environmentId: envLaptop, threadId: threadA },
+            prompt: "Updated from web",
+            attachments: [],
+          },
+        },
+        {
+          draftKey: existingThreadDraftKey(envLaptop, threadA),
+          kind: "thread",
+          environmentId: envLaptop,
+          threadId: threadA,
+          updatedAtMs: 3_000,
+          originClientId: "web:2",
+          deletedAtMs: 3_000,
+          deletedReason: "executed",
+          payload: null,
+        },
+      ]);
+      expect(observed).toEqual(["Updated from web", null]);
+    } finally {
+      stop();
+    }
   });
 });

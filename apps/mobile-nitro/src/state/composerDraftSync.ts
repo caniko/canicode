@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   type ComposerContextRecord,
+  type ConsumedComposerDraft,
   type EnvironmentId,
   type ProjectId,
   type SyncedComposerDraftAttachment,
@@ -27,6 +28,7 @@ import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
 import {
   type DraftAttachment,
@@ -38,6 +40,7 @@ import {
   composerDraftsAtom,
   isNitroComposerDraftSyncSuppressed,
   runWithNitroComposerDraftSyncSuppressed,
+  stampNitroComposerDraftSyncRevision,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { environmentCatalog } from "./environmentCatalog.ts";
@@ -61,6 +64,8 @@ export interface SyncedNewChatDraft {
   readonly prompt: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
   readonly attachments: ReadonlyArray<SyncedComposerDraftAttachment>;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
 }
 
 export const syncedNewChatDraftsAtom = Atom.make<ReadonlyArray<SyncedNewChatDraft>>([]).pipe(
@@ -138,7 +143,14 @@ export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
   runWithNitroComposerDraftSyncSuppressed(() => {
     appAtomRegistry.set(newChatDraftAtom, nextDraft);
     const key = scopedThreadKey(scopeThreadRef(draft.environmentId, draft.threadId));
-    applyRemoteComposerDraft(key, { text: draft.prompt, records: draft.records });
+    applyRemoteComposerDraft(key, {
+      text: draft.prompt,
+      records: draft.records,
+      ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+      ...(draft.syncOriginClientId !== undefined
+        ? { syncOriginClientId: draft.syncOriginClientId }
+        : {}),
+    });
     setRemoteDraftAttachments(key, draft.environmentId, toNitroDraftAttachments(draft.attachments));
   });
 }
@@ -200,6 +212,8 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
         prompt: payload.prompt,
         records: payload.context?.records ?? [],
         attachments: payload.attachments,
+        syncUpdatedAtMs: record.updatedAtMs,
+        syncOriginClientId: record.originClientId,
       };
       if (!Equal.equals(syncedNewDraftsById.get(draftId), synced)) {
         syncedNewDraftsById.set(draftId, synced);
@@ -208,7 +222,12 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
       const activeNew = appAtomRegistry.get(newChatDraftAtom);
       if (activeNew !== null && (activeNew.draftId ?? activeNew.threadId) === draftId) {
         const key = scopedThreadKey(scopeThreadRef(target.environmentId, target.threadId));
-        applyRemoteComposerDraft(key, { text: synced.prompt, records: synced.records });
+        applyRemoteComposerDraft(key, {
+          text: synced.prompt,
+          records: synced.records,
+          syncUpdatedAtMs: record.updatedAtMs,
+          syncOriginClientId: record.originClientId,
+        });
         setRemoteDraftAttachments(
           key,
           target.environmentId,
@@ -229,14 +248,14 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
     applyRemoteComposerDraft(threadKey, {
       text: payload.prompt,
       records: payload.context?.records ?? [],
+      syncUpdatedAtMs: record.updatedAtMs,
+      syncOriginClientId: record.originClientId,
     });
-    if (payload.attachments.length > 0) {
-      setRemoteDraftAttachments(
-        threadKey,
-        record.environmentId,
-        toNitroDraftAttachments(payload.attachments),
-      );
-    }
+    setRemoteDraftAttachments(
+      threadKey,
+      record.environmentId,
+      toNitroDraftAttachments(payload.attachments),
+    );
   }
 
   if (newDraftsChanged) {
@@ -271,6 +290,8 @@ const knownActiveByNitroKey = new Map<
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly payload: SyncedComposerDraftPayload;
+    readonly syncUpdatedAtMs?: number;
+    readonly syncOriginClientId?: string;
   }
 >();
 
@@ -291,10 +312,14 @@ function snapshotNitroDrafts() {
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
       readonly payload: SyncedComposerDraftPayload;
+      readonly syncUpdatedAtMs?: number;
+      readonly syncOriginClientId?: string;
     }
   >();
 
-  for (const [key, draft] of Object.entries(drafts)) {
+  const allKeys = new Set([...Object.keys(drafts), ...Object.keys(attachmentsByKey)]);
+  for (const key of allKeys) {
+    const draft = drafts[key] ?? { text: "", records: [] };
     const attachments = serializeNitroAttachments(attachmentsByKey[key]?.attachments ?? []);
     if (draft.text.trim().length === 0 && draft.records.length === 0 && attachments.length === 0) {
       continue;
@@ -315,6 +340,10 @@ function snapshotNitroDrafts() {
         kind: "new",
         environmentId: activeNew.environmentId,
         threadId: activeNew.threadId,
+        ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+        ...(draft.syncOriginClientId !== undefined
+          ? { syncOriginClientId: draft.syncOriginClientId }
+          : {}),
         payload: {
           kind: "new",
           newTarget: {
@@ -352,6 +381,10 @@ function snapshotNitroDrafts() {
       kind: "thread",
       environmentId: ref.environmentId,
       threadId: ref.threadId,
+      ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+      ...(draft.syncOriginClientId !== undefined
+        ? { syncOriginClientId: draft.syncOriginClientId }
+        : {}),
       payload: {
         kind: "thread",
         threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
@@ -381,14 +414,19 @@ function handleLocalNitroChange(): void {
     ) {
       continue;
     }
-    knownActiveByNitroKey.set(key, next);
-    coordinator.publishLocalEdit({
+    const record = coordinator.publishLocalEdit({
       draftKey: next.draftKey,
       kind: next.kind,
       environmentId: next.environmentId,
       threadId: next.threadId,
       payload: next.payload,
     });
+    knownActiveByNitroKey.set(key, {
+      ...next,
+      syncUpdatedAtMs: record.updatedAtMs,
+      syncOriginClientId: record.originClientId,
+    });
+    stampNitroComposerDraftSyncRevision(key, record.updatedAtMs, record.originClientId);
   }
   for (const [key, prev] of Array.from(knownActiveByNitroKey.entries())) {
     if (current.has(key)) continue;
@@ -429,6 +467,32 @@ export function deleteSyncedNewChatDraft(draftId: string): void {
     });
   }
 }
+export function notifyNitroThreadDraftExecuted(ref: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}): ConsumedComposerDraft | undefined {
+  const coordinator = activeCoordinator;
+  if (coordinator === null) return undefined;
+  const key = scopedThreadKey(scopeThreadRef(ref.environmentId, ref.threadId));
+  const prev = knownActiveByNitroKey.get(key);
+  const draftKey = prev?.draftKey ?? existingThreadDraftKey(ref.environmentId, ref.threadId);
+  const existing = coordinator.engine.getRecord(draftKey);
+  const localDraft = appAtomRegistry.get(composerDraftsAtom).drafts[key];
+  const maxUpdatedAtMs = Math.max(
+    existing?.updatedAtMs ?? 0,
+    prev?.syncUpdatedAtMs ?? 0,
+    localDraft?.syncUpdatedAtMs ?? 0,
+  );
+  knownActiveByNitroKey.delete(key);
+  coordinator.publishLocalTombstone({
+    draftKey,
+    kind: prev?.kind ?? "thread",
+    environmentId: ref.environmentId,
+    threadId: ref.threadId,
+    reason: "executed",
+  });
+  return { draftKey, maxUpdatedAtMs };
+}
 
 export function startComposerDraftSync(): () => void {
   const originClientId = `mobile-nitro:${randomUUID()}`;
@@ -461,7 +525,6 @@ export function startComposerDraftSync(): () => void {
     .then(() => {
       if (disposed || activeCoordinator !== coordinator) return;
       const initial = snapshotNitroDrafts();
-      const seedNow = Date.now();
       const seedRecords: SyncedComposerDraftRecord[] = [];
       for (const [key, entry] of initial) {
         knownActiveByNitroKey.set(key, entry);
@@ -470,8 +533,8 @@ export function startComposerDraftSync(): () => void {
           kind: entry.kind,
           environmentId: entry.environmentId,
           threadId: entry.threadId,
-          updatedAtMs: seedNow,
-          originClientId,
+          updatedAtMs: entry.syncUpdatedAtMs ?? 0,
+          originClientId: entry.syncOriginClientId ?? "legacy",
           deletedAtMs: null,
           deletedReason: null,
           payload: entry.payload,
@@ -485,6 +548,10 @@ export function startComposerDraftSync(): () => void {
 
   const unsubscribeDrafts = appAtomRegistry.subscribe(composerDraftsAtom, handleLocalNitroChange);
   const unsubscribeNewChat = appAtomRegistry.subscribe(newChatDraftAtom, handleLocalNitroChange);
+  const unsubscribeAttachments = appAtomRegistry.subscribe(
+    composerDraftAttachmentsAtom,
+    handleLocalNitroChange,
+  );
   const unsubscribeExecuted = onNewChatExecuted(({ draftId, environmentId, threadId }) => {
     const key = scopedThreadKey(scopeThreadRef(environmentId, threadId));
     knownActiveByNitroKey.delete(key);
@@ -500,12 +567,19 @@ export function startComposerDraftSync(): () => void {
       promotedTo: { environmentId, threadId },
     });
   });
+  const unsubscribeAppState = onAppStateChange((state) => {
+    if (state === "background" || state === "inactive") {
+      coordinator.flushNow();
+    }
+  });
 
   return () => {
     disposed = true;
     unsubscribeDrafts();
     unsubscribeNewChat();
+    unsubscribeAttachments();
     unsubscribeExecuted();
+    unsubscribeAppState();
     coordinator.dispose();
     if (activeCoordinator === coordinator) {
       activeCoordinator = null;

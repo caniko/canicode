@@ -2573,16 +2573,20 @@ export const layerWsRpc = (
                     Effect.all(
                       [
                         result.replayed ? Effect.void : recordClientCommandAnalytics(command),
-                        command.type === "message.dispatch"
-                          ? serverEnvironment.getEnvironmentId.pipe(
-                              Effect.flatMap((environmentId) =>
-                                composerDrafts.markExecutedByThread({
-                                  environmentId,
-                                  threadId: command.threadId,
-                                }),
-                              ),
-                              Effect.ignore({ log: true }),
-                            )
+                        command.type === "message.dispatch" && command.consumedDraft !== undefined
+                          ? (() => {
+                              const consumedDraft = command.consumedDraft;
+                              return serverEnvironment.getEnvironmentId.pipe(
+                                Effect.flatMap((environmentId) =>
+                                  composerDrafts.markExecuted({
+                                    environmentId,
+                                    draftKey: consumedDraft.draftKey,
+                                    maxUpdatedAtMs: consumedDraft.maxUpdatedAtMs,
+                                  }),
+                                ),
+                                Effect.ignore({ log: true }),
+                              );
+                            })()
                           : Effect.void,
                       ],
                       { discard: true },
@@ -2839,21 +2843,25 @@ export const layerWsRpc = (
                                 ),
                                 Effect.ignore,
                               ),
-                        input.initialMessage === undefined
-                          ? Effect.void
-                          : serverEnvironment.getEnvironmentId.pipe(
-                              Effect.flatMap((environmentId) =>
-                                composerDrafts.markExecutedByThread({
-                                  environmentId,
-                                  threadId: result.projection.thread.id,
-                                  promotedTo: {
+                        input.initialMessage !== undefined && input.consumedDraft !== undefined
+                          ? (() => {
+                              const consumedDraft = input.consumedDraft;
+                              return serverEnvironment.getEnvironmentId.pipe(
+                                Effect.flatMap((environmentId) =>
+                                  composerDrafts.markExecuted({
                                     environmentId,
-                                    threadId: result.projection.thread.id,
-                                  },
-                                }),
-                              ),
-                              Effect.ignore({ log: true }),
-                            ),
+                                    draftKey: consumedDraft.draftKey,
+                                    maxUpdatedAtMs: consumedDraft.maxUpdatedAtMs,
+                                    promotedTo: {
+                                      environmentId,
+                                      threadId: result.projection.thread.id,
+                                    },
+                                  }),
+                                ),
+                                Effect.ignore({ log: true }),
+                              );
+                            })()
+                          : Effect.void,
                       ],
                       { discard: true },
                     ),

@@ -142,7 +142,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
       const title = deriveComposerSendTitle(sendSnapshot);
-      notifyComposerDraftExecuted(composerDraftTarget);
+      const consumedDraft = notifyComposerDraftExecuted(composerDraftTarget);
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
@@ -189,6 +189,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   },
                   modelSelection: target.selection,
                   titleSeed: title,
+                  ...(consumedDraft !== undefined ? { consumedDraft } : {}),
                   runtimeMode,
                   interactionMode: DEFAULT_INTERACTION_MODE,
                   bootstrap: {

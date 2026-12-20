@@ -299,6 +299,34 @@ export function runWithComposerDraftSyncSuppressed<T>(fn: () => T): T {
     composerDraftSyncSuppressDepth -= 1;
   }
 }
+
+export function stampComposerDraftSyncRevision(
+  threadKey: string,
+  updatedAtMs: number,
+  originClientId: string,
+): void {
+  runWithComposerDraftSyncSuppressed(() => {
+    useComposerDraftStore.setState((state) => {
+      const existing = state.draftsByThreadKey[threadKey];
+      if (
+        existing === undefined ||
+        (existing.syncUpdatedAtMs === updatedAtMs && existing.syncOriginClientId === originClientId)
+      ) {
+        return state;
+      }
+      return {
+        draftsByThreadKey: {
+          ...state.draftsByThreadKey,
+          [threadKey]: {
+            ...existing,
+            syncUpdatedAtMs: updatedAtMs,
+            syncOriginClientId: originClientId,
+          },
+        },
+      };
+    });
+  });
+}
 /** Strips upload ids another environment owns; local bytes re-upload, byte-less files need reattaching. */
 function clearStaleFileUploadMetadata(
   draft: ComposerThreadDraftState,
@@ -388,6 +416,8 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  syncUpdatedAtMs: Schema.optionalKey(Schema.Number),
+  syncOriginClientId: Schema.optionalKey(Schema.String),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -519,6 +549,8 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
+  syncUpdatedAtMs?: number;
+  syncOriginClientId?: string;
 }
 
 export function composerDraftHasUserContent(
@@ -2611,6 +2643,10 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
+      ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+      ...(draft.syncOriginClientId !== undefined
+        ? { syncOriginClientId: draft.syncOriginClientId }
+        : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -2898,6 +2934,12 @@ function toHydratedThreadDraft(
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
+    ...(persistedDraft.syncUpdatedAtMs !== undefined
+      ? { syncUpdatedAtMs: persistedDraft.syncUpdatedAtMs }
+      : {}),
+    ...(persistedDraft.syncOriginClientId !== undefined
+      ? { syncOriginClientId: persistedDraft.syncOriginClientId }
+      : {}),
   };
 }
 

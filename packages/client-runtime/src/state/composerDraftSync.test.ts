@@ -6,7 +6,7 @@ import {
   newThreadDraftKey,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 
 import {
   ComposerDraftSyncEngine,
@@ -204,6 +204,116 @@ describe("ComposerDraftSyncEngine", () => {
     coordinator.forgetEnvironment(envAtlas);
     await Promise.resolve();
     expect(syncedTo).toHaveLength(1);
+    coordinator.dispose();
+  });
+
+  it("keeps failed sync batches pending and retries with backoff until delivery succeeds", async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = AtomRegistry.make();
+      const targetsAtom = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+      const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+        AsyncResult.success({
+          initialized: true,
+          revision: 1,
+          records: new Map(),
+        }),
+      );
+      let attempts = 0;
+      const delivered: string[] = [];
+      const coordinator = createComposerDraftSyncCoordinator({
+        registry,
+        originClientId: "client-retry",
+        targetsAtom,
+        draftsLiveAtom: () => atlasAtom,
+        syncEnvironment: async (_envId, input) => {
+          attempts += 1;
+          if (attempts === 1) {
+            return null;
+          }
+          for (const record of input.records) {
+            delivered.push(record.payload?.prompt ?? "");
+          }
+          return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+        },
+        onRemoteRecords: () => {},
+        debounceMs: 0,
+        retryBaseMs: 5,
+        retryMaxMs: 20,
+      });
+
+      coordinator.publishLocalEdit({
+        draftKey,
+        kind: "new",
+        environmentId: envAtlas,
+        threadId: threadA,
+        payload: makeNewPayload("Retry me"),
+        nowMs: 2_000,
+      });
+
+      await vi.advanceTimersByTimeAsync(25);
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      expect(delivered).toEqual(["Retry me"]);
+      coordinator.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves persisted revision on seedLocal so stale local drafts never resurrect tombstones", () => {
+    const registry = AtomRegistry.make();
+    const tombstone: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 5_000,
+      originClientId: "other-client",
+      deletedAtMs: 5_000,
+      deletedReason: "executed",
+      payload: null,
+    };
+    const targetsAtom = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([[draftKey, tombstone]]),
+      }),
+    );
+    const remoteApplied: SyncedComposerDraftRecord[] = [];
+    let syncCalls = 0;
+    const coordinator = createComposerDraftSyncCoordinator({
+      registry,
+      originClientId: "client-reopen",
+      targetsAtom,
+      draftsLiveAtom: () => atlasAtom,
+      syncEnvironment: async (_envId, input) => {
+        syncCalls += 1;
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: (records) => remoteApplied.push(...records),
+      debounceMs: 0,
+    });
+
+    // Async startup load delivers an older persisted local draft after the server tombstone arrived.
+    coordinator.seedLocal([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envAtlas,
+        threadId: threadA,
+        updatedAtMs: 1_000,
+        originClientId: "client-prev",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: makeNewPayload("Stale local draft"),
+      },
+    ]);
+
+    expect(syncCalls).toBe(0);
+    expect(coordinator.engine.getRecord(draftKey)?.deletedReason).toBe("executed");
+    expect(remoteApplied.some((record) => record.deletedReason === "executed")).toBe(true);
     coordinator.dispose();
   });
 });

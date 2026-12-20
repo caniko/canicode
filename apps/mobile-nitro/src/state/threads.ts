@@ -16,6 +16,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   type ChatAttachment,
+  type ConsumedComposerDraft,
   type EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -163,6 +164,7 @@ export function sendMessage(
     readonly freshContext?: boolean;
     /** apps/mobile's compact-before-send: `/compact` the idle thread's history, then send. */
     readonly compactFirst?: boolean;
+    readonly consumedDraft?: ConsumedComposerDraft;
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
@@ -220,6 +222,7 @@ export function sendMessage(
           ...(input.context === undefined ? {} : { context: input.context }),
         },
         ...(modelSelection ? { modelSelection } : {}),
+        ...(input.consumedDraft !== undefined ? { consumedDraft: input.consumedDraft } : {}),
         runtimeMode,
         interactionMode,
         dispatchMode,

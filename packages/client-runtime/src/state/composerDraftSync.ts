@@ -16,6 +16,7 @@ import {
   effectiveDraftTimestampMs,
   mergeComposerDraftRecord,
 } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
 
@@ -122,14 +123,24 @@ export class ComposerDraftSyncEngine {
     return Array.from(this.recordsByKey.values());
   }
 
-  seedLocal(records: ReadonlyArray<SyncedComposerDraftRecord>): void {
+  seedLocal(records: ReadonlyArray<SyncedComposerDraftRecord>): {
+    readonly superseded: ReadonlyArray<SyncedComposerDraftRecord>;
+    readonly hasPendingOutbound: boolean;
+  } {
+    const superseded: SyncedComposerDraftRecord[] = [];
+    let hasPendingOutbound = false;
     for (const record of records) {
       const existing = this.recordsByKey.get(record.draftKey);
       const { winner, changed } = mergeComposerDraftRecord(existing, record);
       if (changed) {
         this.recordsByKey.set(winner.draftKey, winner);
+        this.dirtyKeys.add(winner.draftKey);
+        hasPendingOutbound = true;
+      } else if (existing !== undefined && !Equal.equals(existing, record)) {
+        superseded.push(existing);
       }
     }
+    return { superseded, hasPendingOutbound };
   }
 
   recordLocalEdit(input: LocalComposerDraftEditInput): SyncedComposerDraftRecord {
@@ -250,11 +261,12 @@ export class ComposerDraftSyncEngine {
     operableEnvs: Iterable<EnvironmentId>,
   ): ReadonlyMap<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>> {
     const outboundByEnv = new Map<EnvironmentId, SyncedComposerDraftRecord[]>();
+    const envs = Array.from(operableEnvs);
+    if (envs.length === 0 || this.dirtyKeys.size === 0) return outboundByEnv;
     const keys = Array.from(this.dirtyKeys);
     this.dirtyKeys.clear();
-    if (keys.length === 0) return outboundByEnv;
 
-    for (const envId of operableEnvs) {
+    for (const envId of envs) {
       const envKnown = this.knownByEnv.get(envId);
       const records: SyncedComposerDraftRecord[] = [];
       for (const key of keys) {
@@ -269,6 +281,23 @@ export class ComposerDraftSyncEngine {
       }
     }
     return outboundByEnv;
+  }
+
+  requeueOutbound(
+    envId: EnvironmentId,
+    records: ReadonlyArray<SyncedComposerDraftRecord>,
+  ): boolean {
+    const envKnown = this.knownByEnv.get(envId);
+    let requeued = false;
+    for (const record of records) {
+      const current = this.recordsByKey.get(record.draftKey);
+      if (current === undefined) continue;
+      if (strictlyDominates(current, envKnown?.get(record.draftKey))) {
+        this.dirtyKeys.add(record.draftKey);
+        requeued = true;
+      }
+    }
+    return requeued;
   }
 
   acknowledgeSyncResult(
@@ -361,6 +390,8 @@ export interface CreateComposerDraftSyncCoordinatorOptions {
   ) => Promise<ComposerDraftsSyncResult | null>;
   readonly onRemoteRecords: (records: ReadonlyArray<SyncedComposerDraftRecord>) => void;
   readonly debounceMs?: number;
+  readonly retryBaseMs?: number;
+  readonly retryMaxMs?: number;
 }
 
 function chunkRecords(
@@ -385,6 +416,8 @@ export function createComposerDraftSyncCoordinator(
 ): ComposerDraftSyncCoordinator {
   const engine = new ComposerDraftSyncEngine(options.originClientId);
   const debounceMs = options.debounceMs ?? 500;
+  const retryBaseMs = options.retryBaseMs ?? 1_000;
+  const retryMaxMs = options.retryMaxMs ?? 30_000;
   let disposed = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -394,19 +427,64 @@ export function createComposerDraftSyncCoordinator(
     { readonly unsubscribe: () => void; lastRevision: number }
   >();
   const envPushChains = new Map<EnvironmentId, Promise<void>>();
+  const retryTimers = new Map<EnvironmentId, ReturnType<typeof setTimeout>>();
+  const retryAttempts = new Map<EnvironmentId, number>();
+
+  const clearRetryTimer = (envId: EnvironmentId) => {
+    const timer = retryTimers.get(envId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      retryTimers.delete(envId);
+    }
+  };
+
+  const clearRetry = (envId: EnvironmentId) => {
+    clearRetryTimer(envId);
+    retryAttempts.delete(envId);
+  };
+
+  const scheduleRetry = (envId: EnvironmentId) => {
+    if (disposed || !operableEnvIds.has(envId) || retryTimers.has(envId)) return;
+    const attempt = retryAttempts.get(envId) ?? 0;
+    retryAttempts.set(envId, attempt + 1);
+    const delayMs = Math.min(retryMaxMs, retryBaseMs * 2 ** Math.min(attempt, 10));
+    const timer = setTimeout(() => {
+      retryTimers.delete(envId);
+      if (disposed || !operableEnvIds.has(envId)) return;
+      flushNow();
+    }, delayMs);
+    retryTimers.set(envId, timer);
+  };
 
   const dispatchOutbound = (
     outboundByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>>,
   ) => {
     if (disposed) return;
     for (const [envId, records] of outboundByEnv) {
-      if (records.length === 0 || !operableEnvIds.has(envId)) continue;
+      if (records.length === 0) continue;
+      if (!operableEnvIds.has(envId)) {
+        engine.requeueOutbound(envId, records);
+        continue;
+      }
       const chunks = chunkRecords(records);
       const run = async () => {
-        for (const chunk of chunks) {
-          if (disposed || !operableEnvIds.has(envId)) return;
+        for (let index = 0; index < chunks.length; index += 1) {
+          const chunk = chunks[index]!;
+          const remaining = () => chunks.slice(index).flat();
+          if (disposed) return;
+          if (!operableEnvIds.has(envId)) {
+            engine.requeueOutbound(envId, remaining());
+            return;
+          }
           const result = await options.syncEnvironment(envId, { records: chunk }).catch(() => null);
-          if (disposed || result === null) return;
+          if (disposed) return;
+          if (result === null) {
+            if (engine.requeueOutbound(envId, remaining()) && operableEnvIds.has(envId)) {
+              scheduleRetry(envId);
+            }
+            return;
+          }
+          clearRetry(envId);
           const step = engine.acknowledgeSyncResult(envId, chunk, result.records, operableEnvIds);
           if (step.remoteUpdates.length > 0) {
             options.onRemoteRecords(step.remoteUpdates);
@@ -460,6 +538,12 @@ export function createComposerDraftSyncCoordinator(
       if (!nextReadable.has(envId)) {
         sub.unsubscribe();
         envSubscriptions.delete(envId);
+        clearRetry(envId);
+      }
+    }
+    for (const envId of Array.from(retryTimers.keys())) {
+      if (!operableEnvIds.has(envId)) {
+        clearRetry(envId);
       }
     }
 
@@ -485,6 +569,9 @@ export function createComposerDraftSyncCoordinator(
       clearTimeout(flushTimer);
       flushTimer = null;
     }
+    for (const envId of Array.from(retryTimers.keys())) {
+      clearRetryTimer(envId);
+    }
     if (disposed) return;
     const outbound = engine.takePendingOutbound(operableEnvIds);
     if (outbound.size > 0) {
@@ -508,7 +595,13 @@ export function createComposerDraftSyncCoordinator(
     originClientId: options.originClientId,
     engine,
     seedLocal: (records) => {
-      engine.seedLocal(records);
+      const { superseded, hasPendingOutbound } = engine.seedLocal(records);
+      if (superseded.length > 0) {
+        options.onRemoteRecords(superseded);
+      }
+      if (hasPendingOutbound && operableEnvIds.size > 0) {
+        scheduleFlush();
+      }
     },
     publishLocalEdit: (input) => {
       const record = engine.recordLocalEdit(input);
@@ -525,6 +618,7 @@ export function createComposerDraftSyncCoordinator(
     flushNow,
     forgetEnvironment: (environmentId) => {
       engine.forgetEnvironment(environmentId);
+      clearRetry(environmentId);
       const sub = envSubscriptions.get(environmentId);
       if (sub !== undefined) {
         sub.unsubscribe();
@@ -539,6 +633,10 @@ export function createComposerDraftSyncCoordinator(
         clearTimeout(flushTimer);
         flushTimer = null;
       }
+      for (const envId of Array.from(retryTimers.keys())) {
+        clearRetry(envId);
+      }
+      retryAttempts.clear();
       unsubscribeTargets();
       for (const sub of envSubscriptions.values()) {
         sub.unsubscribe();

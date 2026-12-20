@@ -139,6 +139,32 @@ export function runWithMobileComposerDraftSyncSuppressed<T>(fn: () => T): T {
   }
 }
 
+export function stampMobileComposerDraftSyncRevision(
+  draftKey: string,
+  updatedAtMs: number,
+  originClientId: string,
+): void {
+  runWithMobileComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(composerDraftsAtom);
+    const existing = current[draftKey];
+    if (
+      existing === undefined ||
+      (existing.syncUpdatedAtMs === updatedAtMs && existing.syncOriginClientId === originClientId)
+    ) {
+      return;
+    }
+    appAtomRegistry.set(composerDraftsAtom, {
+      ...current,
+      [draftKey]: {
+        ...existing,
+        syncUpdatedAtMs: updatedAtMs,
+        syncOriginClientId: originClientId,
+      },
+    });
+    schedulePersistComposerState();
+  });
+}
+
 /**
  * Raised when a draft's text is replaced outright (sent, discarded), or when the editor switches
  * drafts. iOS editor events read it synchronously, so an edit the editor made before applying the
@@ -479,6 +505,8 @@ export interface ComposerDraft {
   readonly freshContext?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
 }
 
 export interface ComposerDraftProject {
@@ -556,6 +584,8 @@ const ComposerDraftSchema = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
+  syncUpdatedAtMs: Schema.optional(Schema.Number),
+  syncOriginClientId: Schema.optional(Schema.String),
 });
 
 const PersistedComposerDraftsSchema = Schema.Struct({

@@ -11,7 +11,6 @@ import {
   SyncedComposerDraftKey,
   SyncedComposerDraftPayload,
   SyncedComposerDraftRecord,
-  type ThreadId,
   mergeComposerDraftRecord,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -101,9 +100,10 @@ export class ComposerDraftsService extends Context.Service<
     readonly sync: (
       input: ComposerDraftsSyncInput,
     ) => Effect.Effect<ComposerDraftsSyncResult, ComposerDraftSyncError>;
-    readonly markExecutedByThread: (input: {
+    readonly markExecuted: (input: {
       readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
+      readonly draftKey: SyncedComposerDraftKey;
+      readonly maxUpdatedAtMs: number;
       readonly promotedTo?: ScopedThreadRef;
     }) => Effect.Effect<ReadonlyArray<SyncedComposerDraftRecord>, ComposerDraftSyncError>;
     readonly referencedAttachmentIds: Effect.Effect<ReadonlySet<string>, ComposerDraftSyncError>;
@@ -333,18 +333,18 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const markExecutedByThread = Effect.fn("ComposerDraftsService.markExecutedByThread")(
-    function* (input: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly promotedTo?: ScopedThreadRef;
-    }) {
-      const nowMs = yield* Clock.currentTimeMillis;
-      const tombstones = yield* writeSemaphore.withPermits(1)(
-        sql
-          .withTransaction(
-            Effect.gen(function* () {
-              const rows = yield* sql<ComposerDraftRow>`
+  const markExecuted = Effect.fn("ComposerDraftsService.markExecuted")(function* (input: {
+    readonly environmentId: EnvironmentId;
+    readonly draftKey: SyncedComposerDraftKey;
+    readonly maxUpdatedAtMs: number;
+    readonly promotedTo?: ScopedThreadRef;
+  }) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const tombstones = yield* writeSemaphore.withPermits(1)(
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<ComposerDraftRow>`
               SELECT
                 draft_key,
                 kind,
@@ -357,46 +357,46 @@ const make = Effect.gen(function* () {
                 promoted_to_json,
                 payload_json
               FROM composer_drafts
-              WHERE environment_id = ${input.environmentId}
-                AND thread_id = ${input.threadId}
+              WHERE draft_key = ${input.draftKey}
+                AND environment_id = ${input.environmentId}
                 AND deleted_at_ms IS NULL
+                AND updated_at_ms <= ${input.maxUpdatedAtMs}
             `;
-              if (rows.length === 0) {
-                return [] as SyncedComposerDraftRecord[];
-              }
+            if (rows.length === 0) {
+              return [] as SyncedComposerDraftRecord[];
+            }
 
-              const updated: SyncedComposerDraftRecord[] = [];
-              for (const row of rows) {
-                const deletedAtMs = Math.max(nowMs, row.updated_at_ms + 1);
-                const tombstone = decodeRecord({
-                  draftKey: row.draft_key,
-                  kind: row.kind,
-                  environmentId: row.environment_id,
-                  threadId: row.thread_id,
-                  updatedAtMs: deletedAtMs,
-                  originClientId: `server:${input.environmentId}`,
-                  deletedAtMs,
-                  deletedReason: "executed",
-                  ...(row.kind === "new" && input.promotedTo !== undefined
-                    ? { promotedTo: input.promotedTo }
-                    : {}),
-                  payload: null,
-                });
-                yield* upsertRow(tombstone, null);
-                updated.push(tombstone);
-              }
-              return updated;
-            }),
-          )
-          .pipe(Effect.mapError(toSyncError("mark-executed"))),
-      );
+            const updated: SyncedComposerDraftRecord[] = [];
+            for (const row of rows) {
+              const deletedAtMs = Math.max(nowMs, row.updated_at_ms + 1);
+              const tombstone = decodeRecord({
+                draftKey: row.draft_key,
+                kind: row.kind,
+                environmentId: row.environment_id,
+                threadId: row.thread_id,
+                updatedAtMs: deletedAtMs,
+                originClientId: `server:${input.environmentId}`,
+                deletedAtMs,
+                deletedReason: "executed",
+                ...(row.kind === "new" && input.promotedTo !== undefined
+                  ? { promotedTo: input.promotedTo }
+                  : {}),
+                payload: null,
+              });
+              yield* upsertRow(tombstone, null);
+              updated.push(tombstone);
+            }
+            return updated;
+          }),
+        )
+        .pipe(Effect.mapError(toSyncError("mark-executed"))),
+    );
 
-      if (tombstones.length > 0) {
-        yield* PubSub.publish(changes, { type: "delta", records: tombstones });
-      }
-      return tombstones;
-    },
-  );
+    if (tombstones.length > 0) {
+      yield* PubSub.publish(changes, { type: "delta", records: tombstones });
+    }
+    return tombstones;
+  });
 
   const referencedAttachmentIds = Effect.fn("ComposerDraftsService.referencedAttachmentIds")(
     function* () {
@@ -421,7 +421,7 @@ const make = Effect.gen(function* () {
   return ComposerDraftsService.of({
     list: list(),
     sync,
-    markExecutedByThread,
+    markExecuted,
     referencedAttachmentIds: referencedAttachmentIds(),
     subscribeChanges: PubSub.subscribe(changes).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),

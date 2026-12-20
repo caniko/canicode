@@ -13,6 +13,7 @@ import {
   AuthOrchestrationOperateScope,
   ChatImageAttachment,
   CommandId,
+  ConsumedComposerDraft,
   EnvironmentId,
   MessageId,
   ModelSelection,
@@ -58,6 +59,8 @@ const QueuedAttachment = Schema.Struct({
   width: Schema.Number,
   height: Schema.Number,
   thumbnailPath: Schema.String,
+  uploadedAttachmentId: Schema.optional(Schema.String),
+  uploadEnvironmentId: Schema.optional(EnvironmentId),
   normalizedUpload: Schema.optional(
     Schema.Struct({
       environmentId: EnvironmentId,
@@ -90,8 +93,8 @@ const QueuedNewChat = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   /** Context chips the first message carries, such as the pull request it is about. */
   context: Schema.optional(OrchestrationMessageContext),
+  consumedDraft: Schema.optional(ConsumedComposerDraft),
   createdAt: Schema.String,
-  /** Why the server refused it; it then waits for Retry or Delete. */
   failure: Schema.optional(Schema.String),
 });
 export type QueuedNewChat = typeof QueuedNewChat.Type;
@@ -323,6 +326,7 @@ async function deliver(chat: QueuedNewChat) {
           },
           modelSelection: chat.modelSelection,
           titleSeed: chat.title,
+          ...(chat.consumedDraft !== undefined ? { consumedDraft: chat.consumedDraft } : {}),
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
           bootstrap: {

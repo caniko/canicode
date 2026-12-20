@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  type ConsumedComposerDraft,
   type EnvironmentContextRecord,
   type EnvironmentId,
   type ResponseContextRecord,
@@ -34,6 +35,7 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadDraftState,
   type ComposerThreadTarget,
+  stampComposerDraftSyncRevision,
   type DraftThreadState,
   composerDraftHasUserContent,
   isComposerDraftSyncSuppressed,
@@ -108,6 +110,8 @@ function serializeWebDraftPayload(
   readonly environmentId: EnvironmentId;
   readonly threadId: DraftThreadState["threadId"];
   readonly payload: SyncedComposerDraftPayload;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
 } | null {
   if (isTransientDraftKey(key) || !composerDraftHasUserContent(draft)) {
     return null;
@@ -144,6 +148,10 @@ function serializeWebDraftPayload(
       kind: "new",
       environmentId: session.environmentId,
       threadId: session.threadId,
+      ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+      ...(draft.syncOriginClientId !== undefined
+        ? { syncOriginClientId: draft.syncOriginClientId }
+        : {}),
       payload: {
         kind: "new",
         newTarget: {
@@ -184,6 +192,10 @@ function serializeWebDraftPayload(
     kind: "thread",
     environmentId: ref.environmentId,
     threadId: ref.threadId,
+    ...(draft.syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs: draft.syncUpdatedAtMs } : {}),
+    ...(draft.syncOriginClientId !== undefined
+      ? { syncOriginClientId: draft.syncOriginClientId }
+      : {}),
     payload: {
       kind: "thread",
       threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
@@ -327,6 +339,8 @@ function hydrateWebDraftState(
     ...(payload.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
     runtimeMode: payload.runtimeMode ?? existing?.runtimeMode ?? null,
     interactionMode: payload.interactionMode ?? existing?.interactionMode ?? null,
+    syncUpdatedAtMs: record.updatedAtMs,
+    syncOriginClientId: record.originClientId,
   };
 }
 
@@ -506,6 +520,8 @@ const knownActiveByWebKey = new Map<
     readonly environmentId: EnvironmentId;
     readonly threadId: DraftThreadState["threadId"];
     readonly payload: SyncedComposerDraftPayload;
+    readonly syncUpdatedAtMs?: number;
+    readonly syncOriginClientId?: string;
   }
 >();
 const recentlyExecutedKeys = new Set<SyncedComposerDraftKey>();
@@ -520,6 +536,8 @@ function snapshotWebStoreDrafts() {
       readonly environmentId: EnvironmentId;
       readonly threadId: DraftThreadState["threadId"];
       readonly payload: SyncedComposerDraftPayload;
+      readonly syncUpdatedAtMs?: number;
+      readonly syncOriginClientId?: string;
     }
   >();
   for (const [key, draft] of Object.entries(state.draftsByThreadKey)) {
@@ -549,15 +567,20 @@ function handleLocalWebStoreChange(): void {
     ) {
       continue;
     }
-    knownActiveByWebKey.set(webKey, next);
     recentlyExecutedKeys.delete(next.draftKey);
-    coordinator.publishLocalEdit({
+    const record = coordinator.publishLocalEdit({
       draftKey: next.draftKey,
       kind: next.kind,
       environmentId: next.environmentId,
       threadId: next.threadId,
       payload: next.payload,
     });
+    knownActiveByWebKey.set(webKey, {
+      ...next,
+      syncUpdatedAtMs: record.updatedAtMs,
+      syncOriginClientId: record.originClientId,
+    });
+    stampComposerDraftSyncRevision(webKey, record.updatedAtMs, record.originClientId);
   }
 
   for (const [webKey, prev] of Array.from(knownActiveByWebKey.entries())) {
@@ -579,15 +602,17 @@ function handleLocalWebStoreChange(): void {
 export function notifyComposerDraftExecuted(
   target: ComposerThreadTarget,
   promotedTo?: ScopedThreadRef | null,
-): void {
+): ConsumedComposerDraft | undefined {
   const coordinator = activeCoordinator;
-  if (coordinator === null) return;
+  if (coordinator === null) return undefined;
   const state = useComposerDraftStore.getState();
   const webKey = resolveComposerDraftKey(state, target);
-  if (webKey === null || isTransientDraftKey(webKey)) return;
+  if (webKey === null || isTransientDraftKey(webKey)) return undefined;
 
   const prev = knownActiveByWebKey.get(webKey);
   if (prev !== undefined) {
+    const existing = coordinator.engine.getRecord(prev.draftKey);
+    const maxUpdatedAtMs = Math.max(existing?.updatedAtMs ?? 0, prev.syncUpdatedAtMs ?? 0);
     knownActiveByWebKey.delete(webKey);
     recentlyExecutedKeys.add(prev.draftKey);
     coordinator.publishLocalTombstone({
@@ -598,12 +623,17 @@ export function notifyComposerDraftExecuted(
       reason: "executed",
       ...(promotedTo !== undefined && promotedTo !== null ? { promotedTo } : {}),
     });
-    return;
+    return { draftKey: prev.draftKey, maxUpdatedAtMs };
   }
 
   const session = state.draftThreadsByThreadKey[webKey];
   if (session !== undefined) {
     const draftKey = newThreadDraftKey(webKey);
+    const existing = coordinator.engine.getRecord(draftKey);
+    const maxUpdatedAtMs = Math.max(
+      existing?.updatedAtMs ?? 0,
+      state.draftsByThreadKey[webKey]?.syncUpdatedAtMs ?? 0,
+    );
     recentlyExecutedKeys.add(draftKey);
     coordinator.publishLocalTombstone({
       draftKey,
@@ -613,12 +643,17 @@ export function notifyComposerDraftExecuted(
       reason: "executed",
       ...(promotedTo !== undefined && promotedTo !== null ? { promotedTo } : {}),
     });
-    return;
+    return { draftKey, maxUpdatedAtMs };
   }
 
   const ref = parseScopedThreadKey(webKey);
   if (ref !== null) {
     const draftKey = existingThreadDraftKey(ref.environmentId, ref.threadId);
+    const existing = coordinator.engine.getRecord(draftKey);
+    const maxUpdatedAtMs = Math.max(
+      existing?.updatedAtMs ?? 0,
+      state.draftsByThreadKey[webKey]?.syncUpdatedAtMs ?? 0,
+    );
     recentlyExecutedKeys.add(draftKey);
     coordinator.publishLocalTombstone({
       draftKey,
@@ -627,7 +662,9 @@ export function notifyComposerDraftExecuted(
       threadId: ref.threadId,
       reason: "executed",
     });
+    return { draftKey, maxUpdatedAtMs };
   }
+  return undefined;
 }
 
 export function forgetSyncedComposerDraftEnvironment(environmentId: EnvironmentId): void {
@@ -666,9 +703,9 @@ export function startComposerDraftSync(): () => void {
   });
   activeCoordinator = coordinator;
 
-  // Seed pre-existing local drafts so drafts written offline or pre-upgrade sync once connected.
+  // Seed pre-existing local drafts using their persisted revision (or epoch 0 for pre-sync drafts)
+  // so stale local drafts never overwrite newer remote edits or resurrect tombstones on reload.
   const initialSnapshot = snapshotWebStoreDrafts();
-  const seedNow = Date.now();
   const seedRecords: SyncedComposerDraftRecord[] = [];
   for (const [webKey, entry] of initialSnapshot) {
     knownActiveByWebKey.set(webKey, entry);
@@ -677,8 +714,8 @@ export function startComposerDraftSync(): () => void {
       kind: entry.kind,
       environmentId: entry.environmentId,
       threadId: entry.threadId,
-      updatedAtMs: seedNow,
-      originClientId,
+      updatedAtMs: entry.syncUpdatedAtMs ?? 0,
+      originClientId: entry.syncOriginClientId ?? "legacy",
       deletedAtMs: null,
       deletedReason: null,
       payload: entry.payload,

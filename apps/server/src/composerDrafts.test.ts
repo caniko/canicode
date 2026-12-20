@@ -134,9 +134,19 @@ describe("ComposerDraftsService", () => {
       };
       yield* drafts.sync({ records: [newDraft, existingDraft] });
 
-      const promoted = yield* drafts.markExecutedByThread({
+      // A stale execution request cannot tombstone a newer draft revision.
+      const skippedStale = yield* drafts.markExecuted({
         environmentId: envA,
-        threadId: threadA,
+        draftKey: newDraft.draftKey,
+        maxUpdatedAtMs: newDraft.updatedAtMs - 1,
+        promotedTo: { environmentId: envA, threadId: threadA },
+      });
+      expect(skippedStale).toHaveLength(0);
+
+      const promoted = yield* drafts.markExecuted({
+        environmentId: envA,
+        draftKey: newDraft.draftKey,
+        maxUpdatedAtMs: newDraft.updatedAtMs,
         promotedTo: { environmentId: envA, threadId: threadA },
       });
       expect(promoted).toHaveLength(1);
@@ -149,9 +159,10 @@ describe("ComposerDraftsService", () => {
       expect(replay.appliedKeys).toEqual([]);
       expect(replay.records[0]?.deletedReason).toBe("executed");
 
-      const turnExecuted = yield* drafts.markExecutedByThread({
+      const turnExecuted = yield* drafts.markExecuted({
         environmentId: envA,
-        threadId: threadB,
+        draftKey: existingDraft.draftKey,
+        maxUpdatedAtMs: existingDraft.updatedAtMs,
       });
       expect(turnExecuted).toHaveLength(1);
       expect(turnExecuted[0]?.deletedReason).toBe("executed");
@@ -187,7 +198,11 @@ describe("ComposerDraftsService", () => {
         expect(NodeFS.existsSync(keepPath)).toBe(true);
         expect(NodeFS.existsSync(expirePath)).toBe(false);
 
-        yield* drafts.markExecutedByThread({ environmentId: envA, threadId: threadA });
+        yield* drafts.markExecuted({
+          environmentId: envA,
+          draftKey: draft.draftKey,
+          maxUpdatedAtMs: draft.updatedAtMs,
+        });
         const afterTombstone = yield* drafts.referencedAttachmentIds;
         expect(afterTombstone.size).toBe(0);
       } finally {

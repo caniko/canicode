@@ -151,6 +151,12 @@ export const SyncedComposerDraftRecord = Schema.Struct({
 );
 export type SyncedComposerDraftRecord = typeof SyncedComposerDraftRecord.Type;
 
+export const ConsumedComposerDraft = Schema.Struct({
+  draftKey: SyncedComposerDraftKey,
+  maxUpdatedAtMs: NonNegativeInt,
+});
+export type ConsumedComposerDraft = typeof ConsumedComposerDraft.Type;
+
 export const ComposerDraftsStreamEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("snapshot"),
