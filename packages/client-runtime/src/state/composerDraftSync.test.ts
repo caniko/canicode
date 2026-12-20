@@ -659,4 +659,92 @@ describe("ComposerDraftSyncEngine", () => {
     expect(persistedTombstones).toEqual([]);
     coordinator2.dispose();
   });
+
+  it("prevents surviving replicas from restoring active drafts for removed environments across reloads", async () => {
+    const laptopDraft: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: threadA,
+      updatedAtMs: 1_000,
+      originClientId: "web:laptop",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Draft owned by removed laptop"),
+    };
+    const atlasDraftKey = newThreadDraftKey("draft-atlas-only");
+    const atlasDraft: SyncedComposerDraftRecord = {
+      draftKey: atlasDraftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 1_100,
+      originClientId: "web:atlas",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Draft owned by atlas"),
+    };
+
+    const registry = AtomRegistry.make();
+    const targetsAtom = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+    const replicasAtom = Atom.make<ReadonlyArray<EnvironmentId>>([envAtlas]);
+    const atlasAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([
+          [draftKey, laptopDraft],
+          [atlasDraftKey, atlasDraft],
+        ]),
+      }),
+    );
+    const received: SyncedComposerDraftRecord[] = [];
+
+    const coordinator = createComposerDraftSyncCoordinator({
+      registry,
+      originClientId: "client-reloaded",
+      targetsAtom,
+      replicaEnvironmentIdsAtom: replicasAtom,
+      draftsLiveAtom: () => atlasAtom,
+      syncEnvironment: async (_envId, input) => ({
+        appliedKeys: input.records.map((r) => r.draftKey),
+        records: input.records,
+      }),
+      onRemoteRecords: (records) => {
+        received.push(...records);
+      },
+      debounceMs: 0,
+    });
+
+    // Reloaded with only envAtlas registered: envLaptop's replicated draft must not be restored.
+    expect(received.map((record) => record.draftKey)).toEqual([atlasDraftKey]);
+    expect(coordinator.engine.getRecord(draftKey)).toBeUndefined();
+
+    // Later updates for the removed environment on the surviving replica are still ignored.
+    registry.set(
+      atlasAtom,
+      AsyncResult.success({
+        initialized: true,
+        revision: 2,
+        records: new Map([
+          [
+            draftKey,
+            { ...laptopDraft, updatedAtMs: 2_000, payload: makeNewPayload("Updated on laptop") },
+          ],
+          [atlasDraftKey, atlasDraft],
+        ]),
+      }),
+    );
+    expect(received.map((record) => record.draftKey)).toEqual([atlasDraftKey]);
+
+    // Re-registering envLaptop later (even while offline) hydrates its replicated draft from envAtlas.
+    registry.set(replicasAtom, [envAtlas, envLaptop]);
+    expect(received.map((record) => record.draftKey)).toEqual([atlasDraftKey, draftKey]);
+
+    // Removing envLaptop again forgets its records from the engine without tombstoning envAtlas.
+    registry.set(replicasAtom, [envAtlas]);
+    coordinator.forgetEnvironment(envLaptop);
+    expect(coordinator.engine.getRecord(draftKey)).toBeUndefined();
+    coordinator.dispose();
+  });
 });

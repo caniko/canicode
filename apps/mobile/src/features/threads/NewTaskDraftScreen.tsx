@@ -699,6 +699,7 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    const submittedDraft = getComposerDraftSnapshot(draftKey);
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
     });
@@ -723,29 +724,37 @@ export function NewTaskDraftScreen(props: {
         submittedThreadParams(String(message.environmentId), String(message.threadId)),
       ),
     );
-    // The composer has moved to the submitted thread; a pick still converting
-    // would otherwise resurrect this draft.
-    abortComposerDraftOperations(draftKey);
     const draftSnapshot = getComposerDraftSnapshot(draftKey);
-    // The queued message owns the attachments now, so the sweep is deferred
-    // until the write confirms it.
-    if (message.consumedDraft !== undefined) {
-      runWithMobileComposerDraftSyncSuppressed(() => {
-        notifyMobileDraftPendingSend(draftKey);
+    const newerSyncedDraftArrived =
+      (message.consumedDraft !== undefined &&
+        (draftSnapshot.syncUpdatedAtMs ?? 0) > message.consumedDraft.maxUpdatedAtMs) ||
+      (draftSnapshot.syncUpdatedAtMs !== undefined &&
+        draftSnapshot.syncUpdatedAtMs === submittedDraft.syncUpdatedAtMs &&
+        draftSnapshot.syncOriginClientId !== submittedDraft.syncOriginClientId);
+    if (!newerSyncedDraftArrived) {
+      // The composer has moved to the submitted thread; a pick still converting
+      // would otherwise resurrect this draft.
+      abortComposerDraftOperations(draftKey);
+      // The queued message owns the attachments now, so the sweep is deferred
+      // until the write confirms it.
+      if (message.consumedDraft !== undefined) {
+        runWithMobileComposerDraftSyncSuppressed(() => {
+          notifyMobileDraftPendingSend(draftKey);
+          clearComposerDraftContent(draftKey, {
+            clearModelSelection: true,
+            clearWorkspaceSelection: true,
+            deferAttachmentCleanup: true,
+          });
+        });
+      } else {
         clearComposerDraftContent(draftKey, {
           clearModelSelection: true,
           clearWorkspaceSelection: true,
           deferAttachmentCleanup: true,
         });
-      });
-    } else {
-      clearComposerDraftContent(draftKey, {
-        clearModelSelection: true,
-        clearWorkspaceSelection: true,
-        deferAttachmentCleanup: true,
-      });
+      }
+      scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     }
-    scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return message.messageId;
   }
 

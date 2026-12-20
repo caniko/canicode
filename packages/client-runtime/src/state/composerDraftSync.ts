@@ -258,6 +258,7 @@ export class ComposerDraftSyncEngine {
     envId: EnvironmentId,
     incomingRecords: ReadonlyMap<SyncedComposerDraftKey, SyncedComposerDraftRecord>,
     operableEnvs: ReadonlySet<EnvironmentId>,
+    allowedEnvironmentIds?: ReadonlySet<EnvironmentId>,
   ): ComposerDraftConvergenceStep {
     this.knownByEnv.set(envId, new Map(incomingRecords));
 
@@ -265,6 +266,13 @@ export class ComposerDraftSyncEngine {
     const newlyWonKeys = new Set<SyncedComposerDraftKey>();
 
     for (const incoming of incomingRecords.values()) {
+      if (
+        incoming.deletedAtMs === null &&
+        allowedEnvironmentIds !== undefined &&
+        !allowedEnvironmentIds.has(incoming.environmentId)
+      ) {
+        continue;
+      }
       const existing = this.recordsByKey.get(incoming.draftKey);
       const { winner, changed } = mergeComposerDraftRecord(existing, incoming);
       if (!changed) continue;
@@ -371,6 +379,7 @@ export class ComposerDraftSyncEngine {
     sentRecords: ReadonlyArray<SyncedComposerDraftRecord>,
     returnedRecords: ReadonlyArray<SyncedComposerDraftRecord>,
     operableEnvs: ReadonlySet<EnvironmentId>,
+    allowedEnvironmentIds?: ReadonlySet<EnvironmentId>,
   ): ComposerDraftConvergenceStep {
     let envKnown = this.knownByEnv.get(envId);
     if (envKnown === undefined) {
@@ -388,6 +397,13 @@ export class ComposerDraftSyncEngine {
     for (const returned of returnedRecords) {
       const existingKnown = envKnown.get(returned.draftKey);
       envKnown.set(returned.draftKey, mergeComposerDraftRecord(existingKnown, returned).winner);
+      if (
+        returned.deletedAtMs === null &&
+        allowedEnvironmentIds !== undefined &&
+        !allowedEnvironmentIds.has(returned.environmentId)
+      ) {
+        continue;
+      }
 
       const existing = this.recordsByKey.get(returned.draftKey);
       const { winner, changed } = mergeComposerDraftRecord(existing, returned);
@@ -421,6 +437,12 @@ export class ComposerDraftSyncEngine {
 
   forgetEnvironment(envId: EnvironmentId): void {
     this.knownByEnv.delete(envId);
+    for (const [key, record] of Array.from(this.recordsByKey.entries())) {
+      if (record.environmentId === envId) {
+        this.recordsByKey.delete(key);
+        this.dirtyKeys.delete(key);
+      }
+    }
   }
 }
 
@@ -537,6 +559,15 @@ export function createComposerDraftSyncCoordinator(
     retryTimers.set(envId, timer);
   };
 
+  const readAllowedEnvironmentIds = (): ReadonlySet<EnvironmentId> | undefined => {
+    if (options.replicaEnvironmentIdsAtom === undefined) return undefined;
+    const allowed = new Set<EnvironmentId>(options.registry.get(options.replicaEnvironmentIdsAtom));
+    for (const target of options.registry.get(options.targetsAtom)) {
+      allowed.add(target.environmentId);
+    }
+    return allowed;
+  };
+
   const dispatchOutbound = (
     outboundByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SyncedComposerDraftRecord>>,
   ) => {
@@ -566,7 +597,13 @@ export function createComposerDraftSyncCoordinator(
             return;
           }
           clearRetry(envId);
-          const step = engine.acknowledgeSyncResult(envId, chunk, result.records, operableEnvIds);
+          const step = engine.acknowledgeSyncResult(
+            envId,
+            chunk,
+            result.records,
+            operableEnvIds,
+            readAllowedEnvironmentIds(),
+          );
           if (step.remoteUpdates.length > 0) {
             options.onRemoteRecords(step.remoteUpdates);
           }
@@ -597,7 +634,12 @@ export function createComposerDraftSyncCoordinator(
     if (value.value.revision === entry.lastRevision) return;
     entry.lastRevision = value.value.revision;
 
-    const step = engine.applyEnvironmentState(envId, value.value.records, operableEnvIds);
+    const step = engine.applyEnvironmentState(
+      envId,
+      value.value.records,
+      operableEnvIds,
+      readAllowedEnvironmentIds(),
+    );
     if (step.remoteUpdates.length > 0) {
       options.onRemoteRecords(step.remoteUpdates);
     }
@@ -666,9 +708,33 @@ export function createComposerDraftSyncCoordinator(
     notifyPendingTombstones();
   };
   const unsubscribeTargets = options.registry.subscribe(options.targetsAtom, syncTargets);
+  let knownReplicaEnvs =
+    options.replicaEnvironmentIdsAtom !== undefined
+      ? new Set<EnvironmentId>(options.registry.get(options.replicaEnvironmentIdsAtom))
+      : null;
   const unsubscribeReplicas =
     options.replicaEnvironmentIdsAtom !== undefined
-      ? options.registry.subscribe(options.replicaEnvironmentIdsAtom, notifyPendingTombstones)
+      ? options.registry.subscribe(options.replicaEnvironmentIdsAtom, () => {
+          if (disposed || options.replicaEnvironmentIdsAtom === undefined) return;
+          const nextReplicas = new Set<EnvironmentId>(
+            options.registry.get(options.replicaEnvironmentIdsAtom),
+          );
+          let addedNewEnv = false;
+          for (const envId of nextReplicas) {
+            if (!knownReplicaEnvs?.has(envId)) {
+              addedNewEnv = true;
+              break;
+            }
+          }
+          knownReplicaEnvs = nextReplicas;
+          if (addedNewEnv) {
+            for (const [subEnvId, sub] of envSubscriptions) {
+              sub.lastRevision = -1;
+              handleEnvAtomUpdate(subEnvId);
+            }
+          }
+          notifyPendingTombstones();
+        })
       : null;
   syncTargets();
   const flushNow = () => {
