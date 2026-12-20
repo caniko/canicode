@@ -708,4 +708,86 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
     expect(snapshot.get(defaultDraftId)?.payload.interactionMode).toBeUndefined();
     expect(snapshot.get(defaultDraftId)?.payload.runtimeMode).toBeUndefined();
   });
+
+  it("includes uploaded image and file context records in synchronized web drafts", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const imageId = "img-ctx-1";
+    const fileId = "file-ctx-1";
+    const pendingFileId = "file-pending-1";
+    useComposerDraftStore.setState((state) => ({
+      ...state,
+      draftsByThreadKey: {
+        ...state.draftsByThreadKey,
+        [threadKey]: {
+          prompt: `Compare [shot.png](t3-context://v1/image/image_${imageId}) with [notes.txt](t3-context://v1/file/file_${fileId})`,
+          images: [
+            {
+              type: "image",
+              id: imageId,
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 256,
+              previewUrl: "",
+              file: null,
+              uploadedAttachmentId: "att-img-ctx-1",
+              uploadEnvironmentId: envLaptop,
+            },
+          ],
+          files: [
+            {
+              type: "file",
+              id: fileId,
+              name: "notes.txt",
+              mimeType: "text/plain",
+              sizeBytes: 128,
+              file: null,
+              uploadedAttachmentId: "att-file-ctx-1",
+              uploadEnvironmentId: envLaptop,
+            },
+            {
+              type: "file",
+              id: pendingFileId,
+              name: "local-only.txt",
+              mimeType: "text/plain",
+              sizeBytes: 64,
+              file: new File(["local"], "local-only.txt", { type: "text/plain" }),
+            },
+          ],
+          nonPersistedImageIds: [],
+          persistedAttachments: [],
+          terminalContexts: [],
+          reviewComments: [],
+          previewAnnotations: [],
+          threadContexts: [],
+          environmentContexts: [],
+          replyTo: null,
+          activeProvider: null,
+          modelSelectionByProvider: {},
+          modelSelectionExplicit: false,
+          runtimeMode: null,
+          interactionMode: null,
+        },
+      },
+    }));
+
+    const serialized = snapshotWebStoreDrafts().get(threadKey);
+    expect(serialized?.payload.context?.records).toEqual([
+      expect.objectContaining({
+        kind: "image",
+        contextId: `image_${imageId}`,
+        attachmentId: "att-img-ctx-1",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 256,
+      }),
+      expect.objectContaining({
+        kind: "file",
+        contextId: `file_${fileId}`,
+        attachmentId: "att-file-ctx-1",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 128,
+      }),
+    ]);
+  });
 });

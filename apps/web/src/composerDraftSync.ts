@@ -63,6 +63,7 @@ import {
   readAttachmentUpload,
 } from "./lib/attachmentUploadQueue";
 import {
+  type BoundComposerAttachment,
   asKnownContextRecord,
   buildMessageContext,
   previewAnnotationContextId,
@@ -138,6 +139,18 @@ function serializeWebDraftPayload(
     return null;
   }
 
+  const boundAttachments: ReadonlyArray<BoundComposerAttachment> = [
+    ...draft.images.flatMap((image) =>
+      image.uploadedAttachmentId !== undefined && image.uploadEnvironmentId !== undefined
+        ? [{ attachment: image, attachmentId: image.uploadedAttachmentId }]
+        : [],
+    ),
+    ...draft.files.flatMap((file) =>
+      file.uploadedAttachmentId !== undefined && file.uploadEnvironmentId !== undefined
+        ? [{ attachment: file, attachmentId: file.uploadedAttachmentId }]
+        : [],
+    ),
+  ];
   const context = buildMessageContext({
     terminalContexts: draft.terminalContexts,
     reviewComments: draft.reviewComments,
@@ -145,6 +158,7 @@ function serializeWebDraftPayload(
     threadContexts: draft.threadContexts,
     environmentContexts: draft.environmentContexts,
     replyTo: draft.replyTo,
+    attachments: boundAttachments,
   });
   const activeModelSelection =
     draft.activeProvider !== null
