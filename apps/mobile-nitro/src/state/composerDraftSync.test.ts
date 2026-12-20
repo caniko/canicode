@@ -30,6 +30,14 @@ const mockNitroState = vi.hoisted(() => ({
     AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>
   >,
   projectAtom: null as unknown as Atom.Writable<EnvironmentProject | null>,
+  threadShellAtom: null as unknown as Atom.Writable<{
+    readonly interactionMode?: "default" | "plan";
+  } | null>,
+  threadDetailAtom: null as unknown as Atom.Writable<{
+    readonly projection: {
+      readonly thread: { readonly interactionMode: "default" | "plan" };
+    };
+  } | null>,
   sessionStateAtom: null as unknown as Atom.Writable<unknown>,
   syncCalls: [] as Array<{
     readonly environmentId: EnvironmentId;
@@ -73,6 +81,14 @@ vi.mock("./threads.ts", async () => {
     Atom.make<Record<string, unknown>>({}).pipe(Atom.keepAlive),
   );
   const revisionAtom = Atom.make(0).pipe(Atom.keepAlive);
+  mockNitroState.threadShellAtom = Atom.make<{
+    readonly interactionMode?: "default" | "plan";
+  } | null>(null).pipe(Atom.keepAlive);
+  mockNitroState.threadDetailAtom = Atom.make<{
+    readonly projection: {
+      readonly thread: { readonly interactionMode: "default" | "plan" };
+    };
+  } | null>(null).pipe(Atom.keepAlive);
   const composerSettingsAtom = (ref: { environmentId: string; threadId: string }) =>
     family(`${ref.environmentId}:${ref.threadId}`);
   return {
@@ -86,6 +102,12 @@ vi.mock("./threads.ts", async () => {
     },
     environmentProjects: {
       projectAtom: () => mockNitroState.projectAtom,
+    },
+    environmentThreadShells: {
+      threadShellAtom: () => mockNitroState.threadShellAtom,
+    },
+    environmentThreadDetails: {
+      quietThreadAtom: () => mockNitroState.threadDetailAtom,
     },
   };
 });
@@ -202,6 +224,8 @@ beforeEach(() => {
     AsyncResult.success({ initialized: false, revision: 0, records: new Map() }),
   );
   appAtomRegistry.set(mockNitroState.projectAtom, null);
+  appAtomRegistry.set(mockNitroState.threadShellAtom, null);
+  appAtomRegistry.set(mockNitroState.threadDetailAtom, null);
   mockNitroState.syncCalls.length = 0;
   vi.mocked(enqueueNewChat).mockReset();
   setRemoteReviewComments({ environmentId: envLaptop, threadId: threadA }, []);
@@ -1726,5 +1750,28 @@ describe("mobile-nitro composer draft sync", () => {
         localOriginClientId: localOrigin,
       }),
     ).toBe(true);
+  });
+
+  it("serializes inherited plan interactionMode for existing Nitro thread drafts", () => {
+    const threadRef = scopeThreadRef(envLaptop, threadA);
+    const threadKey = scopedThreadKey(threadRef);
+    const draftKey = existingThreadDraftKey(envLaptop, threadA);
+    appAtomRegistry.set(mockNitroState.threadDetailAtom, {
+      projection: { thread: { interactionMode: "plan" } },
+    });
+    setComposerDraftText(threadKey, "Continue planning this change");
+
+    expect(snapshotNitroDrafts().get(draftKey)?.payload.interactionMode).toBe("plan");
+
+    // Explicit composer override to default mode wins over inherited plan mode.
+    appAtomRegistry.set(composerSettingsAtom(threadRef), { interactionMode: "default" });
+    expect(snapshotNitroDrafts().get(draftKey)?.payload.interactionMode).toBe("default");
+
+    // Threads already in default mode without an override omit interactionMode.
+    appAtomRegistry.set(composerSettingsAtom(threadRef), {});
+    appAtomRegistry.set(mockNitroState.threadDetailAtom, {
+      projection: { thread: { interactionMode: "default" } },
+    });
+    expect(snapshotNitroDrafts().get(draftKey)?.payload.interactionMode).toBeUndefined();
   });
 });

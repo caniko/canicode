@@ -81,6 +81,8 @@ import {
   composerSettingsAtom,
   composerSettingsRevisionAtom,
   environmentProjects,
+  environmentThreadDetails,
+  environmentThreadShells,
 } from "./threads.ts";
 export interface SyncedNewChatDraft {
   readonly draftId: string;
@@ -968,6 +970,15 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
     const settings = appAtomRegistry.get(
       composerSettingsAtom({ environmentId: ref.environmentId, threadId: ref.threadId }),
     );
+    const threadDetail = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref));
+    const threadShell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+    const inheritedInteractionMode =
+      threadDetail?.projection.thread.interactionMode ?? threadShell?.interactionMode;
+    const effectiveInteractionMode =
+      settings.interactionMode ??
+      (inheritedInteractionMode !== undefined && inheritedInteractionMode !== "default"
+        ? inheritedInteractionMode
+        : undefined);
     const draftKey = existingThreadDraftKey(ref.environmentId, ref.threadId);
     entries.set(draftKey, {
       nitroKey: key,
@@ -990,8 +1001,8 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
           ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
           : {}),
         ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
-        ...(settings.interactionMode !== undefined
-          ? { interactionMode: settings.interactionMode }
+        ...(effectiveInteractionMode !== undefined
+          ? { interactionMode: effectiveInteractionMode }
           : {}),
         ...(appAtomRegistry.get(freshSessionAtom(key)) ? { freshContext: true } : {}),
       },
