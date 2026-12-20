@@ -1248,4 +1248,98 @@ describe("mobile-nitro composer draft sync", () => {
       beforeRelaunch.payload.context?.records,
     );
   });
+
+  it("migrates inactive persisted Nitro new drafts when their environment changes remotely", () => {
+    const envAtlas = EnvironmentId.make("env-atlas");
+    const draftId = "draft-move-env";
+    const draftKey = newThreadDraftKey(draftId);
+    const oldKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const newKey = scopedThreadKey(scopeThreadRef(envAtlas, threadA));
+
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 100,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId,
+            threadId: threadA,
+            environmentId: envLaptop,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Stale laptop prompt",
+          attachments: [],
+        },
+      },
+    ]);
+    const synced = appAtomRegistry
+      .get(syncedNewChatDraftsAtom)
+      .find((entry) => entry.draftId === draftId)!;
+    openSyncedNewChatDraft(synced);
+    // Leave the draft so it is inactive in newChatDraftAtom, remaining persisted under oldKey.
+    appAtomRegistry.set(newChatDraftAtom, null);
+    expect(appAtomRegistry.get(composerDraftsAtom).drafts[oldKey]?.text).toBe(
+      "Stale laptop prompt",
+    );
+
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envAtlas,
+        threadId: threadA,
+        updatedAtMs: 200,
+        originClientId: "web:2",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId,
+            threadId: threadA,
+            environmentId: envAtlas,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "Moved to atlas prompt",
+          attachments: [],
+        },
+      },
+    ]);
+
+    expect(appAtomRegistry.get(composerDraftsAtom).drafts[oldKey]).toBeUndefined();
+    expect(appAtomRegistry.get(composerDraftsAtom).drafts[newKey]).toMatchObject({
+      text: "Moved to atlas prompt",
+      syncUpdatedAtMs: 200,
+      newTarget: {
+        draftId,
+        environmentId: envAtlas,
+        threadId: threadA,
+      },
+    });
+    const migrated = snapshotNitroDrafts().get(draftKey);
+    expect(migrated).toMatchObject({
+      environmentId: envAtlas,
+      syncUpdatedAtMs: 200,
+      payload: {
+        prompt: "Moved to atlas prompt",
+      },
+    });
+  });
 });

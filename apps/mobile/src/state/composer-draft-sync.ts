@@ -53,6 +53,8 @@ import {
   composerDraftsLoadedAtom,
   isMobileComposerDraftSyncSuppressed,
   markComposerDraftReset,
+  onMobileDraftPendingSend,
+  onMobileNewDraftExecuted,
   runWithMobileComposerDraftSyncSuppressed,
   schedulePersistComposerState,
   stampMobileComposerDraftSyncRevision,
@@ -756,6 +758,48 @@ export function installComposerDraftSync(): () => void {
     composerDraftsAtom,
     handleLocalMobileDraftsChange,
   );
+  const unsubscribePendingSend = onMobileDraftPendingSend((mobileKey) => {
+    knownActiveByMobileKey.delete(mobileKey);
+  });
+  const unsubscribeNewDraftExecuted = onMobileNewDraftExecuted(
+    ({ draftKey, environmentId, threadId, expectedMaxUpdatedAtMs }) => {
+      const draftId = draftKey.startsWith("new:") ? draftKey.slice("new:".length) : draftKey;
+      const mobileKey = newTaskDraftKey(draftId);
+      const tracked = knownActiveByMobileKey.get(mobileKey);
+      const existing = coordinator.engine.getRecord(draftKey);
+      const localDraft = appAtomRegistry.get(composerDraftsAtom)[mobileKey];
+      const currentActiveUpdatedAtMs = Math.max(
+        existing !== undefined && existing.deletedAtMs === null ? existing.updatedAtMs : 0,
+        tracked?.syncUpdatedAtMs ?? 0,
+        localDraft?.syncUpdatedAtMs ?? 0,
+      );
+      if (
+        expectedMaxUpdatedAtMs !== undefined &&
+        currentActiveUpdatedAtMs > expectedMaxUpdatedAtMs
+      ) {
+        return;
+      }
+      knownActiveByMobileKey.delete(mobileKey);
+      if (
+        !(
+          existing !== undefined &&
+          existing.deletedAtMs !== null &&
+          existing.deletedReason === "executed" &&
+          existing.promotedTo?.environmentId === environmentId &&
+          existing.promotedTo?.threadId === threadId
+        )
+      ) {
+        coordinator.publishLocalTombstone({
+          draftKey,
+          kind: "new",
+          environmentId,
+          threadId,
+          reason: "executed",
+          promotedTo: { environmentId, threadId },
+        });
+      }
+    },
+  );
   const appStateSubscription = AppState.addEventListener("change", (nextState) => {
     if (nextState === "background" || nextState === "inactive") {
       coordinator.flushNow();
@@ -766,6 +810,8 @@ export function installComposerDraftSync(): () => void {
     disposed = true;
     unsubscribeLoaded();
     unsubscribeDrafts();
+    unsubscribePendingSend();
+    unsubscribeNewDraftExecuted();
     appStateSubscription.remove();
     coordinator.dispose();
     if (activeCoordinator === coordinator) {

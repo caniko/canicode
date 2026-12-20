@@ -20,6 +20,7 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
+  newThreadDraftKey,
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@t3tools/contracts";
@@ -810,6 +811,16 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const newDraftId = isNewTaskDraftKey(selectedProjectDraftKey)
+      ? selectedProjectDraftKey.slice("new-task:".length)
+      : "";
+    const consumedDraft =
+      newDraftId.length > 0 && draft.syncUpdatedAtMs !== undefined
+        ? {
+            draftKey: newThreadDraftKey(newDraftId),
+            maxUpdatedAtMs: draft.syncUpdatedAtMs,
+          }
+        : undefined;
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -824,6 +835,7 @@ export function NewTaskFlowProvider(
         defaultRuntimeMode,
         managedPolicy,
       ),
+      ...(consumedDraft !== undefined ? { consumedDraft } : {}),
       interactionMode: draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
       creation: {
         projectId: selectedProject.id,

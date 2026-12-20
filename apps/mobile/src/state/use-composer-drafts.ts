@@ -21,6 +21,7 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
   type ScopedThreadRef,
+  type SyncedComposerDraftKey,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -136,6 +137,45 @@ export function runWithMobileComposerDraftSyncSuppressed<T>(fn: () => T): T {
     return fn();
   } finally {
     mobileComposerDraftSyncSuppressDepth -= 1;
+  }
+}
+
+type MobileDraftPendingSendListener = (mobileKey: string) => void;
+const mobileDraftPendingSendListeners = new Set<MobileDraftPendingSendListener>();
+
+export function onMobileDraftPendingSend(listener: MobileDraftPendingSendListener): () => void {
+  mobileDraftPendingSendListeners.add(listener);
+  return () => {
+    mobileDraftPendingSendListeners.delete(listener);
+  };
+}
+
+export function notifyMobileDraftPendingSend(mobileKey: string): void {
+  for (const listener of mobileDraftPendingSendListeners) {
+    listener(mobileKey);
+  }
+}
+
+export interface MobileNewDraftExecutedEvent {
+  readonly draftKey: SyncedComposerDraftKey;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly expectedMaxUpdatedAtMs?: number;
+}
+
+type MobileNewDraftExecutedListener = (event: MobileNewDraftExecutedEvent) => void;
+const mobileNewDraftExecutedListeners = new Set<MobileNewDraftExecutedListener>();
+
+export function onMobileNewDraftExecuted(listener: MobileNewDraftExecutedListener): () => void {
+  mobileNewDraftExecutedListeners.add(listener);
+  return () => {
+    mobileNewDraftExecutedListeners.delete(listener);
+  };
+}
+
+export function notifyMobileNewDraftExecuted(event: MobileNewDraftExecutedEvent): void {
+  for (const listener of mobileNewDraftExecutedListeners) {
+    listener(event);
   }
 }
 

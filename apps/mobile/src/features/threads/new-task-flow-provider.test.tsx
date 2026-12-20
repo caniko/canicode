@@ -471,6 +471,7 @@ it("preserves synced plan mode and existing worktree reuse when building a pendi
     text: "Plan changes in existing worktree",
     modelSelection: { instanceId: "codex", model: "test-model" },
     interactionMode: "plan",
+    syncUpdatedAtMs: 4_321,
     workspaceSelection: {
       mode: "local",
       branch: "feat/existing-wt",
@@ -487,6 +488,10 @@ it("preserves synced plan mode and existing worktree reuse when building a pendi
     createdAt: "2026-12-20T00:00:00Z",
   });
   expect(message?.interactionMode).toBe("plan");
+  expect(message?.consumedDraft).toEqual({
+    draftKey: `new:${draftId.slice("new-task:".length)}`,
+    maxUpdatedAtMs: 4_321,
+  });
   expect(message?.creation).toMatchObject({
     workspaceMode: "local",
     branch: "feat/existing-wt",

@@ -61,6 +61,8 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
+  notifyMobileDraftPendingSend,
+  runWithMobileComposerDraftSyncSuppressed,
   updateComposerDraftSettings,
   scheduleUnusedComposerAttachmentCleanup,
 } from "../../state/use-composer-drafts";
@@ -727,11 +729,22 @@ export function NewTaskDraftScreen(props: {
     const draftSnapshot = getComposerDraftSnapshot(draftKey);
     // The queued message owns the attachments now, so the sweep is deferred
     // until the write confirms it.
-    clearComposerDraftContent(draftKey, {
-      clearModelSelection: true,
-      clearWorkspaceSelection: true,
-      deferAttachmentCleanup: true,
-    });
+    if (message.consumedDraft !== undefined) {
+      runWithMobileComposerDraftSyncSuppressed(() => {
+        notifyMobileDraftPendingSend(draftKey);
+        clearComposerDraftContent(draftKey, {
+          clearModelSelection: true,
+          clearWorkspaceSelection: true,
+          deferAttachmentCleanup: true,
+        });
+      });
+    } else {
+      clearComposerDraftContent(draftKey, {
+        clearModelSelection: true,
+        clearWorkspaceSelection: true,
+        deferAttachmentCleanup: true,
+      });
+    }
     scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return message.messageId;
   }

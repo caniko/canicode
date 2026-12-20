@@ -545,22 +545,50 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
         const key = scopedThreadKey(scopeThreadRef(target.environmentId, target.threadId));
         const isActiveNew =
           activeNew !== null && (activeNew.draftId ?? activeNew.threadId) === draftId;
-        const hasLocalDraft =
-          appAtomRegistry.get(composerDraftsAtom).drafts[key]?.newTarget?.draftId === draftId;
-        if (isActiveNew) {
-          if (activeNew.environmentId !== null) {
-            const previousKey = scopedThreadKey(
-              scopeThreadRef(activeNew.environmentId, activeNew.threadId),
-            );
-            if (previousKey !== key) {
-              applyRemoteComposerDraft(previousKey, null);
-              clearRemoteNitroAttachments(previousKey, activeNew.environmentId);
-              applyRemoteComposerSettings(
-                { environmentId: activeNew.environmentId, threadId: activeNew.threadId },
-                {},
-              );
-            }
+        const staleLocalKeys: Array<{
+          readonly key: string;
+          readonly environmentId: EnvironmentId;
+          readonly threadId: ThreadId;
+        }> = [];
+        let hasLocalDraft = false;
+        for (const [existingKey, existingDraft] of Object.entries(
+          appAtomRegistry.get(composerDraftsAtom).drafts,
+        )) {
+          if (existingDraft.newTarget?.draftId !== draftId) continue;
+          hasLocalDraft = true;
+          if (existingKey !== key) {
+            staleLocalKeys.push({
+              key: existingKey,
+              environmentId: existingDraft.newTarget.environmentId,
+              threadId: existingDraft.newTarget.threadId,
+            });
           }
+        }
+        if (isActiveNew && activeNew.environmentId !== null) {
+          const previousKey = scopedThreadKey(
+            scopeThreadRef(activeNew.environmentId, activeNew.threadId),
+          );
+          if (previousKey !== key && !staleLocalKeys.some((entry) => entry.key === previousKey)) {
+            staleLocalKeys.push({
+              key: previousKey,
+              environmentId: activeNew.environmentId,
+              threadId: activeNew.threadId,
+            });
+          }
+        }
+        for (const stale of staleLocalKeys) {
+          applyRemoteComposerDraft(stale.key, null);
+          clearRemoteNitroAttachments(stale.key, stale.environmentId);
+          applyRemoteComposerSettings(
+            { environmentId: stale.environmentId, threadId: stale.threadId },
+            {},
+          );
+          setRemoteReviewComments(
+            { environmentId: stale.environmentId, threadId: stale.threadId },
+            [],
+          );
+        }
+        if (isActiveNew) {
           const workspace = nitroDraftWorkspaceFields(synced);
           appAtomRegistry.set(newChatDraftAtom, {
             draftId,

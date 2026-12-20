@@ -1,38 +1,98 @@
 import {
+  type ComposerDraftsSyncInput,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   type ServerConfig,
+  type SyncedComposerDraftKey,
   type SyncedComposerDraftRecord,
   ThreadId,
   existingThreadDraftKey,
   newThreadDraftKey,
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { EnvironmentComposerDraftsState } from "@t3tools/client-runtime/state/composer-draft-sync";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mockState = vi.hoisted(() => ({
   serverConfigsAtom: null as unknown as Atom.Writable<ReadonlyMap<EnvironmentId, ServerConfig>>,
+  catalogValueAtom: null as unknown as Atom.Writable<{
+    readonly entries: ReadonlyMap<EnvironmentId, unknown>;
+  }>,
+  catalogStateAtom: null as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<{ readonly phase: string }, unknown>
+  >,
+  draftsLiveAtom: null as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>
+  >,
+  sessionStateAtom: null as unknown as Atom.Writable<unknown>,
+  syncCalls: [] as Array<{
+    readonly environmentId: EnvironmentId;
+    readonly input: ComposerDraftsSyncInput;
+  }>,
   invalidateComposerAttachmentUpload: vi.fn(),
 }));
 
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>();
+  return {
+    ...actual,
+    runAtomCommand: async (
+      _registry: unknown,
+      _command: unknown,
+      args: { readonly environmentId: EnvironmentId; readonly input: ComposerDraftsSyncInput },
+    ) => {
+      mockState.syncCalls.push(args);
+      return {
+        _tag: "Success" as const,
+        value: {
+          appliedKeys: args.input.records.map((record) => record.draftKey),
+          records: args.input.records,
+        },
+      };
+    },
+  };
+});
 vi.mock("react-native", () => ({
   AppState: {
     addEventListener: () => ({ remove: () => {} }),
   },
 }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid-1" }));
-vi.mock("../connection/catalog", () => ({ environmentCatalog: {} }));
+vi.mock("../connection/catalog", async () => {
+  const { AsyncResult: Result, Atom: ReactivityAtom } = await import("effect/reactivity");
+  mockState.catalogValueAtom = ReactivityAtom.make<{
+    readonly entries: ReadonlyMap<EnvironmentId, unknown>;
+  }>({ entries: new Map() }).pipe(ReactivityAtom.keepAlive);
+  mockState.catalogStateAtom = ReactivityAtom.make<
+    AsyncResult.AsyncResult<{ readonly phase: string }, unknown>
+  >(Result.success({ phase: "disconnected" })).pipe(ReactivityAtom.keepAlive);
+  return {
+    environmentCatalog: {
+      catalogValueAtom: mockState.catalogValueAtom,
+      stateAtom: () => mockState.catalogStateAtom,
+    },
+  };
+});
 vi.mock("./server", async () => {
-  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  const { AsyncResult: Result, Atom: ReactivityAtom } = await import("effect/reactivity");
   mockState.serverConfigsAtom = ReactivityAtom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
     new Map(),
   ).pipe(ReactivityAtom.keepAlive);
+  mockState.draftsLiveAtom = ReactivityAtom.make<
+    AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>
+  >(Result.success({ initialized: false, revision: 0, records: new Map() })).pipe(
+    ReactivityAtom.keepAlive,
+  );
+  mockState.sessionStateAtom = ReactivityAtom.make<unknown>({}).pipe(ReactivityAtom.keepAlive);
   return {
     environmentServerConfigsAtom: mockState.serverConfigsAtom,
-    serverEnvironment: {},
+    serverEnvironment: {
+      composerDraftsLive: () => mockState.draftsLiveAtom,
+      syncComposerDrafts: {},
+    },
   };
 });
 vi.mock("./projects", async () => {
@@ -52,7 +112,12 @@ vi.mock("./project-has-threads", async () => {
 vi.mock("./composer-attachment-uploads", () => ({
   invalidateComposerAttachmentUpload: mockState.invalidateComposerAttachmentUpload,
 }));
-vi.mock("./session", () => ({ environmentSession: {}, sessionHasScope: () => false }));
+vi.mock("./session", () => ({
+  environmentSession: {
+    sessionStateAtom: () => mockState.sessionStateAtom,
+  },
+  sessionHasScope: () => true,
+}));
 vi.mock("expo-file-system", () => ({
   Directory: vi.fn(),
   File: vi.fn(),
@@ -63,10 +128,17 @@ import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { appAtomRegistry } from "./atom-registry";
 import {
   applyRemoteComposerDraftRecordsToMobileStore,
+  installComposerDraftSync,
   serializeMobileDraft,
 } from "./composer-draft-sync";
 import { newTaskDraftKey } from "./new-task-draft-key";
-import { composerDraftsAtom } from "./use-composer-drafts";
+import {
+  clearComposerDraftContent,
+  composerDraftsAtom,
+  notifyMobileDraftPendingSend,
+  notifyMobileNewDraftExecuted,
+  runWithMobileComposerDraftSyncSuppressed,
+} from "./use-composer-drafts";
 
 const envLaptop = EnvironmentId.make("env-laptop");
 const projectA = ProjectId.make("proj-a");
@@ -76,6 +148,13 @@ const decodeAttachment = Schema.decodeUnknownSync(DraftComposerAttachmentSchema)
 beforeEach(() => {
   appAtomRegistry.set(composerDraftsAtom, {});
   appAtomRegistry.set(mockState.serverConfigsAtom, new Map());
+  appAtomRegistry.set(mockState.catalogValueAtom, { entries: new Map() });
+  appAtomRegistry.set(mockState.catalogStateAtom, AsyncResult.success({ phase: "disconnected" }));
+  appAtomRegistry.set(
+    mockState.draftsLiveAtom,
+    AsyncResult.success({ initialized: false, revision: 0, records: new Map() }),
+  );
+  mockState.syncCalls.length = 0;
   mockState.invalidateComposerAttachmentUpload.mockReset();
 });
 
@@ -446,5 +525,139 @@ describe("mobile composer draft sync", () => {
     expect(cleared.modelSelection).toBeUndefined();
     expect(cleared.runtimeMode).toBeUndefined();
     expect(cleared.interactionMode).toBeUndefined();
+  });
+
+  it("publishes an executed tombstone with promotedTo on React Native new-task delivery and preserves newer revisions", async () => {
+    const serverConfig = {
+      environment: {
+        environmentId: envLaptop,
+        capabilities: { composerDraftSync: true },
+      },
+      settings: DEFAULT_SERVER_SETTINGS,
+    } as unknown as ServerConfig;
+    const draftId = "draft-rn-promote";
+    const draftKey = newThreadDraftKey(draftId);
+    const mobileKey = newTaskDraftKey(draftId);
+    const launchedThreadId = ThreadId.make("thread-launched-from-rn");
+    const v1Record: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envLaptop,
+      threadId: ThreadId.make(draftId),
+      updatedAtMs: 1_000,
+      originClientId: "web:1",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: {
+        kind: "new",
+        newTarget: {
+          draftId,
+          threadId: ThreadId.make(draftId),
+          environmentId: envLaptop,
+          projectId: projectA,
+          createdAt: "2026-12-20T00:00:00.000Z",
+          envMode: "local",
+          branch: null,
+          worktreePath: null,
+          startFromOrigin: false,
+        },
+        prompt: "Draft created on web",
+        attachments: [],
+      },
+    };
+
+    appAtomRegistry.set(mockState.serverConfigsAtom, new Map([[envLaptop, serverConfig]]));
+    appAtomRegistry.set(mockState.catalogValueAtom, { entries: new Map([[envLaptop, {}]]) });
+    appAtomRegistry.set(mockState.catalogStateAtom, AsyncResult.success({ phase: "connected" }));
+    appAtomRegistry.set(
+      mockState.draftsLiveAtom,
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>([[draftKey, v1Record]]),
+      }),
+    );
+
+    const stop = installComposerDraftSync();
+    try {
+      await vi.waitFor(() => {
+        expect(appAtomRegistry.get(composerDraftsAtom)[mobileKey]?.text).toBe(
+          "Draft created on web",
+        );
+      });
+
+      // Queueing clears the local draft without publishing an unpromoted "deleted" tombstone.
+      runWithMobileComposerDraftSyncSuppressed(() => {
+        notifyMobileDraftPendingSend(mobileKey);
+        clearComposerDraftContent(mobileKey, {
+          clearModelSelection: true,
+          clearWorkspaceSelection: true,
+          deferAttachmentCleanup: true,
+        });
+      });
+      expect(
+        mockState.syncCalls.flatMap((call) =>
+          call.input.records.filter(
+            (record) => record.draftKey === draftKey && record.deletedAtMs !== null,
+          ),
+        ),
+      ).toHaveLength(0);
+
+      // Completing launch publishes an "executed" tombstone carrying the actual launched threadId.
+      notifyMobileNewDraftExecuted({
+        draftKey,
+        environmentId: envLaptop,
+        threadId: launchedThreadId,
+        expectedMaxUpdatedAtMs: 1_000,
+      });
+
+      const executedTombstones = mockState.syncCalls.flatMap((call) =>
+        call.input.records.filter(
+          (record) => record.draftKey === draftKey && record.deletedReason === "executed",
+        ),
+      );
+      expect(executedTombstones).toHaveLength(1);
+      expect(executedTombstones[0]?.promotedTo).toEqual({
+        environmentId: envLaptop,
+        threadId: launchedThreadId,
+      });
+
+      // A stale execution notification must not tombstone a newer synchronized revision.
+      const v2Record: SyncedComposerDraftRecord = {
+        ...v1Record,
+        updatedAtMs: 2_000,
+        originClientId: "web:2",
+        payload: {
+          ...v1Record.payload!,
+          prompt: "Updated after submit",
+        },
+      };
+      appAtomRegistry.set(
+        mockState.draftsLiveAtom,
+        AsyncResult.success({
+          initialized: true,
+          revision: 2,
+          records: new Map<SyncedComposerDraftKey, SyncedComposerDraftRecord>([
+            [draftKey, v2Record],
+          ]),
+        }),
+      );
+      mockState.syncCalls.length = 0;
+      notifyMobileNewDraftExecuted({
+        draftKey,
+        environmentId: envLaptop,
+        threadId: launchedThreadId,
+        expectedMaxUpdatedAtMs: 1_000,
+      });
+      expect(
+        mockState.syncCalls.flatMap((call) =>
+          call.input.records.filter(
+            (record) => record.draftKey === draftKey && record.deletedAtMs !== null,
+          ),
+        ),
+      ).toHaveLength(0);
+    } finally {
+      stop();
+    }
   });
 });

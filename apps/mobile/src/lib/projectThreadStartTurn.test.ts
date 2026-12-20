@@ -1,4 +1,4 @@
-import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, newThreadDraftKey } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { serializeComposerMessageForServer } from "./composerContext";
@@ -75,8 +75,16 @@ describe("project thread title", () => {
       startFromOrigin: false,
       worktreeRepositories: ["/workspace/api"],
       worktreeBranchName: "t3/new",
+      consumedDraft: {
+        draftKey: newThreadDraftKey("draft-1"),
+        maxUpdatedAtMs: 1_234,
+      },
     });
 
+    expect(input.consumedDraft).toEqual({
+      draftKey: newThreadDraftKey("draft-1"),
+      maxUpdatedAtMs: 1_234,
+    });
     expect(input.bootstrap.prepareWorktree).toEqual({
       projectCwd: "/workspace",
       baseBranch: "HEAD",

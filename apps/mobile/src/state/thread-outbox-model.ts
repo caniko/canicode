@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/attachments";
 import {
   CommandId,
+  ConsumedComposerDraft,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
   IsoDateTime,
@@ -74,6 +75,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
+  consumedDraft: Schema.optional(ConsumedComposerDraft),
   creation: Schema.optional(QueuedThreadCreationSchema),
   createdAt: IsoDateTime,
 });
@@ -114,6 +116,7 @@ export interface QueuedThreadMessage {
   readonly compactBeforeSend?: boolean;
   /** Starts a new provider session (`/clear`). */
   readonly freshContext?: boolean;
+  readonly consumedDraft?: ConsumedComposerDraft;
   readonly creation?: QueuedThreadCreation;
   readonly createdAt: string;
 }
