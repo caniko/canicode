@@ -7,6 +7,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
   type SyncedComposerDraftAttachment,
   type SyncedComposerDraftKey,
@@ -90,8 +91,10 @@ export interface SyncedNewChatDraft {
   readonly attachments: ReadonlyArray<SyncedComposerDraftAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
+  readonly syncPayload?: SyncedComposerDraftPayload;
 }
 
 export const syncedNewChatDraftsAtom = Atom.make<ReadonlyArray<SyncedNewChatDraft>>([]).pipe(
@@ -332,8 +335,12 @@ function syncedNewChatDraftFromPayload(
     ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
       ? { runtimeMode: payload.runtimeMode }
       : {}),
+    ...(payload.interactionMode !== undefined && payload.interactionMode !== null
+      ? { interactionMode: payload.interactionMode }
+      : {}),
     ...(syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs } : {}),
     ...(syncOriginClientId !== undefined ? { syncOriginClientId } : {}),
+    syncPayload: payload,
   };
 }
 
@@ -372,6 +379,7 @@ export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
       ...(latest.syncOriginClientId !== undefined
         ? { syncOriginClientId: latest.syncOriginClientId }
         : {}),
+      ...(latest.syncPayload !== undefined ? { syncPayload: latest.syncPayload } : {}),
     });
     applyRemoteNitroAttachments(key, latest.environmentId, latest.attachments);
     applyRemoteComposerSettings(
@@ -379,6 +387,9 @@ export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
       {
         ...(latest.modelSelection !== undefined ? { modelSelection: latest.modelSelection } : {}),
         ...(latest.runtimeMode !== undefined ? { runtimeMode: latest.runtimeMode } : {}),
+        ...(latest.interactionMode !== undefined
+          ? { interactionMode: latest.interactionMode }
+          : {}),
       },
     );
   });
@@ -474,36 +485,12 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
         const payload = record.payload;
         const target = payload?.newTarget;
         if (payload === null || target === undefined) continue;
-        const synced: SyncedNewChatDraft = {
-          draftId,
-          threadId: target.threadId,
-          environmentId: target.environmentId,
-          projectId: target.projectId,
-          ...(target.logicalProjectKey !== undefined
-            ? { logicalProjectKey: target.logicalProjectKey }
-            : {}),
-          workspaceMode: target.envMode,
-          baseBranch: target.branch,
-          worktreePath: target.worktreePath,
-          startFromOrigin: target.startFromOrigin,
-          ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
-          repositories: target.worktreeRepositories ?? null,
-          ...(target.pullRequestReference !== undefined
-            ? { pullRequestReference: target.pullRequestReference }
-            : {}),
-          createdAt: target.createdAt,
-          prompt: payload.prompt,
-          records: payload.context?.records ?? [],
-          attachments: payload.attachments,
-          ...(payload.modelSelection !== undefined && payload.modelSelection !== null
-            ? { modelSelection: payload.modelSelection }
-            : {}),
-          ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
-            ? { runtimeMode: payload.runtimeMode }
-            : {}),
-          syncUpdatedAtMs: record.updatedAtMs,
-          syncOriginClientId: record.originClientId,
-        };
+        const synced = syncedNewChatDraftFromPayload(
+          payload,
+          target,
+          record.updatedAtMs,
+          record.originClientId,
+        );
         if (!Equal.equals(syncedNewDraftsById.get(draftId), synced)) {
           syncedNewDraftsById.set(draftId, synced);
           newDraftsChanged = true;
@@ -551,6 +538,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             newTarget: target,
             syncUpdatedAtMs: record.updatedAtMs,
             syncOriginClientId: record.originClientId,
+            syncPayload: payload,
           });
           applyRemoteNitroAttachments(key, target.environmentId, synced.attachments);
           applyRemoteComposerSettings(
@@ -560,6 +548,9 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
                 ? { modelSelection: synced.modelSelection }
                 : {}),
               ...(synced.runtimeMode !== undefined ? { runtimeMode: synced.runtimeMode } : {}),
+              ...(synced.interactionMode !== undefined
+                ? { interactionMode: synced.interactionMode }
+                : {}),
             },
           );
         }
@@ -584,6 +575,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
         records: payload.context?.records ?? [],
         syncUpdatedAtMs: record.updatedAtMs,
         syncOriginClientId: record.originClientId,
+        syncPayload: payload,
       });
       applyRemoteNitroAttachments(threadKey, record.environmentId, payload.attachments);
       applyRemoteComposerSettings(
@@ -594,6 +586,9 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             : {}),
           ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
             ? { runtimeMode: payload.runtimeMode }
+            : {}),
+          ...(payload.interactionMode !== undefined && payload.interactionMode !== null
+            ? { interactionMode: payload.interactionMode }
             : {}),
         },
       );
@@ -636,6 +631,7 @@ interface NitroSnapshotEntry {
   readonly payload: SyncedComposerDraftPayload;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
+  readonly syncPayload?: SyncedComposerDraftPayload;
 }
 
 let activeCoordinator: ComposerDraftSyncCoordinator | null = null;
@@ -725,6 +721,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         ...(draft.syncOriginClientId !== undefined
           ? { syncOriginClientId: draft.syncOriginClientId }
           : {}),
+        ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
         payload: {
           kind: "new",
           newTarget: {
@@ -739,7 +736,9 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
                 : {}),
             createdAt:
               draft.newTarget?.createdAt ?? existingSynced?.createdAt ?? new Date().toISOString(),
-            envMode: activeNew.workspaceMode ?? defaults.workspaceMode,
+            envMode: activeNew.worktreePath
+              ? "worktree"
+              : (activeNew.workspaceMode ?? defaults.workspaceMode),
             branch: activeNew.baseBranch,
             worktreePath: activeNew.worktreePath ?? null,
             startFromOrigin: activeNew.startFromOrigin ?? defaults.startFromOrigin,
@@ -758,6 +757,9 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
             ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
             : {}),
           ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
+          ...(settings.interactionMode !== undefined
+            ? { interactionMode: settings.interactionMode }
+            : {}),
         },
       });
       continue;
@@ -782,6 +784,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         ...(draft.syncOriginClientId !== undefined
           ? { syncOriginClientId: draft.syncOriginClientId }
           : {}),
+        ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
         payload: {
           kind: "new",
           newTarget: target,
@@ -792,6 +795,9 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
             ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
             : {}),
           ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
+          ...(settings.interactionMode !== undefined
+            ? { interactionMode: settings.interactionMode }
+            : {}),
         },
       });
       continue;
@@ -813,6 +819,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
       ...(draft.syncOriginClientId !== undefined
         ? { syncOriginClientId: draft.syncOriginClientId }
         : {}),
+      ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
       payload: {
         kind: "thread",
         threadTarget: { environmentId: ref.environmentId, threadId: ref.threadId },
@@ -823,6 +830,9 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
           ? { modelSelection: settings.modelSelection, modelSelectionExplicit: true }
           : {}),
         ...(settings.runtimeMode !== undefined ? { runtimeMode: settings.runtimeMode } : {}),
+        ...(settings.interactionMode !== undefined
+          ? { interactionMode: settings.interactionMode }
+          : {}),
         ...(appAtomRegistry.get(freshSessionAtom(key)) ? { freshContext: true } : {}),
       },
     });
@@ -858,11 +868,13 @@ function handleLocalNitroChange(): void {
       ...next,
       syncUpdatedAtMs: record.updatedAtMs,
       syncOriginClientId: record.originClientId,
+      syncPayload: next.payload,
     });
     stampNitroComposerDraftSyncRevision(
       next.nitroKey,
       record.updatedAtMs,
       record.originClientId,
+      next.payload,
       next.payload.kind === "new" ? next.payload.newTarget : undefined,
     );
     if (next.payload.kind === "new" && next.payload.newTarget !== undefined) {
@@ -960,6 +972,68 @@ export function notifyNitroThreadDraftExecuted(ref: {
   return { draftKey, maxUpdatedAtMs };
 }
 
+export function hydratePersistedNitroSyncPayloads(): void {
+  const { drafts } = appAtomRegistry.get(composerDraftsAtom);
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    for (const [key, draft] of Object.entries(drafts)) {
+      if (isQueuedEditDraftKey(key) || draft.syncPayload === undefined) continue;
+      const payload = draft.syncPayload;
+      const draftKey =
+        payload.kind === "new" && payload.newTarget !== undefined
+          ? newThreadDraftKey(payload.newTarget.draftId)
+          : payload.kind === "thread" && payload.threadTarget !== undefined
+            ? existingThreadDraftKey(
+                payload.threadTarget.environmentId,
+                payload.threadTarget.threadId,
+              )
+            : null;
+      if (draftKey === null || knownActiveByDraftKey.has(draftKey)) continue;
+      const ref =
+        payload.kind === "new" && payload.newTarget !== undefined
+          ? {
+              environmentId: payload.newTarget.environmentId,
+              threadId: payload.newTarget.threadId,
+            }
+          : payload.threadTarget;
+      if (ref === undefined) continue;
+      const existingSettings = appAtomRegistry.get(composerSettingsAtom(ref));
+      if (
+        existingSettings.modelSelection === undefined &&
+        existingSettings.runtimeMode === undefined &&
+        existingSettings.interactionMode === undefined &&
+        ((payload.modelSelection !== undefined && payload.modelSelection !== null) ||
+          (payload.runtimeMode !== undefined && payload.runtimeMode !== null) ||
+          (payload.interactionMode !== undefined && payload.interactionMode !== null))
+      ) {
+        applyRemoteComposerSettings(ref, {
+          ...(payload.modelSelection !== undefined && payload.modelSelection !== null
+            ? { modelSelection: payload.modelSelection }
+            : {}),
+          ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
+            ? { runtimeMode: payload.runtimeMode }
+            : {}),
+          ...(payload.interactionMode !== undefined && payload.interactionMode !== null
+            ? { interactionMode: payload.interactionMode }
+            : {}),
+        });
+      }
+      if (
+        payload.kind === "thread" &&
+        payload.freshContext === true &&
+        !appAtomRegistry.get(freshSessionAtom(key))
+      ) {
+        setFreshSessionPending(key, true);
+      }
+      if (
+        payload.attachments.length > 0 &&
+        (appAtomRegistry.get(composerDraftAttachmentsAtom)[key]?.attachments.length ?? 0) === 0
+      ) {
+        applyRemoteNitroAttachments(key, ref.environmentId, payload.attachments);
+      }
+    }
+  });
+}
+
 export function startComposerDraftSync(): () => void {
   const originClientId = `mobile-nitro:${randomUUID()}`;
   const coordinator = createComposerDraftSyncCoordinator({
@@ -989,6 +1063,7 @@ export function startComposerDraftSync(): () => void {
   activeCoordinator = coordinator;
 
   const syncHydratedNitroDrafts = () => {
+    hydratePersistedNitroSyncPayloads();
     for (const [draftKey, entry] of snapshotNitroDrafts()) {
       if (!knownActiveByDraftKey.has(draftKey)) {
         knownActiveByDraftKey.set(draftKey, entry);
@@ -1008,6 +1083,7 @@ export function startComposerDraftSync(): () => void {
   void Promise.all([waitForComposerDraftsLoaded(), loadNitroPendingTombstones()])
     .then(([, pendingTombstones]) => {
       if (disposed || activeCoordinator !== coordinator) return;
+      hydratePersistedNitroSyncPayloads();
       const initial = snapshotNitroDrafts();
       const seedRecords: SyncedComposerDraftRecord[] = [];
       let newDraftsChanged = false;
@@ -1035,13 +1111,19 @@ export function startComposerDraftSync(): () => void {
             newDraftsChanged = true;
           }
         }
+        const revisionMatchesPayload =
+          entry.syncUpdatedAtMs !== undefined &&
+          entry.syncPayload !== undefined &&
+          Equal.equals(entry.payload, entry.syncPayload);
         seedRecords.push({
           draftKey: entry.draftKey,
           kind: entry.kind,
           environmentId: entry.environmentId,
           threadId: entry.threadId,
-          updatedAtMs: entry.syncUpdatedAtMs ?? 0,
-          originClientId: entry.syncOriginClientId ?? "legacy",
+          updatedAtMs: revisionMatchesPayload ? entry.syncUpdatedAtMs : 0,
+          originClientId: revisionMatchesPayload
+            ? (entry.syncOriginClientId ?? "legacy")
+            : "legacy",
           deletedAtMs: null,
           deletedReason: null,
           payload: entry.payload,

@@ -184,6 +184,8 @@ export function serializeMobileDraft(
       draft.project.environmentId,
       draft.project.projectId,
     );
+    const existingWorktreePath = ws?.mode === "worktree" ? null : (ws?.worktreePath ?? null);
+    const envMode = existingWorktreePath !== null ? "worktree" : (ws?.mode ?? defaults.envMode);
     return {
       draftKey: newThreadDraftKey(draftId),
       kind: "new",
@@ -201,9 +203,9 @@ export function serializeMobileDraft(
           environmentId: draft.project.environmentId,
           projectId: draft.project.projectId,
           createdAt: draft.project.createdAt,
-          envMode: ws?.mode ?? defaults.envMode,
+          envMode,
           branch: ws?.branch ?? null,
-          worktreePath: ws?.worktreePath ?? null,
+          worktreePath: existingWorktreePath,
           startFromOrigin: ws?.startFromOrigin ?? defaults.startFromOrigin,
           ...(ws !== undefined ? { workspaceExplicit: true } : {}),
           ...(ws?.pullRequestReference !== undefined
@@ -376,7 +378,7 @@ function hydrateMobileDraft(
       return undefined;
     }
     return {
-      mode: newTarget.envMode,
+      mode: newTarget.worktreePath !== null ? "local" : newTarget.envMode,
       branch: newTarget.branch,
       worktreePath: newTarget.worktreePath,
       startFromOrigin: newTarget.startFromOrigin,

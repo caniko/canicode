@@ -85,6 +85,7 @@ import {
 } from "./composerDrafts.ts";
 import {
   applyRemoteComposerDraftRecordsToNitroStore,
+  hydratePersistedNitroSyncPayloads,
   openSyncedNewChatDraft,
   snapshotNitroDrafts,
   syncedNewChatDraftsAtom,
@@ -591,5 +592,56 @@ describe("mobile-nitro composer draft sync", () => {
       worktreePath: "/repo/.worktrees/feat-existing-wt",
       workspaceExplicit: true,
     });
+  });
+
+  it("preserves plan mode and rehydrates persisted Nitro syncPayload settings across relaunch", () => {
+    const threadRef = { environmentId: envLaptop, threadId: threadA };
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const fullPayload = {
+      kind: "thread" as const,
+      threadTarget: threadRef,
+      prompt: "Plan the migration",
+      attachments: [],
+      modelSelection: { instanceId: "claudeAgent" as never, model: "claude-opus-4-6" },
+      modelSelectionExplicit: true,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "plan" as const,
+      freshContext: true,
+    };
+
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey: existingThreadDraftKey(envLaptop, threadA),
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 5_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: fullPayload,
+      },
+    ]);
+
+    expect(appAtomRegistry.get(composerSettingsAtom(threadRef))).toEqual({
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+    const persisted = appAtomRegistry.get(composerDraftsAtom).drafts[threadKey]!;
+    expect(persisted.syncPayload).toEqual(fullPayload);
+
+    // Simulate Nitro relaunch: settings atom starts empty while composerDraftsAtom restores disk state.
+    appAtomRegistry.set(composerSettingsAtom(threadRef), {});
+    hydratePersistedNitroSyncPayloads();
+
+    expect(appAtomRegistry.get(composerSettingsAtom(threadRef))).toEqual({
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+    const snapshot = snapshotNitroDrafts().get(existingThreadDraftKey(envLaptop, threadA));
+    expect(snapshot?.payload).toEqual(fullPayload);
+    expect(snapshot?.syncPayload).toEqual(fullPayload);
   });
 });

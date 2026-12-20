@@ -306,7 +306,7 @@ export async function startNewChat(input: {
     title,
     modelSelection,
     runtimeMode,
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    interactionMode: settings.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
     projectId: project.id,
     projectTitle: project.title,
     projectCwd: project.workspaceRoot,

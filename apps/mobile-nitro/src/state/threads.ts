@@ -22,6 +22,7 @@ import {
   type ModelSelection,
   type OrchestrationMessageContext,
   type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -94,6 +95,7 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>
@@ -198,7 +200,8 @@ export function sendMessage(
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
-  const interactionMode = thread.projection.thread.interactionMode;
+  const sentInteractionMode = settings.interactionMode;
+  const interactionMode = sentInteractionMode ?? thread.projection.thread.interactionMode;
   const compaction = input.compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
@@ -246,9 +249,16 @@ export function sendMessage(
       ? send()
       : compaction.then((result) => (result._tag === "Success" ? send() : result))
   ).then((result) => {
-    if (result._tag === "Success" && pick !== undefined) {
-      updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
-        current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
+    if (result._tag === "Success" && (pick !== undefined || sentInteractionMode !== undefined)) {
+      updateComposerSettings(
+        input,
+        ({ modelSelection: current, interactionMode: currentMode, ...rest }) => ({
+          ...rest,
+          ...(current !== undefined && current !== pick ? { modelSelection: current } : {}),
+          ...(currentMode !== undefined && currentMode !== sentInteractionMode
+            ? { interactionMode: currentMode }
+            : {}),
+        }),
       );
     }
     return result;

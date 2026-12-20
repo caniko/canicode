@@ -299,4 +299,67 @@ describe("mobile composer draft sync", () => {
     });
     expect(threadSerialized?.payload.modelSelectionExplicit).toBe(true);
   });
+
+  it("normalizes existing worktrees to React Native reuse mode and preserves plan mode round-trip", () => {
+    const draftKey = newThreadDraftKey("draft-existing-wt");
+    const mobileKey = newTaskDraftKey("draft-existing-wt");
+    applyRemoteComposerDraftRecordsToMobileStore([
+      {
+        draftKey,
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: ThreadId.make("draft-existing-wt"),
+        updatedAtMs: 3_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-existing-wt",
+            threadId: ThreadId.make("draft-existing-wt"),
+            environmentId: envLaptop,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "worktree",
+            branch: "feat/existing-wt",
+            worktreePath: "/repo/.worktrees/feat-existing-wt",
+            startFromOrigin: false,
+            workspaceExplicit: true,
+          },
+          prompt: "Draft a plan in existing worktree",
+          attachments: [],
+          interactionMode: "plan",
+        },
+      },
+    ]);
+
+    const hydrated = appAtomRegistry.get(composerDraftsAtom)[mobileKey]!;
+    expect(hydrated.workspaceSelection).toMatchObject({
+      mode: "local",
+      branch: "feat/existing-wt",
+      worktreePath: "/repo/.worktrees/feat-existing-wt",
+    });
+    expect(hydrated.interactionMode).toBe("plan");
+
+    const roundTripped = serializeMobileDraft(mobileKey, hydrated);
+    expect(roundTripped?.payload.newTarget).toMatchObject({
+      envMode: "worktree",
+      branch: "feat/existing-wt",
+      worktreePath: "/repo/.worktrees/feat-existing-wt",
+    });
+    expect(roundTripped?.payload.interactionMode).toBe("plan");
+
+    const switchedToNewWorktree = serializeMobileDraft(mobileKey, {
+      ...hydrated,
+      workspaceSelection: {
+        ...hydrated.workspaceSelection!,
+        mode: "worktree",
+      },
+    });
+    expect(switchedToNewWorktree?.payload.newTarget).toMatchObject({
+      envMode: "worktree",
+      worktreePath: null,
+    });
+  });
 });

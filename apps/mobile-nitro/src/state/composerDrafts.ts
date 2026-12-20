@@ -3,9 +3,11 @@ import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
   OrchestrationMessageContext,
+  SyncedComposerDraftPayload,
   SyncedNewThreadDraftTarget,
 } from "@t3tools/contracts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import * as Equal from "effect/Equal";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
@@ -37,6 +39,7 @@ export interface ComposerDraft {
   readonly records: ReadonlyArray<ComposerContextRecord>;
   readonly syncUpdatedAtMs?: number;
   readonly syncOriginClientId?: string;
+  readonly syncPayload?: SyncedComposerDraftPayload;
   readonly newTarget?: SyncedNewThreadDraftTarget;
 }
 
@@ -51,6 +54,7 @@ const DraftsDocument = Schema.Struct({
       context: Schema.optional(OrchestrationMessageContext),
       syncUpdatedAtMs: Schema.optional(Schema.Number),
       syncOriginClientId: Schema.optional(Schema.String),
+      syncPayload: Schema.optional(SyncedComposerDraftPayload),
       newTarget: Schema.optional(SyncedNewThreadDraftTarget),
     }),
   ),
@@ -93,12 +97,13 @@ export function stampNitroComposerDraftSyncRevision(
   key: string,
   updatedAtMs: number,
   originClientId: string,
+  syncPayload: SyncedComposerDraftPayload,
   newTarget?: SyncedNewThreadDraftTarget,
 ): void {
   runWithNitroComposerDraftSyncSuppressed(() => {
     const current = appAtomRegistry.get(state);
     const existing = current.drafts[key];
-    if (existing === undefined && newTarget === undefined) {
+    if (existing === undefined && newTarget === undefined && syncPayload.attachments.length === 0) {
       return;
     }
     const base = existing ?? EMPTY_DRAFT;
@@ -107,7 +112,8 @@ export function stampNitroComposerDraftSyncRevision(
       existing !== undefined &&
       existing.syncUpdatedAtMs === updatedAtMs &&
       existing.syncOriginClientId === originClientId &&
-      existing.newTarget === resolvedNewTarget
+      existing.newTarget === resolvedNewTarget &&
+      Equal.equals(existing.syncPayload, syncPayload)
     ) {
       return;
     }
@@ -119,6 +125,7 @@ export function stampNitroComposerDraftSyncRevision(
           ...base,
           syncUpdatedAtMs: updatedAtMs,
           syncOriginClientId: originClientId,
+          syncPayload,
           ...(resolvedNewTarget !== undefined ? { newTarget: resolvedNewTarget } : {}),
         },
       },
@@ -131,8 +138,12 @@ export function applyRemoteComposerDraft(key: string, nextDraft: ComposerDraft |
   runWithNitroComposerDraftSyncSuppressed(() => {
     const current = appAtomRegistry.get(state);
     const nextDrafts = { ...current.drafts };
+    const hasPersistedPayload =
+      nextDraft?.newTarget !== undefined ||
+      (nextDraft?.syncPayload !== undefined && nextDraft.syncPayload.attachments.length > 0);
     const normalized =
-      nextDraft === null || (nextDraft.text.trim() === "" && nextDraft.records.length === 0)
+      nextDraft === null ||
+      (nextDraft.text.trim() === "" && nextDraft.records.length === 0 && !hasPersistedPayload)
         ? null
         : nextDraft;
     if (normalized === null) {
@@ -169,6 +180,7 @@ function load() {
             ...(draft.syncOriginClientId !== undefined
               ? { syncOriginClientId: draft.syncOriginClientId }
               : {}),
+            ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
             ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
           };
         }
@@ -194,7 +206,8 @@ function scheduleSave() {
             isQueuedEditDraftKey(key) ||
             (draft.text.trim() === "" &&
               draft.records.length === 0 &&
-              draft.newTarget === undefined)
+              draft.newTarget === undefined &&
+              (draft.syncPayload === undefined || draft.syncPayload.attachments.length === 0))
               ? []
               : [
                   [
@@ -209,6 +222,9 @@ function scheduleSave() {
                         : {}),
                       ...(draft.syncOriginClientId !== undefined
                         ? { syncOriginClientId: draft.syncOriginClientId }
+                        : {}),
+                      ...(draft.syncPayload !== undefined
+                        ? { syncPayload: draft.syncPayload }
                         : {}),
                       ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
                     },
