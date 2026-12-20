@@ -137,14 +137,24 @@ export class ComposerDraftSyncEngine {
   getAllRecords(): ReadonlyArray<SyncedComposerDraftRecord> {
     return Array.from(this.recordsByKey.values());
   }
-  getPendingTombstones(): ReadonlyArray<SyncedComposerDraftRecord> {
+  getPendingTombstones(
+    replicaEnvIds?: Iterable<EnvironmentId>,
+  ): ReadonlyArray<SyncedComposerDraftRecord> {
     const pending: SyncedComposerDraftRecord[] = [];
     for (const record of this.recordsByKey.values()) {
       if (record.deletedAtMs === null) continue;
-      if (
+      const envIds = new Set<EnvironmentId>([record.environmentId, ...this.knownByEnv.keys()]);
+      if (replicaEnvIds !== undefined) {
+        for (const envId of replicaEnvIds) {
+          envIds.add(envId);
+        }
+      }
+      const hasUnacknowledgedReplica =
         this.dirtyKeys.has(record.draftKey) ||
-        strictlyDominates(record, this.knownByEnv.get(record.environmentId)?.get(record.draftKey))
-      ) {
+        Array.from(envIds).some((envId) =>
+          strictlyDominates(record, this.knownByEnv.get(envId)?.get(record.draftKey)),
+        );
+      if (hasUnacknowledgedReplica) {
         pending.push(record);
       }
     }
@@ -437,6 +447,7 @@ export interface CreateComposerDraftSyncCoordinatorOptions {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly originClientId: string;
   readonly targetsAtom: Atom.Atom<ReadonlyArray<ComposerDraftSyncEnvironmentTarget>>;
+  readonly replicaEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly draftsLiveAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>;
@@ -481,7 +492,11 @@ export function createComposerDraftSyncCoordinator(
   let lastPendingTombstones: ReadonlyArray<SyncedComposerDraftRecord> = [];
   const notifyPendingTombstones = () => {
     if (disposed || options.onPendingTombstonesChange === undefined) return;
-    const next = engine.getPendingTombstones();
+    const replicaEnvIds =
+      options.replicaEnvironmentIdsAtom !== undefined
+        ? options.registry.get(options.replicaEnvironmentIdsAtom)
+        : undefined;
+    const next = engine.getPendingTombstones(replicaEnvIds);
     if (Equal.equals(lastPendingTombstones, next)) return;
     lastPendingTombstones = next;
     options.onPendingTombstonesChange(next);
@@ -648,10 +663,14 @@ export function createComposerDraftSyncCoordinator(
     if (newlyOperableOutbound.size > 0) {
       dispatchOutbound(newlyOperableOutbound);
     }
+    notifyPendingTombstones();
   };
   const unsubscribeTargets = options.registry.subscribe(options.targetsAtom, syncTargets);
+  const unsubscribeReplicas =
+    options.replicaEnvironmentIdsAtom !== undefined
+      ? options.registry.subscribe(options.replicaEnvironmentIdsAtom, notifyPendingTombstones)
+      : null;
   syncTargets();
-
   const flushNow = () => {
     if (flushTimer !== null) {
       clearTimeout(flushTimer);
@@ -730,6 +749,7 @@ export function createComposerDraftSyncCoordinator(
       }
       retryAttempts.clear();
       unsubscribeTargets();
+      unsubscribeReplicas?.();
       for (const sub of envSubscriptions.values()) {
         sub.unsubscribe();
       }

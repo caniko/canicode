@@ -623,6 +623,10 @@ const nitroComposerDraftSyncTargetsAtom = Atom.make((get) => {
   return targets;
 }).pipe(Atom.withLabel("nitro-composer-draft-sync-targets"));
 
+const nitroComposerDraftReplicaEnvsAtom = Atom.make((get) =>
+  Array.from(get(environmentCatalog.catalogValueAtom).entries.keys()),
+).pipe(Atom.withLabel("nitro-composer-draft-replica-envs"));
+
 interface NitroSnapshotEntry {
   readonly nitroKey: string;
   readonly draftKey: SyncedComposerDraftKey;
@@ -962,6 +966,7 @@ export function startComposerDraftSync(): () => void {
     registry: appAtomRegistry,
     originClientId,
     targetsAtom: nitroComposerDraftSyncTargetsAtom,
+    replicaEnvironmentIdsAtom: nitroComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
     syncEnvironment: async (environmentId, input) => {
@@ -983,6 +988,22 @@ export function startComposerDraftSync(): () => void {
   });
   activeCoordinator = coordinator;
 
+  const syncHydratedNitroDrafts = () => {
+    for (const [draftKey, entry] of snapshotNitroDrafts()) {
+      if (!knownActiveByDraftKey.has(draftKey)) {
+        knownActiveByDraftKey.set(draftKey, entry);
+      }
+    }
+  };
+  syncHydratedNitroDrafts();
+  let hydratedSnapshotSynced = appAtomRegistry.get(composerDraftsAtom).ready;
+  const unsubscribeHydrated = appAtomRegistry.subscribe(composerDraftsAtom, (next) => {
+    if (!hydratedSnapshotSynced && next.ready) {
+      hydratedSnapshotSynced = true;
+      syncHydratedNitroDrafts();
+    }
+  });
+
   let disposed = false;
   void Promise.all([waitForComposerDraftsLoaded(), loadNitroPendingTombstones()])
     .then(([, pendingTombstones]) => {
@@ -990,7 +1011,17 @@ export function startComposerDraftSync(): () => void {
       const initial = snapshotNitroDrafts();
       const seedRecords: SyncedComposerDraftRecord[] = [];
       let newDraftsChanged = false;
+      let hasPreHydrationMergedLocalEdit = false;
       for (const [draftKey, entry] of initial) {
+        const prev = knownActiveByDraftKey.get(draftKey);
+        if (
+          prev !== undefined &&
+          prev.syncOriginClientId === coordinator.originClientId &&
+          !Equal.equals(prev.payload, entry.payload)
+        ) {
+          hasPreHydrationMergedLocalEdit = true;
+          continue;
+        }
         knownActiveByDraftKey.set(draftKey, entry);
         if (entry.payload.kind === "new" && entry.payload.newTarget !== undefined) {
           const synced = syncedNewChatDraftFromPayload(
@@ -1021,6 +1052,9 @@ export function startComposerDraftSync(): () => void {
       }
       if (seedRecords.length > 0 || pendingTombstones.length > 0) {
         coordinator.seedLocal([...seedRecords, ...pendingTombstones]);
+      }
+      if (hasPreHydrationMergedLocalEdit) {
+        handleLocalNitroChange();
       }
     })
     .catch(() => undefined);
@@ -1062,6 +1096,7 @@ export function startComposerDraftSync(): () => void {
 
   return () => {
     disposed = true;
+    unsubscribeHydrated();
     unsubscribeDrafts();
     unsubscribeNewChat();
     unsubscribeAttachments();
@@ -1069,6 +1104,7 @@ export function startComposerDraftSync(): () => void {
     unsubscribeFreshSession();
     unsubscribeExecuted();
     unsubscribeAppState();
+    coordinator.dispose();
     if (activeCoordinator === coordinator) {
       activeCoordinator = null;
     }

@@ -50,6 +50,7 @@ import { environmentSession, sessionHasScope } from "./session";
 import {
   type ComposerDraft,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   isMobileComposerDraftSyncSuppressed,
   markComposerDraftReset,
   runWithMobileComposerDraftSyncSuppressed,
@@ -503,6 +504,10 @@ const mobileComposerDraftSyncTargetsAtom = Atom.make((get) => {
   return targets;
 }).pipe(Atom.withLabel("mobile-composer-draft-sync-targets"));
 
+const mobileComposerDraftReplicaEnvsAtom = Atom.make((get) =>
+  Array.from(get(environmentCatalog.catalogValueAtom).entries.keys()),
+).pipe(Atom.withLabel("mobile-composer-draft-replica-envs"));
+
 let activeCoordinator: ComposerDraftSyncCoordinator | null = null;
 const knownActiveByMobileKey = new Map<
   string,
@@ -648,6 +653,7 @@ export function installComposerDraftSync(): () => void {
     registry: appAtomRegistry,
     originClientId,
     targetsAtom: mobileComposerDraftSyncTargetsAtom,
+    replicaEnvironmentIdsAtom: mobileComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
     syncEnvironment: async (environmentId, input) => {
@@ -668,6 +674,20 @@ export function installComposerDraftSync(): () => void {
     onPendingTombstonesChange: saveMobilePendingTombstones,
   });
   activeCoordinator = coordinator;
+
+  const syncHydratedMobileDrafts = () => {
+    for (const [mobileKey, entry] of snapshotMobileDrafts()) {
+      if (!knownActiveByMobileKey.has(mobileKey)) {
+        knownActiveByMobileKey.set(mobileKey, entry);
+      }
+    }
+  };
+  syncHydratedMobileDrafts();
+  const unsubscribeLoaded = appAtomRegistry.subscribe(composerDraftsLoadedAtom, (loaded) => {
+    if (loaded) {
+      syncHydratedMobileDrafts();
+    }
+  });
 
   let disposed = false;
   void Promise.all([waitForComposerDraftsLoaded(), loadMobilePendingTombstones()])
@@ -694,6 +714,7 @@ export function installComposerDraftSync(): () => void {
       }
     })
     .catch(() => undefined);
+
   const unsubscribeDrafts = appAtomRegistry.subscribe(
     composerDraftsAtom,
     handleLocalMobileDraftsChange,
@@ -706,6 +727,7 @@ export function installComposerDraftSync(): () => void {
 
   return () => {
     disposed = true;
+    unsubscribeLoaded();
     unsubscribeDrafts();
     appStateSubscription.remove();
     coordinator.dispose();

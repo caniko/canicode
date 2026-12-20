@@ -546,4 +546,117 @@ describe("ComposerDraftSyncEngine", () => {
     expect(syncedToAtlas).toEqual(["Learned while atlas was read-only"]);
     coordinator.dispose();
   });
+
+  it("retains pending tombstones across restarts until offline replica environments acknowledge them", async () => {
+    const staleDraft: SyncedComposerDraftRecord = {
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      updatedAtMs: 1_000,
+      originClientId: "origin-1",
+      deletedAtMs: null,
+      deletedReason: null,
+      payload: makeNewPayload("Stale replica draft"),
+    };
+
+    // Session 1: envAtlas is online, envLaptop is offline in the catalog.
+    const registry1 = AtomRegistry.make();
+    const targets1 = Atom.make([{ environmentId: envAtlas, canRead: true, canOperate: true }]);
+    const replicas1 = Atom.make<ReadonlyArray<EnvironmentId>>([envAtlas, envLaptop]);
+    const atlasAtom1 = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([[draftKey, staleDraft]]),
+      }),
+    );
+    let persistedTombstones: ReadonlyArray<SyncedComposerDraftRecord> = [];
+    const atlasAcked = Promise.withResolvers<void>();
+    const coordinator1 = createComposerDraftSyncCoordinator({
+      registry: registry1,
+      originClientId: "client-1",
+      targetsAtom: targets1,
+      replicaEnvironmentIdsAtom: replicas1,
+      draftsLiveAtom: () => atlasAtom1,
+      syncEnvironment: async (_envId, input) => {
+        atlasAcked.resolve();
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: () => {},
+      onPendingTombstonesChange: (tombstones) => {
+        persistedTombstones = tombstones;
+      },
+      debounceMs: 0,
+    });
+
+    coordinator1.publishLocalTombstone({
+      draftKey,
+      kind: "new",
+      environmentId: envAtlas,
+      threadId: threadA,
+      reason: "deleted",
+      nowMs: 2_000,
+    });
+    await atlasAcked.promise;
+    await Promise.resolve();
+
+    // Even after envAtlas acknowledged, the tombstone remains persisted because envLaptop has not.
+    expect(persistedTombstones).toHaveLength(1);
+    expect(persistedTombstones[0]?.deletedAtMs).toBe(2_000);
+    coordinator1.dispose();
+
+    // Session 2: restart with both envAtlas (tombstone) and envLaptop (stale active draft) online.
+    const registry2 = AtomRegistry.make();
+    const targets2 = Atom.make([
+      { environmentId: envAtlas, canRead: true, canOperate: true },
+      { environmentId: envLaptop, canRead: true, canOperate: true },
+    ]);
+    const replicas2 = Atom.make<ReadonlyArray<EnvironmentId>>([envAtlas, envLaptop]);
+    const atlasAtom2 = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([[draftKey, persistedTombstones[0]!]]),
+      }),
+    );
+    const laptopAtom2 = Atom.make<AsyncResult.AsyncResult<EnvironmentComposerDraftsState, unknown>>(
+      AsyncResult.success({
+        initialized: true,
+        revision: 1,
+        records: new Map([[draftKey, staleDraft]]),
+      }),
+    );
+    const syncedToLaptop: SyncedComposerDraftRecord[] = [];
+    const laptopAcked = Promise.withResolvers<void>();
+    const coordinator2 = createComposerDraftSyncCoordinator({
+      registry: registry2,
+      originClientId: "client-2",
+      targetsAtom: targets2,
+      replicaEnvironmentIdsAtom: replicas2,
+      draftsLiveAtom: (envId) => (envId === envAtlas ? atlasAtom2 : laptopAtom2),
+      syncEnvironment: async (envId, input) => {
+        if (envId === envLaptop) {
+          syncedToLaptop.push(...input.records);
+          laptopAcked.resolve();
+        }
+        return { appliedKeys: input.records.map((r) => r.draftKey), records: input.records };
+      },
+      onRemoteRecords: () => {},
+      onPendingTombstonesChange: (tombstones) => {
+        persistedTombstones = tombstones;
+      },
+      debounceMs: 0,
+    });
+
+    coordinator2.seedLocal(persistedTombstones);
+    await laptopAcked.promise;
+    await Promise.resolve();
+
+    expect(syncedToLaptop.some((r) => r.draftKey === draftKey && r.deletedAtMs === 2_000)).toBe(
+      true,
+    );
+    expect(persistedTombstones).toEqual([]);
+    coordinator2.dispose();
+  });
 });

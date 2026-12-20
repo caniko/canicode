@@ -610,6 +610,9 @@ const webComposerDraftSyncTargetsAtom = Atom.make((get) => {
   return targets;
 }).pipe(Atom.withLabel("web-composer-draft-sync-targets"));
 
+const webComposerDraftReplicaEnvsAtom = Atom.make((get) =>
+  Array.from(get(environmentCatalog.catalogValueAtom).entries.keys()),
+).pipe(Atom.withLabel("web-composer-draft-replica-envs"));
 let activeCoordinator: ComposerDraftSyncCoordinator | null = null;
 const knownActiveByWebKey = new Map<
   string,
@@ -815,6 +818,7 @@ export function startComposerDraftSync(): () => void {
     registry: appAtomRegistry,
     originClientId,
     targetsAtom: webComposerDraftSyncTargetsAtom,
+    replicaEnvironmentIdsAtom: webComposerDraftReplicaEnvsAtom,
     draftsLiveAtom: (environmentId) =>
       serverEnvironment.composerDraftsLive({ environmentId, input: {} }),
     syncEnvironment: async (environmentId, input) => {
@@ -884,6 +888,7 @@ export function startComposerDraftSync(): () => void {
     unsubscribeStore();
     unsubscribeFreshSession();
     if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibility);
     }
     if (typeof window !== "undefined") {
       window.removeEventListener("beforeunload", handleBeforeUnload);

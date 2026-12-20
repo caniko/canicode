@@ -174,8 +174,10 @@ function load() {
         }
       }
       // Edits made before the file was read win over what it holds.
-      const current = appAtomRegistry.get(state).drafts;
-      appAtomRegistry.set(state, { drafts: { ...saved, ...current }, ready: true });
+      runWithNitroComposerDraftSyncSuppressed(() => {
+        const current = appAtomRegistry.get(state).drafts;
+        appAtomRegistry.set(state, { drafts: { ...saved, ...current }, ready: true });
+      });
     });
   return loading;
 }
