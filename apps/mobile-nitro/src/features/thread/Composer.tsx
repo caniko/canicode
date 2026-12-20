@@ -115,7 +115,12 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { environmentProjects, environmentThreadShells, sendMessage } from "../../state/threads.ts";
+import {
+  environmentProjects,
+  environmentThreadShells,
+  sendMessage,
+  snapshotComposerSendSettings,
+} from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -750,6 +755,7 @@ export function Composer(props: {
     const text = draftRef.current.trim();
     const records = composerDraftContext(composerKey, text);
     const sendDraftSnapshot = readComposerDraft(composerKey);
+    const sendSettingsSnapshot = snapshotComposerSendSettings(props.threadRef);
     const sendSyncUpdatedAtMs = sendDraftSnapshot.syncUpdatedAtMs;
     const sendSyncOriginClientId = sendDraftSnapshot.syncOriginClientId;
     const approvals = props.run?.approvals ?? [];
@@ -1006,6 +1012,7 @@ export function Composer(props: {
         ...(freshContext ? { freshContext: true } : {}),
         ...(compactFirst ? { compactFirst: true } : {}),
         ...(consumedDraft !== undefined ? { consumedDraft } : {}),
+        settingsSnapshot: sendSettingsSnapshot,
       });
       const failure =
         result === null
@@ -1015,7 +1022,7 @@ export function Composer(props: {
             : null;
       if (failure !== null && !preserveCurrentDraft()) reviewComments.restore();
       else if (failure === null) {
-        if (freshContext) setFreshSessionPending(threadDraftKey, false);
+        if (freshContext && !preserveCurrentDraft()) setFreshSessionPending(threadDraftKey, false);
         setKeepFullHistory(threadDraftKey, false);
         const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef));
         const project = shell

@@ -160,6 +160,27 @@ const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
   "waiting",
 ]);
 
+export interface ComposerSendSettingsSnapshot {
+  readonly settings: ComposerSettings;
+  readonly fallbackRuntimeMode?: RuntimeMode;
+  readonly fallbackInteractionMode?: ProviderInteractionMode;
+}
+
+/** Captures composer + inherited thread execution settings before async send work awaits. */
+export function snapshotComposerSendSettings(ref: ThreadRef): ComposerSendSettingsSnapshot {
+  const settings = appAtomRegistry.get(composerSettingsAtom(ref));
+  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+  return {
+    settings,
+    ...(thread !== null
+      ? {
+          fallbackRuntimeMode: thread.projection.thread.runtimeMode,
+          fallbackInteractionMode: thread.projection.thread.interactionMode,
+        }
+      : {}),
+  };
+}
+
 /**
  * Sends `text` into an existing thread with the composer's picks, else the thread's own; a busy
  * thread gets the follow-up setting (queue or steer).
@@ -179,11 +200,14 @@ export function sendMessage(
     /** apps/mobile's compact-before-send: `/compact` the idle thread's history, then send. */
     readonly compactFirst?: boolean;
     readonly consumedDraft?: ConsumedComposerDraft;
+    /** Settings snapshotted when the user triggered send, before awaiting uploads. */
+    readonly settingsSnapshot?: ComposerSendSettingsSnapshot;
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
-  const settings = appAtomRegistry.get(composerSettingsAtom(input));
+  const settings =
+    input.settingsSnapshot?.settings ?? appAtomRegistry.get(composerSettingsAtom(input));
   const pick = settings.modelSelection;
   const modelSelection =
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
@@ -199,9 +223,15 @@ export function sendMessage(
           activeTurnDefault: readPreferences().followUpBehavior,
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
-  const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
+  const runtimeMode =
+    settings.runtimeMode ??
+    input.settingsSnapshot?.fallbackRuntimeMode ??
+    thread.projection.thread.runtimeMode;
   const sentInteractionMode = settings.interactionMode;
-  const interactionMode = sentInteractionMode ?? thread.projection.thread.interactionMode;
+  const interactionMode =
+    sentInteractionMode ??
+    input.settingsSnapshot?.fallbackInteractionMode ??
+    thread.projection.thread.interactionMode;
   const compaction = input.compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,

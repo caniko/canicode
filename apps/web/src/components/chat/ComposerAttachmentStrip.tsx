@@ -278,9 +278,20 @@ export function ComposerAttachmentMediaRow({
               (ready.uploadedAttachmentId && ready.uploadEnvironmentId) ? (
                 <button
                   type="button"
-                  className={cn("h-full w-full", ready && ready.previewUrl && "cursor-zoom-in")}
+                  className={cn(
+                    "h-full w-full",
+                    ready &&
+                      (ready.previewUrl ||
+                        (ready.uploadedAttachmentId && ready.uploadEnvironmentId)) &&
+                      "cursor-zoom-in",
+                  )}
                   aria-label={gt`Preview ${{ name: image.name }}`}
-                  disabled={!ready || (!ready.previewUrl && !ready.file)}
+                  disabled={
+                    !ready ||
+                    (!ready.previewUrl &&
+                      !ready.file &&
+                      !(ready.uploadedAttachmentId && ready.uploadEnvironmentId))
+                  }
                   onClick={() => {
                     const preview = buildExpandedImagePreview(
                       images,

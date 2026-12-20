@@ -1,6 +1,6 @@
 import type { SnapShotSource } from "@t3tools/contracts";
 
-import type { ComposerFileAttachment } from "../../composerDraftStore";
+import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { type ChatFileAttachment, type ChatImageAttachment, isVideoAttachment } from "../../types";
 import type {
   AssetCreateUrlResult,
@@ -170,7 +170,7 @@ export function attachVideoThumbnail(video: HTMLVideoElement, file: File): () =>
 }
 
 export function buildExpandedImagePreview(
-  images: ReadonlyArray<ChatImageAttachment | ComposerFileAttachment>,
+  images: ReadonlyArray<ChatImageAttachment | ComposerImageAttachment | ComposerFileAttachment>,
   selectedImageId: string,
   onCopySnapshot?: (id: string) => Promise<void>,
   onSaveImageEdit?: (id: string, file: File) => Promise<EditedImage | null>,
@@ -189,26 +189,43 @@ export function buildExpandedImagePreview(
       index: 0,
     };
   }
-  const previewableImages = images.flatMap((image) =>
-    image.type === "image" && image.previewUrl
-      ? [
-          {
-            id: image.id,
-            src: image.previewUrl,
-            name: image.name,
-            mimeType: image.mimeType,
-            source: image.source,
-            file:
-              "file" in image &&
-              image.file instanceof File &&
-              !isHeicImageFile({ name: image.name, type: image.mimeType }) &&
-              !isJxlImageFile({ name: image.name, type: image.mimeType })
-                ? image.file
-                : null,
-          },
-        ]
-      : [],
-  );
+  const previewableImages = images.flatMap((image) => {
+    if (image.type !== "image") return [];
+    const remoteAsset =
+      !image.previewUrl &&
+      "uploadedAttachmentId" in image &&
+      image.uploadedAttachmentId &&
+      "uploadEnvironmentId" in image &&
+      image.uploadEnvironmentId
+        ? {
+            environmentId: image.uploadEnvironmentId,
+            resource: {
+              _tag: "attachment" as const,
+              attachmentId: image.uploadedAttachmentId,
+              fileName: image.name,
+              mimeType: image.mimeType,
+            },
+          }
+        : undefined;
+    if (!image.previewUrl && remoteAsset === undefined) return [];
+    return [
+      {
+        id: image.id,
+        src: image.previewUrl || null,
+        name: image.name,
+        mimeType: image.mimeType,
+        source: image.source,
+        remoteAsset,
+        file:
+          "file" in image &&
+          image.file instanceof File &&
+          !isHeicImageFile({ name: image.name, type: image.mimeType }) &&
+          !isJxlImageFile({ name: image.name, type: image.mimeType })
+            ? image.file
+            : null,
+      },
+    ];
+  });
   if (previewableImages.length === 0) {
     return null;
   }
@@ -221,6 +238,16 @@ export function buildExpandedImagePreview(
       src: image.src,
       name: image.name,
       mimeType: image.mimeType,
+      ...(image.remoteAsset !== undefined
+        ? {
+            actionsSource: {
+              kind: "image" as const,
+              name: image.name,
+              src: null,
+              asset: image.remoteAsset,
+            },
+          }
+        : {}),
       ...(onSaveImageEdit && image.file
         ? {
             edit: {
