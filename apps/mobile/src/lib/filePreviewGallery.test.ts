@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { ComposerContextId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { DraftComposerAttachment } from "./composerImages";
-import { composerImageGallery } from "./composerImageGallery";
-import { contextImageGallery } from "./contextImageGallery";
+import { composerImageGallery, composerPdfPreviewSource } from "./composerImageGallery";
+import { contextFilePreviewSource, contextImageGallery } from "./contextImageGallery";
 import { messageImageGallery } from "../features/threads/messageImageGallery";
 import { filePreviewGallery, filePreviewKey } from "./filePreviewGallery";
-
+import { composerVideoPreviewSource } from "./videoPreviewSource";
 vi.mock("./uuid", () => ({}));
 
 describe("image preview groups", () => {
@@ -125,5 +125,134 @@ describe("image preview groups", () => {
         },
       });
     }
+  });
+
+  it("resolves synced remote-only PDFs, videos, and context files from uploaded references", () => {
+    const environmentId = EnvironmentId.make("env-remote");
+    const syncedPdf = {
+      id: "draft-pdf-1",
+      type: "file" as const,
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 2048,
+      fileUri: "",
+      uploadedAttachmentId: "srv-pdf-1",
+      uploadEnvironmentId: environmentId,
+    };
+    const syncedVideo = {
+      id: "draft-vid-1",
+      type: "file" as const,
+      name: "demo.mp4",
+      mimeType: "video/mp4",
+      sizeBytes: 4096,
+      fileUri: "",
+      uploadedAttachmentId: "srv-vid-1",
+      uploadEnvironmentId: environmentId,
+    };
+
+    expect(composerPdfPreviewSource(syncedPdf, environmentId, "draft-file:draft-pdf-1")).toEqual({
+      kind: "pdf",
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      environmentId,
+      resource: {
+        _tag: "attachment",
+        attachmentId: "srv-pdf-1",
+        fileName: "spec.pdf",
+        mimeType: "application/pdf",
+      },
+      sourceIdentifier: "draft-file:draft-pdf-1",
+      actionsSource: {
+        name: "spec.pdf",
+        mimeType: "application/pdf",
+        environmentId,
+        resource: {
+          _tag: "attachment",
+          attachmentId: "srv-pdf-1",
+          fileName: "spec.pdf",
+          mimeType: "application/pdf",
+        },
+        sourceIdentifier: "draft-file:draft-pdf-1",
+      },
+    });
+
+    expect(composerVideoPreviewSource(syncedVideo, environmentId, "draft:draft-vid-1")).toEqual({
+      type: "media",
+      name: "demo.mp4",
+      mimeType: "video/mp4",
+      sourceIdentifier: "draft:draft-vid-1",
+      environmentId,
+      resource: {
+        _tag: "attachment",
+        attachmentId: "srv-vid-1",
+        fileName: "demo.mp4",
+        mimeType: "video/mp4",
+      },
+      actionsSource: {
+        name: "demo.mp4",
+        mimeType: "video/mp4",
+        sourceIdentifier: "draft:draft-vid-1",
+        environmentId,
+        resource: {
+          _tag: "attachment",
+          attachmentId: "srv-vid-1",
+          fileName: "demo.mp4",
+          mimeType: "video/mp4",
+        },
+      },
+    });
+
+    const localPdf = { ...syncedPdf, fileUri: "file:///documents/spec.pdf" };
+    expect(composerPdfPreviewSource(localPdf, environmentId, "draft-file:draft-pdf-1")).toEqual({
+      kind: "pdf",
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      attachment: localPdf,
+      sourceIdentifier: "draft-file:draft-pdf-1",
+    });
+    const localVideo = { ...syncedVideo, fileUri: "file:///documents/demo.mp4" };
+    expect(composerVideoPreviewSource(localVideo, environmentId, "draft:draft-vid-1")).toEqual({
+      type: "local",
+      attachment: localVideo,
+      sourceIdentifier: "draft:draft-vid-1",
+    });
+
+    expect(
+      contextFilePreviewSource(
+        {
+          version: 1,
+          kind: "file",
+          contextId: ComposerContextId.make("file_draft-pdf-1"),
+          label: "spec.pdf",
+          attachmentId: "draft-pdf-1",
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 2048,
+        },
+        syncedPdf,
+        environmentId,
+      ),
+    ).toEqual({
+      kind: "pdf",
+      name: "spec.pdf",
+      environmentId,
+      resource: {
+        _tag: "attachment",
+        attachmentId: "srv-pdf-1",
+        fileName: "spec.pdf",
+        mimeType: "application/pdf",
+      },
+      actionsSource: {
+        name: "spec.pdf",
+        mimeType: "application/pdf",
+        environmentId,
+        resource: {
+          _tag: "attachment",
+          attachmentId: "srv-pdf-1",
+          fileName: "spec.pdf",
+          mimeType: "application/pdf",
+        },
+      },
+    });
   });
 });

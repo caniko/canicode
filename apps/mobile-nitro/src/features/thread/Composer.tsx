@@ -80,6 +80,7 @@ import {
   useAttachmentUploadStatuses,
   useDraftAttachments,
 } from "../../state/composerAttachments.ts";
+import { rebindComposerContextAttachments } from "../../state/composerContextRebind.ts";
 import {
   clearComposerDraft,
   composerDraftContext,
@@ -931,11 +932,12 @@ export function Composer(props: {
       const context: OrchestrationMessageContext | undefined =
         records.length > 0 ? { version: 1, records } : undefined;
       if (sideChat) {
+        const sideChatContext = rebindComposerContextAttachments(context, sending, references);
         const started = await startSideChat({
           source: props.threadRef,
           prompt: restoreAttachmentOnlyBootstrapPrompt(sideChat.prompt, references.length > 0),
           attachments: references,
-          context,
+          context: sideChatContext,
           modelSelection: picks.selection,
           runtimeMode: picks.runtimeMode,
         });
@@ -981,6 +983,11 @@ export function Composer(props: {
       // Review comments ride on a send to the thread, after its text, like apps/mobile's draft chips.
       const reviewComments = preTakenReviewComments ?? takeReviewComments(props.threadRef, text);
       const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
+      const messageContext = rebindComposerContextAttachments(
+        mergedRecords.length > 0 ? { version: 1, records: mergedRecords } : undefined,
+        sending,
+        references,
+      );
       // A redirect belongs to the approval it answers; the armed session waits for the next message.
       const freshContext = freshSession && local.offersFreshSession && approvals.length === 0;
       // A fresh session drops what a compaction would summarize; a picked follow-up mode sends as is.
@@ -993,7 +1000,7 @@ export function Composer(props: {
         ...props.threadRef,
         text: reviewComments.text,
         attachments: references,
-        ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
+        ...(messageContext !== undefined ? { context: messageContext } : {}),
         ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
         ...(controls ? { canSteer: controls.canSteer } : {}),
         ...(freshContext ? { freshContext: true } : {}),

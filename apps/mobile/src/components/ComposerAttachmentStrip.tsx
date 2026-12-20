@@ -1,6 +1,11 @@
 import { useGT } from "gt-react-native";
 import { FilePreviewGallery, useFilePreviewGallery } from "./ui/FilePreviewGallery";
-import { composerImageGallery, remoteComposerImageSource } from "../lib/composerImageGallery";
+import {
+  composerImageGallery,
+  composerPdfPreviewSource,
+  remoteComposerFileResource,
+  remoteComposerImageSource,
+} from "../lib/composerImageGallery";
 import { useAssetUrl } from "../state/assets";
 import { SymbolView } from "./ui/AppSymbol";
 import { wholeUploadPercent } from "@t3tools/client-runtime/upload-progress";
@@ -230,8 +235,12 @@ function ComposerFileAttachment(
   const gt = useGT();
   const { attachment } = props;
   const style = { width: props.size, height: props.size, borderRadius: props.borderRadius };
-  const canPreview = isPdfFile(attachment) && props.onPressPreview !== undefined;
   const sourceIdentifier = `draft-file:${attachment.id}`;
+  const pdfPreviewSource =
+    isPdfFile(attachment) && props.onPressPreview !== undefined
+      ? composerPdfPreviewSource(attachment, props.environmentId, sourceIdentifier)
+      : null;
+  const canPreview = pdfPreviewSource !== null;
   const onPressDocument = props.onPressDocument;
   const upload = useComposerAttachmentUploadState(props.environmentId, attachment.id);
   const showsUploadBadge = upload !== undefined && upload.status !== "ready";
@@ -243,13 +252,8 @@ function ComposerFileAttachment(
           accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
           disabled={!canPreview && onPressDocument === undefined}
           onPress={() =>
-            canPreview
-              ? props.onPressPreview?.({
-                  kind: "pdf",
-                  name: attachment.name,
-                  attachment,
-                  sourceIdentifier,
-                })
+            pdfPreviewSource !== null
+              ? props.onPressPreview?.(pdfPreviewSource)
               : onPressDocument?.(attachment)
           }
           className={
@@ -272,6 +276,7 @@ function ComposerFileAttachment(
 }
 
 function ComposerVideoAttachment(props: {
+  readonly environmentId?: EnvironmentId;
   readonly attachment: DraftComposerFileAttachment;
   readonly size: number;
   readonly borderRadius: number;
@@ -284,18 +289,32 @@ function ComposerVideoAttachment(props: {
   const { attachment } = props;
   const sourceIdentifier = `draft:${attachment.id}`;
   const style = { width: props.size, height: props.size, borderRadius: props.borderRadius };
-  const actionsSource: MediaActionsSource = {
-    name: attachment.name,
-    mimeType: videoMimeType(attachment) ?? attachment.mimeType,
-    sourceIdentifier,
-    attachment,
-  };
+  const isLocal = attachment.fileUri.length > 0;
+  const remote = isLocal ? null : remoteComposerFileResource(attachment, props.environmentId);
+  const remoteUrl = useAssetUrl(remote?.environmentId ?? null, remote?.resource ?? null);
+  const mimeType = videoMimeType(attachment) ?? attachment.mimeType;
+  const actionsSource: MediaActionsSource | undefined = isLocal
+    ? {
+        name: attachment.name,
+        mimeType,
+        sourceIdentifier,
+        attachment,
+      }
+    : remote !== null
+      ? {
+          name: attachment.name,
+          mimeType,
+          sourceIdentifier,
+          environmentId: remote.environmentId,
+          resource: remote.resource,
+        }
+      : undefined;
 
   return (
     <VideoAttachmentTile
       name={attachment.name}
       sourceIdentifier={sourceIdentifier}
-      thumbnailSource={attachment}
+      thumbnailSource={isLocal ? attachment : remoteUrl}
       compact={props.compact}
       onPress={() => props.onPressVideo(attachment, sourceIdentifier)}
       actionsSource={actionsSource}

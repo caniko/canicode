@@ -45,6 +45,7 @@ import {
   invalidateAttachmentUpload,
   setRemoteDraftAttachments,
 } from "./composerAttachments.ts";
+import { rebindSyncedComposerContextRecords } from "./composerContextRebind.ts";
 import {
   type ComposerDraft,
   applyRemoteComposerDraft,
@@ -343,12 +344,31 @@ function syncedNewDraftToTarget(draft: SyncedNewChatDraft): SyncedNewThreadDraft
     ...(draft.repositories !== null ? { worktreeRepositories: [...draft.repositories] } : {}),
   };
 }
+function normalizeSyncedNitroPayload(
+  payload: SyncedComposerDraftPayload,
+): SyncedComposerDraftPayload {
+  if (payload.context === undefined) return payload;
+  const reboundRecords = rebindSyncedComposerContextRecords(
+    payload.context.records,
+    payload.attachments,
+  );
+  if (reboundRecords === payload.context.records) return payload;
+  return {
+    ...payload,
+    context: {
+      ...payload.context,
+      records: reboundRecords,
+    },
+  };
+}
+
 function syncedNewChatDraftFromPayload(
   payload: SyncedComposerDraftPayload,
   target: SyncedNewThreadDraftTarget,
   syncUpdatedAtMs?: number,
   syncOriginClientId?: string,
 ): SyncedNewChatDraft {
+  const normalizedPayload = normalizeSyncedNitroPayload(payload);
   return {
     draftId: target.draftId,
     threadId: target.threadId,
@@ -377,21 +397,22 @@ function syncedNewChatDraftFromPayload(
       ? { pullRequestReference: target.pullRequestReference }
       : {}),
     createdAt: target.createdAt,
-    prompt: payload.prompt,
-    records: payload.context?.records ?? [],
-    attachments: payload.attachments,
-    ...(payload.modelSelection !== undefined && payload.modelSelection !== null
-      ? { modelSelection: payload.modelSelection }
+    prompt: normalizedPayload.prompt,
+    records: normalizedPayload.context?.records ?? [],
+    attachments: normalizedPayload.attachments,
+    ...(normalizedPayload.modelSelection !== undefined && normalizedPayload.modelSelection !== null
+      ? { modelSelection: normalizedPayload.modelSelection }
       : {}),
-    ...(payload.runtimeMode !== undefined && payload.runtimeMode !== null
-      ? { runtimeMode: payload.runtimeMode }
+    ...(normalizedPayload.runtimeMode !== undefined && normalizedPayload.runtimeMode !== null
+      ? { runtimeMode: normalizedPayload.runtimeMode }
       : {}),
-    ...(payload.interactionMode !== undefined && payload.interactionMode !== null
-      ? { interactionMode: payload.interactionMode }
+    ...(normalizedPayload.interactionMode !== undefined &&
+    normalizedPayload.interactionMode !== null
+      ? { interactionMode: normalizedPayload.interactionMode }
       : {}),
     ...(syncUpdatedAtMs !== undefined ? { syncUpdatedAtMs } : {}),
     ...(syncOriginClientId !== undefined ? { syncOriginClientId } : {}),
-    syncPayload: payload,
+    syncPayload: normalizedPayload,
   };
 }
 
@@ -632,7 +653,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             newTarget: target,
             syncUpdatedAtMs: record.updatedAtMs,
             syncOriginClientId: record.originClientId,
-            syncPayload: payload,
+            ...(synced.syncPayload !== undefined ? { syncPayload: synced.syncPayload } : {}),
           });
           applyRemoteNitroAttachments(key, target.environmentId, synced.attachments);
           applyRemoteComposerSettings(
@@ -672,14 +693,15 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
       }
       const payload = record.payload;
       if (payload === null) continue;
+      const normalizedPayload = normalizeSyncedNitroPayload(payload);
       applyRemoteComposerDraft(threadKey, {
-        text: payload.prompt,
-        records: payload.context?.records ?? [],
+        text: normalizedPayload.prompt,
+        records: normalizedPayload.context?.records ?? [],
         syncUpdatedAtMs: record.updatedAtMs,
         syncOriginClientId: record.originClientId,
-        syncPayload: payload,
+        syncPayload: normalizedPayload,
       });
-      applyRemoteNitroAttachments(threadKey, record.environmentId, payload.attachments);
+      applyRemoteNitroAttachments(threadKey, record.environmentId, normalizedPayload.attachments);
       applyRemoteComposerSettings(
         { environmentId: record.environmentId, threadId: record.threadId },
         {
@@ -815,12 +837,15 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         ? draft.text
         : [draft.text, ...missingCommentRefs].filter((part) => part.length > 0).join("\n\n");
     const seenRecordIds = new Set(draft.records.map((record) => record.contextId));
-    const mergedRecords = [
-      ...draft.records,
-      ...pendingComments
-        .map((comment) => comment.record)
-        .filter((record) => !seenRecordIds.has(record.contextId)),
-    ];
+    const mergedRecords = rebindSyncedComposerContextRecords(
+      [
+        ...draft.records,
+        ...pendingComments
+          .map((comment) => comment.record)
+          .filter((record) => !seenRecordIds.has(record.contextId)),
+      ],
+      attachments,
+    );
     const context =
       mergedRecords.length > 0 ? { version: 1 as const, records: mergedRecords } : undefined;
     if (activeNew !== null && activeNewKey === key) {

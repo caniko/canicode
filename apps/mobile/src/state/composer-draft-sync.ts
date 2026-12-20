@@ -6,6 +6,7 @@ import {
   COMPOSER_DRAFT_TOMBSTONE_TTL_MS,
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
+  type OrchestrationMessageContext,
   type ProjectId,
   type SyncedComposerDraftAttachment,
   type SyncedComposerDraftKey,
@@ -150,6 +151,84 @@ function resolveMobileProjectWorkspaceDefaults(
   };
 }
 
+function bindMobileSyncedContextAttachments(
+  context: OrchestrationMessageContext | undefined,
+  attachments: ReadonlyArray<SyncedComposerDraftAttachment>,
+): OrchestrationMessageContext | undefined {
+  if (context === undefined || attachments.length === 0) return context;
+  const byId = new Map<
+    string,
+    {
+      readonly attachmentId: string;
+      readonly name: string;
+      readonly mimeType: string;
+      readonly sizeBytes: number;
+    }
+  >();
+  for (const attachment of attachments) {
+    const bound = {
+      attachmentId: attachment.uploadedDescriptor?.id ?? attachment.attachmentId,
+      name: attachment.uploadedDescriptor?.name ?? attachment.name,
+      mimeType: attachment.uploadedDescriptor?.mimeType ?? attachment.mimeType,
+      sizeBytes: attachment.uploadedDescriptor?.sizeBytes ?? attachment.sizeBytes,
+    };
+    byId.set(attachment.id, bound);
+    if (attachment.attachmentId !== attachment.id) {
+      byId.set(attachment.attachmentId, bound);
+    }
+  }
+  let changed = false;
+  const records = context.records.map((record) => {
+    if ((record.kind !== "image" && record.kind !== "file") || !("attachmentId" in record)) {
+      return record;
+    }
+    const target = byId.get(record.attachmentId);
+    if (target === undefined) return record;
+    if (
+      record.attachmentId === target.attachmentId &&
+      record.name === target.name &&
+      record.mimeType === target.mimeType &&
+      record.sizeBytes === target.sizeBytes
+    ) {
+      return record;
+    }
+    changed = true;
+    return {
+      ...record,
+      attachmentId: target.attachmentId,
+      name: target.name,
+      mimeType: target.mimeType,
+      sizeBytes: target.sizeBytes,
+    };
+  });
+  return changed ? { ...context, records } : context;
+}
+
+function rebindMobileHydratedContextAttachments(
+  context: OrchestrationMessageContext | undefined,
+  attachments: ReadonlyArray<SyncedComposerDraftAttachment>,
+): OrchestrationMessageContext | undefined {
+  if (context === undefined || attachments.length === 0) return context;
+  const localIdByUploadedId = new Map<string, string>();
+  for (const attachment of attachments) {
+    localIdByUploadedId.set(attachment.attachmentId, attachment.id);
+    if (attachment.uploadedDescriptor !== undefined) {
+      localIdByUploadedId.set(attachment.uploadedDescriptor.id, attachment.id);
+    }
+  }
+  let changed = false;
+  const records = context.records.map((record) => {
+    if ((record.kind !== "image" && record.kind !== "file") || !("attachmentId" in record)) {
+      return record;
+    }
+    const localId = localIdByUploadedId.get(record.attachmentId);
+    if (localId === undefined || localId === record.attachmentId) return record;
+    changed = true;
+    return { ...record, attachmentId: localId };
+  });
+  return changed ? { ...context, records } : context;
+}
+
 export function serializeMobileDraft(
   draftKey: string,
   draft: ComposerDraft,
@@ -174,10 +253,17 @@ export function serializeMobileDraft(
   if (targetEnvironmentId === undefined) {
     return null;
   }
+  const serializedAttachments = [
+    ...serializeMobileDraftAttachments(draft.attachments, targetEnvironmentId),
+  ];
+  const serializedContext = bindMobileSyncedContextAttachments(
+    draft.context,
+    serializedAttachments,
+  );
   const commonFields = {
     prompt: draft.text,
-    attachments: [...serializeMobileDraftAttachments(draft.attachments, targetEnvironmentId)],
-    ...(draft.context !== undefined ? { context: draft.context } : {}),
+    attachments: serializedAttachments,
+    ...(serializedContext !== undefined ? { context: serializedContext } : {}),
     ...(draft.modelSelection !== undefined
       ? { modelSelection: draft.modelSelection, modelSelectionExplicit: true }
       : {}),
@@ -421,9 +507,13 @@ function hydrateMobileDraft(
         : {}),
     };
   })();
+  const hydratedContext = rebindMobileHydratedContextAttachments(
+    payload.context,
+    payload.attachments,
+  );
   return {
     text: payload.prompt,
-    ...(payload.context !== undefined ? { context: payload.context } : {}),
+    ...(hydratedContext !== undefined ? { context: hydratedContext } : {}),
     attachments,
     ...(existing?.importedShareIds !== undefined
       ? { importedShareIds: existing.importedShareIds }

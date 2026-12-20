@@ -1,4 +1,5 @@
 import {
+  ComposerContextId,
   type ComposerDraftsSyncInput,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -659,5 +660,69 @@ describe("mobile composer draft sync", () => {
     } finally {
       stop();
     }
+  });
+
+  it("rebinds inline attachment context records between composer-local and uploaded ids across sync", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const draftKey = existingThreadDraftKey(envLaptop, threadA);
+    const serialized = serializeMobileDraft(threadKey, {
+      text: "Check attached file",
+      attachments: [
+        {
+          type: "file",
+          id: "local-pdf-1",
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 1024,
+          fileUri: "file:///documents/spec.pdf",
+          uploadedAttachmentId: "uploaded-pdf-1",
+          uploadEnvironmentId: envLaptop,
+        },
+      ],
+      context: {
+        version: 1,
+        records: [
+          {
+            version: 1,
+            kind: "file",
+            contextId: ComposerContextId.make("file_local-pdf-1"),
+            label: "spec.pdf",
+            attachmentId: "local-pdf-1",
+            name: "spec.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 1024,
+          },
+        ],
+      },
+    });
+
+    expect(serialized?.payload.context?.records).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        attachmentId: "uploaded-pdf-1",
+      }),
+    ]);
+
+    applyRemoteComposerDraftRecordsToMobileStore([
+      {
+        draftKey,
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 5_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: serialized!.payload,
+      },
+    ]);
+
+    const hydrated = appAtomRegistry.get(composerDraftsAtom)[threadKey];
+    expect(hydrated?.context?.records).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        attachmentId: "local-pdf-1",
+      }),
+    ]);
   });
 });

@@ -1,7 +1,12 @@
 import { imageMimeType } from "@t3tools/shared/image";
+import { videoMimeType } from "@t3tools/shared/video";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { FilePreviewItem } from "../components/ui/FilePreviewModal.types";
-import { isFileBackedComposerAttachment, type DraftComposerAttachment } from "./composerImages";
+import type { FilePreviewItem, FilePreviewSource } from "../components/ui/FilePreviewModal.types";
+import {
+  isFileBackedComposerAttachment,
+  type DraftComposerAttachment,
+  type DraftComposerFileAttachment,
+} from "./composerImages";
 import { remoteAttachmentImageSource } from "./filePreviewGallery";
 
 export function normalizedComposerImageSource(
@@ -38,6 +43,64 @@ export function remoteComposerImageSource(
   }
   return null;
 }
+
+export function remoteComposerFileResource(
+  attachment: DraftComposerFileAttachment | undefined,
+  environmentId?: EnvironmentId,
+) {
+  if (
+    attachment === undefined ||
+    attachment.uploadedAttachmentId === undefined ||
+    attachment.uploadEnvironmentId === undefined ||
+    (environmentId !== undefined && attachment.uploadEnvironmentId !== environmentId)
+  ) {
+    return null;
+  }
+  const mimeType = videoMimeType(attachment) ?? attachment.mimeType;
+  return {
+    environmentId: attachment.uploadEnvironmentId,
+    resource: {
+      _tag: "attachment" as const,
+      attachmentId: attachment.uploadedAttachmentId,
+      fileName: attachment.name,
+      mimeType,
+    },
+  };
+}
+
+export function composerPdfPreviewSource(
+  attachment: DraftComposerFileAttachment,
+  environmentId?: EnvironmentId,
+  sourceIdentifier?: string,
+): FilePreviewSource | null {
+  if (attachment.fileUri.length > 0) {
+    return {
+      kind: "pdf",
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      attachment,
+      ...(sourceIdentifier ? { sourceIdentifier } : {}),
+    };
+  }
+  const remote = remoteComposerFileResource(attachment, environmentId);
+  if (remote === null) return null;
+  return {
+    kind: "pdf",
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    environmentId: remote.environmentId,
+    resource: remote.resource,
+    ...(sourceIdentifier ? { sourceIdentifier } : {}),
+    actionsSource: {
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      environmentId: remote.environmentId,
+      resource: remote.resource,
+      ...(sourceIdentifier ? { sourceIdentifier } : {}),
+    },
+  };
+}
+
 export function composerImageGallery(
   attachments: readonly DraftComposerAttachment[],
   environmentId?: EnvironmentId,

@@ -34,6 +34,7 @@ import { msg } from "gt-i18n";
 import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, uploadAttachmentsForSend } from "./composerAttachments.ts";
+import { rebindComposerContextAttachments } from "./composerContextRebind.ts";
 import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, sessionHasScope } from "./server.ts";
@@ -310,6 +311,11 @@ async function deliver(chat: QueuedNewChat) {
     const workspace = await pullRequestWorkspace(chat);
     if (workspace === null) return;
     const isWorktree = workspace.workspaceMode === "worktree" && workspace.worktreePath === null;
+    const context = rebindComposerContextAttachments(
+      chat.context,
+      chat.attachments,
+      uploaded.references,
+    );
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
@@ -324,9 +330,8 @@ async function deliver(chat: QueuedNewChat) {
             role: "user",
             text: restoreAttachmentOnlyBootstrapPrompt(chat.text, uploaded.references.length > 0),
             attachments: uploaded.references,
-            ...(chat.context ? { context: chat.context } : {}),
+            ...(context !== undefined ? { context } : {}),
           },
-          modelSelection: chat.modelSelection,
           titleSeed: chat.title,
           ...(chat.consumedDraft !== undefined ? { consumedDraft: chat.consumedDraft } : {}),
           runtimeMode: chat.runtimeMode,

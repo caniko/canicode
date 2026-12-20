@@ -1,4 +1,5 @@
 import {
+  ComposerContextId,
   type ComposerDraftsSyncInput,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -185,6 +186,7 @@ import {
   runWithNitroComposerDraftSyncSuppressed,
   setComposerDraftText,
 } from "./composerDrafts.ts";
+import { rebindComposerContextAttachments } from "./composerContextRebind.ts";
 import {
   applyRemoteComposerDraftRecordsToNitroStore,
   didNitroDraftChangeWhileUploading,
@@ -1773,5 +1775,206 @@ describe("mobile-nitro composer draft sync", () => {
       projection: { thread: { interactionMode: "default" } },
     });
     expect(snapshotNitroDrafts().get(draftKey)?.payload.interactionMode).toBeUndefined();
+  });
+
+  it("rebinds synchronized attachment context records on Nitro hydration and before sending", () => {
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const threadDraftKey = existingThreadDraftKey(envLaptop, threadA);
+    const newDraftId = "draft-rebind-new";
+    const newDraftKey = newThreadDraftKey(newDraftId);
+    const newThreadId = ThreadId.make(newDraftId);
+
+    // Existing-thread draft synchronized with composer-local attachmentId (e.g. from RN)
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey: threadDraftKey,
+        kind: "thread",
+        environmentId: envLaptop,
+        threadId: threadA,
+        updatedAtMs: 3_000,
+        originClientId: "mobile:rn-1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "thread",
+          threadTarget: { environmentId: envLaptop, threadId: threadA },
+          prompt: "Inspect this file and screenshot",
+          attachments: [
+            {
+              id: "rn-local-file-1",
+              type: "file",
+              name: "spec.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 2048,
+              attachmentId: "srv-file-99",
+              environmentId: envLaptop,
+            },
+            {
+              id: "rn-local-jxl-1",
+              type: "image",
+              name: "shot.jxl",
+              mimeType: "image/jxl",
+              sizeBytes: 100,
+              attachmentId: "srv-jxl-raw",
+              environmentId: envLaptop,
+              uploadedDescriptor: {
+                type: "image",
+                id: "srv-jxl-png",
+                name: "shot.png",
+                mimeType: "image/png",
+                sizeBytes: 400,
+              },
+            },
+          ],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "file",
+                contextId: ComposerContextId.make("file_rn-local-file-1"),
+                label: "spec.pdf",
+                attachmentId: "rn-local-file-1",
+                name: "spec.pdf",
+                mimeType: "application/pdf",
+                sizeBytes: 2048,
+              },
+              {
+                version: 1,
+                kind: "image",
+                contextId: ComposerContextId.make("image_rn-local-jxl-1"),
+                label: "shot.jxl",
+                attachmentId: "rn-local-jxl-1",
+                name: "shot.jxl",
+                mimeType: "image/jxl",
+                sizeBytes: 100,
+              },
+            ],
+          },
+        },
+      },
+      {
+        draftKey: newDraftKey,
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: newThreadId,
+        updatedAtMs: 3_100,
+        originClientId: "mobile:rn-1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: newDraftId,
+            threadId: newThreadId,
+            environmentId: envLaptop,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "local",
+            branch: null,
+            worktreePath: null,
+            startFromOrigin: false,
+          },
+          prompt: "New chat with synced file",
+          attachments: [
+            {
+              id: "rn-new-local-1",
+              type: "file",
+              name: "notes.txt",
+              mimeType: "text/plain",
+              sizeBytes: 42,
+              attachmentId: "srv-new-file-7",
+              environmentId: envLaptop,
+            },
+          ],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "file",
+                contextId: ComposerContextId.make("file_rn-new-local-1"),
+                label: "notes.txt",
+                attachmentId: "rn-new-local-1",
+                name: "notes.txt",
+                mimeType: "text/plain",
+                sizeBytes: 42,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    const hydratedThread = appAtomRegistry.get(composerDraftsAtom).drafts[threadKey];
+    expect(hydratedThread?.records).toEqual([
+      expect.objectContaining({ kind: "file", attachmentId: "srv-file-99" }),
+      expect.objectContaining({
+        kind: "image",
+        attachmentId: "srv-jxl-png",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 400,
+      }),
+    ]);
+    expect(hydratedThread?.syncPayload?.context?.records).toEqual(hydratedThread?.records);
+
+    const hydratedNew = appAtomRegistry
+      .get(syncedNewChatDraftsAtom)
+      .find((entry) => entry.draftId === newDraftId);
+    expect(hydratedNew?.records).toEqual([
+      expect.objectContaining({ kind: "file", attachmentId: "srv-new-file-7" }),
+    ]);
+
+    // Send-time rebinding handles both composer-local ids and re-uploaded ids.
+    const rebound = rebindComposerContextAttachments(
+      {
+        version: 1,
+        records: [
+          {
+            version: 1,
+            kind: "file",
+            contextId: ComposerContextId.make("file_local"),
+            label: "spec.pdf",
+            attachmentId: "rn-local-file-1",
+            name: "spec.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 2048,
+          },
+          {
+            version: 1,
+            kind: "image",
+            contextId: ComposerContextId.make("image_reuploaded"),
+            label: "shot.png",
+            attachmentId: "srv-old-upload",
+            name: "shot.png",
+            mimeType: "image/png",
+            sizeBytes: 400,
+          },
+        ],
+      },
+      [
+        { id: "rn-local-file-1", uploadedAttachmentId: "srv-file-99" },
+        { id: "local-img-2", uploadedAttachmentId: "srv-old-upload" },
+      ],
+      [
+        {
+          id: "srv-file-99",
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 2048,
+        },
+        {
+          id: "srv-fresh-upload",
+          name: "shot.png",
+          mimeType: "image/png",
+          sizeBytes: 400,
+        },
+      ],
+    );
+    expect(rebound?.records).toEqual([
+      expect.objectContaining({ kind: "file", attachmentId: "srv-file-99" }),
+      expect.objectContaining({ kind: "image", attachmentId: "srv-fresh-upload" }),
+    ]);
   });
 });
