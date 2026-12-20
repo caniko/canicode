@@ -87,6 +87,7 @@ import {
   queuedEditDraftKey,
   readComposerDraft,
   restoreComposerDraft,
+  runWithNitroComposerDraftSyncSuppressed,
   setComposerDraftText,
   setFreshSessionPending,
   setKeepFullHistory,
@@ -815,7 +816,12 @@ export function Composer(props: {
       references = uploaded.references;
       restored = uploaded.draftAttachments;
     }
-    const release = takeDraftAttachments(composerKey, environmentId, sending);
+    const release =
+      !sideChat && queuedEdit === null
+        ? runWithNitroComposerDraftSyncSuppressed(() =>
+            takeDraftAttachments(composerKey, environmentId, sending),
+          )
+        : takeDraftAttachments(composerKey, environmentId, sending);
     const settle = (failure: string | null, restoreText = true) => {
       if (failure === null) {
         release();
@@ -846,12 +852,26 @@ export function Composer(props: {
           currentDraft.syncOriginClientId !== sendSyncOriginClientId) ||
         currentDraft.text.trim() !== text);
     const draftSyncUpdatedAtMs = sendSyncUpdatedAtMs ?? currentDraft.syncUpdatedAtMs;
+    let preTakenReviewComments: ReturnType<typeof takeReviewComments> | null = null;
     const consumedDraft =
       !sideChat && props.onSend === undefined && !draftChangedWhileUploading
-        ? notifyNitroThreadDraftExecuted(props.threadRef, sendSyncUpdatedAtMs)
+        ? runWithNitroComposerDraftSyncSuppressed(() => {
+            if (approvals.length === 0) {
+              preTakenReviewComments = takeReviewComments(props.threadRef, text);
+            }
+            const consumed = notifyNitroThreadDraftExecuted(props.threadRef, sendSyncUpdatedAtMs);
+            clearDraft();
+            return consumed;
+          })
         : undefined;
-    if (!draftChangedWhileUploading) {
-      clearDraft();
+    if (!draftChangedWhileUploading && (sideChat || props.onSend !== undefined)) {
+      if (props.onSend !== undefined) {
+        runWithNitroComposerDraftSyncSuppressed(() => {
+          clearDraft();
+        });
+      } else {
+        clearDraft();
+      }
     }
     editor.current?.blur();
     const context: OrchestrationMessageContext | undefined =
@@ -901,7 +921,7 @@ export function Composer(props: {
       }
     }
     // Review comments ride on a send to the thread, after its text, like apps/mobile's draft chips.
-    const reviewComments = takeReviewComments(props.threadRef, text);
+    const reviewComments = preTakenReviewComments ?? takeReviewComments(props.threadRef, text);
     const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = freshSession && local.offersFreshSession && approvals.length === 0;
