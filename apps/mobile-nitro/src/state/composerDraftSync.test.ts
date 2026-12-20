@@ -538,4 +538,58 @@ describe("mobile-nitro composer draft sync", () => {
     });
     expect(newEntry?.payload.newTarget?.workspaceExplicit).toBeUndefined();
   });
+
+  it("preserves existing worktreePath through Nitro hydration, open, and re-serialization", () => {
+    const wtThreadId = ThreadId.make("thread-existing-wt");
+    const wtKey = scopedThreadKey(scopeThreadRef(envLaptop, wtThreadId));
+    applyRemoteComposerDraftRecordsToNitroStore([
+      {
+        draftKey: newThreadDraftKey("draft-existing-wt"),
+        kind: "new",
+        environmentId: envLaptop,
+        threadId: wtThreadId,
+        updatedAtMs: 4_000,
+        originClientId: "web:1",
+        deletedAtMs: null,
+        deletedReason: null,
+        payload: {
+          kind: "new",
+          newTarget: {
+            draftId: "draft-existing-wt",
+            threadId: wtThreadId,
+            environmentId: envLaptop,
+            projectId: projectA,
+            createdAt: "2026-12-20T00:00:00.000Z",
+            envMode: "worktree",
+            branch: "feat/existing-wt",
+            worktreePath: "/repo/.worktrees/feat-existing-wt",
+            startFromOrigin: false,
+            workspaceExplicit: true,
+          },
+          prompt: "Continue in existing worktree",
+          attachments: [],
+        },
+      },
+    ]);
+
+    const synced = appAtomRegistry
+      .get(syncedNewChatDraftsAtom)
+      .find((entry) => entry.draftId === "draft-existing-wt")!;
+    expect(synced.worktreePath).toBe("/repo/.worktrees/feat-existing-wt");
+    openSyncedNewChatDraft(synced);
+    expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
+      draftId: "draft-existing-wt",
+      worktreePath: "/repo/.worktrees/feat-existing-wt",
+      baseBranch: "feat/existing-wt",
+    });
+
+    setComposerDraftText(wtKey, "Edited on Nitro in existing worktree");
+    const snapshot = snapshotNitroDrafts();
+    expect(snapshot.get(newThreadDraftKey("draft-existing-wt"))?.payload.newTarget).toMatchObject({
+      envMode: "worktree",
+      branch: "feat/existing-wt",
+      worktreePath: "/repo/.worktrees/feat-existing-wt",
+      workspaceExplicit: true,
+    });
+  });
 });

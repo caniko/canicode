@@ -47,6 +47,8 @@ export type NewChatDraft = {
   readonly workspaceMode: "local" | "worktree" | null;
   /** The new worktree's base branch; null takes the checkout's current branch. */
   readonly baseBranch: string | null;
+  /** Existing worktree path (for drafts synced from web targeting an existing worktree). */
+  readonly worktreePath?: string | null;
   /** null follows the project's `newWorktreesStartFromOrigin`. */
   readonly startFromOrigin: boolean | null;
   /** Tracked repositories the new worktree takes, by path; null leaves the choice to the server. */
@@ -54,7 +56,6 @@ export type NewChatDraft = {
   /** A pull request the thread starts from, in its own worktree at the PR's head. */
   readonly pullRequestReference?: string;
 };
-
 const freshDraft = (previous?: NewChatDraft): NewChatDraft => {
   const id = randomUUID();
   return {
@@ -64,6 +65,7 @@ const freshDraft = (previous?: NewChatDraft): NewChatDraft => {
     projectId: previous?.projectId ?? null,
     workspaceMode: null,
     baseBranch: null,
+    worktreePath: null,
     startFromOrigin: null,
     repositories: null,
   };
@@ -85,9 +87,14 @@ export function onNewChatExecuted(listener: NewChatExecutedListener): () => void
 /** Points the draft at another project; its branch and repository picks belonged to the old one. */
 export function selectNewChatProject(environmentId: EnvironmentId, projectId: ProjectId): void {
   if (appAtomRegistry.get(newChatDraftAtom) === null) beginNewChat();
-  updateNewChat({ environmentId, projectId, baseBranch: null, repositories: null });
+  updateNewChat({
+    environmentId,
+    projectId,
+    baseBranch: null,
+    worktreePath: null,
+    repositories: null,
+  });
 }
-
 export const newChatDraftAtom = Atom.make<NewChatDraft | null>(null).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:new-chat-draft"),
@@ -136,7 +143,26 @@ export function beginNewChatFromPullRequest(input: {
 
 export function updateNewChat(patch: Partial<Omit<NewChatDraft, "threadId">>): void {
   const current = appAtomRegistry.get(newChatDraftAtom);
-  if (current !== null) appAtomRegistry.set(newChatDraftAtom, { ...current, ...patch });
+  if (current === null) return;
+  const projectOrWorkspaceChanged =
+    (patch.environmentId !== undefined && patch.environmentId !== current.environmentId) ||
+    (patch.projectId !== undefined && patch.projectId !== current.projectId) ||
+    patch.workspaceMode !== undefined ||
+    patch.baseBranch !== undefined ||
+    patch.startFromOrigin !== undefined ||
+    patch.repositories !== undefined ||
+    patch.pullRequestReference !== undefined;
+  const nextWorktreePath =
+    patch.worktreePath !== undefined
+      ? patch.worktreePath
+      : projectOrWorkspaceChanged
+        ? null
+        : (current.worktreePath ?? null);
+  appAtomRegistry.set(newChatDraftAtom, {
+    ...current,
+    ...patch,
+    worktreePath: nextWorktreePath,
+  });
 }
 
 export function projectSettingsOf(config: ServerConfig | null, project: EnvironmentProject | null) {
@@ -239,13 +265,20 @@ export async function startNewChat(input: {
     managedRuntimeModeDenial(config?.managedPolicy, settings.runtimeMode) === undefined
       ? settings.runtimeMode
       : defaultNewThreadRuntimeMode(config, project);
+  const existingWorktreePath = draft.worktreePath ?? null;
   const canWorktree = input.isGitRepo !== false || input.tracksGitRepositories;
-  const workspaceMode = canWorktree
-    ? (draft.workspaceMode ?? defaultWorkspaceMode(config, project))
-    : "local";
+  const workspaceMode =
+    existingWorktreePath !== null
+      ? "local"
+      : canWorktree
+        ? (draft.workspaceMode ?? defaultWorkspaceMode(config, project))
+        : "local";
   const branch =
-    workspaceMode === "worktree" ? (draft.baseBranch ?? input.currentBranch) : input.currentBranch;
+    existingWorktreePath !== null || workspaceMode === "worktree"
+      ? (draft.baseBranch ?? input.currentBranch)
+      : input.currentBranch;
   const startFromOrigin =
+    existingWorktreePath === null &&
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
@@ -279,8 +312,9 @@ export async function startNewChat(input: {
     projectCwd: project.workspaceRoot,
     workspaceMode,
     branch,
+    ...(existingWorktreePath !== null ? { worktreePath: existingWorktreePath } : {}),
     startFromOrigin,
-    ...(workspaceMode === "worktree" && draft.repositories !== null
+    ...(existingWorktreePath === null && workspaceMode === "worktree" && draft.repositories !== null
       ? { repositories: draft.repositories }
       : {}),
     ...(input.consumedDraft !== undefined ? { consumedDraft: input.consumedDraft } : {}),

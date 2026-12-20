@@ -86,6 +86,8 @@ const QueuedNewChat = Schema.Struct({
   workspaceMode: Schema.Literals(["local", "worktree"]),
   /** The checkout's branch, or a new worktree's base; null takes HEAD. */
   branch: Schema.NullOr(Schema.String),
+  /** Existing worktree path to run in directly without creating a new worktree. */
+  worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
   startFromOrigin: Schema.Boolean,
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   repositories: Schema.optional(Schema.Array(Schema.String)),
@@ -307,7 +309,7 @@ async function deliver(chat: QueuedNewChat) {
     }
     const workspace = await pullRequestWorkspace(chat);
     if (workspace === null) return;
-    const isWorktree = workspace.workspaceMode === "worktree";
+    const isWorktree = workspace.workspaceMode === "worktree" && workspace.worktreePath === null;
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
@@ -387,8 +389,14 @@ function retryOrFail(chat: QueuedNewChat, cause: Cause.Cause<unknown>, fallback:
  * head, as apps/mobile's outbox prepares it; null when that failed and the chat was settled.
  */
 async function pullRequestWorkspace(chat: QueuedNewChat) {
-  if (chat.pullRequestReference === undefined)
-    return { workspaceMode: chat.workspaceMode, branch: chat.branch, worktreePath: null };
+  if (chat.pullRequestReference === undefined) {
+    const existingWorktreePath = chat.worktreePath ?? null;
+    return {
+      workspaceMode: existingWorktreePath !== null ? ("local" as const) : chat.workspaceMode,
+      branch: chat.branch,
+      worktreePath: existingWorktreePath,
+    };
+  }
   const checkout = await runAtomCommand(
     appAtomRegistry,
     gitEnvironment.preparePullRequestThread,

@@ -79,6 +79,7 @@ export interface SyncedNewChatDraft {
   readonly logicalProjectKey?: string;
   readonly workspaceMode: "local" | "worktree";
   readonly baseBranch: string | null;
+  readonly worktreePath: string | null;
   readonly startFromOrigin: boolean;
   readonly workspaceExplicit?: boolean;
   readonly repositories: ReadonlyArray<string> | null;
@@ -130,6 +131,7 @@ function nitroDraftWorkspaceFields(input: {
   readonly projectId: ProjectId;
   readonly workspaceMode: "local" | "worktree";
   readonly baseBranch: string | null;
+  readonly worktreePath: string | null;
   readonly startFromOrigin: boolean;
   readonly workspaceExplicit?: boolean;
   readonly pullRequestReference?: string;
@@ -141,6 +143,7 @@ function nitroDraftWorkspaceFields(input: {
   const hasExplicitWorkspace =
     input.workspaceExplicit === true ||
     input.baseBranch !== null ||
+    input.worktreePath !== null ||
     input.pullRequestReference !== undefined ||
     input.repositories !== null;
   if (hasExplicitWorkspace) {
@@ -287,7 +290,7 @@ function syncedNewDraftToTarget(draft: SyncedNewChatDraft): SyncedNewThreadDraft
     createdAt: draft.createdAt,
     envMode: draft.workspaceMode,
     branch: draft.baseBranch,
-    worktreePath: null,
+    worktreePath: draft.worktreePath,
     startFromOrigin: draft.startFromOrigin,
     ...(draft.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
     ...(draft.pullRequestReference !== undefined
@@ -312,6 +315,7 @@ function syncedNewChatDraftFromPayload(
       : {}),
     workspaceMode: target.envMode,
     baseBranch: target.branch,
+    worktreePath: target.worktreePath,
     startFromOrigin: target.startFromOrigin,
     ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
     repositories: target.worktreeRepositories ?? null,
@@ -343,6 +347,7 @@ export function openSyncedNewChatDraft(draft: SyncedNewChatDraft): void {
     projectId: latest.projectId,
     workspaceMode: workspace.workspaceMode,
     baseBranch: latest.baseBranch,
+    worktreePath: latest.worktreePath,
     startFromOrigin: workspace.startFromOrigin,
     repositories: latest.repositories,
     ...(latest.pullRequestReference !== undefined
@@ -435,6 +440,7 @@ function clearLocalNitroNewDraft(
         projectId: activeNew.projectId,
         workspaceMode: activeNew.workspaceMode,
         baseBranch: activeNew.baseBranch,
+        worktreePath: null,
         startFromOrigin: activeNew.startFromOrigin,
         repositories: activeNew.repositories,
       });
@@ -478,6 +484,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             : {}),
           workspaceMode: target.envMode,
           baseBranch: target.branch,
+          worktreePath: target.worktreePath,
           startFromOrigin: target.startFromOrigin,
           ...(target.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
           repositories: target.worktreeRepositories ?? null,
@@ -529,6 +536,7 @@ export function applyRemoteComposerDraftRecordsToNitroStore(
             projectId: target.projectId,
             workspaceMode: workspace.workspaceMode,
             baseBranch: target.branch,
+            worktreePath: target.worktreePath,
             startFromOrigin: workspace.startFromOrigin,
             repositories: target.worktreeRepositories ?? null,
             ...(target.pullRequestReference !== undefined
@@ -699,6 +707,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
         activeNew.workspaceMode !== null ||
         activeNew.startFromOrigin !== null ||
         activeNew.baseBranch !== null ||
+        activeNew.worktreePath != null ||
         activeNew.pullRequestReference !== undefined ||
         activeNew.repositories !== null;
       const draftKey = newThreadDraftKey(draftId);
@@ -728,7 +737,7 @@ export function snapshotNitroDrafts(): Map<SyncedComposerDraftKey, NitroSnapshot
               draft.newTarget?.createdAt ?? existingSynced?.createdAt ?? new Date().toISOString(),
             envMode: activeNew.workspaceMode ?? defaults.workspaceMode,
             branch: activeNew.baseBranch,
-            worktreePath: null,
+            worktreePath: activeNew.worktreePath ?? null,
             startFromOrigin: activeNew.startFromOrigin ?? defaults.startFromOrigin,
             ...(workspaceExplicit ? { workspaceExplicit: true } : {}),
             ...(activeNew.pullRequestReference !== undefined
