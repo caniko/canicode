@@ -30,6 +30,7 @@ import {
 } from "@t3tools/client-runtime/state/composer-draft-sync";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -1150,6 +1151,29 @@ export function hydratePersistedNitroSyncPayloads(): void {
         (appAtomRegistry.get(composerDraftAttachmentsAtom)[key]?.attachments.length ?? 0) === 0
       ) {
         applyRemoteNitroAttachments(key, ref.environmentId, payload.attachments);
+      }
+      if (
+        payload.context !== undefined &&
+        appAtomRegistry.get(pendingReviewCommentsAtom(ref)).length === 0
+      ) {
+        const existingRecordIds = new Set(draft.records.map((record) => record.contextId));
+        const persistedPendingComments = payload.context.records.flatMap((record) => {
+          if (
+            "payload" in record ||
+            record.kind !== "review-comment" ||
+            existingRecordIds.has(record.contextId)
+          ) {
+            return [];
+          }
+          const reference = formatComposerContextReference(record);
+          if (draft.text.includes(reference)) {
+            return [];
+          }
+          return [{ reference, record }];
+        });
+        if (persistedPendingComments.length > 0) {
+          setRemoteReviewComments(ref, persistedPendingComments);
+        }
       }
     }
   });

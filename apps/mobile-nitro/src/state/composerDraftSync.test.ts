@@ -1184,4 +1184,68 @@ describe("mobile-nitro composer draft sync", () => {
       stop();
     }
   });
+
+  it("restores persisted pending review comments from syncPayload before snapshotting on offline relaunch", () => {
+    const threadRef = { environmentId: envLaptop, threadId: threadA };
+    const threadKey = scopedThreadKey(scopeThreadRef(envLaptop, threadA));
+    const draftKey = existingThreadDraftKey(envLaptop, threadA);
+
+    expect(
+      addReviewComment(
+        threadRef,
+        {
+          filePath: "src/index.ts",
+          lines: [
+            {
+              change: "add",
+              oldLineNumber: null,
+              newLineNumber: 12,
+              oldPosition: 12,
+              newPosition: 12,
+              content: "return ok;",
+            },
+          ],
+          startIndex: 0,
+          endIndex: 0,
+          sectionId: "file:src/index.ts",
+          sectionTitle: "Diff",
+        },
+        "Double-check error handling",
+      ),
+    ).toBe(true);
+    setComposerDraftText(threadKey, "Please inspect");
+    const beforeRelaunch = snapshotNitroDrafts().get(draftKey)!;
+    expect(beforeRelaunch.payload.context?.records).toHaveLength(1);
+
+    // Simulate offline relaunch: composerDraftsAtom has the persisted syncPayload,
+    // while in-memory pendingReviewCommentsAtom starts empty.
+    setRemoteReviewComments(threadRef, []);
+    appAtomRegistry.set(composerDraftsAtom, {
+      drafts: {
+        [threadKey]: {
+          text: "Please inspect",
+          records: [],
+          syncUpdatedAtMs: 5_000,
+          syncOriginClientId: "mobile-nitro:old",
+          syncPayload: beforeRelaunch.payload,
+        },
+      },
+      ready: true,
+    });
+
+    hydratePersistedNitroSyncPayloads();
+
+    expect(appAtomRegistry.get(pendingReviewCommentsAtom(threadRef))).toHaveLength(1);
+    const restoredSnapshot = snapshotNitroDrafts().get(draftKey)!;
+    expect(restoredSnapshot.payload).toEqual(beforeRelaunch.payload);
+
+    // Editing the prompt offline keeps the restored review comment intact.
+    setComposerDraftText(threadKey, "Please inspect closely");
+    const editedSnapshot = snapshotNitroDrafts().get(draftKey)!;
+    expect(editedSnapshot.payload.prompt).toContain("Please inspect closely");
+    expect(editedSnapshot.payload.prompt).toContain("t3-context://v1/review-comment/");
+    expect(editedSnapshot.payload.context?.records).toEqual(
+      beforeRelaunch.payload.context?.records,
+    );
+  });
 });
