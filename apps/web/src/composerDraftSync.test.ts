@@ -23,6 +23,7 @@ import {
 import {
   applyRemoteComposerDraftRecordsToWebStore,
   restorePersistedWebFreshSessionArms,
+  snapshotWebStoreDrafts,
 } from "./composerDraftSync";
 import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
 import { buildMessageContext } from "./lib/composerContextRecords";
@@ -670,5 +671,41 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
       useComposerDraftStore.getState().logicalProjectDraftThreadKeyByLogicalProjectKey;
     expect(mappings[`${envLaptop}:${projectA}`]).toBeUndefined();
     expect(mappings[`${envLaptop}:${projectB}`]).toBe(draftId);
+  });
+
+  it("serializes effective session interactionMode and runtimeMode for new web drafts", () => {
+    const planDraftId = DraftId.make("draft-plan-session");
+    const defaultDraftId = DraftId.make("draft-default-session");
+    const store = useComposerDraftStore.getState();
+    store.setLogicalProjectDraftThreadId(
+      `${envLaptop}:${projectA}`,
+      { environmentId: envLaptop, projectId: projectA },
+      planDraftId,
+      {
+        interactionMode: "plan",
+        runtimeMode: "approval-required",
+      },
+    );
+    store.setPrompt(planDraftId, "Plan the rollout");
+
+    store.setLogicalProjectDraftThreadId(
+      `${envLaptop}:${projectA}`,
+      { environmentId: envLaptop, projectId: projectA },
+      defaultDraftId,
+      {
+        interactionMode: "default",
+        runtimeMode: "full-access",
+      },
+    );
+    store.setPrompt(defaultDraftId, "Regular prompt");
+
+    const snapshot = snapshotWebStoreDrafts();
+    expect(snapshot.get(planDraftId)?.payload).toMatchObject({
+      prompt: "Plan the rollout",
+      interactionMode: "plan",
+      runtimeMode: "approval-required",
+    });
+    expect(snapshot.get(defaultDraftId)?.payload.interactionMode).toBeUndefined();
+    expect(snapshot.get(defaultDraftId)?.payload.runtimeMode).toBeUndefined();
   });
 });

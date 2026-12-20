@@ -150,17 +150,24 @@ function serializeWebDraftPayload(
     draft.activeProvider !== null
       ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
       : null;
+  const effectiveRuntimeMode =
+    draft.runtimeMode ??
+    (session !== undefined && session.runtimeMode !== "full-access" ? session.runtimeMode : null);
+  const effectiveInteractionMode =
+    draft.interactionMode ??
+    (session !== undefined && session.interactionMode !== "default"
+      ? session.interactionMode
+      : null);
   const commonFields = {
     prompt: draft.prompt,
     attachments: [...serializeDraftAttachments(draft)],
     ...(context !== undefined ? { context } : {}),
     ...(activeModelSelection !== null ? { modelSelection: activeModelSelection } : {}),
     ...(draft.modelSelectionExplicit === true ? { modelSelectionExplicit: true } : {}),
-    ...(draft.runtimeMode !== null ? { runtimeMode: draft.runtimeMode } : {}),
-    ...(draft.interactionMode !== null ? { interactionMode: draft.interactionMode } : {}),
+    ...(effectiveRuntimeMode !== null ? { runtimeMode: effectiveRuntimeMode } : {}),
+    ...(effectiveInteractionMode !== null ? { interactionMode: effectiveInteractionMode } : {}),
     ...(readFreshSessionArm(key) !== undefined ? { freshContext: true } : {}),
   };
-
   if (session !== undefined) {
     if (session.promotedTo != null) return null;
     const project = readProject(scopeProjectRef(session.environmentId, session.projectId));
@@ -718,7 +725,7 @@ const knownActiveByWebKey = new Map<
 >();
 const recentlyExecutedKeys = new Set<SyncedComposerDraftKey>();
 
-function snapshotWebStoreDrafts() {
+export function snapshotWebStoreDrafts() {
   const state = useComposerDraftStore.getState();
   const entries = new Map<
     string,
