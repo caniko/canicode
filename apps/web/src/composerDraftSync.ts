@@ -75,7 +75,7 @@ import {
 } from "./lib/composerContextRecords";
 import { randomUUID } from "./lib/utils";
 import { appAtomRegistry } from "./rpc/atomRegistry";
-import { readProject } from "./state/entities";
+import { readProject, readThreadShell } from "./state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "./state/server";
 import { environmentSession, sessionHasScope } from "./state/session";
 
@@ -164,6 +164,8 @@ function serializeWebDraftPayload(
     draft.activeProvider !== null
       ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
       : null;
+  const existingThreadRef = session === undefined ? parseScopedThreadKey(key) : null;
+  const existingThread = existingThreadRef !== null ? readThreadShell(existingThreadRef) : null;
   const effectiveRuntimeMode =
     draft.runtimeMode ??
     (session !== undefined && session.runtimeMode !== "full-access" ? session.runtimeMode : null);
@@ -171,7 +173,9 @@ function serializeWebDraftPayload(
     draft.interactionMode ??
     (session !== undefined && session.interactionMode !== "default"
       ? session.interactionMode
-      : null);
+      : existingThread !== null && existingThread.interactionMode !== "default"
+        ? existingThread.interactionMode
+        : null);
   const commonFields = {
     prompt: draft.prompt,
     attachments: [...serializeDraftAttachments(draft)],
@@ -231,7 +235,7 @@ function serializeWebDraftPayload(
     };
   }
 
-  const ref = parseScopedThreadKey(key);
+  const ref = existingThreadRef;
   if (ref === null) return null;
   return {
     draftKey: existingThreadDraftKey(ref.environmentId, ref.threadId),

@@ -8,8 +8,8 @@ import {
   newThreadDraftKey,
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
-
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DraftId,
   clearComposerDraftsEnvironment,
@@ -28,6 +28,7 @@ import {
 import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
 import { buildMessageContext } from "./lib/composerContextRecords";
 import { appAtomRegistry } from "./rpc/atomRegistry";
+import * as entities from "./state/entities";
 
 const envLaptop = EnvironmentId.make("env-laptop");
 const envAtlas = EnvironmentId.make("env-atlas");
@@ -789,5 +790,36 @@ describe("applyRemoteComposerDraftRecordsToWebStore", () => {
         sizeBytes: 128,
       }),
     ]);
+  });
+
+  it("serializes inherited plan interactionMode for existing web thread drafts", () => {
+    const planRef = scopeThreadRef(envLaptop, threadA);
+    const planKey = scopedThreadKey(planRef);
+    const defaultRef = scopeThreadRef(envLaptop, threadB);
+    const defaultKey = scopedThreadKey(defaultRef);
+    const readThreadShellSpy = vi.spyOn(entities, "readThreadShell").mockImplementation((ref) => {
+      if (ref.environmentId === envLaptop && ref.threadId === threadA) {
+        return { interactionMode: "plan" } as EnvironmentThreadShell;
+      }
+      if (ref.environmentId === envLaptop && ref.threadId === threadB) {
+        return { interactionMode: "default" } as EnvironmentThreadShell;
+      }
+      return null;
+    });
+    try {
+      const store = useComposerDraftStore.getState();
+      store.setPrompt(planRef, "Draft in existing plan thread");
+      store.setPrompt(defaultRef, "Draft in existing default thread");
+
+      const snapshot = snapshotWebStoreDrafts();
+      expect(snapshot.get(planKey)?.payload.interactionMode).toBe("plan");
+      expect(snapshot.get(defaultKey)?.payload.interactionMode).toBeUndefined();
+
+      // An explicit composer toggle to build mode overrides the thread's plan mode.
+      store.setInteractionMode(planRef, "default");
+      expect(snapshotWebStoreDrafts().get(planKey)?.payload.interactionMode).toBe("default");
+    } finally {
+      readThreadShellSpy.mockRestore();
+    }
   });
 });
