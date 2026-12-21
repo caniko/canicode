@@ -156,6 +156,84 @@ it.live("only advertises Neon Extra when the host grants it to the read-only lau
   ),
 );
 
+it.live("validates optional CANICODE_OMP_SCOPED_READ_ONLY_ROOT as an ancestor directory", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const ancestor = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const owned = `${ancestor}/owned`;
+    const sibling = `${ancestor}/sibling`;
+    yield* fs.makeDirectory(owned, { recursive: true });
+    yield* fs.makeDirectory(sibling, { recursive: true });
+    const info = yield* fs.stat(owned);
+    const launcher = `/nix/store/${"a".repeat(32)}-omp-scoped/bin/omp-scoped`;
+    const socket = "/run/user/1000/fleetix-agent-proxy/paperclip-omp.sock";
+    const base = {
+      HOME: ancestor,
+      CANICODE_OMP_SCOPED_LAUNCHER: launcher,
+      CANICODE_OMP_SCOPED_ROOT: owned,
+    };
+    for (const [hostEnvironment, expected] of [
+      [base, { root: owned, readOnlyRoot: undefined }],
+      [
+        { ...base, CANICODE_OMP_SCOPED_READ_ONLY_ROOT: ancestor },
+        { root: owned, readOnlyRoot: ancestor },
+      ],
+      [
+        { ...base, CANICODE_OMP_SCOPED_READ_ONLY_ROOT: owned },
+        { root: owned, readOnlyRoot: owned },
+      ],
+      [{ ...base, CANICODE_OMP_SCOPED_READ_ONLY_ROOT: sibling }, undefined],
+      [{ ...base, CANICODE_OMP_SCOPED_READ_ONLY_ROOT: "/" }, undefined],
+      [{ ...base, CANICODE_OMP_SCOPED_READ_ONLY_ROOT: "relative" }, undefined],
+    ] as const) {
+      const adapter = yield* makeOhMyPiAdapterV2({
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        settings: yield* decodeSettings({}),
+        environment: base,
+        hostEnvironment,
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.UserId, 1000),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          realPath: (path) =>
+            path === socket || path === launcher ? Effect.succeed(path) : fs.realPath(path),
+          stat: (path) => {
+            if (path === socket)
+              return Effect.succeed({
+                ...info,
+                type: "Socket" as const,
+                uid: Option.some(1000),
+                mode: 0o600,
+              });
+            if (path === launcher)
+              return Effect.succeed({ ...info, type: "File" as const, mode: 0o555 });
+            return fs.stat(path);
+          },
+        }),
+        Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(ancestor))),
+      );
+      const profile = yield* adapter.scopedProfile;
+      if (expected === undefined) {
+        expect(profile).toBeUndefined();
+      } else {
+        expect(profile?.root).toBe(expected.root);
+        expect(profile?.readOnlyRoot).toBe(expected.readOnlyRoot);
+      }
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ),
+    ),
+  ),
+);
+
 it.live(
   "never falls back to interactive OMP for a missing or instance-supplied read-only launcher",
   () =>

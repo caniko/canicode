@@ -923,7 +923,8 @@ export const layer: Layer.Layer<
             projection.thread.projectId !== worker.projectId ||
             projection.thread.worktreePath !== (root === undefined ? null : cwd) ||
             (root !== undefined &&
-              (worker.scope !== undefined ||
+              ((worker.scope !== undefined &&
+                (worker.scope.role === "coordinator" || worker.scope.mounts.length > 0)) ||
                 !(yield* git.listWorktreePaths(root, cwd).pipe(
                   Effect.map((paths) => paths.includes(cwd)),
                   Effect.orElseSucceed(() => false),

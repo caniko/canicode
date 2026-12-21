@@ -4054,7 +4054,10 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
-  function delegatedOptions(pack?: string, only?: "scoped coordinators" | "worktree reviews") {
+  function delegatedOptions(
+    pack?: string,
+    only?: "scoped coordinators" | "worktree reviews" | "scoped read-only root",
+  ) {
     const native = pack
       ? CanicodeNativeClient.layer({ disableProcessMonitor: true, peerMesh: false })
       : Layer.empty;
@@ -4108,6 +4111,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const cases = [
           { name: "scoped coordinators", target: {}, parent: astra, expected: astra },
           { name: "worktree reviews", target: {}, expected: inherited },
+          { name: "scoped read-only root", target: {}, expected: inherited },
           {
             name: "partial override",
             target: { options: override },
@@ -4231,7 +4235,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           if (
             only
               ? testCase.name !== only
-              : ["scoped coordinators", "worktree reviews"].includes(testCase.name)
+              : ["scoped coordinators", "worktree reviews", "scoped read-only root"].includes(
+                  testCase.name,
+                )
           )
             continue;
           if ("commissioned" in testCase !== !!pack) continue;
@@ -4407,6 +4413,8 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ? undefined
                 : Effect.succeed({
                     ...profile,
+                    root: only === "scoped read-only root" ? `${root}/owned` : root,
+                    ...(only === "scoped read-only root" ? { readOnlyRoot: root } : {}),
                     launcher: "/nix/store/test-omp-scoped/bin/omp-scoped",
                     model: astra.model,
                     efforts: ["medium", "high", "xhigh"],
@@ -4415,7 +4423,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.mock(ProjectService.ProjectService)({
               workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
               getById: (id) =>
-                id === targetProject || (only === "worktree reviews" && id === projectId)
+                id === targetProject ||
+                ((only === "worktree reviews" || only === "scoped read-only root") &&
+                  id === projectId)
                   ? Effect.succeedSome({ id, workspaceRoot: root } as never)
                   : projects.some((project) => project.id === id)
                     ? Effect.succeedSome({ id, workspaceRoot: `${root}/${id}` } as never)
@@ -4579,6 +4589,107 @@ describe("OrchestratorMcpService provider resolution", () => {
                   );
                 }
               }
+              return;
+            }
+            if (testCase.name === "scoped read-only root") {
+              yield* fs.makeDirectory(`${root}/owned`, { recursive: true });
+              yield* fs.makeDirectory(checkout, { recursive: true });
+              yield* fs.makeDirectory(`${root}/.git`, { recursive: true });
+              yield* fs.makeDirectory(`${root}/src`, { recursive: true });
+              const model = capabilities.providers
+                .find((p) => p.providerInstanceId === ompId)
+                ?.models.find((m) => m.id === astra.model);
+              assert.equal(model?.readOnlyDelegation?.existingWorktree, true);
+              assert.isUndefined(model?.scopedDelegation?.existingWorktree);
+              const confined = yield* service.capabilities({
+                ...scope,
+                toolPolicy: "scoped-coordinator",
+                thread: {
+                  ...scope.thread!,
+                  providerInstanceId: ompId,
+                  subagent: true,
+                  coordinator: true,
+                },
+              });
+              const reviewer = confined.providers
+                .find((p) => p.providerInstanceId === ompId)
+                ?.models.find((m) => m.id === astra.model);
+              assert.isUndefined(reviewer?.readOnlyDelegation?.existingWorktree);
+              const target = {
+                providerInstanceId: ompId,
+                model: astra.model,
+                options: { thinking: "xhigh" },
+              };
+              for (const invalid of [
+                {
+                  role: "implementation" as const,
+                  writeScope: { isolation: "shared_workspace" as const, paths: ["src"] },
+                },
+                {
+                  role: "coordinator" as const,
+                  writeScope: { isolation: "shared_workspace" as const, paths: ["src"] },
+                },
+                {
+                  role: "reviewer" as const,
+                  writeScope: { isolation: "read_only" as const, paths: ["src"] },
+                },
+              ]) {
+                const refusal = yield* Effect.flip(
+                  service.delegateTask(scope, {
+                    task: "Mutate ancestor root",
+                    target: yield* decodeTarget(target),
+                    ...invalid,
+                  }),
+                );
+                assert.equal(refusal.code, "capability_denied");
+              }
+              assert.deepEqual(commands, []);
+              const sink = yield* core;
+              yield* service.delegateTask(scope, {
+                clientRequestId: "astra-ancestor-root-review",
+                task: "Review ancestor root",
+                role: "reviewer",
+                target: yield* decodeTarget(target),
+                writeScope: { isolation: "read_only", paths: [] },
+              });
+              const rootCmd = commands.pop() as Extract<
+                OrchestrationV2ServerCommand,
+                { type: "delegated_task.request" }
+              >;
+              const rootChildId = derive.delegatedTaskThread({ commandId: rootCmd.commandId });
+              yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key=${`launch:${rootChildId}`}`;
+              assert.deepInclude(yield* sink.checkDelegatedRuntime(rootChildId), {
+                projectId,
+                cwd: root,
+                model: astra.model,
+                effort: "xhigh",
+              });
+              yield* service.delegateTask(scope, {
+                clientRequestId: "astra-worktree-review",
+                task: "Review worktree under ancestor root",
+                role: "reviewer",
+                target: yield* decodeTarget(target),
+                isolation: "existing_worktree",
+                worktreePath: checkout,
+                writeScope: { isolation: "read_only", paths: [] },
+              });
+              const wtCmd = commands.pop() as Extract<
+                OrchestrationV2ServerCommand,
+                { type: "delegated_task.request" }
+              >;
+              assert.deepEqual(wtCmd.workspaceStrategy, {
+                type: "existing_worktree",
+                worktreePath: checkout,
+              });
+              const wtChildId = derive.delegatedTaskThread({ commandId: wtCmd.commandId });
+              yield* sql`UPDATE core_outbox SET state='acknowledged' WHERE action_key=${`launch:${wtChildId}`}`;
+              assert.deepInclude(yield* sink.checkDelegatedRuntime(wtChildId), {
+                projectId,
+                worktreeProjectRoot: root,
+                cwd: checkout,
+                model: astra.model,
+                effort: "xhigh",
+              });
               return;
             }
             if (testCase.name === "partial override") {
@@ -4784,6 +4895,11 @@ describe("OrchestratorMcpService provider resolution", () => {
   it.effect(
     "binds read-only delegates to a selected project worktree or the parent's checkout",
     delegatedOptions(undefined, "worktree reviews"),
+  );
+
+  it.effect(
+    "allows scoped read-only reviewers across readOnlyRoot and existing worktrees while confining writes",
+    delegatedOptions(undefined, "scoped read-only root"),
   );
 
   it.effect(

@@ -101,6 +101,7 @@ export const isolatedDelegationRuntimeMode = (
 export interface IsolationProfile {
   readonly launcher: string;
   readonly root: string;
+  readonly readOnlyRoot?: string;
   readonly model: string;
   readonly efforts: readonly string[];
   readonly defaultEffort: string;
