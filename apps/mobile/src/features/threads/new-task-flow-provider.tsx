@@ -11,6 +11,7 @@ import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
   EnvironmentId,
   ModelSelection,
+  ProviderInteractionMode,
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
@@ -19,6 +20,7 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
+  newThreadDraftKey,
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@t3tools/contracts";
@@ -177,6 +179,7 @@ type NewTaskFlowContextValue = {
   readonly availableBranches: ReadonlyArray<VcsRef>;
   readonly currentCheckoutBranchName: string | null;
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
   readonly expandedProvider: string | null;
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -808,6 +811,16 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const newDraftId = isNewTaskDraftKey(selectedProjectDraftKey)
+      ? selectedProjectDraftKey.slice("new-task:".length)
+      : "";
+    const consumedDraft =
+      newDraftId.length > 0 && draft.syncUpdatedAtMs !== undefined
+        ? {
+            draftKey: newThreadDraftKey(newDraftId),
+            maxUpdatedAtMs: draft.syncUpdatedAtMs,
+          }
+        : undefined;
     return {
       environmentId: selectedProject.environmentId,
       threadId: ThreadId.make(metadata.threadId),
@@ -822,7 +835,8 @@ export function NewTaskFlowProvider(
         defaultRuntimeMode,
         managedPolicy,
       ),
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(consumedDraft !== undefined ? { consumedDraft } : {}),
+      interactionMode: draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,
@@ -957,6 +971,7 @@ export function NewTaskFlowProvider(
     availableBranches,
     currentCheckoutBranchName,
     runtimeMode,
+    interactionMode: selectedProjectDraft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
     expandedProvider,
     environments,
     selectedProject,

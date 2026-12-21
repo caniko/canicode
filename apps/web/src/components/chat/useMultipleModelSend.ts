@@ -19,6 +19,7 @@ import {
   type DraftId,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import { notifyComposerDraftExecuted } from "../../composerDraftSync";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
@@ -141,6 +142,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
       const title = deriveComposerSendTitle(sendSnapshot);
+      const consumedDraft = notifyComposerDraftExecuted(composerDraftTarget);
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
@@ -187,6 +189,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   },
                   modelSelection: target.selection,
                   titleSeed: title,
+                  ...(consumedDraft !== undefined ? { consumedDraft } : {}),
                   runtimeMode,
                   interactionMode: DEFAULT_INTERACTION_MODE,
                   bootstrap: {

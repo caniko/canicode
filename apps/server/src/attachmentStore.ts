@@ -263,6 +263,7 @@ export function planAttachmentClaim(input: {
 export function sweepStalePendingAttachments(input: {
   readonly attachmentsDir: string;
   readonly nowMs: number;
+  readonly protectedAttachmentIds?: ReadonlySet<string> | undefined;
 }): { readonly deleted: number } {
   let entries: string[];
   try {
@@ -280,7 +281,8 @@ export function sweepStalePendingAttachments(input: {
       );
       if (
         !attachmentId ||
-        parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT
+        parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT ||
+        input.protectedAttachmentIds?.has(attachmentId) === true
       ) {
         continue;
       }

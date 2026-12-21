@@ -21,6 +21,7 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
   type ScopedThreadRef,
+  type SyncedComposerDraftKey,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -120,8 +121,88 @@ function nextComposerDraftReset(): number {
   return lastComposerDraftReset;
 }
 
-function markComposerDraftReset(draftKey: string): void {
+export function markComposerDraftReset(draftKey: string): void {
   appAtomRegistry.set(composerDraftResetAtom(draftKey), nextComposerDraftReset());
+}
+
+let mobileComposerDraftSyncSuppressDepth = 0;
+
+export function isMobileComposerDraftSyncSuppressed(): boolean {
+  return mobileComposerDraftSyncSuppressDepth > 0;
+}
+
+export function runWithMobileComposerDraftSyncSuppressed<T>(fn: () => T): T {
+  mobileComposerDraftSyncSuppressDepth += 1;
+  try {
+    return fn();
+  } finally {
+    mobileComposerDraftSyncSuppressDepth -= 1;
+  }
+}
+
+type MobileDraftPendingSendListener = (mobileKey: string) => void;
+const mobileDraftPendingSendListeners = new Set<MobileDraftPendingSendListener>();
+
+export function onMobileDraftPendingSend(listener: MobileDraftPendingSendListener): () => void {
+  mobileDraftPendingSendListeners.add(listener);
+  return () => {
+    mobileDraftPendingSendListeners.delete(listener);
+  };
+}
+
+export function notifyMobileDraftPendingSend(mobileKey: string): void {
+  for (const listener of mobileDraftPendingSendListeners) {
+    listener(mobileKey);
+  }
+}
+
+export interface MobileNewDraftExecutedEvent {
+  readonly draftKey: SyncedComposerDraftKey;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly expectedMaxUpdatedAtMs?: number;
+}
+
+type MobileNewDraftExecutedListener = (event: MobileNewDraftExecutedEvent) => void;
+const mobileNewDraftExecutedListeners = new Set<MobileNewDraftExecutedListener>();
+
+export function onMobileNewDraftExecuted(listener: MobileNewDraftExecutedListener): () => void {
+  mobileNewDraftExecutedListeners.add(listener);
+  return () => {
+    mobileNewDraftExecutedListeners.delete(listener);
+  };
+}
+
+export function notifyMobileNewDraftExecuted(event: MobileNewDraftExecutedEvent): void {
+  for (const listener of mobileNewDraftExecutedListeners) {
+    listener(event);
+  }
+}
+
+export function stampMobileComposerDraftSyncRevision(
+  draftKey: string,
+  updatedAtMs: number,
+  originClientId: string,
+): void {
+  runWithMobileComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(composerDraftsAtom);
+    const existing = current[draftKey];
+    if (
+      existing === undefined ||
+      (existing.syncUpdatedAtMs === updatedAtMs && existing.syncOriginClientId === originClientId)
+    ) {
+      return;
+    }
+    appAtomRegistry.set(composerDraftsAtom, {
+      ...current,
+      [draftKey]: {
+        ...existing,
+        syncUpdatedAtMs: updatedAtMs,
+        syncOriginClientId: originClientId,
+      },
+    });
+    schedulePersistComposerState();
+  });
 }
 
 /**
@@ -464,12 +545,19 @@ export interface ComposerDraft {
   readonly freshContext?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
 }
 
 export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly createdAt: string;
+  readonly logicalProjectKey?: string;
+  readonly repositoryKey?: string;
+  readonly environmentSelection?: "auto" | "manual";
+  readonly loadBalancedEnvironmentId?: EnvironmentId | null;
+  readonly checkoutPullRequest?: { readonly url: string; readonly branch: string };
 }
 
 export interface ComposerDraftContent {
@@ -522,6 +610,16 @@ const ComposerDraftProjectSchema = Schema.Struct({
   environmentId: EnvironmentIdSchema,
   projectId: ProjectIdSchema,
   createdAt: Schema.String,
+  logicalProjectKey: Schema.optional(Schema.String),
+  repositoryKey: Schema.optional(Schema.String),
+  environmentSelection: Schema.optional(Schema.Literals(["auto", "manual"])),
+  loadBalancedEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentIdSchema)),
+  checkoutPullRequest: Schema.optional(
+    Schema.Struct({
+      url: Schema.String,
+      branch: Schema.String,
+    }),
+  ),
 });
 
 // Recovery can exceed send limits; keep payloads reloadable and let send guards request trimming.
@@ -541,6 +639,8 @@ const ComposerDraftSchema = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
+  syncUpdatedAtMs: Schema.optional(Schema.Number),
+  syncOriginClientId: Schema.optional(Schema.String),
 });
 
 const PersistedComposerDraftsSchema = Schema.Struct({
@@ -1154,10 +1254,12 @@ export function ensureComposerDraftsLoaded(): void {
   const loading = loadPersistedComposerState().then((persisted) => {
     appAtomRegistry.set(composerCloudDraftsAtom, persisted.cloudDrafts);
     if (Object.keys(persisted.drafts).length > 0) {
-      const current = appAtomRegistry.get(composerDraftsAtom);
-      appAtomRegistry.set(composerDraftsAtom, {
-        ...persisted.drafts,
-        ...current,
+      runWithMobileComposerDraftSyncSuppressed(() => {
+        const current = appAtomRegistry.get(composerDraftsAtom);
+        appAtomRegistry.set(composerDraftsAtom, {
+          ...persisted.drafts,
+          ...current,
+        });
       });
     }
     if (
@@ -1780,6 +1882,7 @@ export function clearComposerDraftContentState(
   const {
     importedShareIds: _importedShareIds,
     context: _context,
+    interactionMode: _interactionMode,
     modelSelection,
     workspaceSelection,
     project: _project,
@@ -2202,7 +2305,9 @@ export async function clearComposerDraftsEnvironment(environmentId: EnvironmentI
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  appAtomRegistry.set(composerDraftsAtom, next);
+  runWithMobileComposerDraftSyncSuppressed(() => {
+    appAtomRegistry.set(composerDraftsAtom, next);
+  });
   await persistenceQueue.run(() =>
     writePersistedComposerState(next, appAtomRegistry.get(stickyComposerModelSelectionAtom)),
   );

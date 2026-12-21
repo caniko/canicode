@@ -33,6 +33,10 @@ import {
   type WorkflowRunsSnapshot,
   WS_METHODS,
 } from "@t3tools/contracts";
+import {
+  EMPTY_ENVIRONMENT_COMPOSER_DRAFTS_STATE,
+  applyComposerDraftsStreamEvent,
+} from "./composerDraftSync.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -2207,6 +2211,19 @@ export function createServerEnvironmentAtoms<R, E>(
           ...input,
           patch: pickSyncedClientPatch(input.patch),
         }),
+    }),
+    composerDraftsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:composer-drafts:live",
+      tag: WS_METHODS.composerDraftsSubscribe,
+      transform: Stream.scan(
+        () => EMPTY_ENVIRONMENT_COMPOSER_DRAFTS_STATE,
+        applyComposerDraftsStreamEvent,
+      ),
+    }),
+    syncComposerDrafts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:composer-drafts:sync",
+      tag: WS_METHODS.composerDraftsSync,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
     getWebPushPublicKey: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:web-push:public-key",

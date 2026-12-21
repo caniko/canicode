@@ -8,6 +8,7 @@ import {
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   AuthFilesystemReadScope,
+  newThreadDraftKey,
   type OrchestrationMessageContext,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
@@ -145,7 +146,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const clone = useAtomValue(projectCloneAtom(environmentId, project?.id ?? null));
   const cloning = clone !== null && clone !== "pending" && clone.phase !== "done";
   const environmentReady = environmentId !== null && readEnvironmentReady(environmentId);
-  const gitMenu = useDraftGitMenu(isScratchDraft ? null : project, navigation);
+  const gitMenu = useDraftGitMenu(isScratchDraft ? null : project, navigation, draft.worktreePath);
   // The model chip and picker read the draft's project for its default model.
   useEffect(() => {
     if (draft.projectId === null && fallbackProject !== null) {
@@ -228,6 +229,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     text: string,
     attachments: ReadonlyArray<DraftAttachment>,
     mentions: OrchestrationMessageContext | undefined,
+    consumedDraftUpdatedAtMs?: number,
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
@@ -243,6 +245,14 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       currentBranch,
       isGitRepo: isScratchDraft ? false : branchList === null && !ready ? null : isGitRepo,
       tracksGitRepositories: context.tracksGitRepositories,
+      ...(consumedDraftUpdatedAtMs !== undefined
+        ? {
+            consumedDraft: {
+              draftKey: newThreadDraftKey(effective.draftId ?? effective.threadId),
+              maxUpdatedAtMs: consumedDraftUpdatedAtMs,
+            },
+          }
+        : {}),
     });
     setSubmitting(false);
     if (result.failure !== null) return result.failure;

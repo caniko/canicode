@@ -148,6 +148,14 @@ async function submitQueuedRunEdit(input: {
     if (uploaded === null) throw new Error(m(msg("Retry or remove failed uploads before saving.")));
     return uploaded;
   };
+  const uploadImages = async (images: ReadonlyArray<ComposerImageAttachment>) => {
+    for (const image of images) startAttachmentUpload({ environmentId, image, draftTarget });
+    await awaitAttachmentUploads(images.map((image) => image.id));
+    await refreshExpiredAttachmentUploads({ environmentId, images, draftTarget });
+    const uploaded = getUploadedAttachments({ environmentId, images });
+    if (uploaded === null) throw new Error(m(msg("Retry or remove failed uploads before saving.")));
+    return uploaded;
+  };
   try {
     const uploads = await prepareQueuedEditAttachments({
       existingAttachments: editing.existingAttachments,
@@ -155,6 +163,7 @@ async function submitQueuedRunEdit(input: {
       files: content.files,
       readImage: readFileAsDataUrl,
       uploadFiles,
+      uploadImages,
     });
     if (input.draftChanged())
       return m(msg("Draft changed while preparing this message. Review it and save again."));

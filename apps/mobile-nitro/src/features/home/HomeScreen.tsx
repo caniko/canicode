@@ -125,6 +125,8 @@ import {
   type ThreadRowData,
 } from "./ThreadListRow.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { type SyncedNewChatDraft, syncedNewChatDraftsAtom } from "../../state/composerDraftSync.ts";
+import { SyncedDraftRow } from "./SyncedDraftRow.tsx";
 
 type ShelfKind = "working" | "snoozed" | "settled";
 
@@ -137,6 +139,11 @@ type Rows = {
   pending: {
     readonly task: PendingTask;
     readonly showDivider: boolean;
+    readonly environmentLabel: string | null;
+    readonly machine: EnvironmentMachineKind | undefined;
+  };
+  syncedDraft: {
+    readonly draft: SyncedNewChatDraft;
     readonly environmentLabel: string | null;
     readonly machine: EnvironmentMachineKind | undefined;
   };
@@ -168,6 +175,13 @@ const renderers: ListRenderers<Rows> = {
       machine={item.data.machine}
     />
   ),
+  syncedDraft: ({ item }) => (
+    <SyncedDraftRow
+      draft={item.data.draft}
+      environmentLabel={item.data.environmentLabel}
+      machine={item.data.machine}
+    />
+  ),
   shelf: ({ item }) => (
     <ShelfHeader
       kind={item.data.kind}
@@ -192,6 +206,10 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
   pending: (left, right) =>
     left.data.task === right.data.task &&
     left.data.showDivider === right.data.showDivider &&
+    left.data.environmentLabel === right.data.environmentLabel &&
+    left.data.machine === right.data.machine,
+  syncedDraft: (left, right) =>
+    left.data.draft === right.data.draft &&
     left.data.environmentLabel === right.data.environmentLabel &&
     left.data.machine === right.data.machine,
   shelf: (left, right) =>
@@ -334,6 +352,7 @@ function ChatsContent() {
     [allThreads],
   );
   const allPendingTasks = useAtomValue(pendingTasksAtom);
+  const allSyncedDrafts = useAtomValue(syncedNewChatDraftsAtom);
   const pendingOrder = useAtomValue(pendingThreadOrderAtom);
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const workspaceState = useAtomValue(workspaceStateAtom);
@@ -585,6 +604,23 @@ function ChatsContent() {
         (foldedQuery === "" || task.title.toLocaleLowerCase().includes(foldedQuery)),
     );
   }, [allPendingTasks, environmentFilter, projectRefs, searchQuery, threadListView]);
+  const syncedDrafts = useMemo(() => {
+    if (threadListView === "paperclip") return [];
+    const registeredEnvironmentIds = new Set(environments.map((entry) => entry.environmentId));
+    const scopedProjectKeys =
+      projectRefs === null
+        ? null
+        : new Set(projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`));
+    const foldedQuery = searchQuery.toLocaleLowerCase();
+    return allSyncedDrafts.filter(
+      (draft) =>
+        registeredEnvironmentIds.has(draft.environmentId) &&
+        (environmentFilter === "all" || draft.environmentId === environmentFilter) &&
+        (scopedProjectKeys === null ||
+          scopedProjectKeys.has(`${draft.environmentId}:${draft.projectId}`)) &&
+        (foldedQuery === "" || draft.prompt.toLocaleLowerCase().includes(foldedQuery)),
+    );
+  }, [allSyncedDrafts, environmentFilter, environments, projectRefs, searchQuery, threadListView]);
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
   const items = useMemo(
     () =>
@@ -816,6 +852,18 @@ function ChatsContent() {
         ? [{ type: "chips" as const, key: `chips:${chipsKey}`, data: { groups: chipGroups } }]
         : [];
     const listRows: ListItem<Rows>[] = [];
+    for (const draft of syncedDrafts) {
+      listRows.push({
+        type: "syncedDraft",
+        key: `synced-draft:${draft.draftId}`,
+        data: {
+          draft,
+          environmentLabel:
+            environmentCount > 1 ? (labelByEnvironmentId.get(draft.environmentId) ?? null) : null,
+          machine: machineByEnvironmentId.get(draft.environmentId),
+        },
+      });
+    }
     let includesThread = false;
     for (const entry of items) {
       if (entry.type === "v2-thread") {
@@ -899,6 +947,7 @@ function ChatsContent() {
     chipsKey,
     chipGroups,
     items,
+    syncedDrafts,
     contextFor,
     labelByEnvironmentId,
     machineByEnvironmentId,

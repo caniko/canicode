@@ -33,14 +33,15 @@ export function ComposerContextAttachment(props: {
   const shareSourceIdentifier = useId();
   const resource = {
     _tag: "attachment" as const,
-    attachmentId: record.attachmentId,
+    attachmentId: attachment?.uploadedAttachmentId ?? record.attachmentId,
     fileName: record.name,
   };
   const local = attachment?.fileUri
     ? (attachment as DraftComposerAttachment & { fileUri: string })
     : undefined;
   const inlineUri = composerAttachmentInlineUri(attachment);
-  const remoteEnvironmentId = local || inlineUri ? null : (props.environmentId ?? null);
+  const remoteEnvironmentId =
+    local || inlineUri ? null : (attachment?.uploadEnvironmentId ?? props.environmentId ?? null);
   const asset = useAssetUrlState(remoteEnvironmentId, resource);
   const refresh = useRefreshAssetUrl(remoteEnvironmentId, resource);
   const localPreview = useLocalAttachmentPreview(local ?? null);
@@ -129,8 +130,8 @@ export function ComposerContextAttachment(props: {
               mimeType: record.mimeType,
               ...(attachment && isFileBackedComposerAttachment(attachment)
                 ? { attachment }
-                : inlineUri === undefined && props.environmentId
-                  ? { environmentId: props.environmentId, resource }
+                : inlineUri === undefined && remoteEnvironmentId
+                  ? { environmentId: remoteEnvironmentId, resource }
                   : { uri }),
             },
           }}

@@ -16,11 +16,13 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   type ChatAttachment,
+  type ConsumedComposerDraft,
   type EnvironmentId,
   MessageId,
   type ModelSelection,
   type OrchestrationMessageContext,
   type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -93,10 +95,16 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>
   Atom.make<ComposerSettings>({}).pipe(Atom.keepAlive),
+);
+
+export const composerSettingsRevisionAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:composer-settings-revision"),
 );
 
 export const composerSettingsAtom = (ref: ThreadRef) =>
@@ -108,8 +116,15 @@ function updateComposerSettings(
 ) {
   const atom = composerSettingsAtom(ref);
   appAtomRegistry.set(atom, patch(appAtomRegistry.get(atom)));
+  appAtomRegistry.set(
+    composerSettingsRevisionAtom,
+    appAtomRegistry.get(composerSettingsRevisionAtom) + 1,
+  );
 }
 
+export function applyRemoteComposerSettings(ref: ThreadRef, settings: ComposerSettings): void {
+  appAtomRegistry.set(composerSettingsAtom(ref), settings);
+}
 /**
  * Sets the thread's model, as apps/mobile's selectThreadModel does: a pick on the thread's own
  * provider instance is saved on the thread at once; one on another instance replaces the live
@@ -145,6 +160,27 @@ const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
   "waiting",
 ]);
 
+export interface ComposerSendSettingsSnapshot {
+  readonly settings: ComposerSettings;
+  readonly fallbackRuntimeMode?: RuntimeMode;
+  readonly fallbackInteractionMode?: ProviderInteractionMode;
+}
+
+/** Captures composer + inherited thread execution settings before async send work awaits. */
+export function snapshotComposerSendSettings(ref: ThreadRef): ComposerSendSettingsSnapshot {
+  const settings = appAtomRegistry.get(composerSettingsAtom(ref));
+  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+  return {
+    settings,
+    ...(thread !== null
+      ? {
+          fallbackRuntimeMode: thread.projection.thread.runtimeMode,
+          fallbackInteractionMode: thread.projection.thread.interactionMode,
+        }
+      : {}),
+  };
+}
+
 /**
  * Sends `text` into an existing thread with the composer's picks, else the thread's own; a busy
  * thread gets the follow-up setting (queue or steer).
@@ -163,11 +199,15 @@ export function sendMessage(
     readonly freshContext?: boolean;
     /** apps/mobile's compact-before-send: `/compact` the idle thread's history, then send. */
     readonly compactFirst?: boolean;
+    readonly consumedDraft?: ConsumedComposerDraft;
+    /** Settings snapshotted when the user triggered send, before awaiting uploads. */
+    readonly settingsSnapshot?: ComposerSendSettingsSnapshot;
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
-  const settings = appAtomRegistry.get(composerSettingsAtom(input));
+  const settings =
+    input.settingsSnapshot?.settings ?? appAtomRegistry.get(composerSettingsAtom(input));
   const pick = settings.modelSelection;
   const modelSelection =
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
@@ -183,8 +223,15 @@ export function sendMessage(
           activeTurnDefault: readPreferences().followUpBehavior,
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
-  const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
-  const interactionMode = thread.projection.thread.interactionMode;
+  const runtimeMode =
+    settings.runtimeMode ??
+    input.settingsSnapshot?.fallbackRuntimeMode ??
+    thread.projection.thread.runtimeMode;
+  const sentInteractionMode = settings.interactionMode;
+  const interactionMode =
+    sentInteractionMode ??
+    input.settingsSnapshot?.fallbackInteractionMode ??
+    thread.projection.thread.interactionMode;
   const compaction = input.compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
@@ -220,6 +267,7 @@ export function sendMessage(
           ...(input.context === undefined ? {} : { context: input.context }),
         },
         ...(modelSelection ? { modelSelection } : {}),
+        ...(input.consumedDraft !== undefined ? { consumedDraft: input.consumedDraft } : {}),
         runtimeMode,
         interactionMode,
         dispatchMode,
@@ -231,9 +279,16 @@ export function sendMessage(
       ? send()
       : compaction.then((result) => (result._tag === "Success" ? send() : result))
   ).then((result) => {
-    if (result._tag === "Success" && pick !== undefined) {
-      updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
-        current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
+    if (result._tag === "Success" && (pick !== undefined || sentInteractionMode !== undefined)) {
+      updateComposerSettings(
+        input,
+        ({ modelSelection: current, interactionMode: currentMode, ...rest }) => ({
+          ...rest,
+          ...(current !== undefined && current !== pick ? { modelSelection: current } : {}),
+          ...(currentMode !== undefined && currentMode !== sentInteractionMode
+            ? { interactionMode: currentMode }
+            : {}),
+        }),
       );
     }
     return result;

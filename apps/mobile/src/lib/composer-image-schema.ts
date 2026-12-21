@@ -16,10 +16,11 @@ export const DraftComposerImageAttachmentSchema = Schema.Struct({
   uploadedDescriptor: Schema.optional(ChatImageAttachment),
 }).check(
   Schema.makeFilter(
-    ({ fileUri, dataUrl }) =>
+    ({ fileUri, dataUrl, uploadedAttachmentId, uploadEnvironmentId }) =>
       fileUri !== undefined ||
       dataUrl !== undefined ||
-      "Image attachment has no file or inline bytes.",
+      (uploadedAttachmentId !== undefined && uploadEnvironmentId !== undefined) ||
+      "Image attachment has no file, inline bytes, or upload reference.",
   ),
 );
 
@@ -33,7 +34,14 @@ export const DraftComposerFileAttachmentSchema = Schema.Struct({
   source: Schema.optional(PastedTextAttachmentSource),
   uploadedAttachmentId: Schema.optional(Schema.String),
   uploadEnvironmentId: Schema.optional(EnvironmentId),
-});
+}).check(
+  Schema.makeFilter(
+    ({ fileUri, uploadedAttachmentId, uploadEnvironmentId }) =>
+      fileUri.length > 0 ||
+      (uploadedAttachmentId !== undefined && uploadEnvironmentId !== undefined) ||
+      "File attachment has no file or upload reference.",
+  ),
+);
 
 export const DraftComposerAttachmentSchema = Schema.Union([
   DraftComposerImageAttachmentSchema,

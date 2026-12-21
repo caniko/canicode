@@ -112,3 +112,39 @@ export function attachmentVideoPreviewSource(
     },
   };
 }
+
+export function composerVideoPreviewSource(
+  attachment: DraftComposerFileAttachment,
+  environmentId?: EnvironmentId,
+  sourceIdentifier?: string,
+): VideoPreviewSource {
+  if (attachment.fileUri.length > 0) {
+    return {
+      type: "local",
+      attachment,
+      ...(sourceIdentifier ? { sourceIdentifier } : {}),
+    };
+  }
+  if (
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId !== undefined &&
+    (environmentId === undefined || attachment.uploadEnvironmentId === environmentId)
+  ) {
+    return attachmentVideoPreviewSource(
+      attachment.uploadEnvironmentId,
+      {
+        type: "file",
+        id: attachment.uploadedAttachmentId,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+      },
+      sourceIdentifier,
+    );
+  }
+  return {
+    type: "local",
+    attachment,
+    ...(sourceIdentifier ? { sourceIdentifier } : {}),
+  };
+}

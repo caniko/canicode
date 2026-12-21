@@ -749,7 +749,7 @@ export function resolveBackgroundDraftWorkspaceOptions(input: {
 export function cloneComposerImageForRetry(
   image: ComposerImageAttachment,
 ): ComposerImageAttachment {
-  if (typeof URL === "undefined" || !image.previewUrl.startsWith("blob:")) {
+  if (typeof URL === "undefined" || !image.previewUrl.startsWith("blob:") || image.file === null) {
     return image;
   }
   try {

@@ -518,6 +518,12 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  ComposerDraftsStreamEvent,
+  ComposerDraftsSyncInput,
+  ComposerDraftsSyncResult,
+  ComposerDraftSyncError,
+} from "./composerDraft.ts";
+import {
   WorkflowAnswerInput,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
@@ -794,6 +800,8 @@ export const WS_METHODS = {
 
   clientSettingsSubscribe: "clientSettings.subscribe",
   clientSettingsUpdate: "clientSettings.update",
+  composerDraftsSubscribe: "composerDrafts.subscribe",
+  composerDraftsSync: "composerDrafts.sync",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -2913,6 +2921,19 @@ const WsClientSettingsUpdateRpc = Rpc.make(WS_METHODS.clientSettingsUpdate, {
   error: Schema.Union([ClientSettingsSyncError, EnvironmentAuthorizationError]),
 });
 
+const WsComposerDraftsSubscribeRpc = Rpc.make(WS_METHODS.composerDraftsSubscribe, {
+  payload: Schema.Struct({}),
+  success: ComposerDraftsStreamEvent,
+  error: Schema.Union([ComposerDraftSyncError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsComposerDraftsSyncRpc = Rpc.make(WS_METHODS.composerDraftsSync, {
+  payload: ComposerDraftsSyncInput,
+  success: ComposerDraftsSyncResult,
+  error: Schema.Union([ComposerDraftSyncError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
   payload: WorkflowRunsSubscribeInput,
   success: WorkflowRunsUpdate,
@@ -3181,6 +3202,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSignalProcessRpc,
   WsClientSettingsSubscribeRpc,
   WsClientSettingsUpdateRpc,
+  WsComposerDraftsSubscribeRpc,
+  WsComposerDraftsSyncRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,

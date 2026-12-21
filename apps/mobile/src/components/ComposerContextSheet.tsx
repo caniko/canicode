@@ -124,7 +124,10 @@ export function ComposerContextSheet(props: {
   const record = props.record;
   const localAttachment =
     record && "attachmentId" in record
-      ? props.attachments?.find((entry) => entry.id === record.attachmentId)
+      ? props.attachments?.find(
+          (entry) =>
+            entry.id === record.attachmentId || entry.uploadedAttachmentId === record.attachmentId,
+        )
       : undefined;
   const localFile =
     localAttachment && isFileBackedComposerAttachment(localAttachment)
@@ -132,14 +135,15 @@ export function ComposerContextSheet(props: {
       : undefined;
   if (record && !("payload" in record) && (record.kind === "image" || record.kind === "file")) {
     const mimeType = videoMimeType(record) ?? record.mimeType;
+    const remoteEnvironmentId = localAttachment?.uploadEnvironmentId ?? props.environmentId;
     const resource = {
       _tag: "attachment" as const,
-      attachmentId: record.attachmentId,
+      attachmentId: localAttachment?.uploadedAttachmentId ?? record.attachmentId,
       fileName: record.name,
       mimeType,
     };
-    const remoteSource = props.environmentId
-      ? { environmentId: props.environmentId, resource }
+    const remoteSource = remoteEnvironmentId
+      ? { environmentId: remoteEnvironmentId, resource }
       : null;
     if (videoMimeType(record)) {
       if (localFile?.type === "file") {

@@ -445,3 +445,56 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     options,
   });
 });
+
+it("preserves synced plan mode and existing worktree reuse when building a pending task message", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  const project = screen.projects[0]!;
+  const draftId = mocks.createDraft({
+    environmentId: project.environmentId,
+    projectId: project.id,
+  });
+  mocks.writeSettings(draftId, {
+    text: "Plan changes in existing worktree",
+    modelSelection: { instanceId: "codex", model: "test-model" },
+    interactionMode: "plan",
+    syncUpdatedAtMs: 4_321,
+    workspaceSelection: {
+      mode: "local",
+      branch: "feat/existing-wt",
+      worktreePath: "/repo/.worktrees/feat-existing-wt",
+    },
+  });
+  await screen.render(true, undefined, draftId);
+
+  expect(screen.current.interactionMode).toBe("plan");
+  const message = screen.current.buildPendingTaskMessage({
+    commandId: "command-plan",
+    messageId: "message-plan",
+    threadId: "thread-plan",
+    createdAt: "2026-12-20T00:00:00Z",
+  });
+  expect(message?.interactionMode).toBe("plan");
+  expect(message?.consumedDraft).toEqual({
+    draftKey: `new:${draftId.slice("new-task:".length)}`,
+    maxUpdatedAtMs: 4_321,
+  });
+  expect(message?.creation).toMatchObject({
+    workspaceMode: "local",
+    branch: "feat/existing-wt",
+    worktreePath: "/repo/.worktrees/feat-existing-wt",
+  });
+});

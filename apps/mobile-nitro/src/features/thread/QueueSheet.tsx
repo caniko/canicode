@@ -105,6 +105,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           ),
         ],
       );
+      loadComposerDraft(target, originalText);
       beginQueuedRunEdit(target, {
         runId,
         messageId: entry.messageId,
@@ -115,7 +116,6 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           ? (thread?.projection.thread.modelSelection ?? entry.run.modelSelection)
           : entry.run.modelSelection,
       });
-      loadComposerDraft(target, originalText);
       uikit().dismissSheet();
       return;
     }

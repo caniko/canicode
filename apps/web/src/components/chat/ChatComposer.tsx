@@ -116,6 +116,7 @@ import {
   type ComposerImageAttachment,
   type DraftId,
   composerFileNeedsReattach,
+  composerImageNeedsReattach,
   composerDraftHasUserContent,
   composerTargetKey,
   readComposerDraftPrompt,
@@ -1015,7 +1016,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : composerFiles.filter((file) => file.sizeBytes <= maxFileAttachmentBytes);
     const uploadableAttachments = [...composerImages, ...uploadableFiles];
     for (const attachment of uploadableAttachments) {
-      if (attachment.type === "file" && composerFileNeedsReattach(attachment)) {
+      if (
+        (attachment.type === "file" && composerFileNeedsReattach(attachment)) ||
+        (attachment.type === "image" && composerImageNeedsReattach(attachment))
+      ) {
         continue;
       }
       startAttachmentUpload({
@@ -1579,7 +1583,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const stored = getComposerDraft(attachmentDraftTarget)?.images.find(
       (image) => image.id === imageId,
     );
-    return stored ? { src: stored.previewUrl, file: stored.file } : null;
+    return stored && stored.file !== null ? { src: stored.previewUrl, file: stored.file } : null;
   };
   const saveComposerImageEditStable = useStableCallback(saveComposerImageEdit);
   const buildContextClipboardFragmentStable = useStableCallback(buildContextClipboardFragment);

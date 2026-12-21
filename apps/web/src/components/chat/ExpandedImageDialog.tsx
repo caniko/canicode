@@ -194,11 +194,31 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             : {}),
         }
       : previewItem;
-  const source: MediaActionSource = item?.actionsSource ?? {
-    kind: item?.type === "video" ? "video" : "image",
-    name: item?.name ?? gt`Media`,
-    src: item?.src ?? null,
-  };
+  const remoteImageAsset =
+    item && item.type !== "video" && item.src === null ? item.actionsSource?.asset : undefined;
+  const remoteImageAssetUrl = useAssetUrlState(
+    remoteImageAsset?.environmentId ?? null,
+    remoteImageAsset?.resource ?? null,
+  );
+  const refreshRemoteImageAssetUrl = useAssetUrlRefresh(
+    remoteImageAsset?.environmentId ?? null,
+    remoteImageAsset?.resource ?? null,
+  );
+  const resolvedImageSrc =
+    item?.type === "video"
+      ? item.src
+      : (item?.src ?? (remoteImageAssetUrl._tag === "Success" ? remoteImageAssetUrl.url : null));
+  const remoteImageLoading =
+    remoteImageAsset !== undefined && remoteImageAssetUrl._tag === "Loading";
+  const source: MediaActionSource = item?.actionsSource
+    ? item.type !== "video" && item.actionsSource.src === null && resolvedImageSrc !== null
+      ? { ...item.actionsSource, src: resolvedImageSrc }
+      : item.actionsSource
+    : {
+        kind: item?.type === "video" ? "video" : "image",
+        name: item?.name ?? gt`Media`,
+        src: resolvedImageSrc ?? null,
+      };
   const openFile = source.onOpenFile;
   const actionsSource: MediaActionSource = openFile
     ? {
@@ -259,8 +279,15 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       <OpenMediaLink originalUrl={item.originalUrl} />
     ) : null;
   const accessibilityDetails = item.source ? snapShotAccessibilityDetails(item.source) : undefined;
+  const accessibilityDetailsKey =
+    resolvedImageSrc ??
+    (remoteImageAsset
+      ? JSON.stringify([remoteImageAsset.environmentId, remoteImageAsset.resource])
+      : null);
   const showingAccessibilityDetails =
-    Boolean(accessibilityDetails) && accessibilityDetailsSrc === item.src;
+    Boolean(accessibilityDetails) &&
+    accessibilityDetailsKey !== null &&
+    accessibilityDetailsSrc === accessibilityDetailsKey;
   const contentsLabel = showingAccessibilityDetails
     ? gt`Show screenshot`
     : accessibilityDetails?.format === "json"
@@ -353,7 +380,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   className="h-[min(var(--media-height),40rem)] w-[min(var(--media-width),42rem)] transition-opacity duration-140 ease-out starting:opacity-0 rounded-lg border border-border/70 bg-background p-4 text-xs leading-5 shadow-2xl motion-reduce:transition-none"
                 />
               ) : null
-            ) : item.src === null || failedImageSrc === item.src ? (
+            ) : remoteImageLoading ? (
+              <div role="status" className={EXPANDED_MEDIA_STATE_CLASS_NAME}>
+                <p>{gt`Loading image…`}</p>
+              </div>
+            ) : resolvedImageSrc === null || failedImageSrc === resolvedImageSrc ? (
               <ExpandedMediaFailure>
                 <p>
                   {openOriginalLink
@@ -361,15 +392,28 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                     : gt`Image unavailable. The file may have been moved or deleted.`}
                 </p>
                 {openOriginalLink}
+                {remoteImageAsset ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="overlay"
+                    onClick={() => {
+                      setFailedImageSrc(null);
+                      void refreshRemoteImageAssetUrl().catch(() => {});
+                    }}
+                  >
+                    {gt`Retry`}
+                  </Button>
+                ) : null}
               </ExpandedMediaFailure>
             ) : (
               <ZoomableImage
                 ref={zoomableImageRef}
-                key={`${index}:${item.src}`}
-                src={item.src}
+                key={`${index}:${resolvedImageSrc}`}
+                src={resolvedImageSrc}
                 name={item.name}
                 mimeType={itemMimeType(item)}
-                onError={() => setFailedImageSrc(item.src)}
+                onError={() => setFailedImageSrc(resolvedImageSrc)}
                 overlay={
                   editTarget ? (
                     <ImageAnnotationOverlay
@@ -398,7 +442,9 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                       aria-pressed={showingAccessibilityDetails}
                       disabled={editing}
                       onClick={() =>
-                        setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
+                        setAccessibilityDetailsSrc(
+                          showingAccessibilityDetails ? null : accessibilityDetailsKey,
+                        )
                       }
                       size="icon-micro"
                       variant="overlay"
@@ -437,8 +483,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 <AttachPreviewFileButton
                   source={actionsSource}
                   disabled={
-                    (item.src === null && actionsSource.asset === undefined) ||
-                    (!isVideo && failedImageSrc === item.src) ||
+                    (resolvedImageSrc === null && actionsSource.asset === undefined) ||
+                    (!isVideo &&
+                      resolvedImageSrc !== null &&
+                      failedImageSrc === resolvedImageSrc) ||
                     editing
                   }
                   onAttach={onAttachFile}

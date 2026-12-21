@@ -246,6 +246,15 @@ describe("composerDraftStore addImages", () => {
         ...state.draftsByThreadKey,
         [threadKey]: {
           ...state.draftsByThreadKey[threadKey]!,
+          images: state.draftsByThreadKey[threadKey]!.images.map((image) =>
+            image.id === "second"
+              ? {
+                  ...image,
+                  uploadedAttachmentId: "pending-old-second",
+                  uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+                }
+              : image,
+          ),
           persistedAttachments: [first, second].map(({ id, name, mimeType, sizeBytes }) => ({
             id,
             name,
@@ -263,6 +272,8 @@ describe("composerDraftStore addImages", () => {
     const draft = store.getComposerDraft(threadRef);
     expect(draft?.images.map((image) => image.id)).toEqual(["first", "second"]);
     expect(draft?.images[1]).toMatchObject({ file: edited, sizeBytes: 12 });
+    expect(draft?.images[1]?.uploadedAttachmentId).toBeUndefined();
+    expect(draft?.images[1]?.uploadEnvironmentId).toBeUndefined();
     expect(draft?.images[1]?.previewUrl).not.toBe("blob:second");
     expect(draft?.persistedAttachments.map((attachment) => attachment.id)).toEqual(["first"]);
     expect(revokeSpy).toHaveBeenCalledWith("blob:second");
@@ -1780,5 +1791,29 @@ describe("composerDraftStore checkout pull request", () => {
     liveBranchSync("main");
 
     expect(toLink()).toBeNull();
+  });
+
+  it("restores pending pullRequestReference when rehydrating persisted draft sessions", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      store().setProjectDraftThreadId(projectRef, draftId, {
+        threadId,
+        envMode: "worktree",
+        branch: checkout.branch,
+        pullRequestReference: url,
+      });
+      store().setPrompt(draftId, "Review fork PR");
+      await vi.advanceTimersByTimeAsync(300);
+
+      resetComposerDraftStore();
+      expect(store().getDraftSession(draftId)).toBeNull();
+
+      await useComposerDraftStore.persist.rehydrate();
+      expect(store().getDraftSession(draftId)?.pullRequestReference).toBe(url);
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+    }
   });
 });

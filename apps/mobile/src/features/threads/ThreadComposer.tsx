@@ -68,6 +68,7 @@ import {
   ComposerAttachmentThumbnail,
 } from "../../components/ComposerAttachmentStrip";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
+import { composerVideoPreviewSource } from "../../lib/videoPreviewSource";
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
 import {
   COMPOSER_BOTTOM_GUTTER,
@@ -535,7 +536,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       (current) =>
         current ?? {
           ...source,
-          gallery: filePreviewGallery(source, composerImageGallery(draftAttachments)),
+          gallery: filePreviewGallery(
+            source,
+            composerImageGallery(draftAttachments, props.environmentId),
+          ),
         },
     );
   };
@@ -553,7 +557,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const onPressVideo = (attachment: DraftComposerFileAttachment, sourceIdentifier: string) => {
     wasExpandedBeforePreviewRef.current = isFocused;
     setPreviewFile(null);
-    setPreviewVideo((current) => current ?? { type: "local", attachment, sourceIdentifier });
+    setPreviewVideo(
+      (current) =>
+        current ?? composerVideoPreviewSource(attachment, props.environmentId, sourceIdentifier),
+    );
   };
 
   const onEditorFocusChange = props.onEditorFocusChange;

@@ -3,6 +3,7 @@ import {
   MessageId,
   ThreadId,
   type ChatAttachment,
+  type ConsumedComposerDraft,
   type ModelSelection,
   type OrchestrationMessageContext,
   type ProjectId,
@@ -41,6 +42,7 @@ export interface ProjectThreadStartTurnSpec {
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   readonly worktreeRepositories?: ReadonlyArray<string>;
   readonly worktreeBranchName: string;
+  readonly consumedDraft?: ConsumedComposerDraft;
 }
 
 export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpec) {
@@ -91,6 +93,7 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
           }
         : {}),
     },
+    ...(spec.consumedDraft !== undefined ? { consumedDraft: spec.consumedDraft } : {}),
     createdAt: spec.createdAt,
   };
 }
