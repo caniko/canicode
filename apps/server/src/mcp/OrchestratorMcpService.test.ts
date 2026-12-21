@@ -4599,8 +4599,17 @@ describe("OrchestratorMcpService provider resolution", () => {
               const model = capabilities.providers
                 .find((p) => p.providerInstanceId === ompId)
                 ?.models.find((m) => m.id === astra.model);
-              assert.equal(model?.readOnlyDelegation?.existingWorktree, true);
-              assert.isUndefined(model?.scopedDelegation?.existingWorktree);
+              assert.deepEqual(model?.readOnlyDelegation, {
+                localOnly: true,
+                existingWorktree: true,
+                efforts: ["medium", "high", "xhigh"],
+                defaultEffort: "high",
+              });
+              assert.deepEqual(model?.scopedDelegation, {
+                localOnly: true,
+                efforts: ["medium", "high", "xhigh"],
+                defaultEffort: "high",
+              });
               const confined = yield* service.capabilities({
                 ...scope,
                 toolPolicy: "scoped-coordinator",
