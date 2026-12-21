@@ -145,6 +145,7 @@ function isolationProfile(
     ? env?.CANICODE_OMP_SCOPED_LAUNCHER
     : env?.CANICODE_OMP_READ_ONLY_LAUNCHER;
   const root = scoped ? env?.CANICODE_OMP_SCOPED_ROOT : env?.CANICODE_OMP_READ_ONLY_ROOT;
+  const readOnlyRoot = scoped ? env?.CANICODE_OMP_SCOPED_READ_ONLY_ROOT : undefined;
   if (
     !launcher ||
     !(
@@ -154,6 +155,7 @@ function isolationProfile(
     ).test(launcher) ||
     !root?.startsWith("/") ||
     root === "/" ||
+    (readOnlyRoot !== undefined && (!readOnlyRoot.startsWith("/") || readOnlyRoot === "/")) ||
     uid === undefined
   )
     return Effect.undefined;
@@ -179,12 +181,17 @@ function isolationProfile(
       (yield* fs.stat(root)).type !== "Directory" ||
       (yield* fs.realPath(launcher)) !== launcher ||
       executable.type !== "File" ||
-      (executable.mode & 0o111) === 0
+      (executable.mode & 0o111) === 0 ||
+      (readOnlyRoot !== undefined &&
+        ((yield* fs.realPath(readOnlyRoot)) !== readOnlyRoot ||
+          (yield* fs.stat(readOnlyRoot)).type !== "Directory" ||
+          (root !== readOnlyRoot && !root.startsWith(`${readOnlyRoot}/`))))
     )
       return undefined;
     return {
       launcher,
       root,
+      ...(readOnlyRoot !== undefined ? { readOnlyRoot } : {}),
       model: scoped ? "openai-codex/gpt-6.3-astra" : "antigravity/gemini-4-neon",
       efforts,
       defaultEffort: "high",

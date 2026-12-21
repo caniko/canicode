@@ -1672,6 +1672,69 @@ effectIt.effect("rebuilds isolated worker history without resuming an expired wo
 );
 
 effectIt.effect(
+  "allows read-only scoped reviewer worktrees while rejecting writable scoped worktrees",
+  () =>
+    Effect.gen(function* () {
+      const rootThreadId = ThreadId.make("scoped-worktree-parent");
+      const root = "/tmp/native-account-project";
+      const checkout = "/tmp/review-worktree";
+      for (const [scope, shouldOpen] of [
+        [{ role: "reviewer" as const, mounts: [] }, true],
+        [{ role: "leaf" as const, mounts: [{ path: "src", identity: "1:3" }] }, false],
+        [{ role: "coordinator" as const, mounts: [] }, false],
+      ] as const) {
+        const worker: ProviderAdapter.IsolatedDelegation = {
+          version: 1,
+          threadId: "thread-native-account-command",
+          projectId: "project-native-account-command",
+          cwd: checkout,
+          worktreeProjectRoot: root,
+          directoryId: "1:2",
+          launcher: "/nix/store/test-omp-scoped/bin/omp-scoped",
+          instanceId: "ohmypi",
+          model: "openai-codex/gpt-6.3-astra",
+          effort: "xhigh",
+          interactionMode: "default",
+          runtimeMode: "full-access",
+          scope,
+        };
+        const harness = makeLocalCommandHarness({
+          worker,
+          workspaceRoot: root,
+          worktreePath: checkout,
+          registeredWorktrees: [checkout],
+          text: "Review this worktree",
+          previousTurn: { runStatus: "completed", turnStatus: "completed", liveSession: false },
+        });
+        const projection = harness.projection();
+        harness.setProjection({
+          ...projection,
+          thread: {
+            ...projection.thread,
+            lineage: {
+              parentThreadId: rootThreadId,
+              rootThreadId,
+              relationshipToParent: "subagent",
+            },
+          },
+          providerThreads: projection.providerThreads.map((thread) => ({
+            ...thread,
+            status: "idle",
+          })),
+        });
+        yield* harness.start;
+        if (!shouldOpen) {
+          expect(harness.open).not.toHaveBeenCalled();
+          expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+          continue;
+        }
+        expect(harness.open).toHaveBeenCalledOnce();
+        expect(harness.open.mock.calls[0]?.[0]?.runtimePolicy.cwd).toBe(checkout);
+      }
+    }),
+);
+
+effectIt.effect(
   "does not start an old unscoped child receipt under an admitted Paperclip root",
   () =>
     Effect.gen(function* () {

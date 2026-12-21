@@ -3981,19 +3981,29 @@ const make = Effect.gen(function* () {
                   const scoped = scopedProfiles.get(provider.instanceId);
                   const canScope = scoped?.model === model.slug;
                   const profile = canScope ? scoped : readOnlyProfiles.get(provider.instanceId);
-                  const isolation =
+                  const readOnlyIsolation =
                     profile?.model === model.slug
                       ? {
                           localOnly: true as const,
-                          ...(canScope ? {} : { existingWorktree: true as const }),
+                          ...(!canScope || (!confined && scoped.readOnlyRoot !== undefined)
+                            ? { existingWorktree: true as const }
+                            : {}),
                           efforts: profile.efforts,
                           defaultEffort: profile.defaultEffort,
                         }
                       : undefined;
+                  const scopedIsolation =
+                    canScope && scoped
+                      ? {
+                          localOnly: true as const,
+                          efforts: scoped.efforts,
+                          defaultEffort: scoped.defaultEffort,
+                        }
+                      : undefined;
                   return {
                     id: model.slug,
-                    ...(isolation ? { readOnlyDelegation: isolation } : {}),
-                    ...(canScope && isolation ? { scopedDelegation: isolation } : {}),
+                    ...(readOnlyIsolation ? { readOnlyDelegation: readOnlyIsolation } : {}),
+                    ...(scopedIsolation ? { scopedDelegation: scopedIsolation } : {}),
                     ...(model.name.toLowerCase() === model.slug.toLowerCase()
                       ? {}
                       : { label: model.name }),
@@ -4277,16 +4287,21 @@ const make = Effect.gen(function* () {
             const root = project?.workspaceRoot;
             if (!fs || !root || profile.model !== model) return yield* cannotEnforce();
             const cwd = worktreePath ?? root;
+            const scopedReadOnly =
+              binding.scoped && readOnly && !owner && profile.readOnlyRoot !== undefined;
+            const allowedRoot = scopedReadOnly ? profile.readOnlyRoot! : profile.root;
             if (
               (binding.scoped &&
-                (worktreePath != null || !/^[^./][^/]*$/.test(cwd.slice(profile.root.length + 1)))) ||
-              (root !== profile.root && !root.startsWith(`${profile.root}/`)) ||
+                !scopedReadOnly &&
+                (worktreePath != null ||
+                  !/^[^./][^/]*$/.test(cwd.slice(profile.root.length + 1)))) ||
+              (root !== allowedRoot && !root.startsWith(`${allowedRoot}/`)) ||
               (yield* fs.realPath(root).pipe(Effect.mapError(cannotEnforce))) !== root
             )
               return yield* cannotEnforce();
             if (worktreePath != null) {
               if (
-                (cwd !== profile.root && !cwd.startsWith(`${profile.root}/`)) ||
+                (cwd !== allowedRoot && !cwd.startsWith(`${allowedRoot}/`)) ||
                 (yield* fs.realPath(cwd).pipe(Effect.mapError(cannotEnforce))) !== cwd
               )
                 return yield* cannotEnforce();
@@ -4299,7 +4314,7 @@ const make = Effect.gen(function* () {
                   "worktreePath must be a current Git worktree of the selected project. See t3_worktree_list.",
                 );
             }
-            if (binding.scoped) {
+            if (binding.scoped && !scopedReadOnly) {
               const git = `${cwd}/.git`;
               if (
                 (yield* fs.realPath(git).pipe(Effect.mapError(cannotEnforce))) !== git ||
@@ -4498,7 +4513,11 @@ const make = Effect.gen(function* () {
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
           if (worker?.worktreeProjectRoot !== undefined) {
             workspaceStrategy = { type: "existing_worktree", worktreePath: worker.cwd };
-          } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && crossProject) {
+          } else if (
+            input.isolation === "worktree" &&
+            !isRetryOfAcceptedDelegation &&
+            crossProject
+          ) {
             workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
           } else if (
             input.isolation === "worktree" &&
