@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import policy from "../../../docs/internals/upstream-watch.json" with { type: "json" };
 import { classifyCommit, scanUpstreams, type WatchConfig } from "../../upstream-watch.ts";
@@ -23,7 +25,7 @@ import { ingest, one, openLedger, rows } from "../ledger.ts";
 import { forks, readManifest } from "../manifest.ts";
 import { deliver, type Cycle, type Wave } from "../paperclip.ts";
 import { inspectDiff } from "../ports.ts";
-import { execute, failure } from "../runtime.ts";
+import { Commands, execute, failure } from "../runtime.ts";
 import { runWavePreflight } from "../wave-preflight.ts";
 
 function git(cwd: string, ...args: string[]) {
@@ -445,5 +447,127 @@ it("supersedes only unstarted waves, binds preflight to the exact head, and rele
       assert.deepEqual(one(db, "SELECT state FROM waves WHERE target_tag=?", targetTag), {
         state: "merged",
       });
+    }),
+  ));
+
+it("preserves non-sync S2Code merge-only conflict resolutions in wave references", () =>
+  testCase(({ dir }) =>
+    Effect.gen(function* () {
+      const t = `${dir}/t`,
+        origin = `${dir}/origin`,
+        m = `${dir}/m`,
+        k = `${dir}/k`,
+        s = `${dir}/s`;
+      git(dir, "init", "-b", "main", t);
+      const base = change(t, "shared.txt", "baseline", "base\n");
+      git(t, "tag", "v0.1.14");
+      for (const dest of [origin, m, k, s]) git(dir, "clone", t, dest);
+      const upstreamTip = change(t, "shared.txt", "upstream edit", "upstream\n");
+      git(s, "fetch", t, "main");
+      git(s, "switch", "-c", "feat/resolve-upstream", upstreamTip);
+      git(s, "switch", "main");
+      git(s, "merge", "--no-ff", "--no-commit", "feat/resolve-upstream");
+      NodeFS.writeFileSync(`${s}/shared.txt`, "s2code-resolved\n");
+      git(s, "add", "shared.txt");
+      git(s, "commit", "-m", "Merge pull request #77 from shuv1337/feat/resolve-upstream");
+      const mergeSha = git(s, "rev-parse", "HEAD");
+      const config = structuredClone(policy) as WatchConfig;
+      config.canicodeBaseline.upstreamCommit = base;
+      config.canicodeUrl = origin;
+      config.collectionOrder.forEach((name, i) => {
+        const spec = config.repositories[name]!;
+        spec.url = [m, k, s, t][i]!;
+        spec.initialCursors = { "refs/heads/main": base };
+      });
+      const result = yield* Effect.promise(() =>
+        scanUpstreams(config, { cacheDir: `${dir}/cache`, noNetwork: true }),
+      );
+      assert.isTrue(result.scanComplete);
+      assert.isEmpty(result.candidates);
+      assert.isTrue(
+        result.references.some(
+          (ref) =>
+            ref.repo === "shuv1337/s2code" &&
+            ref.merge === mergeSha &&
+            ref.paths.includes("shared.txt"),
+        ),
+      );
+    }),
+  ));
+
+it("fetches missing wave tags into CANICODE_CHECKOUT before invoking preflight", () =>
+  testCase(({ db, dir }) =>
+    Effect.gen(function* () {
+      const upstreamRepo = `${dir}/upstream-remote`;
+      const checkout = `${dir}/checkout`;
+      git(dir, "init", "-b", "main", upstreamRepo);
+      const baseCommit = change(upstreamRepo, "upstream.txt", "base", "v14\n");
+      git(upstreamRepo, "tag", "v0.1.14");
+      const targetCommit = change(upstreamRepo, "upstream.txt", "target", "v17\n");
+      git(upstreamRepo, "tag", "v0.1.17");
+      git(dir, "clone", upstreamRepo, checkout);
+      git(checkout, "tag", "-d", "v0.1.14", "v0.1.17");
+      const config = structuredClone(policy) as WatchConfig;
+      config.canicodeBaseline.upstreamCommit = baseCommit;
+      const base = change(
+        checkout,
+        "docs/internals/upstream-watch.json",
+        "policy",
+        JSON.stringify(config),
+      );
+      const { api, issues } = paperclip();
+      const wave = { baseTag: "v0.1.14", baseCommit, targetTag: "v0.1.17", targetCommit };
+      yield* ingest(
+        db,
+        {
+          key: "missing-tags-wave",
+          manifest: yield* load({
+            ...manifest([], later),
+            wave,
+            canicodeHead: base,
+            canicodeBaseline: config.canicodeBaseline,
+          }),
+        },
+        false,
+      );
+      const pathEnv = yield* Config.String("PATH");
+      const fetchedUrls: string[] = [];
+      const upstreamUrl = policy.repositories["pingdotgg/t3code"].url;
+      yield* deliver(db, Effect.succeed(api), `${dir}/snaps`).pipe(
+        Effect.provideService(Commands, {
+          run: (exe, args, options) => {
+            if (exe === "git" && args.includes("fetch")) {
+              const rewritten = args.map((arg) => {
+                if (arg === upstreamUrl) {
+                  fetchedUrls.push(arg);
+                  return upstreamRepo;
+                }
+                return arg;
+              });
+              if (!rewritten.includes(upstreamRepo)) {
+                return Effect.fail(failure("offline fork fetch skipped in test"));
+              }
+              return execute(exe, rewritten, options);
+            }
+            return execute(exe, args, options);
+          },
+        }),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnvRecord({
+              PATH: pathEnv,
+              CANICODE_CHECKOUT: checkout,
+              HOME: dir,
+            }),
+          ),
+        ),
+      );
+      assert.deepEqual(fetchedUrls, [upstreamUrl]);
+      assert.lengthOf(issues, 1);
+      assert.equal(issues[0]!.title, "Canicode t3code wave: v0.1.14 -> v0.1.17");
+      assert.equal(
+        git(checkout, "rev-parse", "refs/canicode-watch/t3code/tags/v0.1.17^{commit}"),
+        targetCommit,
+      );
     }),
   ));

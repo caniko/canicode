@@ -680,7 +680,12 @@ function groupFork(
         const paths = [...patchHunks(commitPatch(mirror, sha), parents.length).keys()];
         if (members.length || paths.length)
           references.push({ repo, merge: sha, commits: members.map((m) => m.sha), paths });
-      } else add(sha, title, members);
+      } else if (members.length) {
+        add(sha, title, members);
+      } else if (parents.length > 1) {
+        const paths = [...patchHunks(commitPatch(mirror, sha), parents.length).keys()];
+        if (paths.length) references.push({ repo, merge: sha, commits: [], paths });
+      }
     }
     // A rewritten first-parent chain may not pass the inventory pin.
     if (unique.size)

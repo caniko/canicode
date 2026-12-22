@@ -367,6 +367,66 @@ const reserveCycle = Effect.fn("Paperclip.reserveCycle")(function* (db: Ledger, 
     return one<Cycle>(db, "SELECT * FROM cycle_runs WHERE branch=?", branch);
   });
 });
+const ensureWaveRefs = Effect.fn("Paperclip.ensureWaveRefs")(function* (wave: Wave, cwd: string) {
+  const gitBase = [
+    "--no-replace-objects",
+    "-c",
+    "maintenance.auto=false",
+    "-c",
+    "fetch.recurseSubmodules=false",
+  ];
+  const resolveRef = (ref: string) =>
+    run("git", [...gitBase, "rev-parse", "--verify", `${ref}^{commit}`], { cwd }).pipe(
+      Effect.map((buf) => buf.toString().trim()),
+      Effect.orElseSucceed(() => ""),
+    );
+  const baseRef = `refs/canicode-watch/t3code/tags/${wave.base_tag}`;
+  const targetRef = `refs/canicode-watch/t3code/tags/${wave.target_tag}`;
+  const haveBase = (yield* resolveRef(baseRef)) === wave.base_commit;
+  const haveTarget = (yield* resolveRef(targetRef)) === wave.target_commit;
+  if (haveBase && haveTarget) return;
+  const upstreamUrl = policy.repositories["pingdotgg/t3code"].url;
+  yield* run(
+    "git",
+    [
+      ...gitBase,
+      "fetch",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--no-prune",
+      upstreamUrl,
+      `+refs/tags/${wave.base_tag}:${baseRef}`,
+      `+refs/tags/${wave.target_tag}:${targetRef}`,
+      "+refs/heads/main:refs/canicode-watch/t3code/main",
+    ],
+    { cwd },
+  );
+  yield* ensure(
+    (yield* resolveRef(baseRef)) === wave.base_commit &&
+      (yield* resolveRef(targetRef)) === wave.target_commit,
+    "fetched wave tags do not match expected commits",
+  );
+  for (const repo of ["shuv1337/s2code", "MiaAI-Lab/m3code"] as const) {
+    const short = repo.split("/")[1]!;
+    const forkRef = `refs/canicode-watch/${short}/main`;
+    if (!(yield* resolveRef(forkRef))) {
+      yield* run(
+        "git",
+        [
+          ...gitBase,
+          "fetch",
+          "--no-tags",
+          "--no-write-fetch-head",
+          "--no-prune",
+          policy.repositories[repo].url,
+          `+refs/heads/${policy.repositories[repo].defaultBranch}:${forkRef}`,
+        ],
+        { cwd },
+      ).pipe(Effect.ignore);
+    }
+  }
+});
+
 const preflight = Effect.fn("Paperclip.preflight")(function* (
   wave: Wave,
   head: string,
@@ -410,6 +470,7 @@ const preflight = Effect.fn("Paperclip.preflight")(function* (
       "--md-out",
       paths.join(tmp, "wave.md"),
     ];
+    yield* ensureWaveRefs(wave, cwd);
     yield* run(executable || process.execPath, script ? [script, ...args] : args, { cwd });
   }
   const raw = yield* bounded(fs.stream(source), manifestLimit);
