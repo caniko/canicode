@@ -962,11 +962,13 @@ export async function scanUpstreams(
             });
           }
         }
+        for (const member of unique.values()) {
+          if (member.severity === "P0") signature(member.sha, subjects.get(member.sha)!);
+        }
         for (const unit of groupFork(mirror, repo, policy, mainRange, unique, references)) {
           batch.push(unit);
           for (const member of unit.members) {
             claims.set(member.patchId, unit);
-            if (member.severity === "P0") signature(member.sha, subjects.get(member.sha)!);
           }
         }
       }

@@ -571,3 +571,130 @@ it("fetches missing wave tags into CANICODE_CHECKOUT before invoking preflight",
       );
     }),
   ));
+
+it("emits P0 emergency signatures for CVE fixes inside sync/upstream-* S2Code PRs", () =>
+  testCase(({ dir }) =>
+    Effect.gen(function* () {
+      const t = `${dir}/t`,
+        origin = `${dir}/origin`,
+        m = `${dir}/m`,
+        k = `${dir}/k`,
+        s = `${dir}/s`;
+      git(dir, "init", "-b", "main", t);
+      const base = change(t, "apps/server/src/auth/token.ts", "baseline", "export const v = 1;\n");
+      git(t, "tag", "v0.1.14");
+      for (const dest of [origin, m, k, s]) git(dir, "clone", t, dest);
+      git(s, "switch", "-c", "sync/upstream-v0.1.17");
+      const cveSha = change(
+        s,
+        "apps/server/src/auth/token.ts",
+        "fix(auth): mitigate CVE-2026-12345 bypass",
+        "export const v = 2;\n",
+      );
+      git(s, "switch", "main");
+      git(
+        s,
+        "merge",
+        "--no-ff",
+        "sync/upstream-v0.1.17",
+        "-m",
+        "Merge pull request #88 from shuv1337/sync/upstream-v0.1.17",
+      );
+      const config = structuredClone(policy) as WatchConfig;
+      config.canicodeBaseline.upstreamCommit = base;
+      config.canicodeUrl = origin;
+      config.collectionOrder.forEach((name, i) => {
+        const spec = config.repositories[name]!;
+        spec.url = [m, k, s, t][i]!;
+        spec.initialCursors = { "refs/heads/main": base };
+      });
+      const result = yield* Effect.promise(() =>
+        scanUpstreams(config, { cacheDir: `${dir}/cache`, noNetwork: true }),
+      );
+      assert.isTrue(result.scanComplete);
+      assert.isTrue(
+        result.candidates.some(
+          (item) =>
+            item.repo === "shuv1337/s2code" &&
+            item.kind === "signature" &&
+            item.sha === cveSha &&
+            item.severity === "P0",
+        ),
+      );
+      assert.isTrue(result.references.some((ref) => ref.commits.includes(cveSha)));
+    }),
+  ));
+
+it("refreshes existing mutable fork hint refs even when wave tags are already cached", () =>
+  testCase(({ db, dir }) =>
+    Effect.gen(function* () {
+      const upstreamRepo = `${dir}/upstream-remote`;
+      const s2Repo = `${dir}/s2-remote`;
+      const checkout = `${dir}/checkout`;
+      git(dir, "init", "-b", "main", upstreamRepo);
+      const baseCommit = change(upstreamRepo, "upstream.txt", "base", "v14\n");
+      git(upstreamRepo, "tag", "v0.1.14");
+      const targetCommit = change(upstreamRepo, "upstream.txt", "target", "v17\n");
+      git(upstreamRepo, "tag", "v0.1.17");
+      git(dir, "clone", upstreamRepo, s2Repo);
+      const oldS2 = git(s2Repo, "rev-parse", "HEAD");
+      const newS2 = change(s2Repo, "s2-hint.txt", "new fork hint", "resolved\n");
+      git(dir, "clone", upstreamRepo, checkout);
+      git(checkout, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.14", baseCommit);
+      git(checkout, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.17", targetCommit);
+      git(checkout, "update-ref", "refs/canicode-watch/s2code/main", oldS2);
+      const config = structuredClone(policy) as WatchConfig;
+      config.canicodeBaseline.upstreamCommit = baseCommit;
+      const base = change(
+        checkout,
+        "docs/internals/upstream-watch.json",
+        "policy",
+        JSON.stringify(config),
+      );
+      const { api, issues } = paperclip();
+      const wave = { baseTag: "v0.1.14", baseCommit, targetTag: "v0.1.17", targetCommit };
+      yield* ingest(
+        db,
+        {
+          key: "cached-tags-refresh-forks",
+          manifest: yield* load({
+            ...manifest([], later),
+            wave,
+            canicodeHead: base,
+            canicodeBaseline: config.canicodeBaseline,
+          }),
+        },
+        false,
+      );
+      const pathEnv = yield* Config.String("PATH");
+      const s2Url = policy.repositories["shuv1337/s2code"].url;
+      yield* deliver(db, Effect.succeed(api), `${dir}/snaps`).pipe(
+        Effect.provideService(Commands, {
+          run: (exe, args, options) => {
+            if (exe === "git" && args.includes("fetch")) {
+              if (args.includes(s2Url)) {
+                return execute(
+                  exe,
+                  args.map((arg) => (arg === s2Url ? s2Repo : arg)),
+                  options,
+                );
+              }
+              return Effect.fail(failure("other remote offline in test"));
+            }
+            return execute(exe, args, options);
+          },
+        }),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnvRecord({
+              PATH: pathEnv,
+              CANICODE_CHECKOUT: checkout,
+              HOME: dir,
+            }),
+          ),
+        ),
+      );
+      assert.lengthOf(issues, 1);
+      assert.equal(git(checkout, "rev-parse", "refs/canicode-watch/s2code/main^{commit}"), newS2);
+    }),
+  ));
