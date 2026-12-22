@@ -14,6 +14,7 @@ import {
   failure,
   isWatchError,
   parse,
+  repo as canicodeRepo,
   run,
   setting,
   sha256,
@@ -367,7 +368,11 @@ const reserveCycle = Effect.fn("Paperclip.reserveCycle")(function* (db: Ledger, 
     return one<Cycle>(db, "SELECT * FROM cycle_runs WHERE branch=?", branch);
   });
 });
-const ensureWaveRefs = Effect.fn("Paperclip.ensureWaveRefs")(function* (wave: Wave, cwd: string) {
+const ensureWaveRefs = Effect.fn("Paperclip.ensureWaveRefs")(function* (
+  wave: Wave,
+  head: string,
+  cwd: string,
+) {
   const gitBase = [
     "--no-replace-objects",
     "-c",
@@ -380,6 +385,25 @@ const ensureWaveRefs = Effect.fn("Paperclip.ensureWaveRefs")(function* (wave: Wa
       Effect.map((buf) => buf.toString().trim()),
       Effect.orElseSucceed(() => ""),
     );
+  if ((yield* resolveRef(head)) !== head) {
+    yield* run(
+      "git",
+      [
+        ...gitBase,
+        "fetch",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-prune",
+        `https://github.com/${canicodeRepo}.git`,
+        "+refs/heads/main:refs/remotes/origin/main",
+      ],
+      { cwd },
+    );
+    yield* ensure(
+      (yield* resolveRef(head)) === head,
+      "fetched Canicode main does not contain scanned head",
+    );
+  }
   const baseRef = `refs/canicode-watch/t3code/tags/${wave.base_tag}`;
   const targetRef = `refs/canicode-watch/t3code/tags/${wave.target_tag}`;
   const haveBase = (yield* resolveRef(baseRef)) === wave.base_commit;
@@ -483,7 +507,7 @@ const preflight = Effect.fn("Paperclip.preflight")(function* (
       "--md-out",
       paths.join(tmp, "wave.md"),
     ];
-    yield* ensureWaveRefs(wave, cwd);
+    yield* ensureWaveRefs(wave, head, cwd);
     yield* run(executable || process.execPath, script ? [script, ...args] : args, { cwd });
   }
   const raw = yield* bounded(fs.stream(source), manifestLimit);

@@ -698,3 +698,83 @@ it("refreshes existing mutable fork hint refs even when wave tags are already ca
       assert.equal(git(checkout, "rev-parse", "refs/canicode-watch/s2code/main^{commit}"), newS2);
     }),
   ));
+
+it("fetches missing scanned Canicode head from origin/main before invoking preflight", () =>
+  testCase(({ db, dir }) =>
+    Effect.gen(function* () {
+      const upstreamRepo = `${dir}/upstream-remote`;
+      const canicodeRemote = `${dir}/canicode-remote`;
+      const checkout = `${dir}/checkout`;
+      git(dir, "init", "-b", "main", upstreamRepo);
+      const baseCommit = change(upstreamRepo, "upstream.txt", "base", "v14\n");
+      git(upstreamRepo, "tag", "v0.1.14");
+      const targetCommit = change(upstreamRepo, "upstream.txt", "target", "v17\n");
+      git(upstreamRepo, "tag", "v0.1.17");
+      git(dir, "clone", upstreamRepo, canicodeRemote);
+      const config = structuredClone(policy) as WatchConfig;
+      config.canicodeBaseline.upstreamCommit = baseCommit;
+      change(
+        canicodeRemote,
+        "docs/internals/upstream-watch.json",
+        "policy",
+        JSON.stringify(config),
+      );
+      git(dir, "clone", canicodeRemote, checkout);
+      git(checkout, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.14", baseCommit);
+      git(checkout, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.17", targetCommit);
+      const scannedHead = change(
+        canicodeRemote,
+        "canicode-ahead.txt",
+        "ahead on origin/main",
+        "ahead\n",
+      );
+      const { api, issues } = paperclip();
+      const wave = { baseTag: "v0.1.14", baseCommit, targetTag: "v0.1.17", targetCommit };
+      yield* ingest(
+        db,
+        {
+          key: "missing-canicode-head",
+          manifest: yield* load({
+            ...manifest([], later),
+            wave,
+            canicodeHead: scannedHead,
+            canicodeBaseline: config.canicodeBaseline,
+          }),
+        },
+        false,
+      );
+      const pathEnv = yield* Config.String("PATH");
+      const canicodeUrl = "https://github.com/caniko/canicode.git";
+      const fetchedCanicode: string[] = [];
+      yield* deliver(db, Effect.succeed(api), `${dir}/snaps`).pipe(
+        Effect.provideService(Commands, {
+          run: (exe, args, options) => {
+            if (exe === "git" && args.includes("fetch")) {
+              if (args.includes(canicodeUrl)) {
+                fetchedCanicode.push(canicodeUrl);
+                return execute(
+                  exe,
+                  args.map((arg) => (arg === canicodeUrl ? canicodeRemote : arg)),
+                  options,
+                );
+              }
+              return Effect.fail(failure("other remote offline in test"));
+            }
+            return execute(exe, args, options);
+          },
+        }),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnvRecord({
+              PATH: pathEnv,
+              CANICODE_CHECKOUT: checkout,
+              HOME: dir,
+            }),
+          ),
+        ),
+      );
+      assert.deepEqual(fetchedCanicode, [canicodeUrl]);
+      assert.lengthOf(issues, 1);
+      assert.equal(git(checkout, "rev-parse", `${scannedHead}^{commit}`), scannedHead);
+    }),
+  ));
