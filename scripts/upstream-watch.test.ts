@@ -124,7 +124,12 @@ it("surfaces the combined resolution on an upstream-sync merge", async () => {
     noNetwork: true,
   });
   assert.deepEqual(result.errors, []);
-  assert.deepInclude(result.references, { repo: forkId, merge, commits: [], paths: [lifecyclePath] });
+  assert.deepInclude(result.references, {
+    repo: forkId,
+    merge,
+    commits: [],
+    paths: [lifecyclePath],
+  });
 });
 
 it("does not mistake disjoint auth changes for a merge resolution", async () => {
@@ -160,7 +165,9 @@ it("classifies mixed commits from relevant paths and drops fully excluded commit
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
   assert.deepInclude(
-    result.candidates.flatMap((c) => c.kind === "commit" ? c.members : []).find((m) => m.sha === mixed),
+    result.candidates
+      .flatMap((c) => (c.kind === "commit" ? c.members : []))
+      .find((m) => m.sha === mixed),
     {
       severity: "P1",
       relevantPaths: ["README.md"],
@@ -170,7 +177,9 @@ it("classifies mixed commits from relevant paths and drops fully excluded commit
   );
   assert.isFalse(result.candidates.some((c) => c.kind === "commit" && c.sha === excluded));
   assert.deepInclude(
-    result.candidates.flatMap((c) => c.kind === "commit" ? c.members : []).find((m) => m.sha === watchDirectory),
+    result.candidates
+      .flatMap((c) => (c.kind === "commit" ? c.members : []))
+      .find((m) => m.sha === watchDirectory),
     { relevantPaths: [replacements], excludedPaths: ["apps/server/src/watch/pairing.ts"] },
   );
 });
@@ -218,7 +227,7 @@ it("excludes gateway-only shared-file hunks but keeps adjacent, replacement, or 
   });
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
-  const members = result.candidates.flatMap((c) => c.kind === "commit" ? c.members : []);
+  const members = result.candidates.flatMap((c) => (c.kind === "commit" ? c.members : []));
   assert.isFalse(members.some((m) => m.sha === gatewayOnly || m.sha === httpGateway));
   assert.deepInclude(
     members.find((m) => m.sha === adjacentMixed),

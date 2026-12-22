@@ -63,7 +63,12 @@ type CommitClassification = {
   platformReviewRequired: boolean;
 };
 
-type Member = { sha: string; patchId: string; title: string; refs: string[] } & CommitClassification;
+type Member = {
+  sha: string;
+  patchId: string;
+  title: string;
+  refs: string[];
+} & CommitClassification;
 type ForkUnit = {
   kind: "commit";
   sha: string;
@@ -438,8 +443,8 @@ function fetchRefs(mirror: string, url: string, noNetwork: boolean, specs: strin
 
 function captureRefs(mirror: string, repo: string, policy: Repository, noNetwork: boolean) {
   const prefix = `refs/canicode-watch/${repo.split("/")[1]}/`;
-  const branches = policy.watchedBranchPatterns.map((pattern) =>
-    `+${heads}${pattern}:${prefix}${pattern}`,
+  const branches = policy.watchedBranchPatterns.map(
+    (pattern) => `+${heads}${pattern}:${prefix}${pattern}`,
   );
   const tagSpec = `+${tags}*:${prefix}tags/*`;
   if (!noNetwork || localUrl(policy.url)) {
@@ -463,7 +468,8 @@ function captureRefs(mirror: string, repo: string, policy: Repository, noNetwork
     if (
       (ref.startsWith(heads) &&
         matchesAny(ref.slice(heads.length), policy.watchedBranchPatterns)) ||
-      (ref.startsWith(tags) && (policy.watchAllTags || (policy.watchStableTags && stableTag.test(ref.slice(tags.length)))))
+      (ref.startsWith(tags) &&
+        (policy.watchAllTags || (policy.watchStableTags && stableTag.test(ref.slice(tags.length)))))
     )
       refs.set(ref, tip);
   }
@@ -557,67 +563,128 @@ const excludedTips = ["--not", upstreamMain, origin];
 async function patches(dir: string, revisions: string[], input?: string) {
   const spawn = (...args: string[]) =>
     NodeChildProcess.spawn("git", args, { cwd: dir, env: gitEnv, timeout: 600_000, stdio: "pipe" });
-  const log = spawn("log", "--no-merges", "--no-renames", "--no-ext-diff", "--no-textconv",
-    "--full-index", "--no-color", "--format=commit %H", "-p", ...revisions);
+  const log = spawn(
+    "log",
+    "--no-merges",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--full-index",
+    "--no-color",
+    "--format=commit %H",
+    "-p",
+    ...revisions,
+  );
   const ids = spawn("patch-id", "--stable");
   const complete = (child: typeof log) => {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     child.stderr.resume();
     child.on("error", reject);
-    child.on("close", (code) => code === 0 ? resolve() : reject(new ScanFailure("git patch-id failed")));
+    child.on("close", (code) =>
+      code === 0 ? resolve() : reject(new ScanFailure("git patch-id failed")),
+    );
     return promise;
   };
   let output = "";
-  ids.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  ids.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    output += chunk;
+  });
   log.stdin.end(input);
-  await Promise.all([complete(log), complete(ids), NodeStreamPromises.pipeline(log.stdout, ids.stdin)]);
+  await Promise.all([
+    complete(log),
+    complete(ids),
+    NodeStreamPromises.pipeline(log.stdout, ids.stdin),
+  ]);
   const result = new Map<string, string>();
   for (const line of output.trim().split("\n")) {
     if (!line) continue;
     const [patch, sha] = line.split(" ");
-    if (!sha || !patch || !oid.test(sha) || !oid.test(patch)) throw new ScanFailure("invalid patch ID");
+    if (!sha || !patch || !oid.test(sha) || !oid.test(patch))
+      throw new ScanFailure("invalid patch ID");
     result.set(sha, patch);
   }
   return result;
 }
 
 function history(mirror: string, ...args: string[]) {
-  const log = git(mirror, ["log", "--reverse", "--topo-order", "--format=%H%x00%P%x00%s", ...args]).stdout;
-  return log.trimEnd().split("\n").filter(Boolean).map((line) => {
-    const [sha, parents, title] = line.split("\0");
-    return { sha: sha!, parents: parents ? parents.split(" ") : [], title: title ?? "" };
-  });
+  const log = git(mirror, [
+    "log",
+    "--reverse",
+    "--topo-order",
+    "--format=%H%x00%P%x00%s",
+    ...args,
+  ]).stdout;
+  return log
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, parents, title] = line.split("\0");
+      return { sha: sha!, parents: parents ? parents.split(" ") : [], title: title ?? "" };
+    });
 }
 
 function groupFork(
-  mirror: string, repo: string, policy: Repository, range: string | undefined,
-  unique: Map<string, Member>, references: WatchManifest["references"],
+  mirror: string,
+  repo: string,
+  policy: Repository,
+  range: string | undefined,
+  unique: Map<string, Member>,
+  references: WatchManifest["references"],
 ) {
   const units: ForkUnit[] = [];
   function add(sha: string, title: string, members: Member[]) {
     if (!members.length) return;
-    units.push({ kind: "commit", repo, sha, title: sanitizeTitle(title), policyVersion: 2,
-      candidateId: `v2:${repo}:commit:${sha}`, members, also_seen_in: [] });
+    units.push({
+      kind: "commit",
+      repo,
+      sha,
+      title: sanitizeTitle(title),
+      policyVersion: 2,
+      candidateId: `v2:${repo}:commit:${sha}`,
+      members,
+      also_seen_in: [],
+    });
   }
   if (range && policy.grouping === "first-parent-pr") {
-    for (const { sha, parents, title } of history(mirror, "--first-parent", range, ...excludedTips)) {
-      const introduced = parents.length < 2 ? [sha] : git(mirror, [
-        "rev-list", "--reverse", "--topo-order", "--no-merges", ...parents.slice(1),
-        `^${parents[0]}`, ...excludedTips,
-      ]).stdout.trim().split("\n");
+    for (const { sha, parents, title } of history(
+      mirror,
+      "--first-parent",
+      range,
+      ...excludedTips,
+    )) {
+      const introduced =
+        parents.length < 2
+          ? [sha]
+          : git(mirror, [
+              "rev-list",
+              "--reverse",
+              "--topo-order",
+              "--no-merges",
+              ...parents.slice(1),
+              `^${parents[0]}`,
+              ...excludedTips,
+            ])
+              .stdout.trim()
+              .split("\n");
       const members: Member[] = [];
       for (const id of introduced) {
         const member = unique.get(id);
-        if (member) { members.push(member); unique.delete(id); }
+        if (member) {
+          members.push(member);
+          unique.delete(id);
+        }
       }
       const branch = title.match(/(?:^|[\s/'":])(sync\/upstream-[^\s'"]+)/)?.[1];
       if (parents.length > 1 && branch && matchesAny(branch, policy.excludeMergeBranches ?? [])) {
         const paths = [...patchHunks(commitPatch(mirror, sha), parents.length).keys()];
-        if (members.length || paths.length) references.push({ repo, merge: sha, commits: members.map((m) => m.sha), paths });
+        if (members.length || paths.length)
+          references.push({ repo, merge: sha, commits: members.map((m) => m.sha), paths });
       } else add(sha, title, members);
     }
     // A rewritten first-parent chain may not pass the inventory pin.
-    if (unique.size) add(unique.keys().next().value!, "Unattributed first-parent changes", [...unique.values()]);
+    if (unique.size)
+      add(unique.keys().next().value!, "Unattributed first-parent changes", [...unique.values()]);
   } else {
     for (const member of unique.values()) add(member.sha, member.title, [member]);
   }
@@ -651,11 +718,16 @@ export async function scanUpstreams(
   const upstream = upstreams[0];
   if (
     config.schemaVersion !== 1 ||
-    config.policyVersion !== 2 || config.waveTargetPolicy !== "latest-stable-tag" ||
+    config.policyVersion !== 2 ||
+    config.waveTargetPolicy !== "latest-stable-tag" ||
     sources.length !== Object.keys(config.repositories).length ||
-    sources.some(([, p], i) => p.order !== i + 1 || (p.track !== "upstream" &&
-      (!p.excludeCanicodeMain || !p.excludeUpstreamMain))) ||
-    sources.at(-1) !== upstream || upstream?.[1].emitMainCommits !== false ||
+    sources.some(
+      ([, p], i) =>
+        p.order !== i + 1 ||
+        (p.track !== "upstream" && (!p.excludeCanicodeMain || !p.excludeUpstreamMain)),
+    ) ||
+    sources.at(-1) !== upstream ||
+    upstream?.[1].emitMainCommits !== false ||
     !upstream[1].fetchMainForExclusionAndMetrics ||
     upstreams.length !== 1 ||
     !upstream ||
@@ -709,7 +781,9 @@ export async function scanUpstreams(
           fetchRefs(mirror, url, !!options.noNetwork, [`+refs/heads/main:${origin}`]);
         }
         canicodeHead = git(mirror, ["rev-parse", "--verify", `${origin}^{commit}`]).stdout.trim();
-        commitsBehindMain = Number(git(mirror, ["rev-list", "--count", `${origin}..${upstreamMain}`]).stdout);
+        commitsBehindMain = Number(
+          git(mirror, ["rev-list", "--count", `${origin}..${upstreamMain}`]).stdout,
+        );
       }
     } catch (error) {
       errors.push({ repo, message: reportError(error) });
@@ -743,8 +817,13 @@ export async function scanUpstreams(
       const evidence = emergency(config, title);
       if (!evidence) return;
       // The matching text may be beyond the public subject length limit.
-      batch.push(candidate(sha, sanitizeTitle(title).includes(evidence) ? title : evidence,
-        { kind: "signature", sha, severity: "P0" }));
+      batch.push(
+        candidate(sha, sanitizeTitle(title).includes(evidence) ? title : evidence, {
+          kind: "signature",
+          sha,
+          severity: "P0",
+        }),
+      );
     };
     try {
       for (const ref of new Set([...Object.keys(previousRefs), ...snapshot.keys()])) {
@@ -781,7 +860,8 @@ export async function scanUpstreams(
         const old = previous?.tip ?? policy.initialCursors[heads + policy.defaultBranch];
         if (!old || !oid.test(old)) throw new ScanFailure("missing default-branch inventory pin");
         if (!hasCommit(old)) {
-          if (options.noNetwork && !localUrl(policy.url)) throw new ScanFailure("previous Git tip unavailable");
+          if (options.noNetwork && !localUrl(policy.url))
+            throw new ScanFailure("previous Git tip unavailable");
           fetchRefs(mirror, policy.url, !!options.noNetwork, [old]);
         }
         const range = `${old}..${tip}`;
@@ -812,10 +892,14 @@ export async function scanUpstreams(
         const { upstreamTag: baseTag, upstreamCommit: baseCommit } = config.canicodeBaseline;
         let targetTag = baseTag;
         for (const ref of snapshot.keys()) {
-          if (ref.startsWith(tags) && isStableAfter(ref.slice(tags.length), targetTag)) targetTag = ref.slice(tags.length);
+          if (ref.startsWith(tags) && isStableAfter(ref.slice(tags.length), targetTag))
+            targetTag = ref.slice(tags.length);
         }
         if (targetTag !== baseTag) {
-          const targetCommit = git(mirror, ["rev-parse", `${snapshot.get(tags + targetTag)}^{commit}`]).stdout.trim();
+          const targetCommit = git(mirror, [
+            "rev-parse",
+            `${snapshot.get(tags + targetTag)}^{commit}`,
+          ]).stdout.trim();
           wave = { baseTag, baseCommit, targetTag, targetCommit };
         }
       } else if (commitRefs.size || (mainRange && policy.grouping === "first-parent-pr")) {
@@ -823,7 +907,11 @@ export async function scanUpstreams(
         const seen = new Set<string>();
         if (commitRefs.size) {
           mainPatches ??= new Set((await patches(mirror, [upstreamMain, origin])).values());
-          const ids = await patches(mirror, ["--no-walk", "--stdin"], [...commitRefs.keys()].join("\n") + "\n");
+          const ids = await patches(
+            mirror,
+            ["--no-walk", "--stdin"],
+            [...commitRefs.keys()].join("\n") + "\n",
+          );
           for (const [sha, refs] of commitRefs) {
             const patchId = ids.get(sha);
             if (!patchId) {
@@ -839,13 +927,34 @@ export async function scanUpstreams(
               continue;
             }
             const title = subjects.get(sha)!;
-            const files = git(mirror, ["diff-tree", "--root", "--no-renames", "--no-commit-id",
-              "--name-only", "-r", "-z", sha]).stdout.split("\0").slice(0, -1).sort();
-            const classification = classifyCommit(config, title, files, (path) =>
-              patchHunks(commitPatch(mirror, sha, path), 1, path).get(path) ?? []);
+            const files = git(mirror, [
+              "diff-tree",
+              "--root",
+              "--no-renames",
+              "--no-commit-id",
+              "--name-only",
+              "-r",
+              "-z",
+              sha,
+            ])
+              .stdout.split("\0")
+              .slice(0, -1)
+              .sort();
+            const classification = classifyCommit(
+              config,
+              title,
+              files,
+              (path) => patchHunks(commitPatch(mirror, sha, path), 1, path).get(path) ?? [],
+            );
             if (!classification.relevantPaths.length) continue;
             seen.add(patchId);
-            unique.set(sha, { sha, refs: refs.sort(), title: sanitizeTitle(title), patchId, ...classification });
+            unique.set(sha, {
+              sha,
+              refs: refs.sort(),
+              title: sanitizeTitle(title),
+              patchId,
+              ...classification,
+            });
           }
         }
         for (const unit of groupFork(mirror, repo, policy, mainRange, unique, references)) {
@@ -896,15 +1005,21 @@ export async function scanUpstreams(
     errors,
     refCursors: scanComplete ? refCursors : (options.state?.refCursors ?? seedRefCursors),
     ghsaCursors: scanComplete ? ghsaCursors : (options.state?.ghsaCursors ?? {}),
-    canicodeHead, commitsBehindMain, wave, references, candidates,
+    canicodeHead,
+    commitsBehindMain,
+    wave,
+    references,
+    candidates,
   };
 }
 
 async function main() {
   if (process.argv.includes("--migrate-v2") || process.argv.includes("--preflight-json")) {
-    const child = NodeChildProcess.spawnSync(process.execPath, [
-      NodePath.join(import.meta.dirname, "upstream/watch.ts"), ...process.argv.slice(2),
-    ], { stdio: "inherit" });
+    const child = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "upstream/watch.ts"), ...process.argv.slice(2)],
+      { stdio: "inherit" },
+    );
     process.exitCode = child.status ?? 1;
     return;
   }

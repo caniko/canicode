@@ -7,261 +7,60 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-export type FileChangeStatus = "A" | "M" | "D" | "T" | "U";
-
-export interface ChangedFile {
-  path: string;
-  status: FileChangeStatus;
-}
-
-export type AutoExclusionRuleId =
-  | "vendored-repos"
-  | "apple-watch"
-  | "mobile-nitro"
-  | "hosted-relay"
-  | "marketing-site"
-  | "electron-packaging"
-  | "m3-local-inference-gateway"
-  | "ios-only";
-
-export interface AutoExclusionRuleDefinition {
-  id: AutoExclusionRuleId;
-  reason: string;
-  tag?: string;
-  patterns: readonly string[];
-}
-
-export interface AutoExclusionMatch {
-  ruleId: AutoExclusionRuleId;
-  reason: string;
-  tag?: string;
-}
-
-export interface AutoExclusionRuleSummary {
-  id: AutoExclusionRuleId;
-  reason: string;
-  tag?: string;
-  patterns: readonly string[];
-  fileCount: number;
-  samplePaths: string[];
-}
-
-export type SubsystemPacketId =
-  | "server/orchestration"
-  | "providers/acp/omp"
-  | "web/ui"
-  | "mobile/android"
-  | "desktop/tauri"
-  | "shared/tests";
-
-export type GuardrailStatus = "pass" | "warn" | "fail";
-
-export interface MobileContractSignal {
-  path: string;
-  kind:
-    | "deleted_file"
-    | "removed_export"
-    | "removed_rpc_method"
-    | "snapshot_incompatible"
-    | "added_file"
-    | "added_export"
-    | "added_rpc_method";
-  detail: string;
-}
-
-export interface MobileContractGuardrail {
-  status: GuardrailStatus;
-  baselineTag: string;
-  snapshotChecked: boolean;
-  snapshotCompatible: boolean | null;
-  snapshotFailures: string[];
-  changedContractFiles: string[];
-  deletedContractFiles: string[];
-  breakingSignals: MobileContractSignal[];
-  additiveSignals: MobileContractSignal[];
-  summary: string;
-}
-
-export interface EffectCatalogPinChange {
-  name: string;
-  section: "catalog" | "overrides" | "patchedDependencies" | "packageJson" | "lockfile";
-  file: string;
-  baseVersion: string | null;
-  targetVersion: string | null;
-  canicodeVersion: string | null;
-  isCoreEffect: boolean;
-  breaksPin: boolean;
-}
-
-export interface EffectCatalogGuardrail {
-  status: GuardrailStatus;
-  pinnedEffectVersion: string;
-  baseEffectVersion: string | null;
-  targetEffectVersion: string | null;
-  canicodeEffectVersion: string | null;
-  coreVersionDrift: boolean;
-  catalogChanges: EffectCatalogPinChange[];
-  changedPackageJsonFiles: string[];
-  summary: string;
-}
-
-export interface MigrationEntry {
-  id: number | null;
-  path: string;
-}
-
-export interface MigrationCollision {
-  id: number;
-  upstreamPath: string;
-  canicodePath: string;
-}
-
-export interface SqliteMigrationsGuardrail {
-  status: GuardrailStatus;
-  addedMigrations: MigrationEntry[];
-  modifiedMigrations: MigrationEntry[];
-  deletedMigrations: MigrationEntry[];
-  migrationIdCollisions: MigrationCollision[];
-  retentionOverlayTouchedFiles: string[];
-  allPersistenceFiles: string[];
-  summary: string;
-}
-
-export interface FlaggedCategorySummary {
-  count: number;
-  samplePaths: string[];
-}
-
-export interface AuthDpopSecretsEgressGuardrail {
-  status: GuardrailStatus;
-  totalFlaggedFiles: number;
-  categories: {
-    authAndDpop: FlaggedCategorySummary;
-    secrets: FlaggedCategorySummary;
-    telemetryAndTracing: FlaggedCategorySummary;
-    hostedRelayAndCloud: FlaggedCategorySummary;
-    agentFeedback: FlaggedCategorySummary;
-    voiceAndSpeech: FlaggedCategorySummary;
-  };
-  summary: string;
-}
-
-export interface PackagingPinsGuardrail {
-  status: GuardrailStatus;
-  totalFlaggedFiles: number;
-  categories: {
-    tauriDesktop: FlaggedCategorySummary;
-    rustPiyingSidecar: FlaggedCategorySummary;
-    harborSimitNix: FlaggedCategorySummary;
-    webPush: FlaggedCategorySummary;
-    ompAcpOverlays: FlaggedCategorySummary;
-  };
-  summary: string;
-}
-
-export interface CrossCompanyGatesPreview {
-  securityReviewRequired: boolean;
-  platformReviewRequired: boolean;
-  securityTicketTeam: "SEC" | null;
-  platformTicketTeam: "CAN" | null;
-  securityMatchedCount: number;
-  securityMatchedGlobs: string[];
-  securitySamplePaths: string[];
-  platformMatchedCount: number;
-  platformMatchedGlobs: string[];
-  platformSamplePaths: string[];
-  policySource: string;
-}
-
-export interface HotspotFile {
-  path: string;
-  upstreamStatus: FileChangeStatus;
-  canicodeStatus: FileChangeStatus;
-  canicodeCommitCount: number;
-  risk: "critical" | "high" | "medium";
-  reasons: string[];
-  s2codeResolved: boolean;
-  m3codeResolved: boolean;
-}
-
-export interface ForkPacketHint {
-  available: boolean;
-  ref: string | null;
-  commit: string | null;
-  coversTargetTag: boolean;
-  extraRefs: string[];
-  overlappingFileCount: number;
-  overlappingHotspotCount: number;
-  samplePaths: string[];
-  recentCommits: string[];
-}
-
-export interface SubsystemPacket {
-  id: SubsystemPacketId;
-  title: string;
-  description: string;
-  fileCount: number;
-  addedCount: number;
-  modifiedCount: number;
-  deletedCount: number;
-  hotspotCount: number;
-  hotspots: HotspotFile[];
-  samplePaths: string[];
-  activePaths: string[];
-  guardrailFlags: string[];
-  forkHints: {
-    s2code: ForkPacketHint;
-    m3code: ForkPacketHint;
-  };
-}
-
-export interface WavePreflightReport {
-  schemaVersion: 1;
-  baseTag: string;
-  baseCommit: string;
-  targetTag: string;
-  targetCommit: string;
-  canicodeRef: string;
-  canicodeHead: string;
-  generatedAt: string;
-  totals: {
-    commitCount: number;
-    changedFiles: number;
-    excludedFiles: number;
-    activeFiles: number;
-    addedFiles: number;
-    modifiedFiles: number;
-    deletedFiles: number;
-    canicodeDivergenceCommits: number;
-    canicodeHotspotFiles: number;
-  };
-  autoExcluded: {
-    totalExcludedFiles: number;
-    rules: AutoExclusionRuleSummary[];
-  };
-  guardrails: {
-    mobileContract: MobileContractGuardrail;
-    effectCatalog: EffectCatalogGuardrail;
-    sqliteMigrations: SqliteMigrationsGuardrail;
-    authDpopSecretsEgress: AuthDpopSecretsEgressGuardrail;
-    packagingPins: PackagingPinsGuardrail;
-    securityReviewRequired: boolean;
-    platformReviewRequired: boolean;
-    crossCompanyGates: CrossCompanyGatesPreview;
-  };
-  subsystemPackets: SubsystemPacket[];
-}
-
-export interface WavePreflightOptions {
-  baseTag: string;
-  targetTag: string;
-  repoDir?: string;
-  canicodeRef?: string;
-  s2codeRef?: string;
-  m3codeRef?: string;
-  policyPath?: string;
-  generatedAt?: string;
-}
+import {
+  renderWavePreflightMarkdown,
+  type AuthDpopSecretsEgressGuardrail,
+  type AutoExclusionMatch,
+  type AutoExclusionRuleDefinition,
+  type AutoExclusionRuleId,
+  type AutoExclusionRuleSummary,
+  type ChangedFile,
+  type CrossCompanyGatesPreview,
+  type EffectCatalogGuardrail,
+  type EffectCatalogPinChange,
+  type FileChangeStatus,
+  type FlaggedCategorySummary,
+  type ForkPacketHint,
+  type GuardrailStatus,
+  type HotspotFile,
+  type MigrationCollision,
+  type MigrationEntry,
+  type MobileContractGuardrail,
+  type MobileContractSignal,
+  type PackagingPinsGuardrail,
+  type SqliteMigrationsGuardrail,
+  type SubsystemPacket,
+  type SubsystemPacketId,
+  type WavePreflightOptions,
+  type WavePreflightReport,
+} from "./wave-preflight-contract.ts";
+export { isWavePreflightReport, renderWavePreflightMarkdown } from "./wave-preflight-contract.ts";
+export type {
+  AuthDpopSecretsEgressGuardrail,
+  AutoExclusionMatch,
+  AutoExclusionRuleDefinition,
+  AutoExclusionRuleId,
+  AutoExclusionRuleSummary,
+  ChangedFile,
+  CrossCompanyGatesPreview,
+  EffectCatalogGuardrail,
+  EffectCatalogPinChange,
+  FileChangeStatus,
+  FlaggedCategorySummary,
+  ForkPacketHint,
+  GuardrailStatus,
+  HotspotFile,
+  MigrationCollision,
+  MigrationEntry,
+  MobileContractGuardrail,
+  MobileContractSignal,
+  PackagingPinsGuardrail,
+  SqliteMigrationsGuardrail,
+  SubsystemPacket,
+  SubsystemPacketId,
+  WavePreflightOptions,
+  WavePreflightReport,
+} from "./wave-preflight-contract.ts";
 
 interface WatchPolicyShape {
   canicodeBaseline?: {
@@ -760,6 +559,7 @@ function resolveTagOrRef(repoDir: string, spec: string): { ref: string; sha: str
   if (!spec.startsWith("refs/") && !/^[0-9a-f]{40,64}$/.test(spec)) {
     candidates.push(
       `refs/tags/${spec}`,
+      `refs/canicode-watch/t3code/tags/${spec}`,
       `refs/remotes/upstream/tags/${spec}`,
       `refs/canicode-watch/upstream/tags/${spec}`,
       `refs/watch/pingdotgg/t3code/tags/${spec}`,
@@ -2452,6 +2252,7 @@ export function runWavePreflight(options: WavePreflightOptions): WavePreflightRe
   const canicodeTouchCounts = collectFileTouchCounts(repoDir, canicodeAnchor, canicodeResolved.sha);
 
   const upstreamMainResolved = tryResolveCommit(repoDir, [
+    "refs/canicode-watch/t3code/main",
     "refs/canicode-watch/upstream/main",
     "refs/watch/pingdotgg/t3code/heads/main",
     "refs/remotes/upstream/main",
@@ -2723,210 +2524,6 @@ export function runWavePreflight(options: WavePreflightOptions): WavePreflightRe
     },
     subsystemPackets,
   };
-}
-
-function statusBadge(status: GuardrailStatus): string {
-  if (status === "fail") return "FAIL";
-  if (status === "warn") return "WARN";
-  return "PASS";
-}
-
-export function renderWavePreflightMarkdown(report: WavePreflightReport): string {
-  const lines: string[] = [];
-  const { totals, guardrails } = report;
-
-  lines.push(`# Milestone Wave Preflight: \`${report.baseTag}\` -> \`${report.targetTag}\``);
-  lines.push("");
-  lines.push(`- **Base:** \`${report.baseTag}\` (\`${report.baseCommit.slice(0, 12)}\`)`);
-  lines.push(`- **Target:** \`${report.targetTag}\` (\`${report.targetCommit.slice(0, 12)}\`)`);
-  lines.push(
-    `- **Canicode Head:** \`${report.canicodeRef}\` (\`${report.canicodeHead.slice(0, 12)}\`)`,
-  );
-  lines.push(`- **Generated At:** \`${report.generatedAt}\``);
-  lines.push(`- **Target Branch:** \`sync/t3code-${report.targetTag}\``);
-  lines.push("");
-
-  lines.push("## 1. Wave Scope & Partition Invariant");
-  lines.push("");
-  lines.push("| Metric | Count |");
-  lines.push("| --- | ---: |");
-  lines.push(
-    `| Upstream commits (\`${report.baseTag}..${report.targetTag}\`) | ${totals.commitCount} |`,
-  );
-  lines.push(`| Total changed files | ${totals.changedFiles} |`);
-  lines.push(`| Auto-excluded files (bulk-skipped) | ${totals.excludedFiles} |`);
-  lines.push(`| Active files partitioned into 6 packets | ${totals.activeFiles} |`);
-  lines.push(
-    `| Canicode unique commits (\`${report.baseTag}..${report.canicodeRef}\`) | ${totals.canicodeDivergenceCommits} |`,
-  );
-  lines.push(`| Canicode divergence hotspots (active overlap) | ${totals.canicodeHotspotFiles} |`);
-  lines.push("");
-  lines.push(
-    `Invariant verified: \`excludedFiles (${totals.excludedFiles}) + activeFiles (${totals.activeFiles}) === changedFiles (${totals.changedFiles})\`, \`sum(packets) === ${totals.activeFiles}\`.`,
-  );
-  lines.push("");
-
-  lines.push("## 2. Cross-Company Merge-Gate Preview");
-  lines.push("");
-  lines.push(
-    `- **Security Review (\`SEC\`):** ${guardrails.securityReviewRequired ? `REQUIRED (${guardrails.crossCompanyGates.securityMatchedCount} active files)` : "Not triggered"}`,
-  );
-  lines.push(
-    `- **Platform Coordination (\`CAN\`):** ${guardrails.platformReviewRequired ? `REQUIRED (${guardrails.crossCompanyGates.platformMatchedCount} active files)` : "Not triggered"}`,
-  );
-  lines.push(`- **Policy Source:** \`${guardrails.crossCompanyGates.policySource}\``);
-  lines.push("");
-
-  lines.push("## 3. Guardrail Preflight Checks");
-  lines.push("");
-  lines.push("| Guardrail | Status | Summary |");
-  lines.push("| --- | --- | --- |");
-  lines.push(
-    `| Mobile Contract (\`${guardrails.mobileContract.baselineTag}\`) | **${statusBadge(guardrails.mobileContract.status)}** | ${guardrails.mobileContract.summary} |`,
-  );
-  lines.push(
-    `| Effect Catalog (\`${guardrails.effectCatalog.pinnedEffectVersion}\`) | **${statusBadge(guardrails.effectCatalog.status)}** | ${guardrails.effectCatalog.summary} |`,
-  );
-  lines.push(
-    `| SQLite Migrations & Retention | **${statusBadge(guardrails.sqliteMigrations.status)}** | ${guardrails.sqliteMigrations.summary} |`,
-  );
-  lines.push(
-    `| Zero-Egress / Auth / DPoP / Relay | **${statusBadge(guardrails.authDpopSecretsEgress.status)}** | ${guardrails.authDpopSecretsEgress.summary} |`,
-  );
-  lines.push(
-    `| Canix Packaging & Sidecar Pins | **${statusBadge(guardrails.packagingPins.status)}** | ${guardrails.packagingPins.summary} |`,
-  );
-  lines.push("");
-
-  if (guardrails.sqliteMigrations.migrationIdCollisions.length > 0) {
-    lines.push("### SQLite Migration ID Collisions (Action Required)");
-    lines.push("");
-    lines.push("| ID | Upstream Migration | Canicode Existing Migration |");
-    lines.push("| ---: | --- | --- |");
-    for (const collision of guardrails.sqliteMigrations.migrationIdCollisions) {
-      lines.push(
-        `| ${collision.id} | \`${collision.upstreamPath}\` | \`${collision.canicodePath}\` |`,
-      );
-    }
-    lines.push("");
-  }
-
-  if (guardrails.mobileContract.breakingSignals.length > 0) {
-    lines.push("### Mobile Contract Breaking Signals");
-    lines.push("");
-    for (const signal of guardrails.mobileContract.breakingSignals.slice(0, 20)) {
-      lines.push(`- \`${signal.kind}\` in \`${signal.path}\`: ${signal.detail}`);
-    }
-    if (guardrails.mobileContract.breakingSignals.length > 20) {
-      lines.push(
-        `- ...and ${guardrails.mobileContract.breakingSignals.length - 20} more breaking signals in JSON report.`,
-      );
-    }
-    lines.push("");
-  }
-
-  if (guardrails.effectCatalog.catalogChanges.length > 0) {
-    lines.push("### Effect Ecosystem Pin Changes");
-    lines.push("");
-    lines.push("| Package | Section | Base | Target | Canicode | Breaks 4.2.0 Pin |");
-    lines.push("| --- | --- | --- | --- | --- | --- |");
-    for (const change of guardrails.effectCatalog.catalogChanges.slice(0, 25)) {
-      lines.push(
-        `| \`${change.name}\` | \`${change.section}\` (\`${change.file}\`) | \`${change.baseVersion ?? "-"}\` | \`${change.targetVersion ?? "-"}\` | \`${change.canicodeVersion ?? "-"}\` | ${change.breaksPin ? "**YES**" : "no"} |`,
-      );
-    }
-    lines.push("");
-  }
-
-  lines.push("## 4. Auto-Excluded Bucket (Bulk-Skipped Before Partitioning)");
-  lines.push("");
-  lines.push("| Rule | Files | Tag / Policy | Representative Paths |");
-  lines.push("| --- | ---: | --- | --- |");
-  for (const rule of report.autoExcluded.rules) {
-    const tagText = rule.tag ? `\`${rule.tag}\`` : rule.reason;
-    const samples =
-      rule.samplePaths
-        .slice(0, 3)
-        .map((p) => `\`${p}\``)
-        .join(", ") || "-";
-    lines.push(`| \`${rule.id}\` | ${rule.fileCount} | ${tagText} | ${samples} |`);
-  }
-  lines.push("");
-
-  lines.push("## 5. Subsystem Work Packets (`software-junior` Dispatch)");
-  lines.push("");
-  lines.push(
-    "| Packet | Active Files | + / ~ / - | Hotspots | `s2code` Hints | `m3code` Hints | Flags |",
-  );
-  lines.push("| --- | ---: | --- | ---: | ---: | ---: | --- |");
-  for (const packet of report.subsystemPackets) {
-    const flags = packet.guardrailFlags.join(", ") || "-";
-    const s2 = packet.forkHints.s2code.available
-      ? `${packet.forkHints.s2code.overlappingFileCount}${packet.forkHints.s2code.coversTargetTag ? " (covers tag)" : ""}`
-      : "n/a";
-    const m3 = packet.forkHints.m3code.available
-      ? `${packet.forkHints.m3code.overlappingFileCount}${packet.forkHints.m3code.coversTargetTag ? " (covers tag)" : ""}`
-      : "n/a";
-    lines.push(
-      `| \`${packet.id}\` | ${packet.fileCount} | +${packet.addedCount} / ~${packet.modifiedCount} / -${packet.deletedCount} | ${packet.hotspotCount} | ${s2} | ${m3} | ${flags} |`,
-    );
-  }
-  lines.push("");
-
-  for (const packet of report.subsystemPackets) {
-    lines.push(
-      `### Packet: \`${packet.id}\` (${packet.fileCount} files, ${packet.hotspotCount} hotspots)`,
-    );
-    lines.push("");
-    lines.push(packet.description);
-    lines.push("");
-    if (packet.hotspots.length > 0) {
-      lines.push("**Top Canicode Divergence Hotspots:**");
-      for (const hotspot of packet.hotspots.slice(0, 10)) {
-        const refs: string[] = [];
-        if (hotspot.s2codeResolved) refs.push("s2code-hint");
-        if (hotspot.m3codeResolved) refs.push("m3code-hint");
-        const hintSuffix = refs.length > 0 ? ` [${refs.join(", ")}]` : "";
-        lines.push(
-          `- **[${hotspot.risk.toUpperCase()}]** \`${hotspot.path}\` (upstream \`${hotspot.upstreamStatus}\`, canicode \`${hotspot.canicodeStatus}\`, ${hotspot.canicodeCommitCount} commits; ${hotspot.reasons.join(", ")})${hintSuffix}`,
-        );
-      }
-      lines.push("");
-    }
-    if (packet.forkHints.s2code.available && packet.forkHints.s2code.overlappingFileCount > 0) {
-      lines.push(
-        `**Stage 4 Last Advantage (\`s2code\` \`${packet.forkHints.s2code.ref}\` @ \`${packet.forkHints.s2code.commit?.slice(0, 12)}\`):** ${packet.forkHints.s2code.overlappingFileCount} overlapping files (${packet.forkHints.s2code.overlappingHotspotCount} hotspots). Sample: ${packet.forkHints.s2code.samplePaths
-          .slice(0, 5)
-          .map((p) => `\`${p}\``)
-          .join(", ")}.`,
-      );
-      lines.push("");
-    }
-    if (packet.forkHints.m3code.available && packet.forkHints.m3code.overlappingFileCount > 0) {
-      lines.push(
-        `**Stage 4 Last Advantage (\`m3code\` \`${packet.forkHints.m3code.ref}\` @ \`${packet.forkHints.m3code.commit?.slice(0, 12)}\`):** ${packet.forkHints.m3code.overlappingFileCount} overlapping files (${packet.forkHints.m3code.overlappingHotspotCount} hotspots). Sample: ${packet.forkHints.m3code.samplePaths
-          .slice(0, 5)
-          .map((p) => `\`${p}\``)
-          .join(", ")}.`,
-      );
-      lines.push("");
-    }
-  }
-
-  lines.push("## 6. Execution Reminders for `software-lead`");
-  lines.push("");
-  lines.push(
-    `1. Confirm Stages 1-3 (\`m3code -> k-code -> s2code\`) are settled before opening \`sync/t3code-${report.targetTag}\`.`,
-  );
-  lines.push(
-    `2. Dispatch non-empty subsystem packets (3-6 \`software-junior\` tasks) targeting \`sync/t3code-${report.targetTag}\`.`,
-  );
-  lines.push(
-    "3. Advance `docs/internals/upstream-watch.json` and `docs/internals/MERGE_INVENTORY.md` only in the final wave PR.",
-  );
-  lines.push("");
-
-  return `${lines.join("\n")}\n`;
 }
 
 function writeTextFile(filePath: string, content: string): void {

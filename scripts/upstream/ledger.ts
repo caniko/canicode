@@ -10,39 +10,62 @@ import { forks, type Commit, type FastEvent, type Manifest } from "./manifest.ts
 import { attempt, failure, run, setting } from "./runtime.ts";
 
 export type Ledger = NodeSqlite.DatabaseSync;
-export const rows = <T>(db: Ledger, sql: string, ...args: NodeSqlite.SQLInputValue[]) => db.prepare(sql).all(...args) as T[];
-export const one = <T>(db: Ledger, sql: string, ...args: NodeSqlite.SQLInputValue[]) => db.prepare(sql).get(...args) as T | undefined;
-export const transaction = <T>(db: Ledger, body: () => T) => attempt(() => {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = body();
-    db.exec("COMMIT");
-    return result;
-  } finally {
-    if (db.isTransaction) db.exec("ROLLBACK");
-  }
-}, "watch ledger transaction failed");
+export const rows = <T>(db: Ledger, sql: string, ...args: NodeSqlite.SQLInputValue[]) =>
+  db.prepare(sql).all(...args) as T[];
+export const one = <T>(db: Ledger, sql: string, ...args: NodeSqlite.SQLInputValue[]) =>
+  db.prepare(sql).get(...args) as T | undefined;
+export const transaction = <T>(db: Ledger, body: () => T) =>
+  attempt(() => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = body();
+      db.exec("COMMIT");
+      return result;
+    } finally {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    }
+  }, "watch ledger transaction failed");
 
-const database = (path: string, readOnly = false) => Effect.acquireRelease(
-  attempt(() => new NodeSqlite.DatabaseSync(path, { readOnly, timeout: 15_000 }), "cannot open watch ledger"),
-  (db) => Effect.sync(() => db.close()),
-);
+const database = (path: string, readOnly = false) =>
+  Effect.acquireRelease(
+    attempt(
+      () => new NodeSqlite.DatabaseSync(path, { readOnly, timeout: 15_000 }),
+      "cannot open watch ledger",
+    ),
+    (db) => Effect.sync(() => db.close()),
+  );
 
-interface Landed { source: string; merged: string; pr: number; landed: string }
+interface Landed {
+  source: string;
+  merged: string;
+  pr: number;
+  landed: string;
+}
 
 // v1 recorded the batch tip, not every port in a multi-commit merge.
 const landedPorts = Effect.fn("Ledger.landedPorts")(function* () {
   const cwd = (yield* setting("CANICODE_CHECKOUT")) || ".";
-  const log = (...args: string[]) => run("git", ["--no-replace-objects", "log", ...args], { cwd })
-    .pipe(Effect.map((data) => data.toString().trim().split("\n").filter(Boolean)));
-  const merges = yield* log("--first-parent", "--merges", "--format=%H %P %s",
-    "--grep=^Merge pull request .* from caniko/auto/canicode-", "origin/main");
+  const log = (...args: string[]) =>
+    run("git", ["--no-replace-objects", "log", ...args], { cwd }).pipe(
+      Effect.map((data) => data.toString().trim().split("\n").filter(Boolean)),
+    );
+  const merges = yield* log(
+    "--first-parent",
+    "--merges",
+    "--format=%H %P %s",
+    "--grep=^Merge pull request .* from caniko/auto/canicode-",
+    "origin/main",
+  );
   const ports: Landed[] = [];
   for (const line of merges) {
     const [merged, base, head] = line.split(" ");
     const pr = Number(line.match(/Merge pull request #(\d+) /)?.[1]);
     if (!merged || !base || !head || !pr) return yield* failure("ambiguous v1 merge");
-    const commits = yield* log("--no-merges", "--format=%H %(trailers:key=Upstream,valueonly,separator=%x20)", `${base}..${head}`);
+    const commits = yield* log(
+      "--no-merges",
+      "--format=%H %(trailers:key=Upstream,valueonly,separator=%x20)",
+      `${base}..${head}`,
+    );
     for (const commit of commits) {
       const [landed, ...ids] = commit.split(" ");
       for (const id of ids) {
@@ -70,35 +93,66 @@ function archive(db: Ledger, ports: Landed[]) {
       SELECT sha,canicode_merge_sha FROM candidates WHERE kind='commit' AND canicode_merge_sha IS NOT NULL`);
   }
   const counts: Record<string, number> = {};
-  if (!table(db, "candidate_issues") && one(db, "SELECT 1 FROM pragma_table_info('candidates') WHERE name='paperclip_issue_id'")) {
-    counts.candidate_issues = one<{ n: number }>(db, "SELECT count(paperclip_issue_id) AS n FROM candidates")!.n;
+  if (
+    !table(db, "candidate_issues") &&
+    one(db, "SELECT 1 FROM pragma_table_info('candidates') WHERE name='paperclip_issue_id'")
+  ) {
+    counts.candidate_issues = one<{ n: number }>(
+      db,
+      "SELECT count(paperclip_issue_id) AS n FROM candidates",
+    )!.n;
   }
-  for (const name of ["candidate_issues", "candidates", "commits", "integration_cycles", "integration_ports", "integration_requests",
-    "last_scan", "missing_artifacts", "run_history_gap"]) {
+  for (const name of [
+    "candidate_issues",
+    "candidates",
+    "commits",
+    "integration_cycles",
+    "integration_ports",
+    "integration_requests",
+    "last_scan",
+    "missing_artifacts",
+    "run_history_gap",
+  ]) {
     if (!table(db, name)) continue;
     counts[name] = one<{ n: number }>(db, `SELECT count(*) AS n FROM ${name}`)!.n;
     db.exec(`ALTER TABLE ${name} RENAME TO legacy_v1_${name}`);
   }
-  const summary = { policyVersion: 2, archived: counts,
-    landed: rows<Landed>(db, "SELECT * FROM legacy_landed_ports ORDER BY pr,source") };
+  const summary = {
+    policyVersion: 2,
+    archived: counts,
+    landed: rows<Landed>(db, "SELECT * FROM legacy_landed_ports ORDER BY pr,source"),
+  };
   db.prepare("INSERT INTO legacy_v1_archive_meta VALUES (1,?)").run(JSON.stringify(summary));
 }
 
-export const openLedger = Effect.fn("Ledger.open")(function* (path: string, dry: boolean, migrate = false) {
+export const openLedger = Effect.fn("Ledger.open")(function* (
+  path: string,
+  dry: boolean,
+  migrate = false,
+) {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   if (dry) {
     if (yield* fs.exists(path)) {
       const source = yield* database(path, true);
       path = paths.join(yield* fs.makeTempDirectoryScoped(), "snapshot.sqlite");
-      yield* Effect.tryPromise({ try: () => NodeSqlite.backup(source, path), catch: () => failure("watch ledger snapshot failed") });
+      yield* Effect.tryPromise({
+        try: () => NodeSqlite.backup(source, path),
+        catch: () => failure("watch ledger snapshot failed"),
+      });
     } else path = ":memory:";
   } else yield* fs.makeDirectory(paths.dirname(path), { recursive: true, mode: 0o700 });
   const db = yield* database(path);
   const version = one<{ user_version: number }>(db, "PRAGMA user_version")!.user_version;
   if (version === 2) return db;
   if (version > 2) return yield* failure("unsupported watch ledger version");
-  if (!migrate && (version === 1 || ["candidate_issues", "candidates", "commits", "integration_ports"].some((name) => table(db, name)))) {
+  if (
+    !migrate &&
+    (version === 1 ||
+      ["candidate_issues", "candidates", "commits", "integration_ports"].some((name) =>
+        table(db, name),
+      ))
+  ) {
     return yield* failure("v1 ledger requires --migrate-v2");
   }
   const ports = migrate ? yield* landedPorts() : [];
@@ -144,7 +198,10 @@ export const openLedger = Effect.fn("Ledger.open")(function* (path: string, dry:
     `);
     // Sparse ports are not proof that the intervening fork range landed.
     for (const [index, repo] of forks.entries()) {
-      const pin = policy.repositories[repo as keyof typeof policy.repositories].initialCursors["refs/heads/main"];
+      const pin =
+        policy.repositories[repo as keyof typeof policy.repositories].initialCursors[
+          "refs/heads/main"
+        ];
       db.prepare("INSERT INTO fork_cursors VALUES (?,?,?,?,NULL)").run(repo, index + 1, pin, pin);
     }
   });
@@ -154,15 +211,21 @@ export const openLedger = Effect.fn("Ledger.open")(function* (path: string, dry:
 // Keep publisher exclusion independent of the short ingestion transactions.
 export const lockPublisher = Effect.fn("Ledger.lockPublisher")(function* (path: string) {
   const lock = yield* database(`${path}.publisher`);
-  yield* attempt(() => lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE"), "another integration is active");
+  yield* attempt(
+    () => lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE"),
+    "another integration is active",
+  );
 });
 
 // A direct jump to a later stable tag also satisfies callers of the skipped versions.
 export function waveDeferrals(db: Ledger, target: string) {
   const prefix = "deferred:needs-t3-";
-  return rows<{ candidate_id: string; payload_json: string; disposition: string }>(db,
-    "SELECT candidate_id,payload_json,disposition FROM fork_candidates WHERE disposition GLOB 'deferred:needs-t3-v*' ORDER BY rowid")
-    .filter((r) => r.disposition.slice(prefix.length).localeCompare(target, "en", { numeric: true }) <= 0);
+  return rows<{ candidate_id: string; payload_json: string; disposition: string }>(
+    db,
+    "SELECT candidate_id,payload_json,disposition FROM fork_candidates WHERE disposition GLOB 'deferred:needs-t3-v*' ORDER BY rowid",
+  ).filter(
+    (r) => r.disposition.slice(prefix.length).localeCompare(target, "en", { numeric: true }) <= 0,
+  );
 }
 
 function observeFork(db: Ledger, unit: Commit) {
@@ -174,27 +237,50 @@ function observeFork(db: Ledger, unit: Commit) {
     if (!existing) return true;
     for (const repo of [unit.repo, ...unit.also_seen_in]) {
       db.prepare(`UPDATE fork_candidates SET also_seen_in=json_insert(also_seen_in,'$[#]',?)
-        WHERE candidate_id=? AND repo<>? AND ? NOT IN (SELECT value FROM json_each(also_seen_in))`)
-        .run(repo, existing.candidate_id!, repo, repo);
+        WHERE candidate_id=? AND repo<>? AND ? NOT IN (SELECT value FROM json_each(also_seen_in))`).run(
+        repo,
+        existing.candidate_id!,
+        repo,
+        repo,
+      );
     }
     return false;
   });
   if (!members.length) return;
-  db.prepare(`INSERT INTO fork_candidates(candidate_id,repo,sha,payload_json,also_seen_in) VALUES (?,?,?,?,?)`)
-    .run(unit.candidateId, unit.repo, unit.sha, JSON.stringify({ ...unit, members }), JSON.stringify(unit.also_seen_in));
+  db.prepare(
+    `INSERT INTO fork_candidates(candidate_id,repo,sha,payload_json,also_seen_in) VALUES (?,?,?,?,?)`,
+  ).run(
+    unit.candidateId,
+    unit.repo,
+    unit.sha,
+    JSON.stringify({ ...unit, members }),
+    JSON.stringify(unit.also_seen_in),
+  );
   const member = db.prepare("INSERT INTO fork_members VALUES (?,?,?)");
   for (const m of members) member.run(m.sha, m.patchId, unit.candidateId);
 }
 
 function observeEvent(db: Ledger, event: FastEvent, at: string) {
-  const id = event.kind === "security_advisory" ? event.advisoryId :
-    event.kind === "ref_rewritten" ? `${event.repo}:${event.ref}:${event.newTip}` : event.sha;
+  const id =
+    event.kind === "security_advisory"
+      ? event.advisoryId
+      : event.kind === "ref_rewritten"
+        ? `${event.repo}:${event.ref}:${event.newTip}`
+        : event.sha;
   const key = `fast_lane:${event.kind}:${id}`;
-  if (event.kind === "signature" && one(db, "SELECT 1 FROM legacy_landed_ports WHERE source=?", event.sha)) return;
+  if (
+    event.kind === "signature" &&
+    one(db, "SELECT 1 FROM legacy_landed_ports WHERE source=?", event.sha)
+  )
+    return;
   db.prepare(`INSERT INTO fast_lane_events(event_key,kind,payload_json,updated_at) VALUES (?,?,?,?)
     ON CONFLICT(event_key) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at,acknowledged=0
-    WHERE excluded.kind='security_advisory' AND excluded.updated_at>fast_lane_events.updated_at`)
-    .run(key, event.kind, JSON.stringify(event), event.kind === "security_advisory" ? event.updatedAt : at);
+    WHERE excluded.kind='security_advisory' AND excluded.updated_at>fast_lane_events.updated_at`).run(
+    key,
+    event.kind,
+    JSON.stringify(event),
+    event.kind === "security_advisory" ? event.updatedAt : at,
+  );
 }
 
 function updateEvidence(db: Ledger, manifest: Manifest) {
@@ -203,25 +289,38 @@ function updateEvidence(db: Ledger, manifest: Manifest) {
     else observeEvent(db, candidate, manifest.generatedAt);
   }
   for (const ref of manifest.references) {
-    db.prepare("INSERT OR IGNORE INTO wave_references VALUES (?,?)").run(ref.merge, JSON.stringify(ref));
+    db.prepare("INSERT OR IGNORE INTO wave_references VALUES (?,?)").run(
+      ref.merge,
+      JSON.stringify(ref),
+    );
   }
-  const current = db.prepare(`INSERT INTO last_scan VALUES (1,?,?,?)
+  const current = db
+    .prepare(`INSERT INTO last_scan VALUES (1,?,?,?)
     ON CONFLICT(singleton) DO UPDATE SET watermark=excluded.watermark,canicode_head=excluded.canicode_head,
     commits_behind_main=excluded.commits_behind_main WHERE excluded.watermark>=last_scan.watermark`)
     .run(manifest.generatedAt, manifest.canicodeHead, manifest.commitsBehindMain);
   if (!current.changes) return "backfilled fork evidence";
   for (const repo of forks) {
     const main = manifest.refCursors[repo]?.["refs/heads/main"];
-    if (main && main.status !== "deleted") db.prepare("UPDATE fork_cursors SET observed_tip=? WHERE repo=?").run(main.tip, repo);
+    if (main && main.status !== "deleted")
+      db.prepare("UPDATE fork_cursors SET observed_tip=? WHERE repo=?").run(main.tip, repo);
   }
   const wave = manifest.wave;
   if (!wave) db.exec("DELETE FROM waves WHERE state='pending'");
-  if (wave && !one(db, "SELECT 1 FROM waves WHERE state='merged' AND target_tag=?", wave.targetTag)) {
+  if (
+    wave &&
+    !one(db, "SELECT 1 FROM waves WHERE state='merged' AND target_tag=?", wave.targetTag)
+  ) {
     db.prepare("DELETE FROM waves WHERE state='pending' AND target_tag<>?").run(wave.targetTag);
     db.prepare(`INSERT INTO waves(branch,base_tag,base_commit,target_tag,target_commit) VALUES (?,?,?,?,?)
       ON CONFLICT(target_tag) DO UPDATE SET target_commit=excluded.target_commit,base_tag=excluded.base_tag,
-      base_commit=excluded.base_commit WHERE waves.state='pending'`)
-      .run(`sync/t3code-${wave.targetTag}`, wave.baseTag, wave.baseCommit, wave.targetTag, wave.targetCommit);
+      base_commit=excluded.base_commit WHERE waves.state='pending'`).run(
+      `sync/t3code-${wave.targetTag}`,
+      wave.baseTag,
+      wave.baseCommit,
+      wave.targetTag,
+      wave.targetCommit,
+    );
   }
   return `ingest ${manifest.candidates.length} observations`;
 }
@@ -246,14 +345,30 @@ export const ingest = Effect.fn("Ledger.ingest")(function* (db: Ledger, scan: Sc
     const { key, manifest, hosted, recover } = scan;
     if (recover) {
       const removed = db.prepare("DELETE FROM missing_artifacts WHERE artifact_key=?").run(recover);
-      if (!removed.changes && !one(db, "SELECT 1 FROM recovered_artifacts WHERE artifact_key=? AND manifest_key=?", recover, key)) {
+      if (
+        !removed.changes &&
+        !one(
+          db,
+          "SELECT 1 FROM recovered_artifacts WHERE artifact_key=? AND manifest_key=?",
+          recover,
+          key,
+        )
+      ) {
         throw failure("recovery key must identify an outstanding artifact or attempt");
       }
     }
-    const receipt = (id: string) => db.prepare("INSERT OR IGNORE INTO ingested_runs VALUES (?,?,?,?,?,?,?)").run(
-      id, hosted?.run ?? null, hosted?.attempt ?? null, hosted?.created ?? null,
-      manifest?.generatedAt ?? hosted!.created, hosted?.head ?? null, now,
-    );
+    const receipt = (id: string) =>
+      db
+        .prepare("INSERT OR IGNORE INTO ingested_runs VALUES (?,?,?,?,?,?,?)")
+        .run(
+          id,
+          hosted?.run ?? null,
+          hosted?.attempt ?? null,
+          hosted?.created ?? null,
+          manifest?.generatedAt ?? hosted!.created,
+          hosted?.head ?? null,
+          now,
+        );
     if (receipt(key).changes && manifest) summary = `${updateEvidence(db, manifest)} from ${key}`;
     if (hosted) db.prepare("DELETE FROM missing_artifacts WHERE artifact_key=?").run(key);
     if (hosted?.complete) {
