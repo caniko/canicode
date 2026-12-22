@@ -1,6 +1,9 @@
 {
   "schemaVersion": 1,
-  "policyVersion": 1,
+  "policyVersion": 2,
+  "forkSyncCadenceDays": 4,
+  "waveTargetPolicy": "latest-stable-tag",
+  "collectionOrder": ["MiaAI-Lab/m3code", "zt-hky/k-code", "shuv1337/s2code", "pingdotgg/t3code"],
   "canicodeBaseline": {
     "upstreamTag": "v0.1.14",
     "upstreamCommit": "c0eed7328db2609e5a535be704e90638aef1c111",
@@ -8,6 +11,10 @@
   },
   "repositories": {
     "pingdotgg/t3code": {
+      "order": 4,
+      "mode": "stable-tags-and-ghsa",
+      "emitMainCommits": false,
+      "fetchMainForExclusionAndMetrics": true,
       "url": "https://github.com/pingdotgg/t3code.git",
       "defaultBranch": "main",
       "track": "upstream",
@@ -17,34 +24,51 @@
       "initialCursors": { "refs/heads/main": "c0eed7328db2609e5a535be704e90638aef1c111" }
     },
     "shuv1337/s2code": {
+      "order": 3,
+      "excludeUpstreamMain": true,
+      "excludeCanicodeMain": true,
+      "grouping": "first-parent-pr",
+      "excludeMergeBranches": ["sync/upstream-*"],
       "url": "https://github.com/shuv1337/s2code.git",
       "defaultBranch": "main",
       "track": "foundation",
       "watchGhsa": true,
       "watchStableTags": false,
-      "watchedBranchPatterns": ["main", "fix/desktop-*", "chore/npm-launcher-*"],
+      "watchedBranchPatterns": ["main"],
       "initialCursors": { "refs/heads/main": "07f100a40db03faf381d68427fb757b922be4b72" }
     },
     "zt-hky/k-code": {
+      "order": 2,
+      "excludeUpstreamMain": true,
+      "excludeCanicodeMain": true,
       "url": "https://github.com/zt-hky/k-code.git",
       "defaultBranch": "main",
       "track": "omp-ux",
       "watchGhsa": true,
       "watchStableTags": false,
-      "watchedBranchPatterns": ["main", "omp-*", "feat/omp-*", "fix/*"],
+      "watchedBranchPatterns": ["main", "omp-*", "feat/omp-*"],
       "initialCursors": { "refs/heads/main": "6f8e65aabe9b04aa3ba354dd9b6f0b1cf648d302" }
     },
     "MiaAI-Lab/m3code": {
+      "order": 1,
+      "excludeUpstreamMain": true,
+      "excludeCanicodeMain": true,
       "url": "https://github.com/MiaAI-Lab/m3code.git",
       "defaultBranch": "main",
       "track": "android-omp-audit",
       "watchGhsa": true,
-      "watchStableTags": false,
+      "watchStableTags": true,
+      "watchAllTags": true,
       "watchedBranchPatterns": ["main", "fix/omp-*", "feat/mobile-*"],
       "initialCursors": { "refs/heads/main": "b04a1049af3a1d33ac37f7da6d01d90894575278" }
     }
   },
   "hunkExclusions": [
+    {
+      "id": "deferred-ios",
+      "reason": "Defer iOS-only work until it has a maintainer.",
+      "pathGlobs": ["**/ios/**", "**/*.ios.*"]
+    },
     {
       "id": "m3-local-inference-gateway",
       "reason": "Canicode does not port the M3 local-inference gateway.",
@@ -109,32 +133,16 @@
     }
   ],
   "classificationRules": {
-    "p0PathRules": [
-      "**/auth/**",
-      "**/*Auth*",
-      "**/*[dD][pP][oO][pP]*",
-      "apps/server/src/persistence/**",
-      "**/*[sS][qQ][lL]ite*",
-      "packages/contracts/**",
-      "packages/provider-ohmypi/**",
-      "packages/provider-acp/**",
-      "apps/server/src/orchestration-v2/Adapters/Omp*",
-      "apps/server/src/localDesktopAttach*",
-      "apps/desktop/src/backend/DesktopLocalServerAttach*",
-      "apps/mobile/app.config*",
-      ".github/workflows/mobile-android-apk*",
-      "packages/shared/src/productHome*",
-      "packages/shared/src/productIdentity*",
-      "packages/shared/src/cliRelease*"
-    ],
-    "p0SubjectPatterns": [
-      "\\b(?:security|cve|ghsa)\\b",
-      "\\b(?:data[- ]loss|(?:data[- ])?corrupt(?:ion|ed|s)?)\\b",
-      "\\b(?:crash(?:es|ed|ing)?|hang(?:s|ing)?|deadlock(?:s|ed|ing)?)\\b",
-      "\\b(?:auth(?:entication|orization)?|dpop|tokens?)\\b",
-      "\\bsub[- ]?agents?\\b|\\btask[- ]cards?\\b",
-      "\\b(?:signing|apks?)\\b"
-    ],
+    "fastLaneP0": {
+      "kinds": ["security_advisory", "ref_rewritten"],
+      "subjectPatterns": [
+        "\\bCVE-\\d{4}-\\d{4,}\\b",
+        "\\b(?:auth(?:entication|orization)?|DPoP)[ -]bypass\\b",
+        "\\b(?:bypass(?:es|ed|ing)?)[ -](?:auth(?:entication|orization)?|DPoP)\\b",
+        "\\b(?:secrets?[ -]leak(?:s|age|ed|ing)?|leak(?:s|ed|ing)?[ -]secrets?)\\b",
+        "\\bSQLite[ -](?:database[ -])?corruption\\b"
+      ]
+    },
     "securityMandatoryPathGlobs": [
       "**/auth/**",
       "**/*Auth*",

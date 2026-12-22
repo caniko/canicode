@@ -54,6 +54,10 @@ function fixture() {
     const config: WatchConfig = {
       schemaVersion: 1,
       policyVersion: policy.policyVersion,
+      collectionOrder: [forkId, upstreamId],
+      canicodeUrl: upstream,
+      forkSyncCadenceDays: 4,
+      waveTargetPolicy: "latest-stable-tag",
       canicodeBaseline: { ...policy.canicodeBaseline, upstreamCommit: base },
       hunkExclusions: policy.hunkExclusions,
       classificationRules: policy.classificationRules,
@@ -63,6 +67,7 @@ function fixture() {
           track: "upstream",
           url: upstream,
           initialCursors: { [main]: base },
+          order: 2,
         },
         [forkId]: {
           ...policy.repositories[forkId],
@@ -100,18 +105,9 @@ it("uses the prior fork tip even after upstream takes the fix, and deduplicates 
     noNetwork: true,
   });
   assert.deepEqual(result.errors, []);
-  const matching = result.candidates.filter((candidate) => candidate.repo === forkId);
-  assert.lengthOf(matching, 1);
-  assert.include(matching[0], {
-    candidateId: `v1:${forkId}:commit:${fix}`,
-    inUpstreamMain: true,
-    inCanicodeStable: false,
-    severity: "P0",
-  });
-  assert.deepEqual(matching[0]?.kind === "commit" && matching[0].refs, [
-    "refs/heads/fix/omp-task-cards",
-    main,
-  ]);
+  assert.isEmpty(result.candidates);
+  assert.equal(result.refCursors[forkId]?.[main]?.tip, fix);
+  assert.equal(result.refCursors[forkId]?.["refs/heads/fix/omp-task-cards"]?.tip, fix);
 });
 
 it("surfaces the combined resolution on an upstream-sync merge", async () => {
@@ -128,12 +124,11 @@ it("surfaces the combined resolution on an upstream-sync merge", async () => {
     noNetwork: true,
   });
   assert.deepEqual(result.errors, []);
-  const candidate = result.candidates.find((row) => row.kind === "commit" && row.sha === merge);
-  assert.deepInclude(candidate, {
-    isMergeCommit: true,
-    hasMergeConflictHunks: true,
-    relevantPaths: [lifecyclePath],
-    severity: "P0",
+  assert.deepInclude(result.references, {
+    repo: forkId,
+    merge,
+    commits: [],
+    paths: [lifecyclePath],
   });
 });
 
@@ -149,15 +144,10 @@ it("does not mistake disjoint auth changes for a merge resolution", async () => 
   const merge = git(f.fork, "rev-parse", "HEAD");
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
-  assert.deepInclude(
-    result.candidates.find(
-      (row) => row.repo === forkId && row.kind === "commit" && row.sha === merge,
-    ),
-    { isMergeCommit: true, hasMergeConflictHunks: false, relevantPaths: [], severity: "P1" },
-  );
+  assert.isFalse(result.references.some((r) => r.merge === merge));
 });
 
-it("classifies mixed commits from relevant paths and demotes fully excluded commits", async () => {
+it("classifies mixed commits from relevant paths and drops fully excluded commits", async () => {
   using f = fixture();
   const mixed = commit(f.fork, "miscellaneous changes", {
     [gatewayPath]: "excluded",
@@ -175,7 +165,9 @@ it("classifies mixed commits from relevant paths and demotes fully excluded comm
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
   assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === mixed),
+    result.candidates
+      .flatMap((c) => (c.kind === "commit" ? c.members : []))
+      .find((m) => m.sha === mixed),
     {
       severity: "P1",
       relevantPaths: ["README.md"],
@@ -183,17 +175,11 @@ it("classifies mixed commits from relevant paths and demotes fully excluded comm
       securityReviewRequired: false,
     },
   );
+  assert.isFalse(result.candidates.some((c) => c.kind === "commit" && c.sha === excluded));
   assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === excluded),
-    {
-      severity: "P2",
-      policyVersion: 1,
-      relevantPaths: [],
-      exclusionRules: ["hosted-relay", "m3-local-inference-gateway"],
-    },
-  );
-  assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === watchDirectory),
+    result.candidates
+      .flatMap((c) => (c.kind === "commit" ? c.members : []))
+      .find((m) => m.sha === watchDirectory),
     { relevantPaths: [replacements], excludedPaths: ["apps/server/src/watch/pairing.ts"] },
   );
 });
@@ -241,45 +227,29 @@ it("excludes gateway-only shared-file hunks but keeps adjacent, replacement, or 
   });
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
+  const members = result.candidates.flatMap((c) => (c.kind === "commit" ? c.members : []));
+  assert.isFalse(members.some((m) => m.sha === gatewayOnly || m.sha === httpGateway));
   assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === gatewayOnly),
-    {
-      severity: "P2",
-      relevantPaths: [],
-      excludedPaths: [server],
-      exclusionRules: ["m3-local-inference-gateway"],
-    },
-  );
-  assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === adjacentMixed),
+    members.find((m) => m.sha === adjacentMixed),
     { severity: "P1", relevantPaths: [server], excludedPaths: [] },
   );
   assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === httpGateway),
-    {
-      severity: "P2",
-      relevantPaths: [],
-      excludedPaths: [http],
-      exclusionRules: ["m3-local-inference-gateway"],
-    },
-  );
-  assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === operatorFlip),
+    members.find((m) => m.sha === operatorFlip),
     { severity: "P1", relevantPaths: [http], excludedPaths: [] },
   );
   assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === rpcReplacement),
+    members.find((m) => m.sha === rpcReplacement),
     {
-      severity: "P0",
+      severity: "P1",
       relevantPaths: [rpc],
       excludedPaths: [],
       securityReviewRequired: true,
     },
   );
   assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === rpcEmptyReplacement),
+    members.find((m) => m.sha === rpcEmptyReplacement),
     {
-      severity: "P0",
+      severity: "P1",
       relevantPaths: [rpc],
       excludedPaths: [],
       securityReviewRequired: true,
@@ -295,16 +265,8 @@ it("suppresses nightly tag events without suppressing their commits, and emits a
   git(f.fork, "tag", "v0.1.16");
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(
-    result.candidates.map((row) => row.kind),
-    ["commit", "release_tag"],
-  );
-  assert.include(result.candidates[1], {
-    tag: "v0.1.15",
-    sha,
-    severity: "P1",
-    platformReviewRequired: true,
-  });
+  assert.isEmpty(result.candidates);
+  assert.include(result.wave, { targetTag: "v0.1.15", targetCommit: sha });
   assert.notProperty(result.refCursors[upstreamId], "refs/tags/v0.1.15-nightly.1");
 });
 
@@ -396,7 +358,7 @@ it("emits new and updated public advisories on unchanged Git refs, without expos
   assert.lengthOf(second.candidates, 1);
   const changed = second.candidates[0];
   assert.include(changed, {
-    candidateId: `v1:${forkId}:security_advisory:${advisoryId}`,
+    candidateId: `v2:${forkId}:security_advisory:${advisoryId}`,
     kind: "security_advisory",
     updatedAt: secondUpdate,
     severity: "P0",
@@ -510,14 +472,5 @@ it("retains binary merge conflict resolutions as relevant paths", async () => {
   const merge = writeBin(f.fork, [0x00, 0x05, 0x06], "resolve binary merge");
   const result = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
   assert.deepEqual(result.errors, []);
-  assert.deepInclude(
-    result.candidates.find((row) => row.kind === "commit" && row.sha === merge),
-    {
-      isMergeCommit: true,
-      hasMergeConflictHunks: true,
-      relevantPaths: [binPath],
-      severity: "P0",
-      securityReviewRequired: true,
-    },
-  );
+  assert.deepInclude(result.references, { repo: forkId, merge, commits: [], paths: [binPath] });
 });

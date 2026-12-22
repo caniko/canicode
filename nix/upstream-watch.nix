@@ -17,7 +17,7 @@
       nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [unzip];
       buildPhase = ''
         runHook preBuild
-        scripts/node_modules/.bin/esbuild scripts/upstream/{watch,review}.ts \
+        scripts/node_modules/.bin/esbuild scripts/upstream/{watch,review,wave-preflight}.ts \
           --bundle --platform=node --format=esm --splitting --outdir=dist \
           --out-extension:.js=.mjs \
           --banner:js='import {createRequire as makeRequire} from "node:module"; const require = makeRequire(import.meta.url);'
@@ -29,6 +29,7 @@
         node_modules/.bin/vp test run scripts/upstream/ --maxWorkers=2
         node dist/watch.mjs --help | grep -q -- --recover
         node dist/review.mjs --help | grep -q -- --routine
+        node dist/wave-preflight.mjs --help | grep -q -- --base-tag
         runHook postCheck
       '';
       installPhase = ''
@@ -54,4 +55,7 @@ in
     environment)}
     makeWrapper ${lib.getExe nodejs} "$out/bin/canicode-upstream-review" \
       --add-flags "${scripts}/review.mjs"
+    makeWrapper ${lib.getExe nodejs} "$out/bin/canicode-wave-preflight" \
+      --add-flags "${scripts}/wave-preflight.mjs" \
+      --prefix PATH : ${lib.makeBinPath [git]}
   ''
