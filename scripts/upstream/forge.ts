@@ -1,6 +1,5 @@
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import type { Files, Port, Published } from "./ports.ts";
 import { attempt, ensure, gh, github, pages, repo, root } from "./runtime.ts";
 
 export const url = `https://github.com/${repo}`;
@@ -28,50 +27,22 @@ export interface Pull {
 export interface GitCommit {
   parents: { sha: string }[]; tree: { sha: string }; verification: { verified: boolean }; message: string;
 }
-interface Ref { ref: string; object: { sha: string } }
-interface Publication { data: { createCommitOnBranch: { commit: { oid: string } } } }
-export const publish = Effect.fn("Forge.publish")(function* (port: Port, files: Files) {
-  const { branch, base } = port;
-  const source = port.candidates[0]!;
-  const name = source.split(":")[1]!;
-  const short = port.source.slice(0, 12);
-  const title = `fix(upstream): port ${name} ${short}`;
-  const ref = `refs/heads/${branch}`;
-  const refs = yield* github<Ref[]>(`${root}/git/matching-refs/heads/${branch}`);
-  if (!refs.length) {
-    yield* ensure(!port.head, "published branch disappeared");
-    refs.push(yield* github<Ref>(`${root}/git/refs`, { ref, sha: base }));
-  }
-  yield* ensure(refs.length === 1 && refs[0]!.ref === ref, "unexpected port reference");
-  let head = refs[0]!.object.sha;
-  if (head === base) {
-    yield* ensure(!port.head, "published branch rewound");
-    const result = yield* github<Publication>("graphql", {
-      query: `mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }`,
-      variables: { input: { branch: { repositoryNameWithOwner: repo, branchName: branch }, expectedHeadOid: base,
-        fileChanges: files, message: { headline: title, body: `Upstream: ${source}` } } },
-    });
-    head = result.data.createCommitOnBranch.commit.oid;
-  }
-  yield* ensure(!port.head || port.head === head, "published branch moved");
+export const publish = Effect.fn("Forge.publish")(function* (branch: string, head: string, base: string) {
   const commit = yield* github<GitCommit>(`${root}/git/commits/${head}`);
-  yield* ensure(commit.parents.length === 1 && commit.parents[0]!.sha === base && commit.tree.sha === port.tree &&
-    commit.verification.verified === true && commit.message.trimEnd().split("\n").at(-1) === `Upstream: ${source}`,
-  "published commit does not match signed port");
+  yield* ensure(commit.verification.verified === true, "unsigned consolidated branch");
   const pulls = yield* pages<Pull>(`${root}/pulls?state=all&head=caniko:${branch}`);
   if (!pulls.length) {
-    const ids = port.candidates.map((id) => `- \`${id}\``).join("\n");
-    const body = `Port [${name} ${short}](https://github.com/${name}/commit/${port.source}) onto \`${base}\` without merging the upstream branch.\n\n${ids}\n\n` +
-      "The integration job verified the three-way result against the signed commit tree. Hosted CI, Codex and Paperclip approval must pass before merge.";
+    const title = `Sync ${branch.slice("sync/".length)}`;
+    const body = `Consolidated upstream changes based on ${base}. Merge requires hosted guardrails, Codex, exact-head Engineering approval and any required SEC/CAN clearances.`;
     pulls.push(yield* github<Pull>(`${root}/pulls`, { head: branch, base: "main", title, body }));
   }
   yield* ensure(pulls.length === 1, "ambiguous integration PR");
-  return { head, pull: pulls[0]! };
+  return pulls[0]!;
 });
-export const verifyPull = Effect.fn("Forge.verifyPull")(function* (port: Published, pull: Pull, allowCorrection = false) {
+export const verifyPull = Effect.fn("Forge.verifyPull")(function* (port: {branch: string; head: string; pr: number}, pull: Pull) {
   yield* ensure(pull.head.repo.full_name === repo && pull.base.repo.full_name === repo && pull.head.ref === port.branch &&
     pull.base.ref === "main" && pull.number === port.pr && pull.user.login === "caniko", "PR identity changed");
-  yield* ensure(allowCorrection || pull.head.sha === port.head, "PR head changed");
+  yield* ensure(pull.head.sha === port.head, "PR head changed");
 });
 
 interface Comment { user: { login: string }; body: string; commit_id?: string }

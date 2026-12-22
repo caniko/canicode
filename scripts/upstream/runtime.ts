@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Existing receipts require SHA-256 and RFC 4122 UUIDv5 hashes, including inside SQLite transactions.
+// @effect-diagnostics nodeBuiltinImport:off -- Existing receipts require synchronous SHA-256 inside SQLite transactions.
 import * as NodeCrypto from "node:crypto";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -10,14 +10,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 export const repo = "caniko/canicode";
 export const root = `repos/${repo}`;
 export const sha256 = (value: string | Uint8Array) => NodeCrypto.createHash("sha256").update(value).digest("hex");
-
-export function requestId(name: string) {
-  const hash = NodeCrypto.createHash("sha1").update("6ba7b8119dad11d180b400c04fd430c8", "hex").update(name).digest();
-  hash[6] = (hash[6]! & 15) | 80;
-  hash[8] = (hash[8]! & 63) | 128;
-  const hex = hash.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
 
 export class WatchError extends Schema.TaggedError<WatchError, { readonly brand: unique symbol }>()("WatchError", { message: Schema.String }) {}
 export const isWatchError = Schema.is(WatchError);
@@ -37,7 +29,6 @@ interface Options {
   env?: Record<string, string> | undefined;
   limit?: number;
   input?: string;
-  allowConflict?: boolean;
 }
 
 export const bounded = Effect.fn("Upstream.bounded")(function* <E, R>(stream: Stream.Stream<Uint8Array, E, R>, limit: number) {
@@ -60,7 +51,7 @@ export const execute = Effect.fn("Upstream.execute")(function* (exe: string, arg
   }));
   const output = yield* bounded(child.stdout, options.limit ?? 128 * 1024 * 1024);
   const status = Number(yield* child.exitCode);
-  yield* ensure(status === 0 || (options.allowConflict && status === 1), `${exe} exited with status ${status}`);
+  yield* ensure(status === 0, `${exe} exited with status ${status}`);
   return { output, status };
 }, Effect.scoped, Effect.timeout("120 seconds"), Effect.mapError((cause) =>
   isWatchError(cause) ? cause : failure("upstream command failed or timed out")));

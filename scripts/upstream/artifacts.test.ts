@@ -64,6 +64,17 @@ it("does not consume incomplete or foreign runs", () => testCase((f) => Effect.g
   state.runs = [{ ...workflow(1), conclusion: "failure" }];
   assert.match((yield* Effect.flip(tick(f.db))).message, /no successful/);
 })));
+it("receipts retained v1 archives without reopening their candidates or advancing the scan", () => testCase((f) => Effect.gen(function* () {
+  const state = hosting(f);
+  state.listings.set(1, [artifact(10)]);
+  state.archives.set(10, yield* zip(JSON.stringify({ ...manifest([candidate()]), policyVersion: 1 })));
+  yield* tick(f.db);
+  yield* tick(f.db);
+  assert.deepEqual(state.downloads, [10]);
+  assert.deepEqual(receipts(f.db), ["1:1", "1:1:10"]);
+  assert.isUndefined(one(f.db, "SELECT 1 FROM last_scan"));
+  assert.isUndefined(one(f.db, "SELECT 1 FROM fork_candidates"));
+})));
 it("recovers an earlier successful attempt after a failed rerun, matching legacy archives by window", () => testCase((f) => Effect.gen(function* () {
   const state = hosting(f);
   state.runs = [{ ...workflow(1), run_attempt: 2, conclusion: "failure" }, { ...workflow(2), event: "workflow_dispatch" }];
@@ -133,7 +144,7 @@ it("reconciles exactly the attested expired artifact and accepts only identical 
   yield* Effect.flip(tick(f.db));
   assert.deepEqual(gaps(f.db), ["1:1:11"]);
   assert.deepEqual(receipts(f.db), []);
-  assert.deepEqual(rows(f.db, "SELECT sha FROM candidates"), [{ sha: candidate().sha }]);
+  assert.deepEqual(rows(f.db, "SELECT sha FROM fork_candidates"), [{ sha: candidate().sha }]);
   yield* save(f.db, [], later, "1:1:11");
   yield* tick(f.db);
   assert.deepEqual(gaps(f.db), []);
@@ -182,7 +193,7 @@ it("drains valid siblings and later scans despite corrupt ZIPs and malformed opt
   state.runs.push(workflow(2));
   state.listings.set(1, [artifact(10), artifact(11), artifact(12)]).set(2, [artifact(20)]);
   state.archives.set(10, Buffer.from("bad")).set(11, yield* scan(1)).set(20, yield* scan(2));
-  state.archives.set(12, yield* zip(JSON.stringify(manifest([{ ...candidate(), patchIdHint: {} }]))));
+  state.archives.set(12, yield* zip(JSON.stringify(manifest([{ ...candidate(), members: [{}] }]))));
   yield* Effect.flip(tick(f.db));
   assert.deepEqual(receipts(f.db), ["1:1:11", "2:1", "2:1:20"]);
   assert.deepEqual(gaps(f.db), ["1:1:10", "1:1:12"]);
@@ -197,8 +208,7 @@ it("blocks a cached cycle from discovery through listing failure and download re
   state.archives.set(10, yield* scan(1)).set(30, yield* scan(3));
   yield* tick(f.db);
   const base = yield* preparePolicy(f);
-  const check = () => inventory(f.db, base, true, Date.UTC(2027, 0, 1, 6));
-  f.db.prepare("INSERT INTO integration_cycles VALUES (5,?)").run(when);
+  const check = () => inventory(f.db, base, Date.parse(later));
   assert.equal((yield* check()).cutoff, when);
   state.runs.unshift(workflow(3), workflow(2));
   state.failListing = true;
@@ -223,8 +233,7 @@ it("blocks a cached integration cycle on failed middle downloads and history gap
   yield* Effect.flip(tick(f.db));
   assert.deepEqual(gaps(f.db), ["2:1:20"]);
   const base = yield* preparePolicy(f);
-  const check = (hour: number) => inventory(f.db, base, true, Date.UTC(2027, 0, 1, hour));
-  f.db.prepare("INSERT INTO integration_cycles VALUES (5,?),(6,?)").run(when, later);
+  const check = (hour: number) => inventory(f.db, base, Date.UTC(2026, 11, 2, hour));
   assert.match((yield* Effect.flip(check(6))).message, /missing scan artifacts/);
   state.listings.set(2, []);
   yield* tick(f.db);
@@ -235,7 +244,7 @@ it("blocks a cached integration cycle on failed middle downloads and history gap
   assert.deepEqual(gaps(f.db), []);
   assert.deepEqual(state.downloads, [10, 20, 30, 20]);
   assert.equal((yield* check(6)).cutoff, when);
-  assert.equal((yield* check(7)).cutoff, later);
+  assert.equal((yield* check(7)).cutoff, when);
   f.db.exec("INSERT INTO run_history_gap VALUES (1,NULL)");
   assert.match((yield* Effect.flip(check(7))).message, /incomplete scan history/);
 })));

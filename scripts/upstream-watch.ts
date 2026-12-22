@@ -5,8 +5,17 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import * as NodeStreamPromises from "node:stream/promises";
 
 type Repository = {
+  order: number;
+  watchAllTags?: boolean;
+  excludeUpstreamMain?: boolean;
+  excludeCanicodeMain?: boolean;
+  grouping?: string;
+  excludeMergeBranches?: string[];
+  emitMainCommits?: boolean;
+  fetchMainForExclusionAndMetrics?: boolean;
   url: string;
   defaultBranch: string;
   track: "upstream" | "foundation" | "omp-ux" | "android-omp-audit";
@@ -24,12 +33,15 @@ type Exclusion = { id: string; reason: string; pathGlobs: string[] } & (
 export type WatchConfig = {
   schemaVersion: 1;
   policyVersion: number;
+  collectionOrder: string[];
+  forkSyncCadenceDays: number;
+  waveTargetPolicy: string;
+  canicodeUrl?: string;
   canicodeBaseline: { upstreamTag: string; upstreamCommit: string; effectVersion: string };
   repositories: Record<string, Repository>;
   hunkExclusions: Exclusion[];
   classificationRules: {
-    p0PathRules: string[];
-    p0SubjectPatterns: string[];
+    fastLaneP0: { kinds: string[]; subjectPatterns: string[] };
     securityMandatoryPathGlobs: string[];
     platformCoordinationPathGlobs: string[];
   };
@@ -51,17 +63,19 @@ type CommitClassification = {
   platformReviewRequired: boolean;
 };
 
+type Member = { sha: string; patchId: string; title: string; refs: string[] } & CommitClassification;
+type ForkUnit = {
+  kind: "commit";
+  sha: string;
+  title: string;
+  repo: string;
+  candidateId: string;
+  policyVersion: number;
+  members: Member[];
+  also_seen_in: string[];
+};
 type CandidateDetails =
-  | ({
-      kind: "commit";
-      sha: string;
-      refs: string[];
-      inUpstreamMain: boolean;
-      inCanicodeStable: boolean;
-      isMergeCommit: boolean;
-      hasMergeConflictHunks: boolean;
-    } & CommitClassification)
-  | { kind: "release_tag"; tag: string; sha: string; severity: "P1"; platformReviewRequired: true }
+  | { kind: "signature"; sha: string; severity: "P0" }
   | {
       kind: "security_advisory";
       advisoryId: string;
@@ -85,7 +99,11 @@ type WatchManifest = Cursors & {
   canicodeBaseline: WatchConfig["canicodeBaseline"];
   scanComplete: boolean;
   errors: ScanError[];
-  candidates: Candidate[];
+  canicodeHead: string;
+  commitsBehindMain: number;
+  wave: { baseTag: string; baseCommit: string; targetTag: string; targetCommit: string } | null;
+  references: { repo: string; merge: string; commits: string[]; paths: string[] }[];
+  candidates: (ForkUnit | Candidate)[];
 };
 
 type Advisory = { id: string; title: string; updatedAt: string };
@@ -97,10 +115,6 @@ const apiOrigin = "https://api.github.com";
 const heads = "refs/heads/";
 const tags = "refs/tags/";
 const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
-
-export function buildCandidateId(repo: string, kind: CandidateDetails["kind"], key: string) {
-  return `v1:${repo}:${kind}:${key}`;
-}
 
 export function sanitizeTitle(title: string) {
   return title
@@ -193,12 +207,16 @@ export function classifyCommit(
   const platformReviewRequired = slices.relevantPaths.some((path) =>
     matchesAny(path, rules.platformCoordinationPathGlobs),
   );
-  const p0 =
-    securityReviewRequired ||
-    slices.relevantPaths.some((path) => matchesAny(path, rules.p0PathRules)) ||
-    rules.p0SubjectPatterns.some((pattern) => new RegExp(pattern, "i").test(title));
+  const p0 = emergency(config, title);
   const severity = excluded ? "P2" : p0 ? "P0" : "P1";
   return { ...slices, severity, securityReviewRequired, platformReviewRequired };
+}
+
+function emergency(config: WatchConfig, title: string) {
+  for (const pattern of config.classificationRules.fastLaneP0.subjectPatterns) {
+    const match = new RegExp(pattern, "i").exec(title);
+    if (match) return match[0];
+  }
 }
 
 export function reconcileRefCursor(
@@ -419,12 +437,14 @@ function fetchRefs(mirror: string, url: string, noNetwork: boolean, specs: strin
 }
 
 function captureRefs(mirror: string, repo: string, policy: Repository, noNetwork: boolean) {
-  const prefix = `refs/watch/${repo}/`;
-  const branchSpec = `+${heads}*:${prefix}heads/*`;
+  const prefix = `refs/canicode-watch/${repo.split("/")[1]}/`;
+  const branches = policy.watchedBranchPatterns.map((pattern) =>
+    `+${heads}${pattern}:${prefix}${pattern}`,
+  );
   const tagSpec = `+${tags}*:${prefix}tags/*`;
   if (!noNetwork || localUrl(policy.url)) {
     fetchRefs(mirror, policy.url, noNetwork, [
-      branchSpec,
+      ...branches,
       ...(policy.watchStableTags ? [tagSpec] : []),
     ]);
   }
@@ -438,11 +458,12 @@ function captureRefs(mirror: string, repo: string, policy: Repository, noNetwork
     throw new ScanFailure("no cached Git refs for offline scan");
   for (const line of snapshot ? snapshot.split("\n") : []) {
     const [cachedRef = "", tip = ""] = line.split("\0");
-    const ref = `refs/${cachedRef.slice(prefix.length)}`;
+    const name = cachedRef.slice(prefix.length);
+    const ref = name.startsWith("tags/") ? `refs/${name}` : heads + name;
     if (
       (ref.startsWith(heads) &&
         matchesAny(ref.slice(heads.length), policy.watchedBranchPatterns)) ||
-      (ref.startsWith(tags) && policy.watchStableTags && stableTag.test(ref.slice(tags.length)))
+      (ref.startsWith(tags) && (policy.watchAllTags || (policy.watchStableTags && stableTag.test(ref.slice(tags.length)))))
     )
       refs.set(ref, tip);
   }
@@ -528,6 +549,81 @@ function reportError(error: unknown) {
     : "invalid watch input or unexpected scan failure";
 }
 
+const origin = "refs/remotes/origin/main";
+const upstreamMain = "refs/canicode-watch/t3code/main";
+const excludedTips = ["--not", upstreamMain, origin];
+
+// Stream patches, not the combined diff of two complete main histories, through memory.
+async function patches(dir: string, revisions: string[], input?: string) {
+  const spawn = (...args: string[]) =>
+    NodeChildProcess.spawn("git", args, { cwd: dir, env: gitEnv, timeout: 600_000, stdio: "pipe" });
+  const log = spawn("log", "--no-merges", "--no-renames", "--no-ext-diff", "--no-textconv",
+    "--full-index", "--no-color", "--format=commit %H", "-p", ...revisions);
+  const ids = spawn("patch-id", "--stable");
+  const complete = (child: typeof log) => {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    child.stderr.resume();
+    child.on("error", reject);
+    child.on("close", (code) => code === 0 ? resolve() : reject(new ScanFailure("git patch-id failed")));
+    return promise;
+  };
+  let output = "";
+  ids.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  log.stdin.end(input);
+  await Promise.all([complete(log), complete(ids), NodeStreamPromises.pipeline(log.stdout, ids.stdin)]);
+  const result = new Map<string, string>();
+  for (const line of output.trim().split("\n")) {
+    if (!line) continue;
+    const [patch, sha] = line.split(" ");
+    if (!sha || !patch || !oid.test(sha) || !oid.test(patch)) throw new ScanFailure("invalid patch ID");
+    result.set(sha, patch);
+  }
+  return result;
+}
+
+function history(mirror: string, ...args: string[]) {
+  const log = git(mirror, ["log", "--reverse", "--topo-order", "--format=%H%x00%P%x00%s", ...args]).stdout;
+  return log.trimEnd().split("\n").filter(Boolean).map((line) => {
+    const [sha, parents, title] = line.split("\0");
+    return { sha: sha!, parents: parents ? parents.split(" ") : [], title: title ?? "" };
+  });
+}
+
+function groupFork(
+  mirror: string, repo: string, policy: Repository, range: string | undefined,
+  unique: Map<string, Member>, references: WatchManifest["references"],
+) {
+  const units: ForkUnit[] = [];
+  function add(sha: string, title: string, members: Member[]) {
+    if (!members.length) return;
+    units.push({ kind: "commit", repo, sha, title: sanitizeTitle(title), policyVersion: 2,
+      candidateId: `v2:${repo}:commit:${sha}`, members, also_seen_in: [] });
+  }
+  if (range && policy.grouping === "first-parent-pr") {
+    for (const { sha, parents, title } of history(mirror, "--first-parent", range, ...excludedTips)) {
+      const introduced = parents.length < 2 ? [sha] : git(mirror, [
+        "rev-list", "--reverse", "--topo-order", "--no-merges", ...parents.slice(1),
+        `^${parents[0]}`, ...excludedTips,
+      ]).stdout.trim().split("\n");
+      const members: Member[] = [];
+      for (const id of introduced) {
+        const member = unique.get(id);
+        if (member) { members.push(member); unique.delete(id); }
+      }
+      const branch = title.match(/(?:^|[\s/'":])(sync\/upstream-[^\s'"]+)/)?.[1];
+      if (parents.length > 1 && branch && matchesAny(branch, policy.excludeMergeBranches ?? [])) {
+        const paths = [...patchHunks(commitPatch(mirror, sha), parents.length).keys()];
+        if (members.length || paths.length) references.push({ repo, merge: sha, commits: members.map((m) => m.sha), paths });
+      } else add(sha, title, members);
+    }
+    // A rewritten first-parent chain may not pass the inventory pin.
+    if (unique.size) add(unique.keys().next().value!, "Unattributed first-parent changes", [...unique.values()]);
+  } else {
+    for (const member of unique.values()) add(member.sha, member.title, [member]);
+  }
+  return units;
+}
+
 export async function scanUpstreams(
   config: WatchConfig,
   options: {
@@ -540,17 +636,27 @@ export async function scanUpstreams(
   },
 ): Promise<WatchManifest> {
   const errors: ScanError[] = [];
-  const candidates: Candidate[] = [];
+  const candidates: WatchManifest["candidates"] = [];
+  const references: WatchManifest["references"] = [];
+  let wave: WatchManifest["wave"] = null;
+  let commitsBehindMain = 0;
+  let canicodeHead = "";
   const refCursors: Cursors["refCursors"] = {};
   const seedRefCursors: Cursors["refCursors"] = {};
   const ghsaCursors: Cursors["ghsaCursors"] = {};
   const mirror = openMirror(options.cacheDir);
   const snapshots = new Map<string, Map<string, string>>();
-  const sources = Object.entries(config.repositories);
+  const sources = config.collectionOrder.map((name) => [name, config.repositories[name]!] as const);
   const upstreams = sources.filter(([, policy]) => policy.track === "upstream");
   const upstream = upstreams[0];
   if (
     config.schemaVersion !== 1 ||
+    config.policyVersion !== 2 || config.waveTargetPolicy !== "latest-stable-tag" ||
+    sources.length !== Object.keys(config.repositories).length ||
+    sources.some(([, p], i) => p.order !== i + 1 || (p.track !== "upstream" &&
+      (!p.excludeCanicodeMain || !p.excludeUpstreamMain))) ||
+    sources.at(-1) !== upstream || upstream?.[1].emitMainCommits !== false ||
+    !upstream[1].fetchMainForExclusionAndMetrics ||
     upstreams.length !== 1 ||
     !upstream ||
     !oid.test(config.canicodeBaseline.upstreamCommit) ||
@@ -588,7 +694,7 @@ export async function scanUpstreams(
       assertValidGhsaCursor(cursor);
     }
   }
-  for (const [repo, policy] of sources) {
+  for (const [repo, policy] of [upstream, ...sources.slice(0, -1)]) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new ScanFailure("invalid repository identifier");
     const seed = initialRefs(policy);
     seedRefCursors[repo] = seed;
@@ -597,33 +703,49 @@ export async function scanUpstreams(
     if (priorGhsa) ghsaCursors[repo] = priorGhsa;
     try {
       snapshots.set(repo, captureRefs(mirror, repo, policy, options.noNetwork ?? false));
+      if (policy.track === "upstream") {
+        const url = config.canicodeUrl ?? "https://github.com/caniko/canicode.git";
+        if (!options.noNetwork || localUrl(url)) {
+          fetchRefs(mirror, url, !!options.noNetwork, [`+refs/heads/main:${origin}`]);
+        }
+        canicodeHead = git(mirror, ["rev-parse", "--verify", `${origin}^{commit}`]).stdout.trim();
+        commitsBehindMain = Number(git(mirror, ["rev-list", "--count", `${origin}..${upstreamMain}`]).stdout);
+      }
     } catch (error) {
       errors.push({ repo, message: reportError(error) });
     }
   }
-  const upstreamTip = snapshots.get(upstream[0])?.get(`${heads}${upstream[1].defaultBranch}`);
-  const baseline = config.canicodeBaseline.upstreamCommit;
   const ancestor = (oldTip: string, newTip: string) =>
     oldTip === newTip ||
     git(mirror, ["merge-base", "--is-ancestor", oldTip, newTip], [0, 1]).status === 0;
   const hasCommit = (sha: string) =>
     git(mirror, ["cat-file", "-e", `${sha}^{commit}`], [0, 1, 128]).status === 0;
-  const ancestry = new Map<string, { inUpstreamMain: boolean; inCanicodeStable: boolean }>();
+  let mainPatches: Set<string> | undefined;
+  const claims = new Map<string, ForkUnit>();
   for (const [repo, policy] of sources) {
     const snapshot = snapshots.get(repo);
     if (!snapshot) continue;
     const previousRefs = refCursors[repo] ?? {};
     const nextRefs: Record<string, RefCursor> = {};
-    const batch: Candidate[] = [];
+    const batch: WatchManifest["candidates"] = [];
+    let mainRange: string | undefined;
+    const subjects = new Map<string, string>();
     const rewrites: Candidate[] = [];
     const commitRefs = new Map<string, string[]>();
     const candidate = (key: string, title: string, details: CandidateDetails): Candidate => ({
       ...details,
       repo,
       policyVersion: config.policyVersion,
-      candidateId: buildCandidateId(repo, details.kind, key),
+      candidateId: `v2:${repo}:${details.kind}:${key}`,
       title: sanitizeTitle(title),
     });
+    const signature = (sha: string, title: string) => {
+      const evidence = emergency(config, title);
+      if (!evidence) return;
+      // The matching text may be beyond the public subject length limit.
+      batch.push(candidate(sha, sanitizeTitle(title).includes(evidence) ? title : evidence,
+        { kind: "signature", sha, severity: "P0" }));
+    };
     try {
       for (const ref of new Set([...Object.keys(previousRefs), ...snapshot.keys()])) {
         const previous = previousRefs[ref];
@@ -655,99 +777,84 @@ export async function scanUpstreams(
             }),
           );
         }
-        if (tag !== undefined) {
-          if (!previous && isStableAfter(tag, config.canicodeBaseline.upstreamTag)) {
-            const sha = git(mirror, ["rev-parse", `${tip}^{commit}`]).stdout.trim();
-            batch.push(
-              candidate(tag, tag, {
-                kind: "release_tag",
-                tag,
-                sha,
-                severity: "P1",
-                platformReviewRequired: true,
-              }),
-            );
+        if (tag && policy.track === "upstream") continue;
+        const old = previous?.tip ?? policy.initialCursors[heads + policy.defaultBranch];
+        if (!old || !oid.test(old)) throw new ScanFailure("missing default-branch inventory pin");
+        if (!hasCommit(old)) {
+          if (options.noNetwork && !localUrl(policy.url)) throw new ScanFailure("previous Git tip unavailable");
+          fetchRefs(mirror, policy.url, !!options.noNetwork, [old]);
+        }
+        const range = `${old}..${tip}`;
+        if (ref === heads + policy.defaultBranch) mainRange = range;
+        if (policy.track === "upstream") {
+          for (const { sha, title } of history(mirror, range)) {
+            signature(sha, title);
           }
           continue;
         }
-        // A newly watched branch has no old tip. Start at its fork point from the
-        // inventory pin, not at current upstream/main or the moving default branch.
-        const pin = policy.initialCursors[`${heads}${policy.defaultBranch}`];
-        const oldTip =
-          previous?.tip ??
-          (pin && oid.test(pin) && hasCommit(pin)
-            ? git(mirror, ["merge-base", pin, tip], [0, 1]).stdout.trim()
-            : undefined);
-        if (oldTip && !hasCommit(oldTip)) {
-          // A fresh cache may not have the old objects after a forced update.
-          try {
-            if (options.noNetwork && !localUrl(policy.url)) throw new ScanFailure("offline");
-            fetchRefs(mirror, policy.url, options.noNetwork ?? false, [oldTip]);
-          } catch {
-            throw new ScanFailure(
-              "previous Git tip unavailable; retain the cursor for manual recovery",
-            );
+        if (!canicodeHead) throw new ScanFailure("main exclusion snapshot unavailable");
+        const filter = policy.grouping === "first-parent-pr" ? ["--no-merges"] : [];
+        for (const { sha, title, parents } of history(mirror, ...filter, range, ...excludedTips)) {
+          if (parents.length > 1) {
+            if (!references.some((item) => item.merge === sha)) {
+              const paths = [...patchHunks(commitPatch(mirror, sha), parents.length).keys()];
+              if (paths.length) references.push({ repo, merge: sha, commits: [], paths });
+            }
+            continue;
           }
-        }
-        if (oldTip === undefined) throw new ScanFailure("missing default-branch inventory pin");
-        const commits = git(mirror, ["rev-list", oldTip ? `${oldTip}..${tip}` : tip]).stdout.trim();
-        for (const sha of commits ? commits.split("\n") : []) {
           const refs = commitRefs.get(sha);
           if (refs) refs.push(ref);
           else commitRefs.set(sha, [ref]);
+          subjects.set(sha, title);
         }
       }
-      if (commitRefs.size && (!upstreamTip || !hasCommit(baseline)))
-        throw new ScanFailure("upstream ancestry snapshot unavailable");
-      for (const [sha, refs] of commitRefs) {
-        const raw = git(mirror, ["show", "-s", "--format=%P%x00%s", sha]).stdout;
-        const split = raw.indexOf("\0");
-        const parentCount = raw.slice(0, split).split(" ").length;
-        const isMergeCommit = parentCount > 1;
-        const title = raw.slice(split + 1).trimEnd();
-        const mergeHunks = isMergeCommit
-          ? patchHunks(commitPatch(mirror, sha), parentCount)
-          : undefined;
-        let paths: string[];
-        if (!mergeHunks) {
-          // NUL delimiters keep Git path quoting out of the ordinary name-only scan.
-          const diff = git(mirror, [
-            "diff-tree",
-            "--root",
-            "--no-renames",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "-z",
-            sha,
-          ]).stdout;
-          paths = diff ? diff.slice(0, -1).split("\0") : [];
-        } else {
-          paths = [...mergeHunks.keys()];
+      if (policy.track === "upstream") {
+        const { upstreamTag: baseTag, upstreamCommit: baseCommit } = config.canicodeBaseline;
+        let targetTag = baseTag;
+        for (const ref of snapshot.keys()) {
+          if (ref.startsWith(tags) && isStableAfter(ref.slice(tags.length), targetTag)) targetTag = ref.slice(tags.length);
         }
-        paths.sort();
-        const getHunks = (path: string) =>
-          (mergeHunks ?? patchHunks(commitPatch(mirror, sha, path), 1, path)).get(path) ?? [];
-        let membership = ancestry.get(sha);
-        if (!membership && upstreamTip) {
-          membership = {
-            inUpstreamMain: ancestor(sha, upstreamTip),
-            inCanicodeStable: ancestor(sha, baseline),
-          };
-          ancestry.set(sha, membership);
+        if (targetTag !== baseTag) {
+          const targetCommit = git(mirror, ["rev-parse", `${snapshot.get(tags + targetTag)}^{commit}`]).stdout.trim();
+          wave = { baseTag, baseCommit, targetTag, targetCommit };
         }
-        if (!membership) throw new ScanFailure("upstream ancestry snapshot unavailable");
-        batch.push(
-          candidate(sha, title, {
-            kind: "commit",
-            sha,
-            refs: refs.sort(),
-            ...membership,
-            isMergeCommit,
-            hasMergeConflictHunks: isMergeCommit && paths.length > 0,
-            ...classifyCommit(config, title, paths, getHunks),
-          }),
-        );
+      } else if (commitRefs.size || (mainRange && policy.grouping === "first-parent-pr")) {
+        const unique = new Map<string, Member>();
+        const seen = new Set<string>();
+        if (commitRefs.size) {
+          mainPatches ??= new Set((await patches(mirror, [upstreamMain, origin])).values());
+          const ids = await patches(mirror, ["--no-walk", "--stdin"], [...commitRefs.keys()].join("\n") + "\n");
+          for (const [sha, refs] of commitRefs) {
+            const patchId = ids.get(sha);
+            if (!patchId) {
+              if (git(mirror, ["diff-tree", "--root", "--quiet", sha], [0, 1]).status !== 0) {
+                throw new ScanFailure("missing patch ID for nonempty change");
+              }
+              continue;
+            }
+            if (mainPatches.has(patchId) || seen.has(patchId)) continue;
+            const owner = claims.get(patchId);
+            if (owner) {
+              if (!owner.also_seen_in.includes(repo)) owner.also_seen_in.push(repo);
+              continue;
+            }
+            const title = subjects.get(sha)!;
+            const files = git(mirror, ["diff-tree", "--root", "--no-renames", "--no-commit-id",
+              "--name-only", "-r", "-z", sha]).stdout.split("\0").slice(0, -1).sort();
+            const classification = classifyCommit(config, title, files, (path) =>
+              patchHunks(commitPatch(mirror, sha, path), 1, path).get(path) ?? []);
+            if (!classification.relevantPaths.length) continue;
+            seen.add(patchId);
+            unique.set(sha, { sha, refs: refs.sort(), title: sanitizeTitle(title), patchId, ...classification });
+          }
+        }
+        for (const unit of groupFork(mirror, repo, policy, mainRange, unique, references)) {
+          batch.push(unit);
+          for (const member of unit.members) {
+            claims.set(member.patchId, unit);
+            if (member.severity === "P0") signature(member.sha, subjects.get(member.sha)!);
+          }
+        }
       }
       if (policy.watchGhsa && (!options.noNetwork || options.request)) {
         const advisories = await fetchAdvisories(
@@ -789,11 +896,18 @@ export async function scanUpstreams(
     errors,
     refCursors: scanComplete ? refCursors : (options.state?.refCursors ?? seedRefCursors),
     ghsaCursors: scanComplete ? ghsaCursors : (options.state?.ghsaCursors ?? {}),
-    candidates: candidates.sort((a, b) => a.candidateId.localeCompare(b.candidateId, "en")),
+    canicodeHead, commitsBehindMain, wave, references, candidates,
   };
 }
 
 async function main() {
+  if (process.argv.includes("--migrate-v2") || process.argv.includes("--preflight-json")) {
+    const child = NodeChildProcess.spawnSync(process.execPath, [
+      NodePath.join(import.meta.dirname, "upstream/watch.ts"), ...process.argv.slice(2),
+    ], { stdio: "inherit" });
+    process.exitCode = child.status ?? 1;
+    return;
+  }
   const { values } = NodeUtil.parseArgs({
     options: {
       config: { type: "string", default: "docs/internals/upstream-watch.json" },
@@ -803,8 +917,10 @@ async function main() {
       "no-network": { type: "boolean", default: false },
       "github-token-env": { type: "string", default: "GITHUB_TOKEN" },
       "dry-run": { type: "boolean", default: false },
+      "policy-version": { type: "string", default: "2" },
     },
   });
+  if (values["policy-version"] !== "2") throw new ScanFailure("expected --policy-version 2");
   const config = JSON.parse(NodeFS.readFileSync(values.config, "utf8")) as WatchConfig;
   const state = values.state
     ? (JSON.parse(NodeFS.readFileSync(values.state, "utf8")) as WatchManifest)
@@ -814,6 +930,8 @@ async function main() {
       throw new ScanFailure("prior state manifest must have scanComplete: true");
     if (state.schemaVersion !== 1 || !state.refCursors || !state.ghsaCursors)
       throw new ScanFailure("invalid prior state manifest");
+    if (state.policyVersion === 1) state.refCursors = {};
+    else if (state.policyVersion !== 2) throw new ScanFailure("unsupported checkpoint version");
   }
   if (
     values.out &&

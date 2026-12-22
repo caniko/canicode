@@ -42,7 +42,13 @@ const download = Effect.fn("Artifacts.download")(function* (artifact: Artifact) 
   // Stream only the fixed member. unzip verifies the CRC; the child scope also
   // bounds actual output for archives with misleading directory entries.
   const data = yield* run("unzip", ["-p", file, "upstream-watch-candidates.json"], { limit: manifestLimit });
-  return yield* readManifest(data);
+  const result = yield* Effect.result(readManifest(data));
+  if (Result.isSuccess(result)) return result.success;
+  // Retained v1 runs still occur in the Actions listing after migration.
+  // Record their delivery, but never import their raw commits or advance v2 cursors.
+  const archive = yield* parse<{ schemaVersion: number; policyVersion: number; scanComplete: boolean }>(data);
+  if (archive?.schemaVersion === 1 && archive.policyVersion === 1 && archive.scanComplete === true) return;
+  return yield* result.failure;
 }, Effect.scoped);
 
 export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, window: History, dry: boolean) {
@@ -172,7 +178,7 @@ export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, win
     for (const id of listings) listed.run(id, awaitingListing);
     for (const g of gaps) insert.run(g.key, g.run, g.attempt, g.artifact, at, g.key, g.key);
   });
-  for (const hosted of complete) yield* ingest(db, { key: `${hosted.run}:${hosted.attempt}`, hosted }, false, dry);
+  for (const hosted of complete) yield* ingest(db, { key: `${hosted.run}:${hosted.attempt}`, hosted }, dry);
   const reported = new Set(known.keys());
   let atTip = !watermark && known.size > 0;
   for (const [id, updated] of missing) {
@@ -198,7 +204,7 @@ export const collect = Effect.fn("Artifacts.collect")(function* (db: Ledger, win
       remaining.set(attempt, count - 1);
       hosted.complete = count === 1;
     }
-    yield* ingest(db, { key, hosted, manifest: result.success }, false, dry);
+    yield* ingest(db, { key, hosted, ...(result.success ? { manifest: result.success } : {}) }, dry);
   }
   yield* ensure(!failed, `${failed} GitHub artifact(s) failed validation or download`);
 });
