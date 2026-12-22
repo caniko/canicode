@@ -84,7 +84,7 @@ export interface MobileContractGuardrail {
 
 export interface EffectCatalogPinChange {
   name: string;
-  section: "catalog" | "overrides" | "patchedDependencies" | "packageJson";
+  section: "catalog" | "overrides" | "patchedDependencies" | "packageJson" | "lockfile";
   file: string;
   baseVersion: string | null;
   targetVersion: string | null;
@@ -459,11 +459,11 @@ const PROVIDER_PACKET_PATTERNS: readonly string[] = [
 
 const AUTH_DPOP_PATTERNS: readonly string[] = [
   "**/auth/**",
-  "**/*Auth*",
+  "**/*[aA]uth*",
   "**/*[dD][pP][oO][pP]*",
   "**/*CloudflareAccess*",
   "**/oauth/**",
-  "**/*OAuth*",
+  "**/*[oO][aA]uth*",
 ];
 
 const SECRETS_PATTERNS: readonly string[] = [
@@ -481,11 +481,13 @@ const TELEMETRY_PATTERNS: readonly string[] = [
   "**/*[tT]racing*",
   "**/*[pP]ost[hH]og*",
   "**/*[aA]xiom*",
+  "apps/server/src/server.ts",
 ];
 
 const HOSTED_RELAY_PATTERNS: readonly string[] = [
   "apps/server/src/relay/**",
   "apps/server/src/cloud/**",
+  "apps/server/src/server.ts",
   "apps/web/src/cloud/**",
   "packages/client-runtime/src/relay/**",
   "packages/contracts/src/relay.ts",
@@ -548,6 +550,7 @@ const WEB_PUSH_PATTERNS: readonly string[] = [
   "**/*[wW]eb[pP]ush*",
   "**/*[pP]ush[sS]ubscription*",
   "**/*[pP]ush[nN]otif*",
+  "apps/server/src/server.ts",
 ];
 
 const OMP_ACP_OVERLAY_PATTERNS: readonly string[] = [
@@ -789,6 +792,16 @@ function tryResolveForkRef(
 function readGitFile(repoDir: string, commit: string, filePath: string): string | null {
   const res = runGit(repoDir, ["show", `${commit}:${filePath}`], [0, 128]);
   return res.status === 0 ? res.stdout : null;
+}
+
+function readGitBlobSha(repoDir: string, commit: string, filePath: string): string | null {
+  const res = runGit(
+    repoDir,
+    ["rev-parse", "--verify", "--quiet", `${commit}:${filePath}`],
+    [0, 1, 128],
+  );
+  const sha = res.stdout.trim();
+  return res.status === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
 function listTreeFiles(repoDir: string, commit: string, subpath: string): string[] {
@@ -1175,7 +1188,11 @@ class StaticContractSource {
   }
 }
 
-function captureMobileContract(read: (filePath: string) => string): {
+function captureMobileContract(
+  read: (filePath: string) => string,
+  lock?: string,
+  pinnedEffectVersion = DEFAULT_EFFECT_VERSION,
+): {
   shape: Shape;
   captureErrors: string[];
 } {
@@ -1295,6 +1312,10 @@ function captureMobileContract(read: (filePath: string) => string): {
   const pins = parseEffectWorkspacePins(read("pnpm-workspace.yaml"));
   const catalogEffect = pins.catalog.get("effect") ?? "missing";
   const overrideRaw = pins.overrides.get("effect") ?? "missing";
+  if (lock !== undefined) {
+    const lockCheck = inspectLockfileEffectImporters(lock, pinnedEffectVersion);
+    wsErrors.push(...lockCheck.errors);
+  }
   return {
     captureErrors: wsErrors,
     shape: {
@@ -1397,10 +1418,32 @@ export function compareContractShapes(
 
 function extractExportedSymbols(source: string): Set<string> {
   const symbols = new Set<string>();
-  const re =
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const declRe =
     /^\s*export\s+(?:declare\s+)?(?:const|let|var|type|interface|class|function)\s+([A-Za-z_$][\w$]*)/gm;
-  for (const match of source.matchAll(re)) {
+  for (const match of stripped.matchAll(declRe)) {
     if (match[1]) symbols.add(match[1]);
+  }
+  const starAsRe = /^\s*export\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/gm;
+  for (const match of stripped.matchAll(starAsRe)) {
+    if (match[1]) symbols.add(match[1]);
+  }
+  const starRe = /^\s*export\s+\*\s+from\s+["']([^"']+)["']/gm;
+  for (const match of stripped.matchAll(starRe)) {
+    if (match[1]) symbols.add(`export * from "${match[1]}"`);
+  }
+  const namedRe = /^\s*export\s+(?:type\s+)?\{([\s\S]*?)\}(?:\s+from\s+["'][^"']+["'])?/gm;
+  for (const match of stripped.matchAll(namedRe)) {
+    const body = match[1] ?? "";
+    for (const rawItem of body.split(",")) {
+      const cleaned = rawItem.replace(/^\s*type\s+/, "").trim();
+      if (!cleaned) continue;
+      const asParts = cleaned.split(/\s+as\s+/);
+      const exportedName = (asParts[1] ?? asParts[0] ?? "").trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(exportedName)) {
+        symbols.add(exportedName);
+      }
+    }
   }
   return symbols;
 }
@@ -1516,34 +1559,27 @@ export function evaluateMobileContract(params: {
   let snapshotFailures: string[] = [];
 
   if (params.snapshotJson !== null) {
+    snapshotChecked = true;
     try {
       const snapshot = JSON.parse(params.snapshotJson) as Shape;
       const digest = NodeCrypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
-      const canReadAllRequired =
-        params.readTargetFile("packages/contracts/src/rpc.ts") !== null &&
-        params.readTargetFile("packages/contracts/src/environmentHttp.ts") !== null &&
-        params.readTargetFile("apps/server/src/ws.ts") !== null &&
-        params.readTargetFile("pnpm-workspace.yaml") !== null;
-      if (canReadAllRequired) {
-        snapshotChecked = true;
-        if (digest !== SNAPSHOT_BASELINE_DIGEST) {
-          snapshotFailures = ["snapshot digest does not match immutable v0.1.14 baseline"];
-          snapshotCompatible = false;
-        } else {
-          const captured = captureMobileContract((filePath) => {
-            const content = params.readTargetFile(filePath);
-            if (content === null) throw new Error(`missing target file ${filePath}`);
-            return content;
-          });
-          snapshotFailures = [
-            ...captured.captureErrors,
-            ...compareContractShapes(snapshot, captured.shape, "contract"),
-          ];
-          snapshotCompatible = snapshotFailures.length === 0;
-        }
+      if (digest !== SNAPSHOT_BASELINE_DIGEST) {
+        snapshotFailures = ["snapshot digest does not match immutable v0.1.14 baseline"];
+        snapshotCompatible = false;
+      } else {
+        const targetLock = params.readTargetFile("pnpm-lock.yaml") ?? undefined;
+        const captured = captureMobileContract((filePath) => {
+          const content = params.readTargetFile(filePath);
+          if (content === null) throw new Error(`missing target file ${filePath}`);
+          return content;
+        }, targetLock);
+        snapshotFailures = [
+          ...captured.captureErrors,
+          ...compareContractShapes(snapshot, captured.shape, "contract"),
+        ];
+        snapshotCompatible = snapshotFailures.length === 0;
       }
     } catch (error) {
-      snapshotChecked = true;
       snapshotCompatible = false;
       snapshotFailures = [error instanceof Error ? error.message : String(error)];
     }
@@ -1562,7 +1598,12 @@ export function evaluateMobileContract(params: {
   let status: GuardrailStatus = "pass";
   if (
     hasSnapshotBreak ||
-    breakingSignals.some((s) => s.kind === "removed_rpc_method" || s.kind === "deleted_file")
+    breakingSignals.some(
+      (s) =>
+        s.kind === "removed_rpc_method" ||
+        s.kind === "deleted_file" ||
+        (s.kind === "removed_export" && s.path === "packages/contracts/src/index.ts"),
+    )
   ) {
     status = "fail";
   } else if (hasBreakingDiff || changedContractFiles.length > 0) {
@@ -1678,11 +1719,44 @@ export function parsePackageJsonEffectDeps(jsonText: string): Map<string, string
   return out;
 }
 
+export function inspectLockfileEffectImporters(
+  lockYaml: string,
+  pinnedEffectVersion: string,
+): { found: boolean; mismatchedVersions: string[]; errors: string[] } {
+  let found = false;
+  const mismatched = new Set<string>();
+  const errors: string[] = [];
+  for (const [, importers] of lockYaml.matchAll(
+    /^importers:[ \t]*\r?\n((?:^[ \t][^\r\n]*\r?\n|^\r?\n)*)/gm,
+  )) {
+    for (const [effect] of importers!.matchAll(
+      /^      (?:effect|'effect'|"effect"):[^\n]*(?:\n^ {8}[^\n]*)*/gm,
+    )) {
+      found = true;
+      const version = effect.match(/^ {8}version: ["']?([^(\s"']+)/m)?.[1];
+      if (version !== pinnedEffectVersion) {
+        const actual = version ?? "missing";
+        mismatched.add(actual);
+        errors.push(
+          `pnpm-lock.yaml: expected effect importer version ${pinnedEffectVersion}, got ${actual}`,
+        );
+      }
+    }
+  }
+  if (!found) {
+    errors.push("pnpm-lock.yaml: no effect resolutions in importers");
+  }
+  return { found, mismatchedVersions: [...mismatched].sort(), errors };
+}
+
 export function evaluateEffectCatalogDiff(params: {
   pinnedEffectVersion: string;
   baseWorkspaceYaml: string | null;
   targetWorkspaceYaml: string | null;
   canicodeWorkspaceYaml: string | null;
+  baseLockYaml?: string | null;
+  targetLockYaml?: string | null;
+  canicodeLockYaml?: string | null;
   packageJsonDiffs: ReadonlyArray<{
     path: string;
     baseJson: string | null;
@@ -1723,13 +1797,16 @@ export function evaluateEffectCatalogDiff(params: {
         section === "overrides" && targetVersion === "catalog:"
           ? (targetPins.catalog.get(key) ?? targetVersion)
           : targetVersion;
+      const removedCorePin =
+        core && section !== "patchedDependencies" && baseVersion !== null && targetVersion === null;
       const breaksPin =
-        core &&
-        section !== "patchedDependencies" &&
-        effectiveTarget !== null &&
-        effectiveTarget !== "catalog:" &&
-        effectiveTarget !== "-" &&
-        effectiveTarget !== params.pinnedEffectVersion;
+        removedCorePin ||
+        (core &&
+          section !== "patchedDependencies" &&
+          effectiveTarget !== null &&
+          effectiveTarget !== "catalog:" &&
+          effectiveTarget !== "-" &&
+          effectiveTarget !== params.pinnedEffectVersion);
       changes.push({
         name: key,
         section,
@@ -1792,11 +1869,53 @@ export function evaluateEffectCatalogDiff(params: {
     if (fileHadChange) changedPackageJsonFiles.push(item.path);
   }
 
+  if (params.targetLockYaml) {
+    const lockCheck = inspectLockfileEffectImporters(
+      params.targetLockYaml,
+      params.pinnedEffectVersion,
+    );
+    if (lockCheck.errors.length > 0) {
+      const baseLockCheck = params.baseLockYaml
+        ? inspectLockfileEffectImporters(params.baseLockYaml, params.pinnedEffectVersion)
+        : null;
+      const canicodeLockCheck = params.canicodeLockYaml
+        ? inspectLockfileEffectImporters(params.canicodeLockYaml, params.pinnedEffectVersion)
+        : null;
+      changes.push({
+        name: "importers:effect",
+        section: "lockfile",
+        file: "pnpm-lock.yaml",
+        baseVersion:
+          baseLockCheck === null
+            ? null
+            : baseLockCheck.mismatchedVersions.length > 0
+              ? baseLockCheck.mismatchedVersions.join(",")
+              : baseLockCheck.found
+                ? params.pinnedEffectVersion
+                : null,
+        targetVersion:
+          lockCheck.mismatchedVersions.length > 0 ? lockCheck.mismatchedVersions.join(",") : null,
+        canicodeVersion:
+          canicodeLockCheck === null
+            ? null
+            : canicodeLockCheck.mismatchedVersions.length > 0
+              ? canicodeLockCheck.mismatchedVersions.join(",")
+              : canicodeLockCheck.found
+                ? params.pinnedEffectVersion
+                : null,
+        isCoreEffect: true,
+        breaksPin: true,
+      });
+    }
+  }
+
   const baseEffectVersion = basePins.catalog.get("effect") ?? null;
   const targetEffectVersion = targetPins.catalog.get("effect") ?? null;
   const canicodeEffectVersion = canicodePins.catalog.get("effect") ?? null;
 
+  const missingTargetCorePin = params.targetWorkspaceYaml !== null && targetEffectVersion === null;
   const coreCatalogDrift =
+    missingTargetCorePin ||
     (targetEffectVersion !== null && targetEffectVersion !== params.pinnedEffectVersion) ||
     changes.some((change) => change.breaksPin);
 
@@ -1807,12 +1926,14 @@ export function evaluateEffectCatalogDiff(params: {
     status = "warn";
   }
 
+  const reportedTargetVersion =
+    targetEffectVersion ??
+    (params.targetWorkspaceYaml !== null ? "missing" : params.pinnedEffectVersion);
   const summary = coreCatalogDrift
-    ? `Core Effect pin drift detected (pinned ${params.pinnedEffectVersion}, target ${targetEffectVersion ?? "unknown"}; ${changes.filter((c) => c.breaksPin).length} pin-breaking entries).`
+    ? `Core Effect pin drift detected (pinned ${params.pinnedEffectVersion}, target ${reportedTargetVersion}; ${changes.filter((c) => c.breaksPin).length} pin-breaking entries).`
     : changes.length > 0
-      ? `Core Effect stays pinned at ${targetEffectVersion ?? params.pinnedEffectVersion}; ${changes.length} Effect ecosystem/tooling pin changes (${changedPackageJsonFiles.length} package.json files).`
-      : `Effect catalog stays pinned at ${targetEffectVersion ?? params.pinnedEffectVersion} with zero Effect ecosystem pin changes.`;
-
+      ? `Core Effect stays pinned at ${reportedTargetVersion}; ${changes.length} Effect ecosystem/tooling pin changes (${changedPackageJsonFiles.length} package.json files).`
+      : `Effect catalog stays pinned at ${reportedTargetVersion} with zero Effect ecosystem pin changes.`;
   return {
     status,
     pinnedEffectVersion: params.pinnedEffectVersion,
@@ -1837,6 +1958,8 @@ export function evaluateSqliteMigrations(params: {
   activeFiles: readonly ChangedFile[];
   canicodeMigrationFiles: readonly string[];
   canicodeModifiedFiles: ReadonlySet<string>;
+  targetMigrationFingerprint?: (filePath: string) => string | null;
+  canicodeMigrationFingerprint?: (filePath: string) => string | null;
 }): SqliteMigrationsGuardrail {
   const migrationPrefix = "apps/server/src/persistence/Migrations/";
   const persistencePrefix = "apps/server/src/persistence/";
@@ -1877,37 +2000,54 @@ export function evaluateSqliteMigrations(params: {
   for (const added of addedMigrations) {
     if (added.id === null) continue;
     const existing = canicodeById.get(added.id);
-    if (existing && existing !== added.path) {
+    if (!existing) continue;
+    if (existing !== added.path) {
       migrationIdCollisions.push({
         id: added.id,
         upstreamPath: added.path,
         canicodePath: existing,
       });
+    } else {
+      const targetFp = params.targetMigrationFingerprint?.(added.path) ?? null;
+      const canicodeFp = params.canicodeMigrationFingerprint?.(existing) ?? null;
+      if (targetFp === null || canicodeFp === null || targetFp !== canicodeFp) {
+        migrationIdCollisions.push({
+          id: added.id,
+          upstreamPath: added.path,
+          canicodePath: existing,
+        });
+      }
     }
   }
   migrationIdCollisions.sort((a, b) => a.id - b.id);
 
   const retentionOverlayTouchedFiles = [...retentionOverlaySet].sort();
   const numberedAdded = addedMigrations.filter((entry) => entry.id !== null);
+  const numberedDeleted = deletedMigrations.filter((entry) => entry.id !== null);
 
   let status: GuardrailStatus = "pass";
-  if (migrationIdCollisions.length > 0 || deletedMigrations.some((entry) => entry.id !== null)) {
+  if (migrationIdCollisions.length > 0 || numberedDeleted.length > 0) {
     status = "fail";
   } else if (
     addedMigrations.length > 0 ||
     modifiedMigrations.length > 0 ||
+    deletedMigrations.length > 0 ||
     retentionOverlayTouchedFiles.length > 0
   ) {
     status = "warn";
   }
 
+  const hasAnyChange =
+    addedMigrations.length > 0 ||
+    modifiedMigrations.length > 0 ||
+    deletedMigrations.length > 0 ||
+    retentionOverlayTouchedFiles.length > 0;
   const summary =
     migrationIdCollisions.length > 0
       ? `${numberedAdded.length} upstream migrations added; ${migrationIdCollisions.length} direct migration ID collisions with Canicode (${migrationIdCollisions.map((c) => c.id).join(", ")}); ${retentionOverlayTouchedFiles.length} retention/SQLite overlay files touched.`
-      : numberedAdded.length > 0 || retentionOverlayTouchedFiles.length > 0
-        ? `${numberedAdded.length} upstream migrations added, ${modifiedMigrations.length} migration files modified, ${retentionOverlayTouchedFiles.length} retention/SQLite overlay files touched (no ID collisions).`
+      : hasAnyChange
+        ? `${numberedAdded.length} upstream migrations added, ${modifiedMigrations.length} migration files modified, ${deletedMigrations.length} deleted, ${retentionOverlayTouchedFiles.length} retention/SQLite overlay files touched (no ID collisions).`
         : "No SQLite migrations or retention overlay files changed.";
-
   return {
     status,
     addedMigrations,
@@ -2209,16 +2349,6 @@ function collectForkOverlay(params: {
   const anchor = upstreamAnchor ?? params.baseCommit;
   const overlayFiles = diffNamesNoRenames(params.repoDir, anchor, resolved.sha);
 
-  for (const extraRef of extraRefs.slice(0, 12)) {
-    const extraResolved = tryResolveCommit(params.repoDir, [extraRef]);
-    if (!extraResolved) continue;
-    const extraMb = mergeBase(params.repoDir, params.targetCommit, extraResolved.sha);
-    if (!extraMb) continue;
-    for (const file of diffNamesNoRenames(params.repoDir, extraMb, extraResolved.sha)) {
-      overlayFiles.add(file);
-    }
-  }
-
   const recentLog = runGit(
     params.repoDir,
     ["log", "--no-merges", "--oneline", "-n", "5", `${anchor}..${resolved.sha}`],
@@ -2250,7 +2380,7 @@ function rankHotspotRisk(
   const reasons: string[] = [];
   let score = canicodeCommitCount;
 
-  if (file.status === "D" || canicodeStatus === "D") {
+  if ((file.status === "D") !== (canicodeStatus === "D")) {
     reasons.push("modify-delete-conflict");
     score += 50;
   } else {
@@ -2375,6 +2505,9 @@ export function runWavePreflight(options: WavePreflightOptions): WavePreflightRe
     baseWorkspaceYaml: readGitFile(repoDir, baseResolved.sha, "pnpm-workspace.yaml"),
     targetWorkspaceYaml: readGitFile(repoDir, targetResolved.sha, "pnpm-workspace.yaml"),
     canicodeWorkspaceYaml: readGitFile(repoDir, canicodeResolved.sha, "pnpm-workspace.yaml"),
+    baseLockYaml: readGitFile(repoDir, baseResolved.sha, "pnpm-lock.yaml"),
+    targetLockYaml: readGitFile(repoDir, targetResolved.sha, "pnpm-lock.yaml"),
+    canicodeLockYaml: readGitFile(repoDir, canicodeResolved.sha, "pnpm-lock.yaml"),
     packageJsonDiffs,
   });
 
@@ -2387,6 +2520,9 @@ export function runWavePreflight(options: WavePreflightOptions): WavePreflightRe
     activeFiles,
     canicodeMigrationFiles,
     canicodeModifiedFiles: canicodeModifiedSet,
+    targetMigrationFingerprint: (filePath) => readGitBlobSha(repoDir, targetResolved.sha, filePath),
+    canicodeMigrationFingerprint: (filePath) =>
+      readGitBlobSha(repoDir, canicodeResolved.sha, filePath),
   });
 
   const authDpopSecretsEgress = evaluateAuthDpopSecretsEgress(activeFiles);
@@ -2421,7 +2557,7 @@ export function runWavePreflight(options: WavePreflightOptions): WavePreflightRe
     const scoredHotspots: Array<{ hotspot: HotspotFile; score: number }> = [];
     for (const file of files) {
       const canicodeStatus = canicodeStatusByPath.get(file.path);
-      if (!canicodeStatus) continue;
+      if (!canicodeStatus || (file.status === "D" && canicodeStatus === "D")) continue;
       const touchCount = canicodeTouchCounts.get(file.path) ?? 1;
       const ranked = rankHotspotRisk(
         file,

@@ -223,6 +223,39 @@ describe("wave-preflight guardrails", () => {
     assert.strictEqual(passReport.coreVersionDrift, false);
   });
 
+  it("fails Effect guardrail when core catalog pin is removed or pnpm-lock.yaml importer drifts", () => {
+    const baseYaml = `catalog:\n  effect: 4.2.0\noverrides:\n  effect: "catalog:"\n`;
+    const removedYaml = `catalog:\n  react: 19.3.0\noverrides:\n  effect: "catalog:"\n`;
+
+    const removed = evaluateEffectCatalogDiff({
+      pinnedEffectVersion: "4.2.0",
+      baseWorkspaceYaml: baseYaml,
+      targetWorkspaceYaml: removedYaml,
+      canicodeWorkspaceYaml: baseYaml,
+      packageJsonDiffs: [],
+    });
+    assert.strictEqual(removed.status, "fail");
+    assert.strictEqual(removed.coreVersionDrift, true);
+    assert.isNull(removed.targetEffectVersion);
+    assert.include(removed.summary, "missing");
+
+    const lockBase = `importers:\n  apps/server:\n    dependencies:\n      effect:\n        specifier: catalog:\n        version: 4.2.0\n`;
+    const lockDrifted = `importers:\n  apps/server:\n    dependencies:\n      effect:\n        specifier: catalog:\n        version: 4.3.0\n`;
+    const lockFail = evaluateEffectCatalogDiff({
+      pinnedEffectVersion: "4.2.0",
+      baseWorkspaceYaml: baseYaml,
+      targetWorkspaceYaml: baseYaml,
+      canicodeWorkspaceYaml: baseYaml,
+      baseLockYaml: lockBase,
+      targetLockYaml: lockDrifted,
+      canicodeLockYaml: lockBase,
+      packageJsonDiffs: [],
+    });
+    assert.strictEqual(lockFail.status, "fail");
+    assert.strictEqual(lockFail.coreVersionDrift, true);
+    assert.isTrue(lockFail.catalogChanges.some((c) => c.section === "lockfile" && c.breaksPin));
+  });
+
   it("distinguishes breaking RPC/export removals from additive contract changes", () => {
     const baseRpc = `export const WS_METHODS = {\n  serverGetConfig: "server.getConfig",\n  terminalOpen: "terminal.open",\n} as const;\nexport const KeepMe = 1;\n`;
     const additiveRpc = `export const WS_METHODS = {\n  serverGetConfig: "server.getConfig",\n  terminalOpen: "terminal.open",\n  threadGroupList: "threadGroup.list",\n} as const;\nexport const KeepMe = 1;\nexport const AddedSchema = 2;\n`;
@@ -253,6 +286,81 @@ describe("wave-preflight guardrails", () => {
     assert.isTrue(breaking.breakingSignals.some((s) => s.kind === "deleted_file"));
     assert.isTrue(breaking.breakingSignals.some((s) => s.kind === "removed_rpc_method"));
     assert.isTrue(breaking.breakingSignals.some((s) => s.kind === "removed_export"));
+  });
+
+  it("detects removed contract re-exports and real v0.1.14 snapshot failures for missing ws.ts or drifted lockfile", () => {
+    const baseIndex = `export * from "./rpc.ts";\nexport { Foo, Bar as Baz } from "./foo.ts";\n`;
+    const brokenIndex = `export { Foo } from "./foo.ts";\n`;
+    const reexportBreak = evaluateMobileContract({
+      baselineTag: "v0.1.14",
+      changedFiles: [{ path: "packages/contracts/src/index.ts", status: "M" }],
+      snapshotJson: null,
+      readBaseFile: () => baseIndex,
+      readTargetFile: () => brokenIndex,
+    });
+    assert.strictEqual(reexportBreak.status, "fail");
+    assert.isTrue(
+      reexportBreak.breakingSignals.some(
+        (s) => s.kind === "removed_export" && s.detail.includes('export * from "./rpc.ts"'),
+      ),
+    );
+    assert.isTrue(
+      reexportBreak.breakingSignals.some(
+        (s) => s.kind === "removed_export" && s.detail.includes("Baz"),
+      ),
+    );
+
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+    const snapshotPath = NodePath.join(
+      repoRoot,
+      "packages/contracts/contract-snapshot.v0.1.14.json",
+    );
+    const snapshotJson = NodeFS.readFileSync(snapshotPath, "utf8");
+    const readFromRepo = (filePath: string): string | null => {
+      const full = NodePath.join(repoRoot, filePath);
+      return NodeFS.existsSync(full) ? NodeFS.readFileSync(full, "utf8") : null;
+    };
+
+    const baselinePass = evaluateMobileContract({
+      baselineTag: "v0.1.14",
+      changedFiles: [],
+      snapshotJson,
+      readBaseFile: readFromRepo,
+      readTargetFile: readFromRepo,
+    });
+    assert.strictEqual(baselinePass.snapshotChecked, true);
+    assert.strictEqual(baselinePass.snapshotCompatible, true);
+    assert.strictEqual(baselinePass.status, "pass");
+
+    const missingWs = evaluateMobileContract({
+      baselineTag: "v0.1.14",
+      changedFiles: [{ path: "apps/server/src/ws.ts", status: "D" }],
+      snapshotJson,
+      readBaseFile: readFromRepo,
+      readTargetFile: (filePath) =>
+        filePath === "apps/server/src/ws.ts" ? null : readFromRepo(filePath),
+    });
+    assert.strictEqual(missingWs.snapshotChecked, true);
+    assert.strictEqual(missingWs.snapshotCompatible, false);
+    assert.strictEqual(missingWs.status, "fail");
+    assert.isTrue(missingWs.snapshotFailures.some((f) => f.includes("apps/server/src/ws.ts")));
+
+    const driftedLock = evaluateMobileContract({
+      baselineTag: "v0.1.14",
+      changedFiles: [{ path: "pnpm-lock.yaml", status: "M" }],
+      snapshotJson,
+      readBaseFile: readFromRepo,
+      readTargetFile: (filePath) => {
+        if (filePath === "pnpm-lock.yaml") {
+          return `importers:\n  apps/server:\n    dependencies:\n      effect:\n        specifier: catalog:\n        version: 4.3.0\n`;
+        }
+        return readFromRepo(filePath);
+      },
+    });
+    assert.strictEqual(driftedLock.snapshotChecked, true);
+    assert.strictEqual(driftedLock.snapshotCompatible, false);
+    assert.strictEqual(driftedLock.status, "fail");
+    assert.isTrue(driftedLock.snapshotFailures.some((f) => f.includes("pnpm-lock.yaml")));
   });
 
   it("detects SQLite migration ID collisions and retention overlay touches", () => {
@@ -293,6 +401,60 @@ describe("wave-preflight guardrails", () => {
     );
   });
 
+  it("flags same-path divergent migrations as collisions and keeps modified/deleted summaries accurate", () => {
+    const samePathConflict = evaluateSqliteMigrations({
+      activeFiles: [
+        {
+          path: "apps/server/src/persistence/Migrations/131_WebPushSubscriptions.ts",
+          status: "A",
+        },
+      ],
+      canicodeMigrationFiles: [
+        "apps/server/src/persistence/Migrations/131_WebPushSubscriptions.ts",
+      ],
+      canicodeModifiedFiles: new Set(),
+      targetMigrationFingerprint: () => "sha-upstream",
+      canicodeMigrationFingerprint: () => "sha-canicode",
+    });
+    assert.strictEqual(samePathConflict.status, "fail");
+    assert.strictEqual(samePathConflict.migrationIdCollisions.length, 1);
+
+    const samePathIdentical = evaluateSqliteMigrations({
+      activeFiles: [
+        {
+          path: "apps/server/src/persistence/Migrations/131_WebPushSubscriptions.ts",
+          status: "A",
+        },
+      ],
+      canicodeMigrationFiles: [
+        "apps/server/src/persistence/Migrations/131_WebPushSubscriptions.ts",
+      ],
+      canicodeModifiedFiles: new Set(),
+      targetMigrationFingerprint: () => "sha-same",
+      canicodeMigrationFingerprint: () => "sha-same",
+    });
+    assert.strictEqual(samePathIdentical.status, "warn");
+    assert.strictEqual(samePathIdentical.migrationIdCollisions.length, 0);
+
+    const modifiedOnly = evaluateSqliteMigrations({
+      activeFiles: [{ path: "apps/server/src/persistence/Migrations/064_Fix.ts", status: "M" }],
+      canicodeMigrationFiles: [],
+      canicodeModifiedFiles: new Set(),
+    });
+    assert.strictEqual(modifiedOnly.status, "warn");
+    assert.notInclude(modifiedOnly.summary, "No SQLite migrations");
+    assert.include(modifiedOnly.summary, "1 migration files modified");
+
+    const deletedOnly = evaluateSqliteMigrations({
+      activeFiles: [{ path: "apps/server/src/persistence/Migrations/064_Fix.ts", status: "D" }],
+      canicodeMigrationFiles: [],
+      canicodeModifiedFiles: new Set(),
+    });
+    assert.strictEqual(deletedOnly.status, "fail");
+    assert.notInclude(deletedOnly.summary, "No SQLite migrations");
+    assert.include(deletedOnly.summary, "1 deleted");
+  });
+
   it("evaluates zero-egress, packaging pins, and cross-company merge-gate globs", () => {
     const files: ChangedFile[] = [
       { path: "apps/server/src/auth/DpopVerifier.ts", status: "M" },
@@ -326,6 +488,21 @@ describe("wave-preflight guardrails", () => {
     assert.strictEqual(gates.platformTicketTeam, "CAN");
     assert.strictEqual(gates.securityMatchedCount, 1);
     assert.strictEqual(gates.platformMatchedCount, 1);
+  });
+
+  it("flags lowercase auth.ts and server.ts composition root under zero-egress guardrail", () => {
+    const cliAuth = evaluateAuthDpopSecretsEgress([
+      { path: "apps/server/src/cli/auth.ts", status: "M" },
+    ]);
+    assert.strictEqual(cliAuth.status, "warn");
+    assert.strictEqual(cliAuth.categories.authAndDpop.count, 1);
+
+    const serverRoot = evaluateAuthDpopSecretsEgress([
+      { path: "apps/server/src/server.ts", status: "M" },
+    ]);
+    assert.strictEqual(serverRoot.status, "warn");
+    assert.strictEqual(serverRoot.categories.hostedRelayAndCloud.count, 1);
+    assert.strictEqual(serverRoot.categories.telemetryAndTracing.count, 1);
   });
 });
 
@@ -578,6 +755,64 @@ describe("wave-preflight end-to-end Git integration", () => {
       assert.strictEqual(report.targetCommit, targetSha);
       assert.strictEqual(report.totals.activeFiles, 1);
       assert.strictEqual(report.totals.excludedFiles, 0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps fork hints scoped to the selected ref and skips identical D/D deletions as hotspots", () => {
+    const dir = createTempDir("canicode-wave-isolation-");
+    try {
+      const repoDir = NodePath.join(dir, "repo");
+      NodeFS.mkdirSync(repoDir, { recursive: true });
+      git(repoDir, "init", "-b", "main");
+      git(repoDir, "config", "user.name", "Test User");
+      git(repoDir, "config", "user.email", "test@example.invalid");
+      git(repoDir, "config", "commit.gpgsign", "false");
+      git(repoDir, "config", "tag.gpgsign", "false");
+      git(repoDir, "config", "core.hooksPath", NodePath.join(dir, "no-hooks"));
+
+      const baseSha = commitAll(repoDir, "base", {
+        "apps/server/src/keep.ts": "export const k = 1;\n",
+        "apps/server/src/dropBoth.ts": "export const d = 1;\n",
+      });
+      git(repoDir, "tag", "v0.1.14", baseSha);
+
+      git(repoDir, "checkout", "-b", "upstream-wave", baseSha);
+      const targetSha = commitAll(repoDir, "target", {
+        "apps/server/src/keep.ts": "export const k = 2;\n",
+        "apps/server/src/dropBoth.ts": null,
+      });
+      git(repoDir, "tag", "v0.1.17", targetSha);
+
+      // Point s2code/main exactly at targetSha (zero fork diff on main), but create an unmerged fix branch.
+      git(repoDir, "update-ref", "refs/canicode-watch/s2code/main", targetSha);
+      git(repoDir, "checkout", "-b", "s2-unmerged", targetSha);
+      const unmergedSha = commitAll(repoDir, "fix: unmerged branch only", {
+        "apps/server/src/keep.ts": "export const k = 'unmerged';\n",
+      });
+      git(repoDir, "update-ref", "refs/canicode-watch/s2code/fix/unmerged", unmergedSha);
+
+      git(repoDir, "checkout", "main");
+      const canicodeSha = commitAll(repoDir, "canicode: modify keep and also delete dropBoth", {
+        "apps/server/src/keep.ts": "export const k = 'canicode';\n",
+        "apps/server/src/dropBoth.ts": null,
+      });
+      git(repoDir, "update-ref", "refs/remotes/origin/main", canicodeSha);
+
+      const report = runWavePreflight({
+        baseTag: "v0.1.14",
+        targetTag: "v0.1.17",
+        repoDir,
+        canicodeRef: "origin/main",
+        s2codeRef: "refs/canicode-watch/s2code/main",
+        generatedAt: "2026-12-22T20:00:00.000Z",
+      });
+      const serverPacket = report.subsystemPackets.find((p) => p.id === "server/orchestration")!;
+      assert.strictEqual(serverPacket.hotspotCount, 1);
+      assert.strictEqual(serverPacket.hotspots[0]?.path, "apps/server/src/keep.ts");
+      assert.strictEqual(serverPacket.hotspots[0]?.s2codeResolved, false);
+      assert.strictEqual(serverPacket.forkHints.s2code.overlappingFileCount, 0);
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
