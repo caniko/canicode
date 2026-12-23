@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import { Command, Flag } from "effect/cli";
+import policy from "../../docs/internals/upstream-watch.json" with { type: "json" };
 import { collect, history } from "./artifacts.ts";
 import { integrate } from "./integrate.ts";
 import { ingest, lockPublisher, one, openLedger, rows, type Scan } from "./ledger.ts";
@@ -17,6 +18,19 @@ import { isTag, manifestLimit, readManifest } from "./manifest.ts";
 import { connect, deliver, validUrl } from "./paperclip.ts";
 import { bounded, Commands, ensure, execute, failure, setting, sha256 } from "./runtime.ts";
 
+function semverAfter(candidate: string, baseline: string) {
+  const parseTag = (tag: string) => {
+    const match = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(tag);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
+  };
+  const a = parseTag(candidate);
+  const b = parseTag(baseline);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i]! !== b[i]!) return a[i]! > b[i]!;
+  }
+  return false;
+}
 interface Options {
   db?: string | undefined;
   manifest?: string | undefined;
@@ -31,6 +45,7 @@ interface Options {
   needsTag?: string | undefined;
   out?: string | undefined;
   ingestOnly?: boolean;
+  skipWave?: boolean;
 }
 export const watch = Effect.fn("Upstream.watch")(function* (options: Options) {
   const fs = yield* FileSystem.FileSystem;
@@ -40,7 +55,15 @@ export const watch = Effect.fn("Upstream.watch")(function* (options: Options) {
   const defaultDb = paths.join(home, "canicode-watch/state.sqlite");
   const apiUrl = yield* setting("PAPERCLIP_API_URL");
   const keyFile = yield* setting("PAPERCLIP_API_KEY_FILE");
-  const { db: path = defaultDb, manifest, recover, migrateV2, preflightJson, dryRun } = options;
+  const {
+    db: path = defaultDb,
+    manifest,
+    recover,
+    migrateV2,
+    preflightJson,
+    skipWave = false,
+    dryRun,
+  } = options;
   yield* ensure(
     [
       options.integrate,
@@ -49,6 +72,10 @@ export const watch = Effect.fn("Upstream.watch")(function* (options: Options) {
       manifest || preflightJson,
     ].filter(Boolean).length <= 1,
     "integration uses only the deployed watch ledger and Board; choose one mode",
+  );
+  yield* ensure(
+    !(preflightJson && skipWave),
+    "--skip-wave cannot be combined with --preflight-json",
   );
   const url = options.apiUrl ?? (apiUrl || "http://127.0.0.1:3117");
   const key = options.apiKeyFile ?? keyFile;
@@ -90,9 +117,28 @@ export const watch = Effect.fn("Upstream.watch")(function* (options: Options) {
     );
     const db = yield* openLedger(path, dryRun);
     if (!dryRun) yield* lockPublisher(path);
+    const baselineTag =
+      one<{ base_tag: string }>(
+        db,
+        "SELECT base_tag FROM waves WHERE state IN ('pending','active') ORDER BY rowid DESC LIMIT 1",
+      )?.base_tag ?? policy.canicodeBaseline.upstreamTag;
+    yield* ensure(
+      semverAfter(options.needsTag!, baselineTag),
+      `deferred target tag must be newer than baseline ${baselineTag}`,
+    );
+    const candidate = one<{ repo: string; disposition: string }>(
+      db,
+      "SELECT repo, disposition FROM fork_candidates WHERE candidate_id=?",
+      options.defer!,
+    );
+    yield* ensure(candidate?.disposition === "pending", "candidate is not pending");
+    yield* ensure(
+      candidate?.repo === "shuv1337/s2code",
+      "only pending shuv1337/s2code candidates may be deferred to a t3code wave",
+    );
     const result = db
       .prepare(
-        `UPDATE fork_candidates SET disposition=? WHERE candidate_id=? AND disposition='pending'`,
+        `UPDATE fork_candidates SET disposition=? WHERE candidate_id=? AND repo='shuv1337/s2code' AND disposition='pending'`,
       )
       .run(`deferred:needs-t3-${options.needsTag}`, options.defer!);
     return yield* ensure(result.changes === 1, "candidate is not pending");
@@ -140,7 +186,7 @@ export const watch = Effect.fn("Upstream.watch")(function* (options: Options) {
       yield* lockPublisher(path);
       const snapshots =
         (yield* setting("CANICODE_SNAPSHOT_DIR")) || paths.join(paths.dirname(path), "snapshots");
-      yield* deliver(db, board, snapshots, preflightJson, Result.isSuccess(fetch));
+      yield* deliver(db, board, snapshots, preflightJson, Result.isSuccess(fetch), skipWave);
     }
   }
   if (Result.isFailure(fetch)) return yield* Effect.fail(fetch.failure);
@@ -166,6 +212,10 @@ const command = Command.make(
     defer: Flag.String("defer").pipe(Flag.optional),
     needsTag: Flag.String("needs-tag").pipe(Flag.optional),
     ingestOnly: Flag.Boolean("ingest-only").pipe(Flag.withDefault(false)),
+    skipWave: Flag.Boolean("skip-wave").pipe(
+      Flag.withDescription("Deliver alerts and fork digests without opening a milestone wave."),
+      Flag.withDefault(false),
+    ),
     integrate: Flag.Boolean("integrate").pipe(
       Flag.withDescription("Advance the deployed integration queue."),
       Flag.withDefault(false),

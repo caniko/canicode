@@ -22,6 +22,7 @@ import {
   runWavePreflight,
   type ChangedFile,
 } from "../wave-preflight.ts";
+import { isWavePreflightReport } from "../wave-preflight-contract.ts";
 
 const GIT_ENV = {
   ...process.env,
@@ -813,6 +814,72 @@ describe("wave-preflight end-to-end Git integration", () => {
       assert.strictEqual(serverPacket.hotspots[0]?.path, "apps/server/src/keep.ts");
       assert.strictEqual(serverPacket.hotspots[0]?.s2codeResolved, false);
       assert.strictEqual(serverPacket.forkHints.s2code.overlappingFileCount, 0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves verified watch tag refs before conflicting local tags and enforces full 6-packet partition validation", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "wave-preflight-audit-"));
+    try {
+      const repoDir = NodePath.join(dir, "repo");
+      NodeFS.mkdirSync(repoDir);
+      git(repoDir, "init", "-b", "main");
+      git(repoDir, "config", "user.name", "Test User");
+      git(repoDir, "config", "user.email", "test@example.invalid");
+      git(repoDir, "config", "commit.gpgsign", "false");
+      git(repoDir, "config", "tag.gpgsign", "false");
+      git(repoDir, "config", "core.hooksPath", NodePath.join(dir, "no-hooks"));
+      const baseSha = commitAll(repoDir, "base", {
+        "apps/server/src/server.ts": "export const s = 1;\n",
+        "apps/web/src/App.tsx": "export const a = 1;\n",
+      });
+      const realTargetSha = commitAll(repoDir, "real target", {
+        "apps/server/src/server.ts": "export const s = 2;\n",
+        "apps/web/src/App.tsx": "export const a = 2;\n",
+      });
+      git(repoDir, "checkout", "-b", "conflicting-local", baseSha);
+      const wrongLocalTargetSha = commitAll(repoDir, "wrong local tag", {
+        "apps/server/src/server.ts": "export const s = 999;\n",
+      });
+      git(repoDir, "tag", "v0.1.14", baseSha);
+      git(repoDir, "tag", "v0.1.17", wrongLocalTargetSha);
+      git(repoDir, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.14", baseSha);
+      git(repoDir, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.17", realTargetSha);
+      git(repoDir, "update-ref", "refs/remotes/origin/main", baseSha);
+
+      const report = runWavePreflight({
+        baseTag: "v0.1.14",
+        targetTag: "v0.1.17",
+        repoDir,
+        canicodeRef: "origin/main",
+        generatedAt: "2026-12-23T11:00:00.000Z",
+      });
+      assert.strictEqual(report.targetCommit, realTargetSha);
+      assert.isTrue(isWavePreflightReport(report));
+
+      const dupId = structuredClone(report);
+      dupId.subsystemPackets[0]!.activePaths = [];
+      dupId.subsystemPackets[1]!.id = dupId.subsystemPackets[0]!.id;
+      assert.isFalse(isWavePreflightReport(dupId));
+
+      const clearedPaths = structuredClone(report);
+      clearedPaths.subsystemPackets[0]!.activePaths = [];
+      assert.isFalse(isWavePreflightReport(clearedPaths));
+
+      const dupPathAcrossPackets = structuredClone(report);
+      const moved = dupPathAcrossPackets.subsystemPackets[0]!.activePaths[0]!;
+      dupPathAcrossPackets.subsystemPackets[2]!.activePaths = [moved];
+      dupPathAcrossPackets.subsystemPackets[2]!.samplePaths = [moved];
+      dupPathAcrossPackets.subsystemPackets[2]!.fileCount = 1;
+      dupPathAcrossPackets.subsystemPackets[2]!.modifiedCount = 1;
+      dupPathAcrossPackets.totals.activeFiles += 1;
+      dupPathAcrossPackets.totals.changedFiles += 1;
+      assert.isFalse(isWavePreflightReport(dupPathAcrossPackets));
+
+      const missingPacket = structuredClone(report);
+      missingPacket.subsystemPackets.pop();
+      assert.isFalse(isWavePreflightReport(missingPacket));
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }

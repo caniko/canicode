@@ -8,13 +8,14 @@
   unzip,
   git,
   gh,
+  gnupg,
   toolbelt ? null,
   environment ? {},
 }: let
   scripts = stdenv.mkDerivation (nodeArgs
     // {
       pname = "canicode-upstream-scripts";
-      nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [unzip];
+      nativeBuildInputs = nodeArgs.nativeBuildInputs ++ [gnupg unzip];
       buildPhase = ''
         runHook preBuild
         scripts/node_modules/.bin/esbuild scripts/upstream/{watch,review,wave-preflight}.ts \
@@ -45,7 +46,7 @@ in
   } ''
     makeWrapper ${lib.getExe nodejs} "$out/bin/canicode-upstream-watch" \
       --add-flags "${scripts}/watch.mjs" \
-      --prefix PATH : ${lib.makeBinPath ([gh git unzip] ++ lib.optional (toolbelt != null) toolbelt)} \
+      --prefix PATH : ${lib.makeBinPath ([gh git gnupg unzip] ++ lib.optional (toolbelt != null) toolbelt)} \
       ${lib.concatStringsSep " " (lib.mapAttrsToList (key: value: let
       flag =
         if lib.hasPrefix "CANICODE_" key

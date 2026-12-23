@@ -86,6 +86,8 @@ it("excludes both mains, cherry-picks and sync adaptations before emitting order
       const ours = change(origin, "canicode", "local change");
       const m1 = change(m, "mobile", "M3 change");
       change(m, "apps/mobile/ios/Only.swift", "iOS");
+      change(m, "apps/mobile-nitro/src/App.tsx", "Nitro only");
+      change(m, "apps/marketing/src/index.tsx", "Marketing only");
       change(m, "apps/server/src/inference/local.ts", "gateway");
       git(m, "switch", "-c", "unwatched");
       const tagged = change(m, "tag-only", "M3 nightly");
@@ -775,6 +777,31 @@ it("fetches missing scanned Canicode head from origin/main before invoking prefl
       );
       assert.deepEqual(fetchedCanicode, [canicodeUrl]);
       assert.lengthOf(issues, 1);
+      assert.equal(issues[0]!.assigneeAgentId, "lead");
       assert.equal(git(checkout, "rev-parse", `${scannedHead}^{commit}`), scannedHead);
+    }),
+  ));
+
+it("honors --skip-wave so manifest delivery does not bypass private-mirror wave preflight", () =>
+  testCase(({ db, dir }) =>
+    Effect.gen(function* () {
+      const { api, issues } = paperclip();
+      const wave = {
+        baseTag: "v0.1.14",
+        baseCommit: "f".repeat(40),
+        targetTag: "v0.1.17",
+        targetCommit: "9".repeat(40),
+      };
+      yield* ingest(
+        db,
+        {
+          key: "skip-wave-test",
+          manifest: yield* load({ ...manifest([], later), wave }),
+        },
+        false,
+      );
+      yield* deliver(db, Effect.succeed(api), `${dir}/snaps`, undefined, true, true);
+      assert.isEmpty(issues);
+      assert.deepEqual(one(db, "SELECT state,issue FROM waves"), { state: "pending", issue: null });
     }),
   ));
