@@ -303,11 +303,7 @@ export const advance = Effect.fn("Integration.advance")(function* (
     branch,
   );
   const publishedNotice = `Custody published: ${branch} ${head}`;
-  if (
-    readyWorktree &&
-    job.head !== head &&
-    !replies.some((r) => r.body.includes(publishedNotice))
-  ) {
+  if (readyWorktree && !replies.some((r) => r.body.split(/\r?\n/).includes(publishedNotice))) {
     yield* api.request(`${issuePath}/comments`, {
       body: `${publishedNotice}\nPR: ${url}/pull/${pr}`,
     });

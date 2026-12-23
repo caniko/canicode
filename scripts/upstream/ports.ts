@@ -231,31 +231,24 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
     indexEnv,
   );
   yield* gitCommand(["--git-dir", gitdir, "--work-tree", realWorktree, "add", "-A"], indexEnv);
-  const changedPaths = (yield* gitCommand(
-    ["--git-dir", gitdir, "diff-index", "--cached", "--name-only", "-z", base],
+  const diffTokens = (yield* gitCommand(
+    ["--git-dir", gitdir, "diff-index", "--cached", "--no-renames", "--name-status", "-z", base],
     indexEnv,
   )).output
     .toString()
     .split("\0")
     .slice(0, -1);
-  yield* ensure(changedPaths.length > 0, "empty worktree diff");
-  for (const rel of changedPaths) {
+  yield* ensure(diffTokens.length > 0 && diffTokens.length % 2 === 0, "empty worktree diff");
+  for (let i = 0; i < diffTokens.length; i += 2) {
+    const status = diffTokens[i]!;
+    const rel = diffTokens[i + 1]!;
     const segments = rel.split("/");
     yield* ensure(
       !rel.startsWith("/") && !segments.includes("..") && !segments.includes(".git"),
       "unsafe path in handoff worktree",
     );
+    if (status === "D") continue;
     const abs = NodePath.join(realWorktree, rel);
-    if (!NodeFS.existsSync(abs)) {
-      const lstat = (() => {
-        try {
-          return NodeFS.lstatSync(abs);
-        } catch {
-          return undefined;
-        }
-      })();
-      if (!lstat) continue;
-    }
     const info = yield* Effect.try({
       try: () => NodeFS.lstatSync(abs),
       catch: () => failure("unreadable file in handoff worktree"),
@@ -284,6 +277,7 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
   yield* ensure(/^[a-f0-9]{40}$/.test(treeSha), "failed to write worktree tree");
   yield* ensure(treeSha !== (yield* oid("rev-parse", `${base}^{tree}`)), "empty worktree diff");
   const ref = `refs/heads/${branch}`;
+  const custodyRef = `refs/canicode-watch/custody/${branch}`;
   const hostedRaw = (yield* git("ls-remote", "--refs", remote, ref))
     .toString()
     .split("\t")[0]
@@ -300,20 +294,24 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
     return normalizedFolded.every((id) => existing.has(id));
   });
   let head: string | undefined;
-  let parent = base;
+  let parents = [base];
   if (hosted) {
     yield* fetchOrigin(branch);
-    yield* git("merge-base", "--is-ancestor", base, hosted);
+    const baseInHosted = yield* Effect.result(git("merge-base", "--is-ancestor", base, hosted));
     if (
+      baseInHosted._tag === "Success" &&
       (yield* oid("rev-parse", `${hosted}^{tree}`)) === treeSha &&
       (yield* trailersMatch(hosted))
     ) {
       head = hosted;
+    } else if (baseInHosted._tag === "Success") {
+      parents = [hosted];
     } else {
-      parent = hosted;
+      // Incorporate an advanced origin/main while fast-forwarding the published branch.
+      parents = [hosted, base];
     }
   } else {
-    const local = yield* Effect.result(oid("rev-parse", "--verify", ref));
+    const local = yield* Effect.result(oid("rev-parse", "--verify", custodyRef));
     if (local._tag === "Success") {
       const ancestor = yield* Effect.result(
         git("merge-base", "--is-ancestor", base, local.success),
@@ -345,8 +343,7 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
         "commit-tree",
         "-S",
         treeSha,
-        "-p",
-        parent,
+        ...parents.flatMap((p) => ["-p", p]),
         "-m",
         message,
       ],
@@ -366,7 +363,7 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
   }
   const required = yield* inspectDiff(base, head, config, wave);
   if (hosted !== head) {
-    yield* git("update-ref", ref, head);
+    yield* git("update-ref", custodyRef, head);
     yield* git("-c", "credential.helper=!gh auth git-credential", "push", remote, `${head}:${ref}`);
     yield* fetchOrigin(branch);
   }

@@ -577,7 +577,7 @@ export function isWavePreflightReport(value: unknown): value is WavePreflightRep
       !isNonNegativeInt(packet.addedCount) ||
       !isNonNegativeInt(packet.modifiedCount) ||
       !isNonNegativeInt(packet.deletedCount) ||
-      packet.addedCount + packet.modifiedCount + packet.deletedCount !== packet.fileCount ||
+      packet.addedCount + packet.modifiedCount + packet.deletedCount > packet.fileCount ||
       !isNonNegativeInt(packet.hotspotCount) ||
       packet.hotspotCount > packet.fileCount ||
       !Array.isArray(packet.hotspots) ||

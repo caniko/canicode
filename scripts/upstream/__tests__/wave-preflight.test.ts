@@ -858,6 +858,21 @@ describe("wave-preflight end-to-end Git integration", () => {
       assert.strictEqual(report.targetCommit, realTargetSha);
       assert.isTrue(isWavePreflightReport(report));
 
+      git(repoDir, "checkout", "-b", "typechange-target", realTargetSha);
+      NodeFS.rmSync(NodePath.join(repoDir, "apps/web/src/App.tsx"));
+      NodeFS.symlinkSync("server.ts", NodePath.join(repoDir, "apps/web/src/App.tsx"));
+      git(repoDir, "add", "apps/web/src/App.tsx");
+      git(repoDir, "commit", "-m", "replace file with symlink");
+      const typeChangeSha = git(repoDir, "rev-parse", "HEAD");
+      git(repoDir, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.18", typeChangeSha);
+      const typeChangeReport = runWavePreflight({
+        baseTag: "v0.1.14",
+        targetTag: "v0.1.18",
+        repoDir,
+        canicodeRef: "origin/main",
+        generatedAt: "2026-12-23T11:05:00.000Z",
+      });
+      assert.isTrue(isWavePreflightReport(typeChangeReport));
       const dupId = structuredClone(report);
       dupId.subsystemPackets[0]!.activePaths = [];
       dupId.subsystemPackets[1]!.id = dupId.subsystemPackets[0]!.id;

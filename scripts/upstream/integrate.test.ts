@@ -557,11 +557,23 @@ it("packages and signs tested edits from an isolated linked worktree without mut
         );
         assert.equal(NodeFS.readFileSync(`${dir}/packages/contracts/rpc.ts`, "utf8"), "base\n");
 
+        // Simulate missed custody notification: retry posts it even when job.head === head.
+        const noticeIndex = replies.findIndex((r) =>
+          r.body.includes(`Custody published: ${cycle.branch} ${firstHead}`),
+        );
+        assert.isAtLeast(noticeIndex, 0);
+        replies.splice(noticeIndex, 1);
         yield* runAdvance();
         assert.equal(hostedHead, firstHead);
         assert.equal(pushes, 1);
+        assert.isTrue(
+          replies.some((r) => r.body.includes(`Custody published: ${cycle.branch} ${firstHead}`)),
+        );
 
-        yield* fs.writeFileString(`${wtPath}/packages/contracts/rpc.ts`, "second revision\n");
+        // Replace tracked file with directory of the same path and ensure custody packages it cleanly.
+        NodeFS.rmSync(`${wtPath}/packages/contracts/rpc.ts`);
+        yield* fs.makeDirectory(`${wtPath}/packages/contracts/rpc.ts`, { recursive: true });
+        yield* fs.writeFileString(`${wtPath}/packages/contracts/rpc.ts/index.ts`, "dir module\n");
         yield* runAdvance();
         const secondHead = hostedHead!;
         assert.notEqual(secondHead, firstHead);
@@ -573,6 +585,77 @@ it("packages and signs tested edits from an isolated linked worktree without mut
           }).trim(),
           firstHead,
         );
+
+        // Verify attached worktree on target branch keeps HEAD === base and incorporates advanced origin/main.
+        const attachedWt = NodePath.join(worktreeRoot, "paperclip-SOF-attached");
+        yield* fs.writeFileString(`${dir}/packages/contracts/other.ts`, "main advanced\n");
+        yield* git("add", "--all");
+        const advancedTree = yield* oid("write-tree");
+        const advancedBase = yield* oid(
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit-tree",
+          advancedTree,
+          "-p",
+          base,
+          "-m",
+          "Advance main",
+        );
+        yield* git("update-ref", "refs/heads/main", advancedBase);
+        yield* git("worktree", "add", "-b", cycle.branch, attachedWt, advancedBase);
+        yield* fs.writeFileString(`${attachedWt}/packages/contracts/rpc.ts`, "rebased edit\n");
+        const runAdvanced = () =>
+          advance(ctrl, one<Cycle>(db, "SELECT * FROM cycle_runs")!, advancedBase, policy).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnvRecord({
+                  PATH: pathEnv,
+                  CANICODE_CHECKOUT: dir,
+                  CANICODE_WORKTREE_ROOT: worktreeRoot,
+                  CANICODE_AGENT_GNUPGHOME: gpgHome,
+                  CANICODE_AGENT_SIGNING_KEY: signingKey!,
+                  CANICODE_SIGNING_NAME: "Fixture Agent",
+                  CANICODE_SIGNING_EMAIL: "fixture@example.invalid",
+                }),
+              ),
+            ),
+          );
+        replies.unshift({
+          authorAgentId: "lead",
+          body: `Ready-Worktree: ${cycle.branch} ${advancedBase} ${attachedWt}`,
+        });
+        const origRespond = f.respond;
+        f.respond = (args, input) => {
+          if (args[3] === `${root}/pulls/42` || args[3]?.includes("/pulls?")) {
+            const currentPull = makePull(hostedHead!);
+            currentPull.base.sha = advancedBase;
+            return output(args[3]!.includes("/pulls?") ? [[currentPull]] : currentPull);
+          }
+          return origRespond(args, input);
+        };
+        yield* runAdvanced();
+        const thirdHead = hostedHead!;
+        assert.equal(pushes, 3);
+        assert.equal(
+          NodeChildProcess.execFileSync("git", ["-C", attachedWt, "rev-parse", "HEAD"], {
+            encoding: "utf8",
+          }).trim(),
+          advancedBase,
+        );
+        assert.deepEqual(
+          NodeChildProcess.execFileSync("git", ["show", "-s", "--format=%P", thirdHead], {
+            cwd: dir,
+            encoding: "utf8",
+          })
+            .trim()
+            .split(" "),
+          [secondHead, advancedBase],
+        );
+        yield* runAdvanced();
+        assert.equal(hostedHead, thirdHead);
+        assert.equal(pushes, 3);
       } finally {
         NodeFS.rmSync(gpgHome, { recursive: true, force: true });
       }
