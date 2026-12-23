@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -68,8 +69,10 @@ export const make = Effect.gen(function* () {
       const snapshot = generation;
       const busy = yield* check.pipe(
         Effect.timeout("10 seconds"),
-        Effect.catchCause(() =>
-          Effect.logWarning("Idle check failed; keeping server active").pipe(Effect.as(true)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Idle check failed; keeping server active", { cause }).pipe(
+            Effect.as(true),
+          ),
         ),
       );
       // A connection or worker may have changed state while an asynchronous probe ran.
@@ -107,24 +110,56 @@ export const layerDurableWork = Layer.effectDiscard(
   Effect.gen(function* () {
     if (!(yield* ServerActivity)) return;
     const sql = yield* SqlClient.SqlClient;
+    const scheduledWork = sql`enabled = 1 OR last_run_status = 'running'
+      OR pending_outcome_message_id IS NOT NULL`;
+    // An unreadable handoff must still prevent shutdown, but not prevent building the index.
+    const pendingHandoff = sql`deleted_at IS NULL AND CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing')
+      ELSE 1 END`;
+
+    let indexed = false;
+    const ensureIndexes = Effect.gen(function* () {
+      if (indexed) return;
+      // Only socket-activated servers need these indexes; build them before querying on a reader.
+      yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_busy_idx
+        ON scheduled_tasks(task_id) WHERE ${scheduledWork}`;
+      yield* sql`CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_pending_handoff_idx
+        ON orchestration_v2_projection_threads(thread_id) WHERE ${pendingHandoff}`;
+      indexed = true;
+    });
+
+    // Keep startup alive on transient write failures, then build the indexes before polling.
+    yield* ensureIndexes.pipe(
+      Effect.catchTags({
+        SqlError: (error) =>
+          Effect.logWarning("Durable work index setup failed; retrying on idle checks", { error }),
+      }),
+    );
+
     const busy = sql<{ busy: number }>`
     SELECT (
-      EXISTS (SELECT 1 FROM scheduled_tasks WHERE enabled = 1 OR last_run_status = 'running'
-              OR pending_outcome_message_id IS NOT NULL)
+      EXISTS (SELECT 1 FROM scheduled_tasks WHERE ${scheduledWork})
       OR EXISTS (SELECT 1 FROM scheduled_task_webhook_pending)
-      OR EXISTS (SELECT 1 FROM autopilot_shift WHERE json_extract(payload_json, '$.snapshot.status') <> 'finished')
+      OR EXISTS (SELECT 1 FROM autopilot_shift WHERE slot = 1
+                 AND json_extract(payload_json, '$.snapshot.status') <> 'finished')
       OR EXISTS (SELECT 1 FROM workflow_runs WHERE ended_at IS NULL)
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
                  WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))
       OR EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running'))
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending')
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads
-                 WHERE json_array_length(payload_json, '$.pendingBackgroundTasks') > 0)
-      OR EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
-                 AND json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing'))
+                 WHERE CASE WHEN json_valid(payload_json)
+                   THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+                   ELSE 0 END)
+      OR EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE ${pendingHandoff})
     ) AS busy
   `;
-    yield* register(busy.pipe(Effect.map((rows) => rows[0]?.busy !== 0)));
+    yield* register(
+      ensureIndexes.pipe(
+        Effect.andThen(NodeSqliteClient.readOnly(busy)),
+        Effect.map((rows) => rows[0]?.busy !== 0),
+      ),
+    );
   }),
 );
 
