@@ -234,6 +234,70 @@ it.live("validates optional CANICODE_OMP_SCOPED_READ_ONLY_ROOT as an ancestor di
   ),
 );
 
+it.live("rejects unsafe reviewer pools without granting them to mutable workers", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const info = yield* fs.stat(home);
+    const uid = Option.getOrThrow(info.uid);
+    const launcher = `/nix/store/${"a".repeat(32)}-omp-scoped/bin/omp-scoped`;
+    const socket = `/run/user/${uid}/fleetix-agent-proxy/paperclip-omp.sock`;
+    const root = `${home}/owned`;
+    const pool = `${home}/worktrees`;
+    yield* fs.makeDirectory(root);
+    yield* fs.makeDirectory(pool, { mode: 0o700 });
+    yield* fs.symlink(pool, `${home}/alias`);
+    const settings = yield* decodeSettings({});
+    const resolve = (path: string) =>
+      makeOhMyPiAdapterV2({
+        instanceId: ProviderInstanceId.make("ohmypi"),
+        settings,
+        environment: { HOME: home, CANICODE_OMP_WORKTREE_ROOT: pool },
+        hostEnvironment: {
+          HOME: home,
+          CANICODE_OMP_SCOPED_LAUNCHER: launcher,
+          CANICODE_OMP_SCOPED_ROOT: root,
+          CANICODE_OMP_WORKTREE_ROOT: path,
+        },
+        selfInvocation: { command: process.execPath, entrypoint: undefined },
+      }).pipe(
+        Effect.flatMap((adapter) => adapter.scopedProfile),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.UserId, uid),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          realPath: (p) =>
+            [socket, launcher, `${home}/foreign`].includes(p) ? Effect.succeed(p) : fs.realPath(p),
+          stat: (p) => {
+            if (p === socket) return Effect.succeed({ ...info, type: "Socket" as const, mode: 0o600 });
+            if (p === launcher) return Effect.succeed({ ...info, type: "File" as const, mode: 0o555 });
+            if (p === `${home}/foreign`)
+              return Effect.succeed({ ...info, uid: Option.some(uid + 1), mode: 0o700 });
+            return fs.stat(p);
+          },
+        }),
+        Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(home))),
+      );
+    expect(yield* resolve(pool)).toMatchObject({ root, worktreeRoot: pool });
+    for (const invalid of ["/tmp", `${home}/alias`, `${home}/missing`, `${home}/foreign`]) {
+      expect(yield* resolve(invalid)).toMatchObject({ root, readOnlyDisabled: true });
+    }
+    for (const mode of [0o755, 0o777]) {
+      yield* fs.chmod(pool, mode);
+      expect(yield* resolve(pool)).toMatchObject({ root, readOnlyDisabled: true });
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ),
+    ),
+  ),
+);
+
 it.live(
   "never falls back to interactive OMP for a missing or instance-supplied read-only launcher",
   () =>

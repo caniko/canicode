@@ -102,6 +102,9 @@ export interface IsolationProfile {
   readonly launcher: string;
   readonly root: string;
   readonly readOnlyRoot?: string;
+  /** Private pool for Git-registered read-only checkouts, never for write grants. */
+  readonly worktreeRoot?: string;
+  readonly readOnlyDisabled?: true;
   readonly model: string;
   readonly efforts: readonly string[];
   readonly defaultEffort: string;
