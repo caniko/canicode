@@ -146,6 +146,7 @@ function isolationProfile(
     : env?.CANICODE_OMP_READ_ONLY_LAUNCHER;
   const root = scoped ? env?.CANICODE_OMP_SCOPED_ROOT : env?.CANICODE_OMP_READ_ONLY_ROOT;
   const readOnlyRoot = scoped ? env?.CANICODE_OMP_SCOPED_READ_ONLY_ROOT : undefined;
+  const worktreeRoot = env?.CANICODE_OMP_WORKTREE_ROOT;
   if (
     !launcher ||
     !(
@@ -155,7 +156,9 @@ function isolationProfile(
     ).test(launcher) ||
     !root?.startsWith("/") ||
     root === "/" ||
-    (readOnlyRoot !== undefined && (!readOnlyRoot.startsWith("/") || readOnlyRoot === "/")) ||
+    root === "/tmp" ||
+    (readOnlyRoot !== undefined &&
+      (!readOnlyRoot.startsWith("/") || readOnlyRoot === "/" || readOnlyRoot === "/tmp")) ||
     uid === undefined
   )
     return Effect.undefined;
@@ -188,10 +191,32 @@ function isolationProfile(
           (root !== readOnlyRoot && !root.startsWith(`${readOnlyRoot}/`))))
     )
       return undefined;
+    const privatePool = yield* Effect.gen(function* () {
+      if (worktreeRoot === undefined) return true;
+      if (
+        !worktreeRoot.startsWith("/") ||
+        worktreeRoot === "/" ||
+        worktreeRoot === "/tmp" ||
+        (yield* fs.realPath(worktreeRoot)) !== worktreeRoot
+      )
+        return false;
+      const meta = yield* fs.stat(worktreeRoot);
+      return (
+        meta.type === "Directory" &&
+        Option.getOrUndefined(meta.uid) === uid &&
+        (meta.mode & 0o777) === 0o700
+      );
+    }).pipe(Effect.orElseSucceed(() => false));
+    if (!privatePool && !scoped) return undefined;
     return {
       launcher,
       root,
       ...(readOnlyRoot !== undefined ? { readOnlyRoot } : {}),
+      ...(worktreeRoot === undefined
+        ? {}
+        : privatePool
+          ? { worktreeRoot }
+          : { readOnlyDisabled: true as const }),
       model: scoped ? "openai-codex/gpt-6.3-astra" : "antigravity/gemini-4-neon",
       efforts,
       defaultEffort: "high",
@@ -234,6 +259,7 @@ function makeOmpRuntime(
         const authorized = binding
           ? sandbox === undefined &&
             worker !== undefined &&
+            (!worker.readOnlyDisabled || !!binding.scope?.mounts.length) &&
             binding.launcher === launcher &&
             binding.threadId === input.threadId &&
             binding.cwd === input.cwd &&

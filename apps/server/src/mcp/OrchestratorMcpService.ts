@@ -3911,6 +3911,7 @@ const make = Effect.gen(function* () {
       if (
         parent?.thread.paperclipPolicy === undefined &&
         (!scope.thread?.subagent || confined) &&
+        Option.isSome(fileSystemOption) &&
         Object.hasOwn(threadLaunch, "core") &&
         threadLaunch.core
       ) {
@@ -3982,10 +3983,12 @@ const make = Effect.gen(function* () {
                   const canScope = scoped?.model === model.slug;
                   const profile = canScope ? scoped : readOnlyProfiles.get(provider.instanceId);
                   const readOnlyIsolation =
-                    profile?.model === model.slug
+                    profile?.model === model.slug && !profile.readOnlyDisabled
                       ? {
                           localOnly: true as const,
-                          ...(!canScope || (!confined && scoped.readOnlyRoot !== undefined)
+                          ...(!canScope ||
+                          (!confined &&
+                            (scoped.readOnlyRoot !== undefined || scoped.worktreeRoot !== undefined))
                             ? { existingWorktree: true as const }
                             : {}),
                           efforts: profile.efforts,
@@ -4285,11 +4288,15 @@ const make = Effect.gen(function* () {
             const { profile } = binding;
             const fs = Option.getOrUndefined(fileSystemOption);
             const root = project?.workspaceRoot;
-            if (!fs || !root || profile.model !== model) return yield* cannotEnforce();
+            if (!fs || !root || profile.model !== model || (readOnly && profile.readOnlyDisabled))
+              return yield* cannotEnforce();
             const cwd = worktreePath ?? root;
             const scopedReadOnly =
-              binding.scoped && readOnly && !owner && profile.readOnlyRoot !== undefined;
-            const allowedRoot = scopedReadOnly ? profile.readOnlyRoot! : profile.root;
+              binding.scoped &&
+              readOnly &&
+              !owner &&
+              (profile.readOnlyRoot !== undefined || profile.worktreeRoot !== undefined);
+            const allowedRoot = scopedReadOnly ? (profile.readOnlyRoot ?? profile.root) : profile.root;
             if (
               (binding.scoped &&
                 !scopedReadOnly &&
@@ -4300,10 +4307,15 @@ const make = Effect.gen(function* () {
             )
               return yield* cannotEnforce();
             if (worktreePath != null) {
-              if (cwd !== allowedRoot && !cwd.startsWith(`${allowedRoot}/`))
+              const pool = readOnly && !owner ? profile.worktreeRoot : undefined;
+              if (
+                cwd !== allowedRoot &&
+                !cwd.startsWith(`${allowedRoot}/`) &&
+                !(pool && cwd.startsWith(`${pool}/`))
+              )
                 return yield* failure(
                   "capability_denied",
-                  `The provider cannot enforce this scope: worktreePath ${cwd} is outside the configured read-only root ${allowedRoot}. Create or place reviewable worktrees inside ${allowedRoot}.`,
+                  `The provider cannot enforce this scope: worktreePath ${cwd} is outside the configured read-only root ${allowedRoot}${pool ? ` and private worktree directory ${pool}` : ""}.`,
                 );
               const realCwd = yield* fs.realPath(cwd).pipe(Effect.mapError(cannotEnforce));
               if (realCwd !== cwd)
