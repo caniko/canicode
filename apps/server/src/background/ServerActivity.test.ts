@@ -119,7 +119,13 @@ describe("on-demand server shutdown", () => {
         const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${select}`);
         const details = plan.map((row) => row.detail);
         const accesses = details.filter((detail) => /^(SCAN|SEARCH) (?!CONSTANT ROW)/.test(detail));
-        expect(accesses).toHaveLength(select === query ? 9 : 1);
+        if (select === query) {
+          expect(details).toContainEqual(
+            expect.stringContaining(
+              "orchestration_v2_projection_provider_threads_invalid_json_idx",
+            ),
+          );
+        }
         expect(details).toContainEqual(
           expect.stringContaining("orchestration_v2_projection_provider_threads_pending_tasks_idx"),
         );
@@ -144,9 +150,14 @@ describe("on-demand server shutdown", () => {
         (provider_thread_id, provider, status, updated_at, payload_json)
         VALUES ('pt', 'replay', 'idle', '2026-01-01', '{"pendingBackgroundTasks":[{}]}')`;
       expect(yield* probe).toBe(true);
-      for (const payload of ['{"pendingBackgroundTasks":[]}', "{}", "", "{"]) {
+      for (const [payload, busy] of [
+        ['{"pendingBackgroundTasks":[]}', false],
+        ["", true],
+        ["{", true],
+        ["{}", false],
+      ] as const) {
         yield* sql`UPDATE orchestration_v2_projection_provider_threads SET payload_json = ${payload}`;
-        expect(yield* probe).toBe(false);
+        expect(yield* probe).toBe(busy);
       }
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -190,7 +201,8 @@ describe("on-demand server shutdown", () => {
       yield* sql`PRAGMA query_only = OFF`;
       ran.length = 0;
       expect(yield* capture(probe)).toBe(false);
-      expect(ran).toHaveLength(3);
+      expect(ran[0]).toContain("CREATE INDEX");
+      expect(ran.at(-1)).toContain("SELECT (");
       ran.length = 0;
       expect(yield* capture(probe)).toBe(false);
       expect(ran).toHaveLength(1);

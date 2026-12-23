@@ -116,6 +116,8 @@ export const layerDurableWork = Layer.effectDiscard(
     const pendingHandoff = sql`deleted_at IS NULL AND CASE WHEN json_valid(payload_json)
       THEN json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing')
       ELSE 1 END`;
+    // Migration 098 excludes unreadable rows, which cannot prove that background work is idle.
+    const unreadableProvider = sql`NOT json_valid(payload_json)`;
 
     let indexed = false;
     const ensureIndexes = Effect.gen(function* () {
@@ -125,6 +127,8 @@ export const layerDurableWork = Layer.effectDiscard(
         ON scheduled_tasks(task_id) WHERE ${scheduledWork}`;
       yield* sql`CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_pending_handoff_idx
         ON orchestration_v2_projection_threads(thread_id) WHERE ${pendingHandoff}`;
+      yield* sql`CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_invalid_json_idx
+        ON orchestration_v2_projection_provider_threads(thread_id) WHERE ${unreadableProvider}`;
       indexed = true;
     });
 
@@ -151,6 +155,7 @@ export const layerDurableWork = Layer.effectDiscard(
                  WHERE CASE WHEN json_valid(payload_json)
                    THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
                    ELSE 0 END)
+      OR EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads WHERE ${unreadableProvider})
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE ${pendingHandoff})
     ) AS busy
   `;
