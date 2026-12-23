@@ -117,11 +117,19 @@ export const watch = Effect.fn("Upstream.watch")(function* (options: Options) {
     );
     const db = yield* openLedger(path, dryRun);
     if (!dryRun) yield* lockPublisher(path);
-    const baselineTag =
-      one<{ base_tag: string }>(
+    const candidateTags = [
+      policy.canicodeBaseline.upstreamTag,
+      ...rows<{ tag: string }>(
         db,
-        "SELECT base_tag FROM waves WHERE state IN ('pending','active') ORDER BY rowid DESC LIMIT 1",
-      )?.base_tag ?? policy.canicodeBaseline.upstreamTag;
+        `SELECT base_tag AS tag FROM waves WHERE state IN ('pending','active')
+         UNION ALL
+         SELECT target_tag AS tag FROM waves WHERE state='merged'`,
+      ).map((r) => r.tag),
+    ];
+    const baselineTag = candidateTags.reduce(
+      (best, tag) => (semverAfter(tag, best) ? tag : best),
+      policy.canicodeBaseline.upstreamTag,
+    );
     yield* ensure(
       semverAfter(options.needsTag!, baselineTag),
       `deferred target tag must be newer than baseline ${baselineTag}`,

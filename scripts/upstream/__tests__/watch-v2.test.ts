@@ -803,5 +803,31 @@ it("honors --skip-wave so manifest delivery does not bypass private-mirror wave 
       yield* deliver(db, Effect.succeed(api), `${dir}/snaps`, undefined, true, true);
       assert.isEmpty(issues);
       assert.deepEqual(one(db, "SELECT state,issue FROM waves"), { state: "pending", issue: null });
+      // Even when an active unstarted wave coexists with a newer pending wave, skipWave must not cancel it.
+      const activeIssue = {
+        id: "active-wave-issue",
+        projectId: "project",
+        status: "todo",
+        description: "active",
+        title: "Canicode t3code wave: v0.1.14 -> v0.1.16",
+        idempotencyKey: "sync/t3code-v0.1.16",
+      };
+      issues.push(activeIssue);
+      db.prepare(
+        "INSERT INTO waves(branch,base_tag,base_commit,target_tag,target_commit,issue,base,state) VALUES (?,?,?,?,?,?,?,'active')",
+      ).run(
+        "sync/t3code-v0.1.16",
+        "v0.1.14",
+        "f".repeat(40),
+        "v0.1.16",
+        "8".repeat(40),
+        activeIssue.id,
+        "e".repeat(40),
+      );
+      yield* deliver(db, Effect.succeed(api), `${dir}/snaps`, undefined, true, true);
+      assert.equal(activeIssue.status, "todo");
+      assert.deepEqual(one(db, "SELECT state FROM waves WHERE target_tag='v0.1.16'"), {
+        state: "active",
+      });
     }),
   ));

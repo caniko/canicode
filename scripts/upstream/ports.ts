@@ -123,7 +123,16 @@ const verifyWorktreeContainment = Effect.fn("Port.verifyWorktree")(function* (
       realWorktree !== realCheckout,
     "handoff worktree is outside the isolated worktree root",
   );
-  const common = yield* real(NodePath.join(realCheckout, ".git"), "Canicode common Git dir");
+  const commonRaw = (yield* gitCommand([
+    "-C",
+    realCheckout,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ])).output
+    .toString()
+    .trim();
+  const common = yield* real(commonRaw, "Canicode common Git dir");
   const marker = NodePath.join(realWorktree, ".git");
   const markerStat = yield* Effect.try({
     try: () => NodeFS.lstatSync(marker),
@@ -284,14 +293,28 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
     ?.trim();
   const hosted = hostedRaw && /^[a-f0-9]{40}$/.test(hostedRaw) ? hostedRaw : undefined;
   const trailersMatch = Effect.fn("Port.trailersMatch")(function* (commitSha: string) {
-    if (!wave || !normalizedFolded.length) return true;
-    const existing = new Set(
-      (yield* git("log", "--format=%(trailers:key=Folded,valueonly)", `${base}..${commitSha}`))
-        .toString()
-        .split("\n")
-        .filter(Boolean),
+    if (!wave) return true;
+    const marker = (yield* git(
+      "log",
+      "-1",
+      "--format=%(trailers:key=Folded-Snapshot,valueonly)",
+      commitSha,
+    ))
+      .toString()
+      .trim();
+    if (marker !== "exact") return false;
+    const existing = [
+      ...new Set(
+        (yield* git("log", "-1", "--format=%(trailers:key=Folded,valueonly)", commitSha))
+          .toString()
+          .split("\n")
+          .filter(Boolean),
+      ),
+    ].sort();
+    return (
+      existing.length === normalizedFolded.length &&
+      existing.every((id, idx) => id === normalizedFolded[idx])
     );
-    return normalizedFolded.every((id) => existing.has(id));
   });
   let head: string | undefined;
   let parents = [base];
@@ -329,10 +352,10 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
     }
   }
   if (!head) {
-    const trailerBlock =
-      wave && normalizedFolded.length
-        ? `\n\n${normalizedFolded.map((id) => `Folded: ${id}`).join("\n")}`
-        : "";
+    const trailerLines = wave
+      ? ["Folded-Snapshot: exact", ...normalizedFolded.map((id) => `Folded: ${id}`)]
+      : [];
+    const trailerBlock = trailerLines.length ? `\n\n${trailerLines.join("\n")}` : "";
     const message = `${wave ? "feat" : "chore"}(upstream): consolidate ${branch}${trailerBlock}`;
     const created = (yield* gitCommand(
       [

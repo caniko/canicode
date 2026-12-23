@@ -218,17 +218,22 @@ const record = Effect.fn("Integration.record")(function* (
       commit.tree.sha === (yield* oid("rev-parse", `${auth.head}^{tree}`)),
     "merge differs from reviewed tree",
   );
-  const folded =
-    "ranges" in job
-      ? []
-      : (yield* git(
-          "log",
-          "--format=%(trailers:key=Folded,valueonly)",
-          `${auth.base}..${auth.head}`,
-        ))
-          .toString()
-          .split("\n")
-          .filter(Boolean);
+  let folded: string[] = [];
+  if (!("ranges" in job)) {
+    const snapshotMarker = (yield* git(
+      "log",
+      "-1",
+      "--format=%(trailers:key=Folded-Snapshot,valueonly)",
+      auth.head,
+    ))
+      .toString()
+      .trim();
+    const rangeArgs =
+      snapshotMarker === "exact"
+        ? ["log", "-1", "--format=%(trailers:key=Folded,valueonly)", auth.head]
+        : ["log", "--format=%(trailers:key=Folded,valueonly)", `${auth.base}..${auth.head}`];
+    folded = (yield* git(...rangeArgs)).toString().split("\n").filter(Boolean);
+  }
   yield* settle(db, job, auth, sha, folded);
   yield* Console.log("merged", pull.number, sha, job.branch);
 });

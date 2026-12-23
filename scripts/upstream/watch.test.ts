@@ -523,7 +523,19 @@ it("ingests a saved manifest and enforces s2code-only post-baseline deferrals", 
         )).message,
         /newer than baseline/,
       );
-      yield* watch({ ...options, db, defer: s2Fork.candidateId, needsTag: "v0.1.17" }).pipe(
+      // A merged v0.1.17 wave advances the deferral baseline even before the bundled policy changes.
+      f.db
+        .prepare(
+          "INSERT INTO waves(branch,base_tag,base_commit,target_tag,target_commit,state) VALUES ('sync/t3code-v0.1.17','v0.1.14',?, 'v0.1.17', ?, 'merged')",
+        )
+        .run("f".repeat(40), "9".repeat(40));
+      assert.match(
+        (yield* Effect.flip(
+          watch({ ...options, db, defer: s2Fork.candidateId, needsTag: "v0.1.17" }).pipe(offline),
+        )).message,
+        /newer than baseline v0\.1\.17/,
+      );
+      yield* watch({ ...options, db, defer: s2Fork.candidateId, needsTag: "v0.1.18" }).pipe(
         offline,
       );
       assert.deepEqual(
@@ -532,7 +544,7 @@ it("ingests a saved manifest and enforces s2code-only post-baseline deferrals", 
           "SELECT disposition FROM fork_candidates WHERE candidate_id=?",
           s2Fork.candidateId,
         ),
-        { disposition: "deferred:needs-t3-v0.1.17" },
+        { disposition: "deferred:needs-t3-v0.1.18" },
       );
       assert.deepEqual(
         one(f.db, "SELECT disposition FROM fork_candidates WHERE candidate_id=?", fork.candidateId),

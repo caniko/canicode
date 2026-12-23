@@ -569,7 +569,7 @@ export const deliver = Effect.fn("Paperclip.deliver")(function* <E, R>(
   const wave = one<Wave>(db, "SELECT * FROM waves WHERE state='pending'");
   const active = one<Wave>(db, "SELECT * FROM waves WHERE state='active'");
   if (active) {
-    if (!wave || active.pr || !active.issue) return;
+    if (skipWave || !wave || active.pr || !active.issue) return;
     const api = yield* board;
     const path = `/api/issues/${active.issue}`;
     const issue = yield* api.request<Ticket>(path);

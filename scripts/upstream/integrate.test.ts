@@ -656,6 +656,32 @@ it("packages and signs tested edits from an isolated linked worktree without mut
         yield* runAdvanced();
         assert.equal(hostedHead, thirdHead);
         assert.equal(pushes, 3);
+
+        // Linked CANICODE_CHECKOUT (where .git is a pointer file) still validates sibling linked handoff worktrees.
+        const linkedCustody = NodePath.join(dir, "linked-custody");
+        yield* git("worktree", "add", "--detach", linkedCustody, advancedBase);
+        yield* advance(
+          ctrl,
+          one<Cycle>(db, "SELECT * FROM cycle_runs")!,
+          advancedBase,
+          policy,
+        ).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnvRecord({
+                PATH: pathEnv,
+                CANICODE_CHECKOUT: linkedCustody,
+                CANICODE_WORKTREE_ROOT: worktreeRoot,
+                CANICODE_AGENT_GNUPGHOME: gpgHome,
+                CANICODE_AGENT_SIGNING_KEY: signingKey!,
+                CANICODE_SIGNING_NAME: "Fixture Agent",
+                CANICODE_SIGNING_EMAIL: "fixture@example.invalid",
+              }),
+            ),
+          ),
+        );
+        assert.equal(hostedHead, thirdHead);
+        assert.equal(pushes, 3);
       } finally {
         NodeFS.rmSync(gpgHome, { recursive: true, force: true });
       }
