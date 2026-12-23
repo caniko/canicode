@@ -6,7 +6,7 @@ export default Effect.gen(function* () {
 
   yield* sql`
     CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_operator_request_idx
-    ON orchestration_v2_projection_turn_items(status, updated_at DESC, turn_item_id DESC)
+    ON orchestration_v2_projection_turn_items(status, thread_id, updated_at DESC, turn_item_id DESC)
     WHERE type = 'operator_request'
   `;
 

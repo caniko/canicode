@@ -363,8 +363,18 @@ it.effect(
       const memory = ProjectionStore.threadShellFromProjection(
         yield* store.getThreadProjection(threadId),
       );
-      const sql = (yield* store.getShellSnapshot()).threads.find(
+      const shellTrace = traceSqlStatements();
+      const sql = (yield* store
+        .getShellSnapshot()
+        .pipe(Effect.withTracer(shellTrace.tracer))).threads.find(
         (thread) => thread.id === threadId,
+      );
+      const shellQuery = shellTrace.statements.find((statement) =>
+        statement.includes("pending_operator_request_payload_json"),
+      );
+      assert.include(
+        (yield* queryPlan(shellQuery)).join("\n"),
+        `USING INDEX ${operatorIndex} (status=? AND thread_id=?)`,
       );
       assert.equal(memory.pendingRuntimeRequest?.id, RuntimeRequestId.make(turnItemId));
       assert.equal(memory.pendingRuntimeRequest?.operatorRequestKind, request.kind);
@@ -2636,17 +2646,32 @@ it.effect("reads active shells from the index without fetching unlinked thread p
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
-    const threadId = ThreadId.make("thread:active-index");
-    yield* store.apply(recordsThreadCreated(threadId));
+    const idleThreadId = ThreadId.make("thread:active-index");
+    const waitingThreadId = ThreadId.make("thread:active-index-operator");
+    const now = DateTime.formatIso(recordsAt(0));
+    yield* store.apply(recordsThreadCreated(idleThreadId));
+    yield* store.apply(recordsThreadCreated(waitingThreadId));
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('op:waiting', ${waitingThreadId}, 1, 'operator_request', 'waiting', ${now}, '{}')`;
     const { statements, tracer } = traceSqlStatements();
     const shells = yield* store.listActiveShellIndex().pipe(Effect.withTracer(tracer));
     assert.deepEqual(
-      shells.map((shell) => shell.id),
-      [threadId],
+      shells.map((shell) => [shell.id, shell.mayBeLive]),
+      [
+        [idleThreadId, false],
+        [waitingThreadId, true],
+      ],
     );
     const statement = statements[0];
     const plan = (yield* queryPlan(statement)).join("\n");
     assert.include(plan, "orchestration_v2_projection_threads_active_shell_idx");
+    assert.include(
+      plan,
+      "USING COVERING INDEX orchestration_v2_projection_turn_items_operator_request_idx",
+    );
+    assert.notInclude(plan, "orchestration_v2_projection_turn_items_thread_type_idx");
+    assert.notInclude(plan, "TEMP B-TREE");
 
     // DeferredSeek doesn't fetch a row until a table column is read. The only such read
     // belongs inside the CASE guarded by the indexed json_type of $.pullRequests[0].
@@ -2674,7 +2699,7 @@ it.effect("reads active shells from the index without fetching unlinked thread p
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("finds restart continuations through the open turn item index", () =>
+it.effect("finds restart continuations through the recovery partial indexes", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
@@ -2695,14 +2720,29 @@ it.effect("finds restart continuations through the open turn item index", () =>
         (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
         VALUES (${name}, ${threadId}, 1, ${type}, ${status}, ${now}, '{}')`;
     }
+    for (const [name, status] of [
+      ["starting-continuation", "starting"],
+      ["completed-continuation", "completed"],
+    ] as const) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* store.apply(recordsThreadCreated(threadId));
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES (${name}, ${threadId}, 1, 'codex', ${status}, ${now}, '{"restartContinuationOfRunId":"run:prev"}')`;
+    }
     const { statements, tracer } = traceSqlStatements();
     const ids = yield* store
       .getRecoveryThreadIds("restart-continuations")
       .pipe(Effect.withTracer(tracer));
-    assert.sameMembers(ids, ["thread:command", "thread:tool", "thread:subagent"]);
+    assert.sameMembers(
+      [...ids],
+      ["thread:command", "thread:tool", "thread:subagent", "thread:starting-continuation"],
+    );
     const plan = (yield* queryPlan(statements[0])).join("\n");
     assert.include(plan, "orchestration_v2_projection_turn_items_recovery_idx");
     assert.notInclude(plan, "orchestration_v2_projection_turn_items_thread_type_idx");
+    assert.include(plan, "orchestration_v2_projection_runs_recovery_idx");
+    assert.notInclude(plan, "orchestration_v2_projection_runs_thread_status_idx");
   }).pipe(Effect.provide(layerTest)),
 );
 

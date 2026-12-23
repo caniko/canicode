@@ -5709,7 +5709,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
                 UNION
                 SELECT thread_id FROM orchestration_v2_projection_runs
-                WHERE status = 'starting'
+                  INDEXED BY orchestration_v2_projection_runs_recovery_idx
+                WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                  AND status = 'starting'
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
                     ELSE 0 END
@@ -9414,8 +9416,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (
                 SELECT operator_card.payload_json
                 FROM orchestration_v2_projection_turn_items operator_card
+                  INDEXED BY orchestration_v2_projection_turn_items_operator_request_idx
                 WHERE operator_card.thread_id = t.thread_id
-                  AND operator_card.status IN ('pending', 'running', 'waiting')
                   AND operator_card.type = 'operator_request' AND operator_card.status = 'waiting'
                 ORDER BY operator_card.updated_at DESC, operator_card.turn_item_id DESC
                 LIMIT 1
@@ -10588,11 +10590,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
                 AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
             )
-            OR EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_turn_items item
-              WHERE item.thread_id = t.thread_id
-                AND item.status IN ('pending', 'running', 'waiting')
-                AND item.type = 'operator_request' AND item.status = 'waiting'
+            OR t.thread_id IN (
+              SELECT item.thread_id
+              FROM orchestration_v2_projection_turn_items item
+                INDEXED BY orchestration_v2_projection_turn_items_operator_request_idx
+              WHERE item.type = 'operator_request' AND item.status = 'waiting'
             )
             OR t.thread_id IN (
               SELECT link_request.thread_id FROM orchestration_v2_projection_turn_items link_request
