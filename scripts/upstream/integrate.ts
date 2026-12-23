@@ -80,25 +80,27 @@ interface Routine {
 export function inFlight(issue: Issue) {
   return !!(issue.executionRunId || issue.activeRecoveryAction || issue.scheduledRetry);
 }
-export function approved(ctrl: Controller, issue: Issue, replies: Comment[], head: string) {
+function leadAuthorized(ctrl: Controller, issue: Issue) {
   const hasPolicy = (issue.executionPolicy?.stages.length ?? 0) > 0;
   const state = issue.executionState;
   const last = issue.executionPolicy?.stages.at(-1);
-  const stageApproved = hasPolicy
+  return hasPolicy
     ? state?.status === "completed" &&
-      state.lastDecisionOutcome === "approved" &&
-      !!state.lastDecisionId &&
-      last?.type === "approval" &&
-      state.completedStageIds.includes(last.id) &&
-      last.participants.length === 1 &&
-      last.participants[0]!.agentId === ctrl.lead
+        state.lastDecisionOutcome === "approved" &&
+        !!state.lastDecisionId &&
+        last?.type === "approval" &&
+        state.completedStageIds.includes(last.id) &&
+        last.participants.length === 1 &&
+        last.participants[0]!.agentId === ctrl.lead
     : issue.assigneeAgentId === ctrl.lead;
+}
+export function approved(ctrl: Controller, issue: Issue, replies: Comment[], head: string) {
   return (
     issue.projectId === ctrl.project &&
     issue.status === "done" &&
     !issue.blockedBy?.length &&
     !inFlight(issue) &&
-    stageApproved &&
+    leadAuthorized(ctrl, issue) &&
     replies
       .find((r) => r.authorAgentId === ctrl.lead && /^Approved: /m.test(r.body))
       ?.body.split(/\r?\n/)
@@ -263,16 +265,23 @@ export const advance = Effect.fn("Integration.advance")(function* (
   );
   if (issue.blockedBy?.length || ["blocked", "cancelled", "closed"].includes(issue.status)) return;
   const replies = (yield* api.list<Comment>(`${issuePath}/comments?order=desc&limit=100`)).items;
-  const handoff = replies.find(
-    (r) =>
-      (r.authorAgentId === ctrl.engineer || r.authorAgentId === ctrl.lead) &&
-      /^(?:Ready|Ready-Worktree): /m.test(r.body),
-  );
+  const handoff =
+    replies.find(
+      (r) => r.authorAgentId === ctrl.lead && /^(?:Ready|Ready-Worktree): /m.test(r.body),
+    ) ?? replies.find((r) => r.authorAgentId === ctrl.engineer && /^Ready: /m.test(r.body));
   const readyBranch = handoff?.body.match(/^Ready: (\S+) ([a-f0-9]{40})\r?$/m);
-  const readyWorktree = handoff?.body.match(/^Ready-Worktree: (\S+) ([a-f0-9]{40}) (\S+)\r?$/m);
+  const readyWorktree =
+    handoff?.authorAgentId === ctrl.lead
+      ? handoff.body.match(/^Ready-Worktree: (\S+) ([a-f0-9]{40}) (\S+)\r?$/m)
+      : null;
   let head: string;
   let required: Record<"SEC" | "CAN", string[]>;
   if (readyWorktree && readyWorktree[1] === branch) {
+    yield* ensure(
+      handoff!.authorAgentId === ctrl.lead && leadAuthorized(ctrl, issue),
+      "worktree handoff requires lead authorization",
+    );
+    if (inFlight(issue)) return yield* Console.log("awaiting lead settlement", branch);
     yield* ensure(readyWorktree[2] === base, "worktree handoff base does not match origin/main");
     const folded = cycle
       ? []

@@ -256,6 +256,10 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
       !rel.startsWith("/") && !segments.includes("..") && !segments.includes(".git"),
       "unsafe path in handoff worktree",
     );
+    yield* ensure(
+      !isProtectedCiPath(rel),
+      "worktree handoff cannot modify GitHub workflows, actions, or pinned guardrail files",
+    );
     if (status === "D") continue;
     const abs = NodePath.join(realWorktree, rel);
     const info = yield* Effect.try({
@@ -397,6 +401,11 @@ export const stageWorktreeBranch = Effect.fn("Port.stageWorktreeBranch")(functio
   return { head, required };
 }, Effect.scoped);
 
+const isProtectedCiPath = (filePath: string) => {
+  const lower = filePath.toLowerCase();
+  return lower === ".github" || lower.startsWith(".github/") || filePath === "nix/checks.nix";
+};
+
 const policyPath = "docs/internals/upstream-watch.json";
 const inventoryPath = "docs/internals/MERGE_INVENTORY.md";
 const fixedPolicy = (config: WatchConfig) =>
@@ -452,6 +461,10 @@ export const inspectDiff = Effect.fn("Port.inspectDiff")(function* (
         ),
       ),
     "empty diff or excluded files in consolidated PR",
+  );
+  yield* ensure(
+    !paths.some(isProtectedCiPath),
+    "consolidated PR cannot modify GitHub workflows, actions, or pinned guardrail files",
   );
   if (wave) {
     yield* ensure(

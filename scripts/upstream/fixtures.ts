@@ -99,6 +99,8 @@ export function paperclip() {
     title: string;
     idempotencyKey: string;
     executionPolicy?: unknown;
+    executionState?: unknown;
+    executionRunId?: string;
   }[] = [];
   const replies: { authorAgentId: string; body: string; createdByRunId?: string }[] = [];
   const leases: {

@@ -531,18 +531,68 @@ it("packages and signs tested edits from an isolated linked worktree without mut
             ),
           );
 
+        // Never accept Ready-Worktree from software-junior (ctrl.engineer).
+        replies.unshift({
+          authorAgentId: "engineer",
+          body: `Ready-Worktree: ${cycle.branch} ${base} ${wtPath}`,
+        });
+        yield* runAdvance();
+        assert.equal(pushes, 0);
+        assert.equal(published, 0);
+
         replies.unshift({
           authorAgentId: "lead",
           body: `Ready-Worktree: ${cycle.branch} ${base} ${escapeWt}`,
         });
         assert.match((yield* Effect.flip(runAdvance())).message, /outside the isolated worktree/);
 
-        yield* fs.makeDirectory(`${wtPath}/apps/mobile-nitro/src`, { recursive: true });
-        yield* fs.writeFileString(`${wtPath}/apps/mobile-nitro/src/App.tsx`, "excluded\n");
+        // Reject worktree push when an executionPolicy approval stage has not been approved by lead.
+        issues[0]!.executionPolicy = approval("review").executionPolicy;
+        issues[0]!.executionState = {
+          status: "pending",
+          lastDecisionOutcome: null,
+          lastDecisionId: null,
+          completedStageIds: [],
+        };
         replies.unshift({
           authorAgentId: "lead",
           body: `Ready-Worktree: ${cycle.branch} ${base} ${wtPath}`,
         });
+        assert.match((yield* Effect.flip(runAdvance())).message, /lead authorization/);
+        assert.equal(pushes, 0);
+        delete issues[0]!.executionPolicy;
+        delete issues[0]!.executionState;
+
+        // Reject worktree push when issue is not assigned to lead without an approved policy.
+        issues[0]!.assigneeAgentId = "engineer";
+        assert.match((yield* Effect.flip(runAdvance())).message, /lead authorization/);
+        assert.equal(pushes, 0);
+        issues[0]!.assigneeAgentId = "lead";
+
+        // Wait while lead's turn is still in flight.
+        issues[0]!.executionRunId = "run-lead-1";
+        yield* runAdvance();
+        assert.equal(pushes, 0);
+        delete issues[0]!.executionRunId;
+
+        // Reject workflow and guardrail changes before signing or pushing.
+        yield* fs.makeDirectory(`${wtPath}/.github/workflows`, { recursive: true });
+        yield* fs.writeFileString(
+          `${wtPath}/.github/workflows/evil.yml`,
+          "on: [push]\npermissions: write-all\n",
+        );
+        assert.match((yield* Effect.flip(runAdvance())).message, /GitHub workflows/);
+        assert.equal(pushes, 0);
+        NodeFS.rmSync(`${wtPath}/.github`, { recursive: true, force: true });
+
+        yield* fs.makeDirectory(`${wtPath}/nix`, { recursive: true });
+        yield* fs.writeFileString(`${wtPath}/nix/checks.nix`, "{}\n");
+        assert.match((yield* Effect.flip(runAdvance())).message, /pinned guardrail/);
+        assert.equal(pushes, 0);
+        NodeFS.rmSync(`${wtPath}/nix`, { recursive: true, force: true });
+
+        yield* fs.makeDirectory(`${wtPath}/apps/mobile-nitro/src`, { recursive: true });
+        yield* fs.writeFileString(`${wtPath}/apps/mobile-nitro/src/App.tsx`, "excluded\n");
         assert.match((yield* Effect.flip(runAdvance())).message, /excluded files/);
         assert.equal(pushes, 0);
         NodeFS.rmSync(`${wtPath}/apps`, { recursive: true, force: true });
