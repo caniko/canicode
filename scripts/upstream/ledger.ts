@@ -265,7 +265,7 @@ function observeEvent(db: Ledger, event: FastEvent, at: string) {
     event.kind === "security_advisory"
       ? event.advisoryId
       : event.kind === "ref_rewritten"
-        ? `${event.repo}:${event.ref}:${event.newTip}`
+        ? `${event.repo}:${event.ref}:${event.oldTip}:${event.newTip}`
         : event.sha;
   const key = `fast_lane:${event.kind}:${id}`;
   if (
@@ -275,7 +275,7 @@ function observeEvent(db: Ledger, event: FastEvent, at: string) {
     return;
   db.prepare(`INSERT INTO fast_lane_events(event_key,kind,payload_json,updated_at) VALUES (?,?,?,?)
     ON CONFLICT(event_key) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at,acknowledged=0
-    WHERE excluded.kind='security_advisory' AND excluded.updated_at>fast_lane_events.updated_at`).run(
+    WHERE excluded.kind IN ('security_advisory','ref_rewritten') AND excluded.updated_at>fast_lane_events.updated_at`).run(
     key,
     event.kind,
     JSON.stringify(event),

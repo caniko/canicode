@@ -555,16 +555,17 @@ function tryResolveCommit(
 }
 
 function resolveTagOrRef(repoDir: string, spec: string): { ref: string; sha: string } {
-  const candidates = [spec];
-  if (!spec.startsWith("refs/") && !/^[0-9a-f]{40,64}$/.test(spec)) {
-    candidates.push(
-      `refs/tags/${spec}`,
-      `refs/canicode-watch/t3code/tags/${spec}`,
-      `refs/remotes/upstream/tags/${spec}`,
-      `refs/canicode-watch/upstream/tags/${spec}`,
-      `refs/watch/pingdotgg/t3code/tags/${spec}`,
-    );
-  }
+  const candidates =
+    !spec.startsWith("refs/") && !/^[0-9a-f]{40,64}$/.test(spec)
+      ? [
+          `refs/canicode-watch/t3code/tags/${spec}`,
+          `refs/canicode-watch/upstream/tags/${spec}`,
+          `refs/watch/pingdotgg/t3code/tags/${spec}`,
+          `refs/remotes/upstream/tags/${spec}`,
+          `refs/tags/${spec}`,
+          spec,
+        ]
+      : [spec];
   const resolved = tryResolveCommit(repoDir, candidates);
   if (!resolved) {
     throw new PreflightError(

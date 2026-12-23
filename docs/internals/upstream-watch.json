@@ -127,6 +127,16 @@
       "pathGlobs": ["infra/relay/**"]
     },
     {
+      "id": "mobile-nitro",
+      "reason": "Canicode does not port apps/mobile-nitro.",
+      "pathGlobs": ["apps/mobile-nitro/**"]
+    },
+    {
+      "id": "marketing-site",
+      "reason": "Canicode does not port apps/marketing.",
+      "pathGlobs": ["apps/marketing/**"]
+    },
+    {
       "id": "electron-packaging",
       "reason": "Canicode uses Tauri rather than Electron packaging and updates.",
       "pathGlobs": ["apps/desktop/electron-builder*", "apps/desktop/src/main/autoUpdater*"]

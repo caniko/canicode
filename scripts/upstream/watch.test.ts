@@ -229,6 +229,37 @@ it("routes one revision-aware fast lane to Security even while fork discovery is
         ),
         { updated_at: later, acknowledged: 1 },
       );
+      const secondRewrite = {
+        ...rewrite,
+        oldTip: "b".repeat(40),
+        newTip: "c".repeat(40),
+        candidateId: `v2:${upstream}:ref_rewritten:${ref}:${"b".repeat(40)}:${"c".repeat(40)}`,
+      } as const;
+      const returnRewrite = {
+        ...rewrite,
+        oldTip: "c".repeat(40),
+        newTip: "b".repeat(40),
+        candidateId: `v2:${upstream}:ref_rewritten:${ref}:${"c".repeat(40)}:${"b".repeat(40)}`,
+      } as const;
+      yield* save(f.db, [secondRewrite], "2026-12-03T10:00:00.000Z");
+      yield* send();
+      assert.equal(issues[0]!.status, "todo");
+      issues[0]!.status = "done";
+      yield* send();
+      assert.isEmpty(rows(f.db, "SELECT * FROM fast_lane_events WHERE acknowledged=0"));
+      yield* save(f.db, [returnRewrite], "2026-12-04T10:00:00.000Z");
+      yield* send();
+      assert.equal(issues[0]!.status, "todo");
+      assert.equal(
+        rows(f.db, "SELECT event_key FROM fast_lane_events WHERE kind='ref_rewritten'").length,
+        3,
+      );
+      issues[0]!.status = "done";
+      yield* send();
+      assert.isEmpty(rows(f.db, "SELECT * FROM fast_lane_events WHERE acknowledged=0"));
+      yield* save(f.db, [rewrite], "2026-12-05T10:00:00.000Z");
+      yield* send();
+      assert.equal(issues[0]!.status, "todo");
     }),
   ));
 it("keeps the backlog through missing routing, HTTP errors, redirects and unconfirmed writes", () =>
@@ -418,27 +449,30 @@ it("bounds actual command output without relying on GitHub size metadata", () =>
       assert.include(error.message, String(archiveLimit));
     }),
   ));
-it("keeps empty scans silent, waits four days and retires a fully deferred cycle without advancing cursors", () =>
+it("keeps empty scans silent, waits four days and retires a fully deferred s2code cycle without advancing cursors", () =>
   testCase((f) =>
     Effect.gen(function* () {
       const { api, issues } = boardFixture();
       const send = () => deliver(f.db, Effect.succeed(api), f.dir);
+      const s2Fork = candidate("a".repeat(40), "shuv1337/s2code");
       yield* save(f.db, []);
       yield* send();
       assert.isEmpty(issues);
       f.db.exec(
         `INSERT INTO cycle_runs(branch,opened_at,state,ranges) VALUES ('old',strftime('%FT%H:%M:%fZ','now','-3 days'),'merged','[]')`,
       );
-      yield* save(f.db, [fork]);
+      yield* save(f.db, [s2Fork]);
       yield* send();
       assert.isEmpty(issues);
       f.db.exec(`UPDATE cycle_runs SET opened_at=strftime('%FT%H:%M:%fZ','now','-5 days')`);
       yield* send();
       assert.lengthOf(issues, 1);
+      assert.equal(issues[0]!.assigneeAgentId, "lead");
+      assert.isUndefined(issues[0]!.executionPolicy);
       yield* watch({
         ...options,
         db: f.dir + "/watch.sqlite",
-        defer: fork.candidateId,
+        defer: s2Fork.candidateId,
         needsTag: "v0.1.17",
       }).pipe(offline);
       yield* send();
@@ -447,11 +481,12 @@ it("keeps empty scans silent, waits four days and retires a fully deferred cycle
       assert.isUndefined(one(f.db, "SELECT 1 FROM range_receipts"));
     }),
   ));
-it("ingests a saved manifest and honors --dry-run, --recover and --defer", () =>
+it("ingests a saved manifest and enforces s2code-only post-baseline deferrals", () =>
   testCase((f) =>
     Effect.gen(function* () {
       const file = `${f.dir}/local.json`;
       const db = `${f.dir}/watch.sqlite`;
+      const s2Fork = candidate("b".repeat(40), "shuv1337/s2code");
       const args = [
         `${import.meta.dirname}/watch.ts`,
         "--manifest",
@@ -462,23 +497,61 @@ it("ingests a saved manifest and honors --dry-run, --recover and --defer", () =>
         local,
         "--ingest-only",
       ];
-      yield* f.fs.writeFileString(file, JSON.stringify(manifest([candidate()])));
+      yield* f.fs.writeFileString(file, JSON.stringify(manifest([fork, s2Fork])));
       yield* execute("node", [...args, "--dry-run"]);
       assert.isUndefined(one(f.db, "SELECT 1 FROM fork_candidates"));
       yield* execute("node", args);
-      assert.deepEqual(one(f.db, "SELECT candidate_id FROM fork_candidates"), {
-        candidate_id: fork.candidateId,
-      });
+      assert.deepEqual(rows(f.db, "SELECT candidate_id FROM fork_candidates ORDER BY rowid"), [
+        { candidate_id: fork.candidateId },
+        { candidate_id: s2Fork.candidateId },
+      ]);
       f.db.prepare("INSERT INTO missing_artifacts VALUES ('10:1:2',10,1,2,?)").run(when);
       yield* execute("node", [...args, "--recover", "10:1:2"]);
       assert.isUndefined(one(f.db, "SELECT 1 FROM missing_artifacts"));
       assert.deepEqual(one(f.db, "SELECT artifact_key FROM recovered_artifacts"), {
         artifact_key: "10:1:2",
       });
-      yield* watch({ ...options, db, defer: fork.candidateId, needsTag: "v0.1.17" }).pipe(offline);
+      assert.match(
+        (yield* Effect.flip(
+          watch({ ...options, db, defer: fork.candidateId, needsTag: "v0.1.17" }).pipe(offline),
+        )).message,
+        /shuv1337\/s2code/,
+      );
+      assert.match(
+        (yield* Effect.flip(
+          watch({ ...options, db, defer: s2Fork.candidateId, needsTag: "v0.1.14" }).pipe(offline),
+        )).message,
+        /newer than baseline/,
+      );
+      // A merged v0.1.17 wave advances the deferral baseline even before the bundled policy changes.
+      f.db
+        .prepare(
+          "INSERT INTO waves(branch,base_tag,base_commit,target_tag,target_commit,state) VALUES ('sync/t3code-v0.1.17','v0.1.14',?, 'v0.1.17', ?, 'merged')",
+        )
+        .run("f".repeat(40), "9".repeat(40));
+      assert.match(
+        (yield* Effect.flip(
+          watch({ ...options, db, defer: s2Fork.candidateId, needsTag: "v0.1.17" }).pipe(offline),
+        )).message,
+        /newer than baseline v0\.1\.17/,
+      );
+      yield* watch({ ...options, db, defer: s2Fork.candidateId, needsTag: "v0.1.18" }).pipe(
+        offline,
+      );
+      assert.deepEqual(
+        one(
+          f.db,
+          "SELECT disposition FROM fork_candidates WHERE candidate_id=?",
+          s2Fork.candidateId,
+        ),
+        { disposition: "deferred:needs-t3-v0.1.18" },
+      );
+      assert.deepEqual(
+        one(f.db, "SELECT disposition FROM fork_candidates WHERE candidate_id=?", fork.candidateId),
+        { disposition: "pending" },
+      );
+      f.db.prepare("DELETE FROM fork_members WHERE candidate_id=?").run(fork.candidateId);
+      f.db.prepare("DELETE FROM fork_candidates WHERE candidate_id=?").run(fork.candidateId);
       yield* deliver(f.db, failure("unexpected Board access"), f.dir);
-      assert.deepEqual(one(f.db, "SELECT disposition FROM fork_candidates"), {
-        disposition: "deferred:needs-t3-v0.1.17",
-      });
     }),
   ));

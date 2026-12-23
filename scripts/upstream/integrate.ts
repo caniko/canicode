@@ -14,7 +14,15 @@ import {
 } from "./forge.ts";
 import { type Ledger, lockPublisher, one, transaction, waveDeferrals } from "./ledger.ts";
 import { type Board, type Cycle, type Range, type Wave, identities, intakes } from "./paperclip.ts";
-import { fetchOrigin, git, guardrails, inventory, oid, receiveBranch } from "./ports.ts";
+import {
+  fetchOrigin,
+  git,
+  guardrails,
+  inventory,
+  oid,
+  receiveBranch,
+  stageWorktreeBranch,
+} from "./ports.ts";
 import { ensure, failure, github, root, run, setting } from "./runtime.ts";
 
 export interface Controller {
@@ -29,6 +37,7 @@ interface Issue {
   status: string;
   updatedAt: string;
   projectId: string;
+  assigneeAgentId?: string | null;
   executionRunId?: string;
   activeRecoveryAction?: object;
   scheduledRetry?: object;
@@ -71,21 +80,27 @@ interface Routine {
 export function inFlight(issue: Issue) {
   return !!(issue.executionRunId || issue.activeRecoveryAction || issue.scheduledRetry);
 }
-export function approved(ctrl: Controller, issue: Issue, replies: Comment[], head: string) {
+function leadAuthorized(ctrl: Controller, issue: Issue) {
+  const hasPolicy = (issue.executionPolicy?.stages.length ?? 0) > 0;
   const state = issue.executionState;
   const last = issue.executionPolicy?.stages.at(-1);
+  return hasPolicy
+    ? state?.status === "completed" &&
+        state.lastDecisionOutcome === "approved" &&
+        !!state.lastDecisionId &&
+        last?.type === "approval" &&
+        state.completedStageIds.includes(last.id) &&
+        last.participants.length === 1 &&
+        last.participants[0]!.agentId === ctrl.lead
+    : issue.assigneeAgentId === ctrl.lead;
+}
+export function approved(ctrl: Controller, issue: Issue, replies: Comment[], head: string) {
   return (
     issue.projectId === ctrl.project &&
     issue.status === "done" &&
     !issue.blockedBy?.length &&
     !inFlight(issue) &&
-    state?.status === "completed" &&
-    state.lastDecisionOutcome === "approved" &&
-    !!state.lastDecisionId &&
-    last?.type === "approval" &&
-    state.completedStageIds.includes(last.id) &&
-    last.participants.length === 1 &&
-    last.participants[0]!.agentId === ctrl.lead &&
+    leadAuthorized(ctrl, issue) &&
     replies
       .find((r) => r.authorAgentId === ctrl.lead && /^Approved: /m.test(r.body))
       ?.body.split(/\r?\n/)
@@ -205,17 +220,22 @@ const record = Effect.fn("Integration.record")(function* (
       commit.tree.sha === (yield* oid("rev-parse", `${auth.head}^{tree}`)),
     "merge differs from reviewed tree",
   );
-  const folded =
-    "ranges" in job
-      ? []
-      : (yield* git(
-          "log",
-          "--format=%(trailers:key=Folded,valueonly)",
-          `${auth.base}..${auth.head}`,
-        ))
-          .toString()
-          .split("\n")
-          .filter(Boolean);
+  let folded: string[] = [];
+  if (!("ranges" in job)) {
+    const snapshotMarker = (yield* git(
+      "log",
+      "-1",
+      "--format=%(trailers:key=Folded-Snapshot,valueonly)",
+      auth.head,
+    ))
+      .toString()
+      .trim();
+    const rangeArgs =
+      snapshotMarker === "exact"
+        ? ["log", "-1", "--format=%(trailers:key=Folded,valueonly)", auth.head]
+        : ["log", "--format=%(trailers:key=Folded,valueonly)", `${auth.base}..${auth.head}`];
+    folded = (yield* git(...rangeArgs)).toString().split("\n").filter(Boolean);
+  }
   yield* settle(db, job, auth, sha, folded);
   yield* Console.log("merged", pull.number, sha, job.branch);
 });
@@ -245,14 +265,43 @@ export const advance = Effect.fn("Integration.advance")(function* (
   );
   if (issue.blockedBy?.length || ["blocked", "cancelled", "closed"].includes(issue.status)) return;
   const replies = (yield* api.list<Comment>(`${issuePath}/comments?order=desc&limit=100`)).items;
-  const handoff = replies.find(
-    (r) => r.authorAgentId === ctrl.engineer && /^Ready: /m.test(r.body),
-  );
-  const ready = handoff?.body.match(/^Ready: (\S+) ([a-f0-9]{40})\r?$/m);
-  const head = ready?.[2];
-  if (!head || ready?.[1] !== branch)
-    return yield* Console.log("awaiting software-junior handoff", branch);
-  const required = yield* receiveBranch(branch, head, base, policy, cycle ? undefined : job);
+  const handoff =
+    replies.find(
+      (r) => r.authorAgentId === ctrl.lead && /^(?:Ready|Ready-Worktree): /m.test(r.body),
+    ) ?? replies.find((r) => r.authorAgentId === ctrl.engineer && /^Ready: /m.test(r.body));
+  const readyBranch = handoff?.body.match(/^Ready: (\S+) ([a-f0-9]{40})\r?$/m);
+  const readyWorktree =
+    handoff?.authorAgentId === ctrl.lead
+      ? handoff.body.match(/^Ready-Worktree: (\S+) ([a-f0-9]{40}) (\S+)\r?$/m)
+      : null;
+  let head: string;
+  let required: Record<"SEC" | "CAN", string[]>;
+  if (readyWorktree && readyWorktree[1] === branch) {
+    yield* ensure(
+      handoff!.authorAgentId === ctrl.lead && leadAuthorized(ctrl, issue),
+      "worktree handoff requires lead authorization",
+    );
+    if (inFlight(issue)) return yield* Console.log("awaiting lead settlement", branch);
+    yield* ensure(readyWorktree[2] === base, "worktree handoff base does not match origin/main");
+    const folded = cycle
+      ? []
+      : Array.from(handoff!.body.matchAll(/^Folded: (\S+)\r?$/gm), (m) => m[1]!);
+    const staged = yield* stageWorktreeBranch(
+      branch,
+      readyWorktree[3]!,
+      base,
+      policy,
+      cycle ? undefined : job,
+      folded,
+    );
+    head = staged.head;
+    required = staged.required;
+  } else if (readyBranch && readyBranch[1] === branch) {
+    head = readyBranch[2]!;
+    required = yield* receiveBranch(branch, head, base, policy, cycle ? undefined : job);
+  } else {
+    return yield* Console.log("awaiting handoff", branch);
+  }
   const pull = yield* publish(branch, head, base);
   const pr = job.pr ?? pull.number;
   const current = { branch, pr, head, base };
@@ -267,6 +316,12 @@ export const advance = Effect.fn("Integration.advance")(function* (
     pr,
     branch,
   );
+  const publishedNotice = `Custody published: ${branch} ${head}`;
+  if (readyWorktree && !replies.some((r) => r.body.split(/\r?\n/).includes(publishedNotice))) {
+    yield* api.request(`${issuePath}/comments`, {
+      body: `${publishedNotice}\nPR: ${url}/pull/${pr}`,
+    });
+  }
   const clear = yield* intakes(db, api, pr, head, required);
   const gates = yield* hostedGates(pr, head, true);
   const request = `@codex review\n\nHead: ${head}`;

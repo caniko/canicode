@@ -93,10 +93,14 @@ export function paperclip() {
   const issues: {
     id: string;
     projectId: string;
+    assigneeAgentId?: string;
     status: string;
     description: string;
     title: string;
     idempotencyKey: string;
+    executionPolicy?: unknown;
+    executionState?: unknown;
+    executionRunId?: string;
   }[] = [];
   const replies: { authorAgentId: string; body: string; createdByRunId?: string }[] = [];
   const leases: {
@@ -109,7 +113,13 @@ export function paperclip() {
     const [, , resource, id, action] = path.split("/");
     if (resource === "environments" && action === "leases") return leases;
     if (resource === "issues") {
-      if (action?.startsWith("comments")) return replies;
+      if (action?.startsWith("comments")) {
+        if (body && "body" in body && typeof body.body === "string") {
+          replies.unshift({ authorAgentId: "operator", body: body.body });
+          return replies[0];
+        }
+        return replies;
+      }
       if (action === "live-runs") return [];
       if (action === "runs")
         return [
@@ -174,7 +184,8 @@ const withFixture = Effect.fn("Test.withFixture")(
     yield* body(fixture).pipe(
       Effect.provideService(Commands, {
         run: Effect.fn("Test.run")(function* (...[exe, args, options]: Parameters<typeof execute>) {
-          if (exe === "git" && args.includes("ls-remote")) return yield* fixture.respond(args);
+          if (exe === "git" && (args.includes("ls-remote") || args.includes("push")))
+            return yield* fixture.respond(args);
           if (exe === "git" && args.includes("fetch")) return yield* output("");
           if (exe === "git" || exe === "unzip" || exe === "mkfifo")
             return yield* execute(exe, args, options);

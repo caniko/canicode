@@ -1,4 +1,11 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Exercise real linked worktrees and ephemeral GPG signing.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
+import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import policyFile from "../../docs/internals/upstream-watch.json" with { type: "json" };
 import type { WatchConfig } from "../upstream-watch.ts";
@@ -366,5 +373,367 @@ it("keeps recovery and retries in flight; requires the lead's completed stage an
       assert.isFalse(
         approved(ctrl, issue, [{ authorAgentId: "engineer", body: "Approved: head" }], "head"),
       );
+      const leadOwned = {
+        id: "review",
+        updatedAt: when,
+        projectId: "project",
+        assigneeAgentId: "lead",
+        status: "done",
+      };
+      assert.isTrue(approved(ctrl, leadOwned, replies, "head"));
+      assert.isFalse(
+        approved(ctrl, { ...leadOwned, assigneeAgentId: "engineer" }, replies, "head"),
+      );
+    }),
+  ));
+
+it("packages and signs tested edits from an isolated linked worktree without mutating canonical checkout", () =>
+  testCase((f) =>
+    Effect.gen(function* () {
+      const { db, fs, dir } = f;
+      const gpgHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "canicode-gpg-"));
+      const worktreeRoot = NodePath.join(dir, "worktrees");
+      const wtPath = NodePath.join(worktreeRoot, "paperclip-SOF-test");
+      const escapeWt = NodePath.join(dir, "outside-wt");
+      try {
+        NodeFS.chmodSync(gpgHome, 0o700);
+        NodeFS.mkdirSync(worktreeRoot, { recursive: true });
+        const gpgEnv = { ...process.env, GNUPGHOME: gpgHome };
+        const gen = NodeChildProcess.spawnSync(
+          "gpg",
+          [
+            "--batch",
+            "--passphrase",
+            "",
+            "--quick-generate-key",
+            "Fixture Agent <fixture@example.invalid>",
+            "default",
+            "default",
+            "never",
+          ],
+          { env: gpgEnv, encoding: "utf8" },
+        );
+        assert.equal(gen.status, 0, gen.stderr);
+        const fprList = NodeChildProcess.execFileSync(
+          "gpg",
+          ["--list-secret-keys", "--with-colons"],
+          { env: gpgEnv, encoding: "utf8" },
+        );
+        const signingKey = fprList
+          .split("\n")
+          .find((line) => line.startsWith("fpr:"))
+          ?.split(":")[9];
+        assert.match(signingKey ?? "", /^[A-F0-9]{40}$/i);
+
+        const { api, issues, replies } = paperclip();
+        const ctrl: Controller = {
+          db,
+          api,
+          lead: "lead",
+          engineer: "engineer",
+          project: "project",
+        };
+        yield* git("init", "--quiet", "-b", "main");
+        yield* fs.makeDirectory(`${dir}/packages/contracts`, { recursive: true });
+        yield* fs.writeFileString(`${dir}/packages/contracts/rpc.ts`, "base\n");
+        yield* git("add", "--all");
+        const baseTree = yield* oid("write-tree");
+        const base = yield* oid(
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit-tree",
+          baseTree,
+          "-m",
+          "Base",
+        );
+        yield* git("update-ref", "refs/heads/main", base);
+        yield* git("worktree", "add", "--detach", wtPath, base);
+        yield* git("worktree", "add", "--detach", escapeWt, base);
+        yield* fs.writeFileString(`${wtPath}/packages/contracts/rpc.ts`, "updated in sandbox\n");
+        yield* fs.writeFileString(`${escapeWt}/packages/contracts/rpc.ts`, "outside\n");
+
+        const first = candidate();
+        yield* save(db, [first]);
+        db.prepare("UPDATE fork_cursors SET observed_tip=?").run(base);
+        yield* deliver(db, Effect.succeed(api), dir);
+        const cycle = one<Cycle>(db, "SELECT * FROM cycle_runs")!;
+        assert.equal(issues[0]!.assigneeAgentId, "lead");
+        assert.isUndefined(issues[0]!.executionPolicy);
+
+        let hostedHead: string | undefined;
+        let pushes = 0;
+        let published = 0;
+        const makePull = (head: string): Pull => ({
+          number: 42,
+          head: { repo: { full_name: repo }, ref: cycle.branch, sha: head },
+          base: { repo: { full_name: repo }, ref: "main", sha: base },
+          user: { login: "caniko" },
+          state: "open",
+          draft: false,
+          merged: false,
+          merged_at: null,
+          merge_commit_sha: "",
+          created_at: when,
+        });
+        f.respond = (args, input) => {
+          if (args.includes("ls-remote")) {
+            return output(
+              Buffer.from(hostedHead ? `${hostedHead}\trefs/heads/${cycle.branch}\n` : ""),
+            );
+          }
+          if (args.includes("push")) {
+            const refspec = args.at(-1)!;
+            const [pushedHead] = refspec.split(":");
+            assert.isFalse(args.includes("--force"));
+            hostedHead = pushedHead;
+            pushes++;
+            NodeChildProcess.execFileSync(
+              "git",
+              ["update-ref", `refs/remotes/origin/${cycle.branch}`, pushedHead!],
+              { cwd: dir },
+            );
+            return output("");
+          }
+          const path = args[3]!;
+          if (path === `${root}/git/commits/${hostedHead}`)
+            return output({ verification: { verified: true } });
+          if (path.includes("/pulls?"))
+            return output([published && hostedHead ? [makePull(hostedHead)] : []]);
+          if (path === `${root}/pulls`) {
+            assert.equal(JSON.parse(input!).head, cycle.branch);
+            published++;
+            return output(makePull(hostedHead!));
+          }
+          if (path === `${root}/pulls/42`) return output(makePull(hostedHead!));
+          if (path.endsWith("issues/42/comments")) return output(input ? {} : [[]]);
+          if (path.endsWith("pulls/42/comments")) return output([[]]);
+          if (path.includes("/check-runs?")) return output({ total_count: 0, check_runs: [] });
+          return Effect.die(path);
+        };
+
+        const pathEnv = yield* Config.String("PATH");
+        const runAdvance = () =>
+          advance(ctrl, one<Cycle>(db, "SELECT * FROM cycle_runs")!, base, policy).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnvRecord({
+                  PATH: pathEnv,
+                  CANICODE_CHECKOUT: dir,
+                  CANICODE_WORKTREE_ROOT: worktreeRoot,
+                  CANICODE_AGENT_GNUPGHOME: gpgHome,
+                  CANICODE_AGENT_SIGNING_KEY: signingKey!,
+                  CANICODE_SIGNING_NAME: "Fixture Agent",
+                  CANICODE_SIGNING_EMAIL: "fixture@example.invalid",
+                }),
+              ),
+            ),
+          );
+
+        // Never accept Ready-Worktree from software-junior (ctrl.engineer).
+        replies.unshift({
+          authorAgentId: "engineer",
+          body: `Ready-Worktree: ${cycle.branch} ${base} ${wtPath}`,
+        });
+        yield* runAdvance();
+        assert.equal(pushes, 0);
+        assert.equal(published, 0);
+
+        replies.unshift({
+          authorAgentId: "lead",
+          body: `Ready-Worktree: ${cycle.branch} ${base} ${escapeWt}`,
+        });
+        assert.match((yield* Effect.flip(runAdvance())).message, /outside the isolated worktree/);
+
+        // Reject worktree push when an executionPolicy approval stage has not been approved by lead.
+        issues[0]!.executionPolicy = approval("review").executionPolicy;
+        issues[0]!.executionState = {
+          status: "pending",
+          lastDecisionOutcome: null,
+          lastDecisionId: null,
+          completedStageIds: [],
+        };
+        replies.unshift({
+          authorAgentId: "lead",
+          body: `Ready-Worktree: ${cycle.branch} ${base} ${wtPath}`,
+        });
+        assert.match((yield* Effect.flip(runAdvance())).message, /lead authorization/);
+        assert.equal(pushes, 0);
+        delete issues[0]!.executionPolicy;
+        delete issues[0]!.executionState;
+
+        // Reject worktree push when issue is not assigned to lead without an approved policy.
+        issues[0]!.assigneeAgentId = "engineer";
+        assert.match((yield* Effect.flip(runAdvance())).message, /lead authorization/);
+        assert.equal(pushes, 0);
+        issues[0]!.assigneeAgentId = "lead";
+
+        // Wait while lead's turn is still in flight.
+        issues[0]!.executionRunId = "run-lead-1";
+        yield* runAdvance();
+        assert.equal(pushes, 0);
+        delete issues[0]!.executionRunId;
+
+        // Reject workflow and guardrail changes before signing or pushing.
+        yield* fs.makeDirectory(`${wtPath}/.github/workflows`, { recursive: true });
+        yield* fs.writeFileString(
+          `${wtPath}/.github/workflows/evil.yml`,
+          "on: [push]\npermissions: write-all\n",
+        );
+        assert.match((yield* Effect.flip(runAdvance())).message, /GitHub workflows/);
+        assert.equal(pushes, 0);
+        NodeFS.rmSync(`${wtPath}/.github`, { recursive: true, force: true });
+
+        yield* fs.makeDirectory(`${wtPath}/nix`, { recursive: true });
+        yield* fs.writeFileString(`${wtPath}/nix/checks.nix`, "{}\n");
+        assert.match((yield* Effect.flip(runAdvance())).message, /pinned guardrail/);
+        assert.equal(pushes, 0);
+        NodeFS.rmSync(`${wtPath}/nix`, { recursive: true, force: true });
+
+        yield* fs.makeDirectory(`${wtPath}/apps/mobile-nitro/src`, { recursive: true });
+        yield* fs.writeFileString(`${wtPath}/apps/mobile-nitro/src/App.tsx`, "excluded\n");
+        assert.match((yield* Effect.flip(runAdvance())).message, /excluded files/);
+        assert.equal(pushes, 0);
+        NodeFS.rmSync(`${wtPath}/apps`, { recursive: true, force: true });
+
+        yield* runAdvance();
+        const firstHead = hostedHead!;
+        assert.match(firstHead, /^[a-f0-9]{40}$/);
+        assert.equal(pushes, 1);
+        assert.equal(published, 1);
+        assert.isTrue(
+          replies.some((r) => r.body.includes(`Custody published: ${cycle.branch} ${firstHead}`)),
+        );
+        assert.equal(NodeFS.readFileSync(`${dir}/packages/contracts/rpc.ts`, "utf8"), "base\n");
+
+        // Simulate missed custody notification: retry posts it even when job.head === head.
+        const noticeIndex = replies.findIndex((r) =>
+          r.body.includes(`Custody published: ${cycle.branch} ${firstHead}`),
+        );
+        assert.isAtLeast(noticeIndex, 0);
+        replies.splice(noticeIndex, 1);
+        yield* runAdvance();
+        assert.equal(hostedHead, firstHead);
+        assert.equal(pushes, 1);
+        assert.isTrue(
+          replies.some((r) => r.body.includes(`Custody published: ${cycle.branch} ${firstHead}`)),
+        );
+
+        // Replace tracked file with directory of the same path and ensure custody packages it cleanly.
+        NodeFS.rmSync(`${wtPath}/packages/contracts/rpc.ts`);
+        yield* fs.makeDirectory(`${wtPath}/packages/contracts/rpc.ts`, { recursive: true });
+        yield* fs.writeFileString(`${wtPath}/packages/contracts/rpc.ts/index.ts`, "dir module\n");
+        yield* runAdvance();
+        const secondHead = hostedHead!;
+        assert.notEqual(secondHead, firstHead);
+        assert.equal(pushes, 2);
+        assert.equal(
+          NodeChildProcess.execFileSync("git", ["rev-parse", `${secondHead}^`], {
+            cwd: dir,
+            encoding: "utf8",
+          }).trim(),
+          firstHead,
+        );
+
+        // Verify attached worktree on target branch keeps HEAD === base and incorporates advanced origin/main.
+        const attachedWt = NodePath.join(worktreeRoot, "paperclip-SOF-attached");
+        yield* fs.writeFileString(`${dir}/packages/contracts/other.ts`, "main advanced\n");
+        yield* git("add", "--all");
+        const advancedTree = yield* oid("write-tree");
+        const advancedBase = yield* oid(
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit-tree",
+          advancedTree,
+          "-p",
+          base,
+          "-m",
+          "Advance main",
+        );
+        yield* git("update-ref", "refs/heads/main", advancedBase);
+        yield* git("worktree", "add", "-b", cycle.branch, attachedWt, advancedBase);
+        yield* fs.writeFileString(`${attachedWt}/packages/contracts/rpc.ts`, "rebased edit\n");
+        const runAdvanced = () =>
+          advance(ctrl, one<Cycle>(db, "SELECT * FROM cycle_runs")!, advancedBase, policy).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnvRecord({
+                  PATH: pathEnv,
+                  CANICODE_CHECKOUT: dir,
+                  CANICODE_WORKTREE_ROOT: worktreeRoot,
+                  CANICODE_AGENT_GNUPGHOME: gpgHome,
+                  CANICODE_AGENT_SIGNING_KEY: signingKey!,
+                  CANICODE_SIGNING_NAME: "Fixture Agent",
+                  CANICODE_SIGNING_EMAIL: "fixture@example.invalid",
+                }),
+              ),
+            ),
+          );
+        replies.unshift({
+          authorAgentId: "lead",
+          body: `Ready-Worktree: ${cycle.branch} ${advancedBase} ${attachedWt}`,
+        });
+        const origRespond = f.respond;
+        f.respond = (args, input) => {
+          if (args[3] === `${root}/pulls/42` || args[3]?.includes("/pulls?")) {
+            const currentPull = makePull(hostedHead!);
+            currentPull.base.sha = advancedBase;
+            return output(args[3]!.includes("/pulls?") ? [[currentPull]] : currentPull);
+          }
+          return origRespond(args, input);
+        };
+        yield* runAdvanced();
+        const thirdHead = hostedHead!;
+        assert.equal(pushes, 3);
+        assert.equal(
+          NodeChildProcess.execFileSync("git", ["-C", attachedWt, "rev-parse", "HEAD"], {
+            encoding: "utf8",
+          }).trim(),
+          advancedBase,
+        );
+        assert.deepEqual(
+          NodeChildProcess.execFileSync("git", ["show", "-s", "--format=%P", thirdHead], {
+            cwd: dir,
+            encoding: "utf8",
+          })
+            .trim()
+            .split(" "),
+          [secondHead, advancedBase],
+        );
+        yield* runAdvanced();
+        assert.equal(hostedHead, thirdHead);
+        assert.equal(pushes, 3);
+
+        // Linked CANICODE_CHECKOUT (where .git is a pointer file) still validates sibling linked handoff worktrees.
+        const linkedCustody = NodePath.join(dir, "linked-custody");
+        yield* git("worktree", "add", "--detach", linkedCustody, advancedBase);
+        yield* advance(
+          ctrl,
+          one<Cycle>(db, "SELECT * FROM cycle_runs")!,
+          advancedBase,
+          policy,
+        ).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnvRecord({
+                PATH: pathEnv,
+                CANICODE_CHECKOUT: linkedCustody,
+                CANICODE_WORKTREE_ROOT: worktreeRoot,
+                CANICODE_AGENT_GNUPGHOME: gpgHome,
+                CANICODE_AGENT_SIGNING_KEY: signingKey!,
+                CANICODE_SIGNING_NAME: "Fixture Agent",
+                CANICODE_SIGNING_EMAIL: "fixture@example.invalid",
+              }),
+            ),
+          ),
+        );
+        assert.equal(hostedHead, thirdHead);
+        assert.equal(pushes, 3);
+      } finally {
+        NodeFS.rmSync(gpgHome, { recursive: true, force: true });
+      }
     }),
   ));

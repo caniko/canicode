@@ -560,23 +560,33 @@ export function isWavePreflightReport(value: unknown): value is WavePreflightRep
   }
 
   if (!Array.isArray(value.subsystemPackets)) return false;
+  if (value.subsystemPackets.length !== VALID_PACKET_IDS.size) return false;
+  const seenPacketIds = new Set<string>();
+  const seenActivePaths = new Set<string>();
   let packetTotal = 0;
+  let hotspotTotal = 0;
   for (const packet of value.subsystemPackets) {
     if (
       !isRecord(packet) ||
       typeof packet.id !== "string" ||
       !VALID_PACKET_IDS.has(packet.id) ||
+      seenPacketIds.has(packet.id) ||
       typeof packet.title !== "string" ||
       typeof packet.description !== "string" ||
       !isNonNegativeInt(packet.fileCount) ||
       !isNonNegativeInt(packet.addedCount) ||
       !isNonNegativeInt(packet.modifiedCount) ||
       !isNonNegativeInt(packet.deletedCount) ||
+      packet.addedCount + packet.modifiedCount + packet.deletedCount > packet.fileCount ||
       !isNonNegativeInt(packet.hotspotCount) ||
+      packet.hotspotCount > packet.fileCount ||
       !Array.isArray(packet.hotspots) ||
+      packet.hotspots.length > packet.hotspotCount ||
       !packet.hotspots.every(isHotspotFile) ||
       !isStringArray(packet.samplePaths) ||
       !isStringArray(packet.activePaths) ||
+      packet.activePaths.length !== packet.fileCount ||
+      packet.samplePaths.length > packet.activePaths.length ||
       !isStringArray(packet.guardrailFlags) ||
       !isRecord(packet.forkHints) ||
       !isForkPacketHint(packet.forkHints.s2code) ||
@@ -584,9 +594,38 @@ export function isWavePreflightReport(value: unknown): value is WavePreflightRep
     ) {
       return false;
     }
+    seenPacketIds.add(packet.id);
+    const packetPathSet = new Set<string>();
+    for (const filePath of packet.activePaths) {
+      if (!filePath || packetPathSet.has(filePath) || seenActivePaths.has(filePath)) {
+        return false;
+      }
+      packetPathSet.add(filePath);
+      seenActivePaths.add(filePath);
+    }
+    const seenSamplePaths = new Set<string>();
+    for (const samplePath of packet.samplePaths) {
+      if (!packetPathSet.has(samplePath) || seenSamplePaths.has(samplePath)) {
+        return false;
+      }
+      seenSamplePaths.add(samplePath);
+    }
+    const seenHotspotPaths = new Set<string>();
+    for (const hotspot of packet.hotspots) {
+      if (!packetPathSet.has(hotspot.path) || seenHotspotPaths.has(hotspot.path)) {
+        return false;
+      }
+      seenHotspotPaths.add(hotspot.path);
+    }
     packetTotal += packet.fileCount;
+    hotspotTotal += packet.hotspotCount;
   }
-  return packetTotal === totals.activeFiles;
+  return (
+    seenPacketIds.size === VALID_PACKET_IDS.size &&
+    packetTotal === totals.activeFiles &&
+    seenActivePaths.size === totals.activeFiles &&
+    hotspotTotal === totals.canicodeHotspotFiles
+  );
 }
 
 function statusBadge(status: GuardrailStatus): string {
