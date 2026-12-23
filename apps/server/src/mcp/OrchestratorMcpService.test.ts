@@ -4535,7 +4535,26 @@ describe("OrchestratorMcpService provider resolution", () => {
               yield* fs.makeDirectory(`${root}/unrelated`);
               yield* fs.symlink(checkout, `${root}/alias`);
               const outside = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-              registered.push(outside, `${root}/alias`);
+              yield* fs.symlink(outside, `${root}/escape`);
+              registered.push(outside, `${root}/alias`, `${root}/escape`);
+              for (const [worktreePath, reason] of [
+                [outside, `is outside the configured read-only root ${root}`],
+                [`${root}-other`, `is outside the configured read-only root ${root}`],
+                [`${root}/alias`, `resolves to ${checkout}`],
+                [`${root}/escape`, `resolves to ${outside}`],
+              ] as const) {
+                const refusal = yield* Effect.flip(
+                  service.delegateTask(scope, { ...request, worktreePath }),
+                );
+                assert.equal(refusal.code, "capability_denied");
+                assert.include(refusal.message, "cannot enforce");
+                assert.include(refusal.message, `worktreePath ${worktreePath} ${reason}`);
+              }
+              const missing = yield* Effect.flip(
+                service.delegateTask(scope, { ...request, worktreePath: `${root}/missing` }),
+              );
+              assert.equal(missing.code, "capability_denied");
+              assert.include(missing.message, "cannot enforce this scope.");
               for (const invalid of [
                 { worktreePath: undefined },
                 { isolation: "shared" },
@@ -4544,8 +4563,6 @@ describe("OrchestratorMcpService provider resolution", () => {
                 { target: { ...target, environmentId: EnvironmentId.make("remote") } },
                 { target: { ...target, model: astra.model } },
                 { worktreePath: `${root}/unrelated` },
-                { worktreePath: `${root}/alias` },
-                { worktreePath: outside },
               ] as const) {
                 const refusal = yield* Effect.flip(
                   service.delegateTask(scope, { ...request, ...invalid }),

@@ -4300,11 +4300,17 @@ const make = Effect.gen(function* () {
             )
               return yield* cannotEnforce();
             if (worktreePath != null) {
-              if (
-                (cwd !== allowedRoot && !cwd.startsWith(`${allowedRoot}/`)) ||
-                (yield* fs.realPath(cwd).pipe(Effect.mapError(cannotEnforce))) !== cwd
-              )
-                return yield* cannotEnforce();
+              if (cwd !== allowedRoot && !cwd.startsWith(`${allowedRoot}/`))
+                return yield* failure(
+                  "capability_denied",
+                  `The provider cannot enforce this scope: worktreePath ${cwd} is outside the configured read-only root ${allowedRoot}. Create or place reviewable worktrees inside ${allowedRoot}.`,
+                );
+              const realCwd = yield* fs.realPath(cwd).pipe(Effect.mapError(cannotEnforce));
+              if (realCwd !== cwd)
+                return yield* failure(
+                  "capability_denied",
+                  `The provider cannot enforce this scope: worktreePath ${cwd} resolves to ${realCwd} rather than its literal path inside ${allowedRoot}.`,
+                );
               const registered = yield* gitDriver
                 .listWorktreePaths(root, cwd)
                 .pipe(Effect.mapError(cannotEnforce));
