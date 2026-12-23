@@ -136,7 +136,21 @@ const decodeToken = Schema.decodeUnknownEffect(Schema.Struct({ token: Schema.Non
 const encodeCatalog = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const RENEW_WINDOW_MS = 7 * 86_400_000;
-const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
+
+// The login shell must see one literal argument: Nu can't splice single quotes,
+// and fish collapses doubled backslashes even inside single quotes.
+const posixDoubleQuoteNoSingleQuote = (arg: string) => {
+  const escaped = arg.replace(/['\\"$`]/g, (char) => {
+    if (char === "'") return '$(printf "\\047")';
+    if (char === "\\") return '$(printf "\\134")';
+    return `\\${char}`;
+  });
+  return `"${escaped}"`;
+};
+
+export const formatRemoteShellCommand = (program: string, args: ReadonlyArray<string>): string =>
+  `sh -c 'exec ${[program, ...args].map(posixDoubleQuoteNoSingleQuote).join(" ")}'`;
+
 const transport =
   /(?:^|[\r\n])ssh: (?:connect to host .+ port \d+: (?:Connection timed out|Operation timed out|No route to host|Network is unreachable|Connection refused|Connection reset)|Could not resolve hostname [^:]+: .+)(?:$|[\r\n])/;
 const trust =
@@ -148,10 +162,7 @@ interface ManagedEndpoints {
   readonly descriptorUrl: string;
 }
 
-function normalizeUrlWithSchemes(
-  raw: string,
-  schemes: readonly [string, string],
-): URL | undefined {
+function normalizeUrlWithSchemes(raw: string, schemes: readonly [string, string]): URL | undefined {
   if (raw.includes("\\") || raw.includes("?") || raw.includes("#") || /[\s\p{Cc}]/u.test(raw)) {
     return undefined;
   }
@@ -200,9 +211,7 @@ function endpointsMatch(
 ): boolean {
   const savedHttp = normalizeUrlWithSchemes(saved.httpBaseUrl, ["http:", "https:"]);
   const savedWs = normalizeUrlWithSchemes(saved.wsBaseUrl, ["ws:", "wss:"]);
-  return (
-    savedHttp?.toString() === managed.httpBaseUrl && savedWs?.toString() === managed.wsBaseUrl
-  );
+  return savedHttp?.toString() === managed.httpBaseUrl && savedWs?.toString() === managed.wsBaseUrl;
 }
 
 export class DesktopEnrollment extends Context.Service<
@@ -251,7 +260,7 @@ const make = Effect.gen(function* () {
         "ConnectTimeout=5",
         "--",
         route,
-        [program, ...args].map(quote).join(" "),
+        formatRemoteShellCommand(program, args),
       ],
       env: { LC_ALL: "C" },
     });
@@ -277,7 +286,8 @@ const make = Effect.gen(function* () {
     const renewBefore = (yield* Clock.currentTimeMillis) + RENEW_WINDOW_MS;
     if (
       !sessions.some(
-        (s) => s.sessionId === session && s.subject === subject && Date.parse(s.expiresAt) > renewBefore,
+        (s) =>
+          s.sessionId === session && s.subject === subject && Date.parse(s.expiresAt) > renewBefore,
       )
     ) {
       return { endpoints };
@@ -302,45 +312,28 @@ const make = Effect.gen(function* () {
     yield* fs.rename(tmp, receipt);
   });
 
-  const enrollPeer = Effect.fn("DesktopEnrollment.enrollPeer")(
-    function* (
-      { baseDir, desktop, localHost }: DesktopEnrollmentPlan,
-      peer: DesktopEnrollmentPeer,
-    ) {
-      if (!/^[\w.-]+$/.test(peer.host) || peer.host === "." || peer.host === "..") {
-        return yield* new DesktopEnrollmentConfigError({ reason: "invalid-host" });
+  const enrollPeer = Effect.fn("DesktopEnrollment.enrollPeer")(function* (
+    { baseDir, desktop, localHost }: DesktopEnrollmentPlan,
+    peer: DesktopEnrollmentPeer,
+  ) {
+    if (!/^[\w.-]+$/.test(peer.host) || peer.host === "." || peer.host === "..") {
+      return yield* new DesktopEnrollmentConfigError({ reason: "invalid-host" });
+    }
+    const peerEndpoints: Array<ManagedEndpoints> = [];
+    for (const rawUrl of peer.urls) {
+      const normalized = normalizePeerBaseUrl(rawUrl);
+      if (normalized === undefined) {
+        return yield* new DesktopEnrollmentConfigError({ reason: "invalid-peer-url" });
       }
-      const peerEndpoints: Array<ManagedEndpoints> = [];
-      for (const rawUrl of peer.urls) {
-        const normalized = normalizePeerBaseUrl(rawUrl);
-        if (normalized === undefined) {
-          return yield* new DesktopEnrollmentConfigError({ reason: "invalid-peer-url" });
-        }
-        peerEndpoints.push(normalized);
-      }
+      peerEndpoints.push(normalized);
+    }
 
-      const local = peer.host === localHost;
-      let route = "";
-      const identityPath = path.join(baseDir, "userdata/environment-id");
-      let environmentId = local
-        ? yield* fs.readFileString(identityPath).pipe(
-            Effect.map((content) => content.trim()),
-            Effect.mapError(
-              (cause) =>
-                new DesktopEnrollmentPeerError({
-                  host: peer.host,
-                  stage: "environment-probe",
-                  cause,
-                }),
-            ),
-          )
-        : "";
-      let offline = !local && peer.routes.length > 0;
-      for (const candidate of local ? [] : peer.routes) {
-        if (!candidate) {
-          return yield* new DesktopEnrollmentConfigError({ reason: "missing-ssh-route" });
-        }
-        const probe = yield* runOwner(candidate, "cat", [identityPath]).pipe(
+    const local = peer.host === localHost;
+    let route = "";
+    const identityPath = path.join(baseDir, "userdata/environment-id");
+    let environmentId = local
+      ? yield* fs.readFileString(identityPath).pipe(
+          Effect.map((content) => content.trim()),
           Effect.mapError(
             (cause) =>
               new DesktopEnrollmentPeerError({
@@ -349,34 +342,75 @@ const make = Effect.gen(function* () {
                 cause,
               }),
           ),
-        );
-        if (probe.code === 0 && probe.stdout.trim()) {
-          route = candidate;
-          environmentId = probe.stdout.trim();
-          break;
-        }
-        if (probe.code !== 255 || !transport.test(probe.stderr) || trust.test(probe.stderr)) {
-          offline = false;
-        }
+        )
+      : "";
+    let offline = !local && peer.routes.length > 0;
+    for (const candidate of local ? [] : peer.routes) {
+      if (!candidate) {
+        return yield* new DesktopEnrollmentConfigError({ reason: "missing-ssh-route" });
       }
-      if (!environmentId) {
-        if (!offline) {
-          return yield* new DesktopEnrollmentPeerError({
-            host: peer.host,
-            stage: "environment-probe",
-          });
-        }
-        return "skipped" as const;
+      const probe = yield* runOwner(candidate, "cat", [identityPath]).pipe(
+        Effect.mapError(
+          (cause) =>
+            new DesktopEnrollmentPeerError({
+              host: peer.host,
+              stage: "environment-probe",
+              cause,
+            }),
+        ),
+      );
+      if (probe.code === 0 && probe.stdout.trim()) {
+        route = candidate;
+        environmentId = probe.stdout.trim();
+        break;
       }
+      if (probe.code !== 255 || !transport.test(probe.stderr) || trust.test(probe.stderr)) {
+        offline = false;
+      }
+    }
+    if (!environmentId) {
+      if (!offline) {
+        return yield* new DesktopEnrollmentPeerError({
+          host: peer.host,
+          stage: "environment-probe",
+        });
+      }
+      return "skipped" as const;
+    }
 
-      const runAuth = Effect.fn("DesktopEnrollment.runAuth")(function* (...args: Array<string>) {
-        const result = yield* runOwner(route, peer.cli, [
-          "auth",
-          "session",
-          ...args,
-          "--base-dir",
-          baseDir,
-        ]).pipe(
+    const runAuth = Effect.fn("DesktopEnrollment.runAuth")(function* (...args: Array<string>) {
+      const result = yield* runOwner(route, peer.cli, [
+        "auth",
+        "session",
+        ...args,
+        "--base-dir",
+        baseDir,
+      ]).pipe(
+        Effect.mapError(
+          (cause) =>
+            new DesktopEnrollmentPeerError({
+              host: peer.host,
+              stage: "session-command",
+              cause,
+            }),
+        ),
+      );
+      if (result.code !== 0) {
+        return yield* new DesktopEnrollmentPeerError({
+          host: peer.host,
+          stage: "session-command",
+        });
+      }
+      return result.stdout;
+    });
+
+    const subject = `canicode:desktop:${localHost}`;
+    const connectionId = `bearer:${environmentId}`;
+    const receipts = path.join(baseDir, "desktop-enrollment");
+    const receipt = path.join(receipts, `${peer.host}.session`);
+    const sessions = yield* runAuth("list", "--json").pipe(
+      Effect.flatMap((stdout) =>
+        decodeSessions(stdout).pipe(
           Effect.mapError(
             (cause) =>
               new DesktopEnrollmentPeerError({
@@ -385,182 +419,155 @@ const make = Effect.gen(function* () {
                 cause,
               }),
           ),
-        );
-        if (result.code !== 0) {
-          return yield* new DesktopEnrollmentPeerError({
+        ),
+      ),
+    );
+    const current = yield* existingConnection(
+      baseDir,
+      receipt,
+      connectionId,
+      sessions,
+      subject,
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopEnrollmentPeerError({
             host: peer.host,
-            stage: "session-command",
-          });
-        }
-        return result.stdout;
-      });
+            stage: "catalog-read",
+            cause,
+          }),
+      ),
+    );
+    const managedIndex = peerEndpoints.findIndex(
+      (endpoints) => current !== undefined && endpointsMatch(current.endpoints, endpoints),
+    );
+    const reusable = current?.token ? { token: current.token } : undefined;
+    // Only upgrade a fallback we own. Probe configured peers, never a custom route.
+    if (reusable && (local || managedIndex <= 0)) return "unchanged" as const;
 
-      const subject = `canicode:desktop:${localHost}`;
-      const connectionId = `bearer:${environmentId}`;
-      const receipts = path.join(baseDir, "desktop-enrollment");
-      const receipt = path.join(receipts, `${peer.host}.session`);
-      const sessions = yield* runAuth("list", "--json").pipe(
-        Effect.flatMap((stdout) =>
-          decodeSessions(stdout).pipe(
-            Effect.mapError(
-              (cause) =>
-                new DesktopEnrollmentPeerError({
-                  host: peer.host,
-                  stage: "session-command",
-                  cause,
-                }),
+    for (const endpoints of reusable ? peerEndpoints.slice(0, 1) : peerEndpoints) {
+      const probe = yield* Effect.result(
+        runner.run({
+          command: "curl",
+          args: [
+            "-q",
+            "--noproxy",
+            "*",
+            "--silent",
+            "--fail",
+            "--max-time",
+            "5",
+            "--",
+            endpoints.descriptorUrl,
+          ],
+          timeout: "10 seconds",
+          maxOutputBytes: 1024 * 1024,
+        }),
+      );
+      if (Result.isFailure(probe) || probe.success.code !== 0) continue;
+      const identity = yield* Effect.result(decodeIdentity(probe.success.stdout));
+      if (Result.isFailure(identity) || identity.success.environmentId !== environmentId) continue;
+
+      const issued =
+        reusable ??
+        (yield* runAuth(
+          "issue",
+          "--ttl",
+          "30d",
+          "--label",
+          subject,
+          "--subject",
+          subject,
+          "--json",
+        ).pipe(
+          Effect.flatMap((stdout) =>
+            decodeIssued(stdout).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new DesktopEnrollmentPeerError({
+                    host: peer.host,
+                    stage: "session-command",
+                    cause,
+                  }),
+              ),
             ),
           ),
-        ),
-      );
-      const current = yield* existingConnection(
-        baseDir,
-        receipt,
-        connectionId,
-        sessions,
-        subject,
-      ).pipe(
+        ));
+
+      const custom = managedIndex < 0 ? current?.endpoints : undefined;
+      const target = { connectionId, environmentId, label: identity.success.label };
+      const catalog = {
+        schemaVersion: 1,
+        ...(custom && { credentialsOnly: true }),
+        targets: [{ ...target, _tag: "BearerConnectionTarget" }],
+        profiles: [
+          {
+            ...target,
+            _tag: "BearerConnectionProfile",
+            ...(custom ?? {
+              httpBaseUrl: endpoints.httpBaseUrl,
+              wsBaseUrl: endpoints.wsBaseUrl,
+            }),
+          },
+        ],
+        credentials: [
+          {
+            connectionId,
+            credential: { _tag: "BearerConnectionCredential", token: issued.token },
+          },
+        ],
+        remoteDpopTokens: [],
+        disabledEnvironmentIds: [],
+      };
+      const stdin = yield* encodeCatalog(catalog).pipe(
         Effect.mapError(
           (cause) =>
             new DesktopEnrollmentPeerError({
               host: peer.host,
-              stage: "catalog-read",
+              stage: "connection-import",
               cause,
             }),
         ),
       );
-      const managedIndex = peerEndpoints.findIndex(
-        (endpoints) => current !== undefined && endpointsMatch(current.endpoints, endpoints),
+      const imported = yield* Effect.result(
+        runner.run({
+          command: desktop,
+          args: ["--import-connections", "-", "--base-dir", baseDir],
+          stdin,
+        }),
       );
-      const reusable = current?.token ? { token: current.token } : undefined;
-      // Only upgrade a fallback we own. Probe configured peers, never a custom route.
-      if (reusable && (local || managedIndex <= 0)) return "unchanged" as const;
-
-      for (const endpoints of reusable ? peerEndpoints.slice(0, 1) : peerEndpoints) {
-        const probe = yield* Effect.result(
-          runner.run({
-            command: "curl",
-            args: [
-              "-q",
-              "--noproxy",
-              "*",
-              "--silent",
-              "--fail",
-              "--max-time",
-              "5",
-              "--",
-              endpoints.descriptorUrl,
-            ],
-            timeout: "10 seconds",
-            maxOutputBytes: 1024 * 1024,
-          }),
-        );
-        if (Result.isFailure(probe) || probe.success.code !== 0) continue;
-        const identity = yield* Effect.result(decodeIdentity(probe.success.stdout));
-        if (Result.isFailure(identity) || identity.success.environmentId !== environmentId) continue;
-
-        const issued =
-          reusable ??
-          (yield* runAuth(
-            "issue",
-            "--ttl",
-            "30d",
-            "--label",
-            subject,
-            "--subject",
-            subject,
-            "--json",
-          ).pipe(
-            Effect.flatMap((stdout) =>
-              decodeIssued(stdout).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new DesktopEnrollmentPeerError({
-                      host: peer.host,
-                      stage: "session-command",
-                      cause,
-                    }),
-                ),
-              ),
-            ),
-          ));
-
-        const custom = managedIndex < 0 ? current?.endpoints : undefined;
-        const target = { connectionId, environmentId, label: identity.success.label };
-        const catalog = {
-          schemaVersion: 1,
-          ...(custom && { credentialsOnly: true }),
-          targets: [{ ...target, _tag: "BearerConnectionTarget" }],
-          profiles: [
-            {
-              ...target,
-              _tag: "BearerConnectionProfile",
-              ...(custom ?? {
-                httpBaseUrl: endpoints.httpBaseUrl,
-                wsBaseUrl: endpoints.wsBaseUrl,
-              }),
-            },
-          ],
-          credentials: [
-            {
-              connectionId,
-              credential: { _tag: "BearerConnectionCredential", token: issued.token },
-            },
-          ],
-          remoteDpopTokens: [],
-          disabledEnvironmentIds: [],
-        };
-        const stdin = yield* encodeCatalog(catalog).pipe(
+      if (Result.isFailure(imported) || imported.success.code !== 0) {
+        if ("sessionId" in issued) {
+          yield* Effect.result(runAuth("revoke", issued.sessionId));
+        }
+        return yield* new DesktopEnrollmentPeerError({
+          host: peer.host,
+          stage: "connection-import",
+          ...(Result.isFailure(imported) ? { cause: imported.failure } : {}),
+        });
+      }
+      if ("sessionId" in issued) {
+        yield* writeReceipt(receipts, receipt, issued).pipe(
           Effect.mapError(
             (cause) =>
               new DesktopEnrollmentPeerError({
                 host: peer.host,
-                stage: "connection-import",
+                stage: "receipt-write",
                 cause,
               }),
           ),
         );
-        const imported = yield* Effect.result(
-          runner.run({
-            command: desktop,
-            args: ["--import-connections", "-", "--base-dir", baseDir],
-            stdin,
-          }),
-        );
-        if (Result.isFailure(imported) || imported.success.code !== 0) {
-          if ("sessionId" in issued) {
-            yield* Effect.result(runAuth("revoke", issued.sessionId));
-          }
-          return yield* new DesktopEnrollmentPeerError({
-            host: peer.host,
-            stage: "connection-import",
-            ...(Result.isFailure(imported) ? { cause: imported.failure } : {}),
-          });
-        }
-        if ("sessionId" in issued) {
-          yield* writeReceipt(receipts, receipt, issued).pipe(
-            Effect.mapError(
-              (cause) =>
-                new DesktopEnrollmentPeerError({
-                  host: peer.host,
-                  stage: "receipt-write",
-                  cause,
-                }),
-            ),
-          );
-        }
-        return "enrolled" as const;
       }
-      if (!reusable) {
-        return yield* new DesktopEnrollmentPeerError({
-          host: peer.host,
-          stage: "descriptor-probe",
-        });
-      }
-      return "unchanged" as const;
-    },
-    Effect.scoped,
-  );
+      return "enrolled" as const;
+    }
+    if (!reusable) {
+      return yield* new DesktopEnrollmentPeerError({
+        host: peer.host,
+        stage: "descriptor-probe",
+      });
+    }
+    return "unchanged" as const;
+  }, Effect.scoped);
 
   const enrollPlan = Effect.fn("DesktopEnrollment.enrollPlan")(function* (
     plan: DesktopEnrollmentPlan,

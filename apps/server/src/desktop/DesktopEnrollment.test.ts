@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Exercise the actual login shell parser.
+import * as NodeChildProcess from "node:child_process";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -14,6 +17,46 @@ import * as DesktopEnrollment from "./DesktopEnrollment.ts";
 
 const NOW_MS = Date.parse("2026-12-18T12:00:00.000Z");
 const FRESH_EXPIRES_AT = "2027-01-10T12:00:00.000Z";
+
+it("wraps the SSH command in one single-quoted sh payload", () => {
+  const command = DesktopEnrollment.formatRemoteShellCommand("owner's cli", ["it's here", "\\"]);
+  expect(command).toMatch(/^sh -c 'exec "[^']+"'$/);
+  expect(command.match(/'/g)).toHaveLength(2);
+  expect(command).not.toContain("\\\\");
+});
+
+it.for(["sh", "nu", "bash", "zsh", "fish"])("preserves remote argv through %s -c", (shell, ctx) => {
+  const args = [
+    "",
+    "two words",
+    "owner's",
+    'say "hi"',
+    "$HOME",
+    "$(printf expanded)",
+    "back\\slash\\",
+    "`printf expanded`",
+    "first\nsecond\n",
+    "mixed\\'\"$`",
+  ];
+  const command = DesktopEnrollment.formatRemoteShellCommand(process.execPath, [
+    "-e",
+    "process.stdout.write(JSON.stringify(process.argv.slice(1)))",
+    "--",
+    ...args,
+  ]);
+  const result = NodeChildProcess.spawnSync(shell, ["-c", command], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (result.error) {
+    if (shell !== "sh" && "code" in result.error && result.error.code === "ENOENT") {
+      return ctx.skip(`${shell} is not on PATH`);
+    }
+    throw result.error;
+  }
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(args);
+});
 
 const makeProcessResult = (
   overrides: Partial<ProcessRunner.ProcessRunOutput> = {},
@@ -35,7 +78,9 @@ const makeLayer = (
   ) => Effect.Effect<ProcessRunner.ProcessRunOutput, ProcessRunner.ProcessRunError>,
 ) =>
   DesktopEnrollment.layer.pipe(
-    Layer.provide(Layer.succeed(ProcessRunner.ProcessRunner, ProcessRunner.ProcessRunner.of({ run }))),
+    Layer.provide(
+      Layer.succeed(ProcessRunner.ProcessRunner, ProcessRunner.ProcessRunner.of({ run })),
+    ),
     Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
   );
 
@@ -223,182 +268,186 @@ it.effect.each([
     }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("matches managed routes regardless of trailing slashes and upgrades fallback routes", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(NOW_MS);
-    const fs = yield* FileSystem.FileSystem;
-    const { join } = yield* Path.Path;
-    const baseDir = yield* fs.makeTempDirectoryScoped();
-    yield* fs.makeDirectory(join(baseDir, "desktop-enrollment"), { recursive: true });
-    yield* fs.writeFileString(
-      join(baseDir, "desktop-enrollment", "remote.session"),
-      `sess-1 ${yield* sha256Hex("existing-token")}\n`,
-    );
-    yield* writeCatalog(baseDir, {
-      schemaVersion: 1,
-      targets: [
-        {
-          connectionId: "bearer:remote-env",
-          environmentId: "remote-env",
-          label: "Remote",
-          _tag: "BearerConnectionTarget",
-        },
-      ],
-      profiles: [
-        {
-          connectionId: "bearer:remote-env",
-          environmentId: "remote-env",
-          label: "Remote",
-          _tag: "BearerConnectionProfile",
-          httpBaseUrl: "https://lan.example/",
-          wsBaseUrl: "wss://lan.example/",
-        },
-      ],
-      credentials: [
-        {
-          connectionId: "bearer:remote-env",
-          credential: { _tag: "BearerConnectionCredential", token: "existing-token" },
-        },
-      ],
-      remoteDpopTokens: [],
-      disabledEnvironmentIds: [],
-    });
+it.effect(
+  "matches managed routes regardless of trailing slashes and upgrades fallback routes",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(join(baseDir, "desktop-enrollment"), { recursive: true });
+      yield* fs.writeFileString(
+        join(baseDir, "desktop-enrollment", "remote.session"),
+        `sess-1 ${yield* sha256Hex("existing-token")}\n`,
+      );
+      yield* writeCatalog(baseDir, {
+        schemaVersion: 1,
+        targets: [
+          {
+            connectionId: "bearer:remote-env",
+            environmentId: "remote-env",
+            label: "Remote",
+            _tag: "BearerConnectionTarget",
+          },
+        ],
+        profiles: [
+          {
+            connectionId: "bearer:remote-env",
+            environmentId: "remote-env",
+            label: "Remote",
+            _tag: "BearerConnectionProfile",
+            httpBaseUrl: "https://lan.example/",
+            wsBaseUrl: "wss://lan.example/",
+          },
+        ],
+        credentials: [
+          {
+            connectionId: "bearer:remote-env",
+            credential: { _tag: "BearerConnectionCredential", token: "existing-token" },
+          },
+        ],
+        remoteDpopTokens: [],
+        disabledEnvironmentIds: [],
+      });
 
-    const probedUrls: Array<string> = [];
-    const imports: Array<string> = [];
-    let issuedCalled = false;
-    const layer = makeLayer((input) => {
-      if (input.command === "ssh") {
-        const remoteCommand = input.args.at(-1) ?? "";
-        if (remoteCommand.startsWith("'cat'")) {
-          return Effect.succeed(makeProcessResult({ stdout: "remote-env\n" }));
+      const probedUrls: Array<string> = [];
+      const imports: Array<string> = [];
+      let issuedCalled = false;
+      const layer = makeLayer((input) => {
+        if (input.command === "ssh") {
+          const remoteCommand = input.args.at(-1) ?? "";
+          if (remoteCommand.startsWith(`sh -c 'exec "cat" `)) {
+            return Effect.succeed(makeProcessResult({ stdout: "remote-env\n" }));
+          }
+          if (remoteCommand.includes('"list"')) {
+            return Effect.succeed(
+              makeProcessResult({
+                stdout: JSON.stringify([
+                  {
+                    sessionId: "sess-1",
+                    subject: "canicode:desktop:local",
+                    expiresAt: FRESH_EXPIRES_AT,
+                  },
+                ]),
+              }),
+            );
+          }
+          if (remoteCommand.includes('"issue"')) {
+            issuedCalled = true;
+            return Effect.die("Should reuse existing session token");
+          }
         }
-        if (remoteCommand.includes("'list'")) {
+        if (input.command === "curl") {
+          probedUrls.push(input.args.at(-1) ?? "");
           return Effect.succeed(
             makeProcessResult({
-              stdout: JSON.stringify([
-                {
-                  sessionId: "sess-1",
-                  subject: "canicode:desktop:local",
-                  expiresAt: FRESH_EXPIRES_AT,
-                },
-              ]),
+              stdout: JSON.stringify({ environmentId: "remote-env", label: "Remote" }),
             }),
           );
         }
-        if (remoteCommand.includes("'issue'")) {
-          issuedCalled = true;
-          return Effect.die("Should reuse existing session token");
+        if (input.command === "desktop") {
+          imports.push(input.stdin ?? "");
+          return Effect.succeed(makeProcessResult());
         }
-      }
-      if (input.command === "curl") {
-        probedUrls.push(input.args.at(-1) ?? "");
-        return Effect.succeed(
-          makeProcessResult({
-            stdout: JSON.stringify({ environmentId: "remote-env", label: "Remote" }),
-          }),
-        );
-      }
-      if (input.command === "desktop") {
-        imports.push(input.stdin ?? "");
-        return Effect.succeed(makeProcessResult());
-      }
-      return Effect.die(`Unexpected command: ${input.command}`);
-    });
+        return Effect.die(`Unexpected command: ${input.command}`);
+      });
 
-    const outcome = yield* DesktopEnrollment.DesktopEnrollment.use((service) =>
-      service.enrollPeer(
-        { baseDir, localHost: "local", desktop: "desktop", peers: [] },
-        {
-          host: "remote",
-          cli: "cli",
-          routes: ["user@remote"],
-          urls: ["https://vpn.example/", "https://lan.example/"],
-        },
-      ),
-    ).pipe(Effect.provide(layer));
+      const outcome = yield* DesktopEnrollment.DesktopEnrollment.use((service) =>
+        service.enrollPeer(
+          { baseDir, localHost: "local", desktop: "desktop", peers: [] },
+          {
+            host: "remote",
+            cli: "cli",
+            routes: ["user@remote"],
+            urls: ["https://vpn.example/", "https://lan.example/"],
+          },
+        ),
+      ).pipe(Effect.provide(layer));
 
-    expect(outcome).toBe("enrolled");
-    expect(issuedCalled).toBe(false);
-    expect(probedUrls).toEqual(["https://vpn.example/.well-known/t3/environment"]);
-    expect(JSON.parse(imports.join(""))).toMatchObject({
-      profiles: [
-        {
-          httpBaseUrl: "https://vpn.example/",
-          wsBaseUrl: "wss://vpn.example/",
-        },
-      ],
-      credentials: [{ credential: { token: "existing-token" } }],
-    });
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+      expect(outcome).toBe("enrolled");
+      expect(issuedCalled).toBe(false);
+      expect(probedUrls).toEqual(["https://vpn.example/.well-known/t3/environment"]);
+      expect(JSON.parse(imports.join(""))).toMatchObject({
+        profiles: [
+          {
+            httpBaseUrl: "https://vpn.example/",
+            wsBaseUrl: "wss://vpn.example/",
+          },
+        ],
+        credentials: [{ credential: { token: "existing-token" } }],
+      });
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("treats an already-preferred trailing-slash route with a valid receipt as unchanged", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(NOW_MS);
-    const fs = yield* FileSystem.FileSystem;
-    const { join } = yield* Path.Path;
-    const baseDir = yield* fs.makeTempDirectoryScoped();
-    yield* fs.makeDirectory(join(baseDir, "desktop-enrollment"), { recursive: true });
-    yield* fs.writeFileString(
-      join(baseDir, "desktop-enrollment", "remote.session"),
-      `sess-1 ${yield* sha256Hex("existing-token")}\n`,
-    );
-    yield* writeCatalog(baseDir, {
-      schemaVersion: 1,
-      targets: [],
-      profiles: [
-        {
-          connectionId: "bearer:remote-env",
-          httpBaseUrl: "https://vpn.example/",
-          wsBaseUrl: "wss://vpn.example/",
-        },
-      ],
-      credentials: [
-        {
-          connectionId: "bearer:remote-env",
-          credential: { token: "existing-token" },
-        },
-      ],
-    });
+it.effect(
+  "treats an already-preferred trailing-slash route with a valid receipt as unchanged",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(join(baseDir, "desktop-enrollment"), { recursive: true });
+      yield* fs.writeFileString(
+        join(baseDir, "desktop-enrollment", "remote.session"),
+        `sess-1 ${yield* sha256Hex("existing-token")}\n`,
+      );
+      yield* writeCatalog(baseDir, {
+        schemaVersion: 1,
+        targets: [],
+        profiles: [
+          {
+            connectionId: "bearer:remote-env",
+            httpBaseUrl: "https://vpn.example/",
+            wsBaseUrl: "wss://vpn.example/",
+          },
+        ],
+        credentials: [
+          {
+            connectionId: "bearer:remote-env",
+            credential: { token: "existing-token" },
+          },
+        ],
+      });
 
-    const layer = makeLayer((input) => {
-      if (input.command === "ssh") {
-        const remoteCommand = input.args.at(-1) ?? "";
-        if (remoteCommand.startsWith("'cat'")) {
-          return Effect.succeed(makeProcessResult({ stdout: "remote-env\n" }));
+      const layer = makeLayer((input) => {
+        if (input.command === "ssh") {
+          const remoteCommand = input.args.at(-1) ?? "";
+          if (remoteCommand.startsWith(`sh -c 'exec "cat" `)) {
+            return Effect.succeed(makeProcessResult({ stdout: "remote-env\n" }));
+          }
+          if (remoteCommand.includes('"list"')) {
+            return Effect.succeed(
+              makeProcessResult({
+                stdout: JSON.stringify([
+                  {
+                    sessionId: "sess-1",
+                    subject: "canicode:desktop:local",
+                    expiresAt: FRESH_EXPIRES_AT,
+                  },
+                ]),
+              }),
+            );
+          }
         }
-        if (remoteCommand.includes("'list'")) {
-          return Effect.succeed(
-            makeProcessResult({
-              stdout: JSON.stringify([
-                {
-                  sessionId: "sess-1",
-                  subject: "canicode:desktop:local",
-                  expiresAt: FRESH_EXPIRES_AT,
-                },
-              ]),
-            }),
-          );
-        }
-      }
-      return Effect.die(`Unexpected command: ${input.command}`);
-    });
+        return Effect.die(`Unexpected command: ${input.command}`);
+      });
 
-    const outcome = yield* DesktopEnrollment.DesktopEnrollment.use((service) =>
-      service.enrollPeer(
-        { baseDir, localHost: "local", desktop: "desktop", peers: [] },
-        {
-          host: "remote",
-          cli: "cli",
-          routes: ["user@remote"],
-          urls: ["https://vpn.example/", "https://lan.example/"],
-        },
-      ),
-    ).pipe(Effect.provide(layer));
+      const outcome = yield* DesktopEnrollment.DesktopEnrollment.use((service) =>
+        service.enrollPeer(
+          { baseDir, localHost: "local", desktop: "desktop", peers: [] },
+          {
+            host: "remote",
+            cli: "cli",
+            routes: ["user@remote"],
+            urls: ["https://vpn.example/", "https://lan.example/"],
+          },
+        ),
+      ).pipe(Effect.provide(layer));
 
-    expect(outcome).toBe("unchanged");
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+      expect(outcome).toBe("unchanged");
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("revokes a newly issued session when desktop connection import fails", () =>
