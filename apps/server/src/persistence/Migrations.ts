@@ -149,6 +149,7 @@ import Migration0134 from "./Migrations/134_FleetixClaimJournalAck.ts";
 import Migration0135 from "./Migrations/135_core_orchestration.ts";
 import Migration0136 from "./Migrations/136_policy_outcomes.ts";
 import Migration0137 from "./Migrations/137_Autopilot.ts";
+import Migration0138 from "./Migrations/138_OperatorRequestAndShellIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -289,6 +290,7 @@ const migrationEntries = [
   [135, "core_orchestration", Migration0135],
   [136, "policy_outcomes", Migration0136],
   [137, "Autopilot", Migration0137],
+  [138, "OperatorRequestAndShellIndex", Migration0138],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

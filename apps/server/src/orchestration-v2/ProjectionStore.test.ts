@@ -337,17 +337,28 @@ it.effect(
         occurredAt: now,
         payload: card,
       });
-      for (const filter of [
-        {},
-        { threadId },
-        { turnItemId },
-        { requestId: request.requestId },
-        { externalId: request.externalId },
-      ]) {
+      const operatorIndex = "orchestration_v2_projection_turn_items_operator_request_idx";
+      for (const [filter, index] of [
+        [{}, operatorIndex],
+        [{ threadId }, "orchestration_v2_projection_turn_items_thread_type_idx"],
+        [{ turnItemId }, "sqlite_autoindex_orchestration_v2_projection_turn_items_1"],
+        [{ requestId: request.requestId }, operatorIndex],
+        [{ externalId: request.externalId }, operatorIndex],
+        [{ externalId: request.externalId, includeTerminal: true }, operatorIndex],
+        [{ includePendingFallbackWakes: true }, operatorIndex],
+      ] as const) {
+        const { statements, tracer } = traceSqlStatements();
+        const items = yield* store.listOperatorRequests(filter).pipe(Effect.withTracer(tracer));
         assert.deepEqual(
-          (yield* store.listOperatorRequests(filter)).map((item) => item.request),
+          items.map((item) => item.request),
           [request],
         );
+        const plan = (yield* queryPlan(statements[0])).join("\n");
+        assert.include(plan, index);
+        assert.notMatch(plan, /^SCAN (?:item|orchestration_v2_projection_turn_items)$/m);
+        if (!("includeTerminal" in filter || "includePendingFallbackWakes" in filter)) {
+          assert.include(plan, "SEARCH item");
+        }
       }
       const memory = ProjectionStore.threadShellFromProjection(
         yield* store.getThreadProjection(threadId),
@@ -2620,6 +2631,80 @@ const queryPlan = Effect.fn("queryPlan")(function* (statement: string | undefine
   const rows = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${statement}`);
   return rows.map((row) => row.detail);
 });
+
+it.effect("reads active shells from the index without fetching unlinked thread payloads", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:active-index");
+    yield* store.apply(recordsThreadCreated(threadId));
+    const { statements, tracer } = traceSqlStatements();
+    const shells = yield* store.listActiveShellIndex().pipe(Effect.withTracer(tracer));
+    assert.deepEqual(
+      shells.map((shell) => shell.id),
+      [threadId],
+    );
+    const statement = statements[0];
+    const plan = (yield* queryPlan(statement)).join("\n");
+    assert.include(plan, "orchestration_v2_projection_threads_active_shell_idx");
+
+    // DeferredSeek doesn't fetch a row until a table column is read. The only such read
+    // belongs inside the CASE guarded by the indexed json_type of $.pullRequests[0].
+    const ops = yield* sql.unsafe<{
+      readonly addr: number;
+      readonly opcode: string;
+      readonly p1: number;
+      readonly p2: number;
+      readonly p3: number;
+    }>(`EXPLAIN ${statement}`);
+    const seek = ops.find((op) => op.opcode === "DeferredSeek" && op.p3 === 0);
+    assert.isDefined(seek);
+    const linkType = ops.find((op) => op.opcode === "Column" && op.p1 === seek.p1 && op.p2 === 15);
+    assert.isDefined(linkType);
+    const skip = ops[linkType.addr + 1];
+    assert.isDefined(skip);
+    assert.equal(skip.opcode, "IsNull");
+    assert.equal(skip.p1, linkType.p3);
+    for (const op of ops) {
+      if (op.opcode === "Column" && op.p1 === 0) {
+        assert.isAbove(op.addr, skip.addr);
+        assert.isBelow(op.addr, skip.p2);
+      }
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("finds restart continuations through the open turn item index", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(recordsAt(0));
+    for (const [name, type, status] of [
+      ["command", "command_execution", "pending"],
+      ["tool", "dynamic_tool", "running"],
+      ["subagent", "subagent", "waiting"],
+      ["finished", "command_execution", "completed"],
+      ["request", "operator_request", "waiting"],
+    ] as const) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* store.apply(recordsThreadCreated(threadId));
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions
+        (provider_session_id, thread_id, provider, status, updated_at, payload_json)
+        VALUES (${name}, ${threadId}, 'codex', 'ready', ${now}, '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${name}, ${threadId}, 1, ${type}, ${status}, ${now}, '{}')`;
+    }
+    const { statements, tracer } = traceSqlStatements();
+    const ids = yield* store
+      .getRecoveryThreadIds("restart-continuations")
+      .pipe(Effect.withTracer(tracer));
+    assert.sameMembers(ids, ["thread:command", "thread:tool", "thread:subagent"]);
+    const plan = (yield* queryPlan(statements[0])).join("\n");
+    assert.include(plan, "orchestration_v2_projection_turn_items_recovery_idx");
+    assert.notInclude(plan, "orchestration_v2_projection_turn_items_thread_type_idx");
+  }).pipe(Effect.provide(layerTest)),
+);
 
 // SQLite's plan wording changes between versions, so only the index search, the keys it seeks
 // and the absence of a temporary B-tree are pinned.
