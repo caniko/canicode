@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -107,25 +108,47 @@ export const layerDurableWork = Layer.effectDiscard(
   Effect.gen(function* () {
     if (!(yield* ServerActivity)) return;
     const sql = yield* SqlClient.SqlClient;
+    const scheduledWork = sql`enabled = 1 OR last_run_status = 'running'
+      OR pending_outcome_message_id IS NOT NULL`;
+    // An unreadable handoff must still prevent shutdown, but not prevent building the index.
+    const pendingHandoff = sql`deleted_at IS NULL AND CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing')
+      ELSE 1 END`;
+
+    // Only socket-activated servers need these indexes. Build them before registering the reader.
+    yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_busy_idx
+      ON scheduled_tasks(task_id) WHERE ${scheduledWork}`;
+    yield* sql`CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_pending_handoff_idx
+      ON orchestration_v2_projection_threads(thread_id) WHERE ${pendingHandoff}`;
+
     const busy = sql<{ busy: number }>`
     SELECT (
-      EXISTS (SELECT 1 FROM scheduled_tasks WHERE enabled = 1 OR last_run_status = 'running'
-              OR pending_outcome_message_id IS NOT NULL)
+      EXISTS (SELECT 1 FROM scheduled_tasks WHERE ${scheduledWork})
       OR EXISTS (SELECT 1 FROM scheduled_task_webhook_pending)
-      OR EXISTS (SELECT 1 FROM autopilot_shift WHERE json_extract(payload_json, '$.snapshot.status') <> 'finished')
+      OR EXISTS (SELECT 1 FROM autopilot_shift WHERE slot = 1
+                 AND json_extract(payload_json, '$.snapshot.status') <> 'finished')
       OR EXISTS (SELECT 1 FROM workflow_runs WHERE ended_at IS NULL)
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
                  WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))
       OR EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running'))
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending')
       OR EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads
-                 WHERE json_array_length(payload_json, '$.pendingBackgroundTasks') > 0)
-      OR EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
-                 AND json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing'))
+                 WHERE CASE WHEN json_valid(payload_json)
+                   THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+                   ELSE 0 END)
+      OR EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE ${pendingHandoff})
     ) AS busy
   `;
-    yield* register(busy.pipe(Effect.map((rows) => rows[0]?.busy !== 0)));
-  }),
+    yield* register(
+      busy.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => rows[0]?.busy !== 0),
+      ),
+    );
+  }).pipe(
+    // A failed index build must keep the server awake, not abort startup or run unindexed probes.
+    Effect.catchTags({ SqlError: (error) => register(Effect.fail(error)) }),
+  ),
 );
 
 const hold =
