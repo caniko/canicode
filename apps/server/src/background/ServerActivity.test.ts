@@ -164,8 +164,37 @@ describe("on-demand server shutdown", () => {
       yield* sql`UPDATE orchestration_v2_projection_threads
         SET payload_json = '{"handoff":{"state":"departing"}}'`;
       expect(yield* probe).toBe(true);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{'`;
+      expect(yield* probe).toBe(true);
       yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-01-02'`;
       expect(yield* probe).toBe(false);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
+  it.effect("retries durable-work index setup after a startup write failure", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA query_only = ON`;
+      const probe = yield* durableWorkProbe;
+      const ran: string[] = [];
+      const capture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            ran.push(statement.compile()[0]);
+            return Effect.succeed(statement);
+          }),
+        );
+      expect((yield* Effect.exit(capture(probe)))._tag).toBe("Failure");
+      expect(ran).toHaveLength(1);
+      expect(ran[0]).toContain("CREATE INDEX");
+      yield* sql`PRAGMA query_only = OFF`;
+      ran.length = 0;
+      expect(yield* capture(probe)).toBe(false);
+      expect(ran).toHaveLength(3);
+      ran.length = 0;
+      expect(yield* capture(probe)).toBe(false);
+      expect(ran).toHaveLength(1);
+      expect(ran[0]).toContain("SELECT (");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
   );
 

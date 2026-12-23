@@ -69,8 +69,10 @@ export const make = Effect.gen(function* () {
       const snapshot = generation;
       const busy = yield* check.pipe(
         Effect.timeout("10 seconds"),
-        Effect.catchCause(() =>
-          Effect.logWarning("Idle check failed; keeping server active").pipe(Effect.as(true)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Idle check failed; keeping server active", { cause }).pipe(
+            Effect.as(true),
+          ),
         ),
       );
       // A connection or worker may have changed state while an asynchronous probe ran.
@@ -115,11 +117,24 @@ export const layerDurableWork = Layer.effectDiscard(
       THEN json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing')
       ELSE 1 END`;
 
-    // Only socket-activated servers need these indexes. Build them before registering the reader.
-    yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_busy_idx
-      ON scheduled_tasks(task_id) WHERE ${scheduledWork}`;
-    yield* sql`CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_pending_handoff_idx
-      ON orchestration_v2_projection_threads(thread_id) WHERE ${pendingHandoff}`;
+    let indexed = false;
+    const ensureIndexes = Effect.gen(function* () {
+      if (indexed) return;
+      // Only socket-activated servers need these indexes; build them before querying on a reader.
+      yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_busy_idx
+        ON scheduled_tasks(task_id) WHERE ${scheduledWork}`;
+      yield* sql`CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_pending_handoff_idx
+        ON orchestration_v2_projection_threads(thread_id) WHERE ${pendingHandoff}`;
+      indexed = true;
+    });
+
+    // Keep startup alive on transient write failures, then build the indexes before polling.
+    yield* ensureIndexes.pipe(
+      Effect.catchTags({
+        SqlError: (error) =>
+          Effect.logWarning("Durable work index setup failed; retrying on idle checks", { error }),
+      }),
+    );
 
     const busy = sql<{ busy: number }>`
     SELECT (
@@ -140,15 +155,12 @@ export const layerDurableWork = Layer.effectDiscard(
     ) AS busy
   `;
     yield* register(
-      busy.pipe(
-        NodeSqliteClient.readOnly,
+      ensureIndexes.pipe(
+        Effect.andThen(NodeSqliteClient.readOnly(busy)),
         Effect.map((rows) => rows[0]?.busy !== 0),
       ),
     );
-  }).pipe(
-    // A failed index build must keep the server awake, not abort startup or run unindexed probes.
-    Effect.catchTags({ SqlError: (error) => register(Effect.fail(error)) }),
-  ),
+  }),
 );
 
 const hold =
