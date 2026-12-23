@@ -474,3 +474,40 @@ it("retains binary merge conflict resolutions as relevant paths", async () => {
   assert.deepEqual(result.errors, []);
   assert.deepInclude(result.references, { repo: forkId, merge, commits: [], paths: [binPath] });
 });
+
+it("honors CANICODE_UPSTREAM_REMOTE_URL and pins scan head to CANICODE_UPSTREAM_HEAD", async () => {
+  using f = fixture();
+  const configWithoutUrl: WatchConfig = { ...f.config };
+  delete configWithoutUrl.canicodeUrl;
+
+  const previousRemoteUrl = process.env.CANICODE_UPSTREAM_REMOTE_URL;
+  const previousHead = process.env.CANICODE_UPSTREAM_HEAD;
+  try {
+    process.env.CANICODE_UPSTREAM_REMOTE_URL = f.upstream;
+    delete process.env.CANICODE_UPSTREAM_HEAD;
+    const first = await scanUpstreams(configWithoutUrl, {
+      cacheDir: f.cacheDir,
+      noNetwork: true,
+    });
+    assert.deepEqual(first.errors, []);
+    assert.equal(first.canicodeHead, f.base);
+
+    const newer = commit(f.upstream, "advance remote main during scan", {
+      [lifecyclePath]: "newer main",
+    });
+    assert.notEqual(newer, f.base);
+
+    process.env.CANICODE_UPSTREAM_HEAD = f.base;
+    const pinned = await scanUpstreams(configWithoutUrl, {
+      cacheDir: f.cacheDir,
+      noNetwork: true,
+    });
+    assert.deepEqual(pinned.errors, []);
+    assert.equal(pinned.canicodeHead, f.base);
+  } finally {
+    if (previousRemoteUrl === undefined) delete process.env.CANICODE_UPSTREAM_REMOTE_URL;
+    else process.env.CANICODE_UPSTREAM_REMOTE_URL = previousRemoteUrl;
+    if (previousHead === undefined) delete process.env.CANICODE_UPSTREAM_HEAD;
+    else process.env.CANICODE_UPSTREAM_HEAD = previousHead;
+  }
+});

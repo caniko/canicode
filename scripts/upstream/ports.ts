@@ -8,7 +8,16 @@ import policy from "../../docs/internals/upstream-watch.json" with { type: "json
 import type { WatchConfig } from "../upstream-watch.ts";
 import { type Ledger, one } from "./ledger.ts";
 import type { Wave } from "./paperclip.ts";
-import { Commands, ensure, failure, parse, repo, setting, sha256 } from "./runtime.ts";
+import {
+  Commands,
+  ensure,
+  failure,
+  parse,
+  policiesMatchIgnoringBaseline,
+  repo,
+  setting,
+  sha256,
+} from "./runtime.ts";
 
 const gitCommand = Effect.fn("Port.git")(function* (
   args: string[],
@@ -408,11 +417,6 @@ const isProtectedCiPath = (filePath: string) => {
 
 const policyPath = "docs/internals/upstream-watch.json";
 const inventoryPath = "docs/internals/MERGE_INVENTORY.md";
-const fixedPolicy = (config: WatchConfig) =>
-  JSON.stringify({
-    ...config,
-    canicodeBaseline: { effectVersion: config.canicodeBaseline.effectVersion },
-  });
 export const inventory = Effect.fn("Port.inventory")(function* (
   db: Ledger,
   base: string,
@@ -428,7 +432,7 @@ export const inventory = Effect.fn("Port.inventory")(function* (
   );
   const current = yield* parse<WatchConfig>(yield* git("show", `${base}:${policyPath}`));
   yield* ensure(
-    fixedPolicy(current) === fixedPolicy(policy as WatchConfig),
+    policiesMatchIgnoringBaseline(current, policy),
     "upstream watch policy changed; qualify before publication",
   );
   return { cutoff: scan!.watermark, policy: current };
@@ -476,7 +480,7 @@ export const inspectDiff = Effect.fn("Port.inspectDiff")(function* (
     );
     const next = yield* parse<WatchConfig>(yield* git("show", `${head}:${policyPath}`));
     yield* ensure(
-      fixedPolicy(next) === fixedPolicy(config),
+      policiesMatchIgnoringBaseline(next, config),
       "wave cannot change the approved watch policy",
     );
     const inventory = (yield* git("show", `${head}:${inventoryPath}`)).toString();

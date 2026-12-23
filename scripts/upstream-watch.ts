@@ -781,11 +781,25 @@ export async function scanUpstreams(
     try {
       snapshots.set(repo, captureRefs(mirror, repo, policy, options.noNetwork ?? false));
       if (policy.track === "upstream") {
-        const url = config.canicodeUrl ?? "https://github.com/caniko/canicode.git";
-        if (!options.noNetwork || localUrl(url)) {
-          fetchRefs(mirror, url, !!options.noNetwork, [`+refs/heads/main:${origin}`]);
+        const pinnedHead = process.env.CANICODE_UPSTREAM_HEAD?.trim();
+        if (pinnedHead) {
+          if (!oid.test(pinnedHead)) throw new ScanFailure("invalid CANICODE_UPSTREAM_HEAD");
+          canicodeHead = git(mirror, [
+            "rev-parse",
+            "--verify",
+            `${pinnedHead}^{commit}`,
+          ]).stdout.trim();
+          git(mirror, ["update-ref", origin, canicodeHead]);
+        } else {
+          const url =
+            config.canicodeUrl ??
+            (process.env.CANICODE_UPSTREAM_REMOTE_URL?.trim() ||
+              "https://github.com/caniko/canicode.git");
+          if (!options.noNetwork || localUrl(url)) {
+            fetchRefs(mirror, url, !!options.noNetwork, [`+refs/heads/main:${origin}`]);
+          }
+          canicodeHead = git(mirror, ["rev-parse", "--verify", `${origin}^{commit}`]).stdout.trim();
         }
-        canicodeHead = git(mirror, ["rev-parse", "--verify", `${origin}^{commit}`]).stdout.trim();
         commitsBehindMain = Number(
           git(mirror, ["rev-list", "--count", `${origin}..${upstreamMain}`]).stdout,
         );
