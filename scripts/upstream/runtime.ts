@@ -36,6 +36,50 @@ export const parse = <T>(data: string | Uint8Array) =>
   );
 export const setting = (key: string) => Config.String(key).pipe(Config.withDefault(""));
 
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) {
+    return true;
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length && left.every((item, index) => deepEqual(item, right[index]))
+    );
+  }
+  if (isPlainObject(left) && isPlainObject(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) {
+      return false;
+    }
+    return leftKeys.every(
+      (key) => Object.prototype.hasOwnProperty.call(right, key) && deepEqual(left[key], right[key]),
+    );
+  }
+  return false;
+}
+
+function stripBaselineFields(value: unknown): unknown {
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  const clone: Record<string, unknown> = { ...value };
+  if (isPlainObject(clone.canicodeBaseline)) {
+    const baseline: Record<string, unknown> = { ...clone.canicodeBaseline };
+    delete baseline.upstreamTag;
+    delete baseline.upstreamCommit;
+    clone.canicodeBaseline = baseline;
+  }
+  return clone;
+}
+
+export function policiesMatchIgnoringBaseline(livePolicy: unknown, pinnedPolicy: unknown): boolean {
+  return deepEqual(stripBaselineFields(livePolicy), stripBaselineFields(pinnedPolicy));
+}
+
 interface Options {
   cwd?: string | undefined;
   env?: Record<string, string> | undefined;

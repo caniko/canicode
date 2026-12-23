@@ -93,11 +93,13 @@ const receipts = (db: Ledger) =>
     "SELECT run_key FROM ingested_runs WHERE run_id IS NOT NULL ORDER BY run_key",
   ).map((r) => r.run_key);
 const scan = (id: number) => zip(JSON.stringify(manifest([candidate(String(id).repeat(40))])));
-const preparePolicy = Effect.fn("Test.policy")(function* (f: Fixture) {
-  const policy = yield* f.fs.readFileString(
-    `${import.meta.dirname}/../../docs/internals/upstream-watch.json`,
-  );
-  yield* git("init", "--quiet", "--bare");
+const preparePolicy = Effect.fn("Test.policy")(function* (f: Fixture, overrideJson?: string) {
+  const policy =
+    overrideJson ??
+    (yield* f.fs.readFileString(`${import.meta.dirname}/../../docs/internals/upstream-watch.json`));
+  if (!(yield* f.fs.exists(`${f.dir}/HEAD`))) {
+    yield* git("init", "--quiet", "--bare");
+  }
   const object = (args: string[], input: string) =>
     run("git", args, { cwd: f.dir, input }).pipe(Effect.map((b) => b.toString().trim()));
   const blob = yield* object(["hash-object", "-w", "--stdin"], policy);
@@ -319,6 +321,14 @@ it("blocks a cached cycle from discovery through listing failure and download re
       const base = yield* preparePolicy(f);
       const check = () => inventory(f.db, base, Date.parse(later));
       assert.equal((yield* check()).cutoff, when);
+      const parsedPolicy = JSON.parse(
+        yield* f.fs.readFileString(
+          `${import.meta.dirname}/../../docs/internals/upstream-watch.json`,
+        ),
+      ) as Record<string, unknown>;
+      const reorderedPolicy = Object.fromEntries(Object.entries(parsedPolicy).reverse());
+      const reorderedBase = yield* preparePolicy(f, JSON.stringify(reorderedPolicy));
+      assert.equal((yield* inventory(f.db, reorderedBase, Date.parse(later))).cutoff, when);
       state.runs.unshift(workflow(3), workflow(2));
       state.failListing = true;
       assert.match((yield* Effect.flip(tick(f.db))).message, /listing failed/);

@@ -7,10 +7,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { bounded, setting } from "./runtime.ts";
+import { bounded, isPlainObject, policiesMatchIgnoringBaseline, setting } from "./runtime.ts";
+
+export { policiesMatchIgnoringBaseline };
 
 export const PINNED_POLICY_V2_ERROR = "Canicode upstream requires a policyVersion 2 package pin";
 
@@ -36,7 +39,11 @@ export class FeederError extends Schema.TaggedError<
 >()("FeederError", {
   message: Schema.String,
   exitCode: Schema.optional(Schema.Number),
-}) {}
+}) {
+  override get [Runtime.errorExitCode](): number {
+    return this.exitCode ?? 1;
+  }
+}
 
 const isPinnedPolicyError = Schema.is(PinnedPolicyError);
 const isFeederError = Schema.is(FeederError);
@@ -94,33 +101,6 @@ const FeederConfig = Config.all({
   remoteUrl: setting("CANICODE_UPSTREAM_REMOTE_URL"),
 });
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function deepEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) {
-    return true;
-  }
-  if (Array.isArray(left) && Array.isArray(right)) {
-    if (left.length !== right.length) {
-      return false;
-    }
-    return left.every((item, index) => deepEqual(item, right[index]));
-  }
-  if (isPlainObject(left) && isPlainObject(right)) {
-    const leftKeys = Object.keys(left);
-    const rightKeys = Object.keys(right);
-    if (leftKeys.length !== rightKeys.length) {
-      return false;
-    }
-    return leftKeys.every(
-      (key) => Object.prototype.hasOwnProperty.call(right, key) && deepEqual(left[key], right[key]),
-    );
-  }
-  return false;
-}
-
 function isValidPinnedPolicyV2(policy: unknown): policy is Record<string, unknown> {
   return (
     isPlainObject(policy) &&
@@ -138,24 +118,6 @@ export const assertPinnedPolicyV2 = Effect.fn("Upstream.Feeder.assertPinnedPolic
   }
   return policy;
 });
-
-function stripBaselineFields(value: unknown): unknown {
-  if (!isPlainObject(value)) {
-    return value;
-  }
-  const clone: Record<string, unknown> = { ...value };
-  if (isPlainObject(clone.canicodeBaseline)) {
-    const baseline: Record<string, unknown> = { ...clone.canicodeBaseline };
-    delete baseline.upstreamTag;
-    delete baseline.upstreamCommit;
-    clone.canicodeBaseline = baseline;
-  }
-  return clone;
-}
-
-export function policiesMatchIgnoringBaseline(livePolicy: unknown, pinnedPolicy: unknown): boolean {
-  return deepEqual(stripBaselineFields(livePolicy), stripBaselineFields(pinnedPolicy));
-}
 
 type SemverTuple = readonly [major: number, minor: number, patch: number];
 
@@ -468,9 +430,13 @@ const runFeederPipeline = Effect.fn("Upstream.Feeder.runFeederPipeline")(functio
     { baseEnv },
   );
 
+  const fetchedOriginHead = (yield* captureGit(
+    ["-C", mirrorDir, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
+    baseEnv,
+  )).trim();
   const policyPath = path.join(stateDir, "policy.json");
   const livePolicyRaw = yield* captureGit(
-    ["-C", mirrorDir, "show", "origin/main:docs/internals/upstream-watch.json"],
+    ["-C", mirrorDir, "show", `${fetchedOriginHead}:docs/internals/upstream-watch.json`],
     baseEnv,
   );
   yield* fs
@@ -499,7 +465,33 @@ const runFeederPipeline = Effect.fn("Upstream.Feeder.runFeederPipeline")(functio
     scannerArgs.push("--state", scanPath);
   }
   scannerArgs.push("--out", nextPath);
-  yield* runCheckedInherited(process.execPath, scannerArgs, { baseEnv });
+  yield* runCheckedInherited(process.execPath, scannerArgs, {
+    baseEnv,
+    extraEnv: {
+      CANICODE_UPSTREAM_REMOTE_URL: canicodeRemoteUrl,
+      CANICODE_UPSTREAM_HEAD: fetchedOriginHead,
+    },
+  });
+
+  const nextManifest = yield* readJsonFile(nextPath, "scanner manifest");
+  const canicodeHead = yield* requireNonEmptyString(
+    isPlainObject(nextManifest) ? nextManifest.canicodeHead : undefined,
+    "next.json canicodeHead",
+  );
+  if (canicodeHead !== fetchedOriginHead) {
+    return yield* new FeederError({
+      message: `Scanner head ${canicodeHead} does not match validated origin/main ${fetchedOriginHead}`,
+    });
+  }
+  const mirrorOriginHead = (yield* captureGit(
+    ["-C", mirrorDir, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
+    baseEnv,
+  )).trim();
+  if (mirrorOriginHead !== fetchedOriginHead) {
+    return yield* new FeederError({
+      message: `Mirror origin/main ${mirrorOriginHead} moved during scan from validated ${fetchedOriginHead}`,
+    });
+  }
 
   yield* captureGit(
     ["-C", mirrorDir, "rev-parse", "--verify", "refs/canicode-watch/t3code/main^{commit}"],
@@ -513,6 +505,7 @@ const runFeederPipeline = Effect.fn("Upstream.Feeder.runFeederPipeline")(functio
       ...FETCH_ARGS,
       mirrorDir,
       "+refs/canicode-watch/*:refs/canicode-watch/*",
+      "^refs/canicode-watch/custody/*",
       "refs/remotes/origin/main:refs/remotes/origin/main",
     ],
     { baseEnv },
@@ -568,12 +561,6 @@ const runFeederPipeline = Effect.fn("Upstream.Feeder.runFeederPipeline")(functio
         message: `Baseline tag ${baseTag} resolved to ${actualBaseCommit}, expected ${expectedBaseCommit}`,
       });
     }
-
-    const nextManifest = yield* readJsonFile(nextPath, "scanner manifest");
-    const canicodeHead = yield* requireNonEmptyString(
-      isPlainObject(nextManifest) ? nextManifest.canicodeHead : undefined,
-      "next.json canicodeHead",
-    );
 
     const reportBase = path.join(snapshotDir, `wave-${baseTag}-${targetTag}`);
     const wavePreflightBin = yield* resolveWavePreflightBin(wavePreflightBinConfig, scriptPath);

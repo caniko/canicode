@@ -188,7 +188,7 @@ describe("upstream feeder", () => {
     }),
   );
 
-  it.effect("rejects non-v2 or malformed pinned policy with v2 pin error and exit 1", () =>
+  it.effect("preserves CLI exit codes on policy rejection and subprocess failure", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -216,6 +216,31 @@ describe("upstream feeder", () => {
       });
       assert.strictEqual(malformedResult.exitCode, 1);
       assert.include(malformedResult.stderr, PINNED_POLICY_V2_ERROR);
+
+      const validPolicyPath = path.join(dir, "policy-v2.json");
+      yield* writeJson(validPolicyPath, makeV2Policy());
+      const watchLog = path.join(dir, "watch-exit-42.log");
+      const failingWatch = path.join(dir, "failing-watch.mjs");
+      yield* writeRecorderScript(failingWatch, watchLog, 42);
+
+      const directFailResult = yield* runCli(process.execPath, [script, "--dry-run"], {
+        env: {
+          CANICODE_PINNED_POLICY: validPolicyPath,
+          CANICODE_WATCH_BIN: failingWatch,
+          CANICODE_UPSTREAM_LOCK_HELD: "1",
+          XDG_STATE_HOME: path.join(dir, "state-home"),
+        },
+      });
+      assert.strictEqual(directFailResult.exitCode, 42);
+
+      const lockedFailResult = yield* runCli(process.execPath, [script, "--dry-run"], {
+        env: {
+          CANICODE_PINNED_POLICY: validPolicyPath,
+          CANICODE_WATCH_BIN: failingWatch,
+          XDG_STATE_HOME: path.join(dir, "state-home"),
+        },
+      });
+      assert.strictEqual(lockedFailResult.exitCode, 42);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -459,6 +484,14 @@ describe("upstream feeder", () => {
 
         yield* fs.makeDirectory(checkoutRepo, { recursive: true });
         yield* git(checkoutRepo, "init", "-b", "main");
+        yield* git(checkoutRepo, "fetch", "--no-tags", remoteRepo, "refs/heads/main");
+        yield* git(
+          checkoutRepo,
+          "update-ref",
+          "refs/canicode-watch/custody/sync/forks-2026-12-23",
+          baseCommit,
+        );
+        yield* git(checkoutRepo, "update-ref", "refs/canicode-watch/t3code/stale", baseCommit);
 
         const callsLog = path.join(dir, "calls.log");
         const fakeScanner = path.join(dir, "fake-scanner.mjs");
@@ -469,7 +502,7 @@ describe("upstream feeder", () => {
             'import * as fs from "node:fs";',
             'import * as path from "node:path";',
             "const args = process.argv.slice(2);",
-            `fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ tool: "scanner", args }) + "\\n");`,
+            `fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ tool: "scanner", args, env: { remoteUrl: process.env.CANICODE_UPSTREAM_REMOTE_URL ?? null, head: process.env.CANICODE_UPSTREAM_HEAD ?? null } }) + "\\n");`,
             'const cacheDir = args[args.indexOf("--cache-dir") + 1];',
             'const outPath = args[args.indexOf("--out") + 1];',
             'const mirror = path.join(cacheDir, "mirror.git");',
@@ -478,7 +511,8 @@ describe("upstream feeder", () => {
             `cp.execFileSync("git", ["-C", mirror, "update-ref", "refs/canicode-watch/t3code/tags/v0.1.15", ${JSON.stringify(targetCommit)}]);`,
             `cp.execFileSync("git", ["-C", mirror, "update-ref", "refs/canicode-watch/s2code/main", ${JSON.stringify(baseCommit)}]);`,
             `cp.execFileSync("git", ["-C", mirror, "update-ref", "refs/canicode-watch/m3code/main", ${JSON.stringify(baseCommit)}]);`,
-            `fs.writeFileSync(outPath, JSON.stringify({ canicodeHead: ${JSON.stringify(canicodeHead)}, scanComplete: true }) + "\\n");`,
+            'const reportedHead = process.env.FAKE_SCANNER_REPORT_HEAD || process.env.CANICODE_UPSTREAM_HEAD || cp.execFileSync("git", ["-C", mirror, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], { encoding: "utf8" }).trim();',
+            'fs.writeFileSync(outPath, JSON.stringify({ canicodeHead: reportedHead, scanComplete: true }) + "\\n");',
             "",
           ].join("\n"),
         );
@@ -544,8 +578,29 @@ describe("upstream feeder", () => {
           yield* git(checkoutRepo, "rev-parse", "refs/remotes/origin/main"),
           canicodeHead,
         );
+        assert.strictEqual(
+          yield* git(
+            checkoutRepo,
+            "rev-parse",
+            "refs/canicode-watch/custody/sync/forks-2026-12-23",
+          ),
+          baseCommit,
+        );
+        assert.strictEqual(
+          yield* git(
+            checkoutRepo,
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/canicode-watch/t3code/stale",
+          ),
+          "",
+        );
 
-        const calls = yield* readJsonLines<{ tool: string; args: string[] }>(callsLog);
+        const calls = yield* readJsonLines<{
+          tool: string;
+          args: string[];
+          env?: { remoteUrl: string | null; head: string | null };
+        }>(callsLog);
         assert.deepStrictEqual(
           calls.map((c) => c.tool),
           ["scanner", "watch", "preflight", "watch"],
@@ -559,6 +614,10 @@ describe("upstream feeder", () => {
           path.join(stateDir, "next.json"),
         ]);
         assert.notInclude(calls[0]!.args, "--state");
+        assert.deepStrictEqual(calls[0]!.env, {
+          remoteUrl: remoteRepo,
+          head: canicodeHead,
+        });
         assert.deepStrictEqual(calls[1]!.args, [
           "--manifest",
           path.join(stateDir, "next.json"),
@@ -605,19 +664,60 @@ describe("upstream feeder", () => {
         yield* git(seedRepo, "add", "docs/internals/upstream-watch.json");
         yield* git(seedRepo, "commit", "-m", "advance baseline");
         yield* git(seedRepo, "push", remoteRepo, "refs/heads/main:refs/heads/main");
+        const secondCanicodeHead = yield* git(seedRepo, "rev-parse", "HEAD");
 
         yield* runFeederWithEnv(
           defaultFeederWatchArgs,
           { ...baseEnv, CANICODE_UPSTREAM_LOCK_HELD: "1" },
           { scriptPath: script, canicodeRemoteUrl: remoteRepo },
         );
-        const secondCalls = yield* readJsonLines<{ tool: string; args: string[] }>(callsLog);
+        const secondCalls = yield* readJsonLines<{
+          tool: string;
+          args: string[];
+          env?: { remoteUrl: string | null; head: string | null };
+        }>(callsLog);
         assert.deepStrictEqual(
           secondCalls.map((c) => c.tool),
           ["scanner", "watch"],
         );
         assert.includeMembers(secondCalls[0]!.args, ["--state", path.join(stateDir, "scan.json")]);
+        assert.deepStrictEqual(secondCalls[0]!.env, {
+          remoteUrl: remoteRepo,
+          head: secondCanicodeHead,
+        });
+        assert.strictEqual(
+          yield* git(checkoutRepo, "rev-parse", "refs/remotes/origin/main"),
+          secondCanicodeHead,
+        );
+        assert.strictEqual(
+          yield* git(
+            checkoutRepo,
+            "rev-parse",
+            "refs/canicode-watch/custody/sync/forks-2026-12-23",
+          ),
+          baseCommit,
+        );
 
+        // Reject scanner manifests whose canicodeHead does not match the validated origin/main commit
+        yield* fs.writeFileString(callsLog, "");
+        const mismatchError = yield* Effect.flip(
+          runFeederWithEnv(
+            defaultFeederWatchArgs,
+            {
+              ...baseEnv,
+              CANICODE_UPSTREAM_LOCK_HELD: "1",
+              FAKE_SCANNER_REPORT_HEAD: baseCommit,
+            },
+            { scriptPath: script, canicodeRemoteUrl: remoteRepo },
+          ),
+        );
+        assert.strictEqual(mismatchError._tag, "FeederError");
+        assert.include(mismatchError.message, "does not match validated origin/main");
+        const mismatchCalls = yield* readJsonLines<{ tool: string; args: string[] }>(callsLog);
+        assert.deepStrictEqual(
+          mismatchCalls.map((c) => c.tool),
+          ["scanner"],
+        );
         // Third run with drifted non-baseline field fails with FeederError
         const driftedPolicy = makeV2Policy({
           forkSyncCadenceDays: 7,
