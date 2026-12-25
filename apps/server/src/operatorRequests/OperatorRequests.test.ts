@@ -164,6 +164,81 @@ const desktopInput = (requestId = "vagrant-42"): OperatorRequestCreateInput => (
 });
 
 describe("OperatorRequests", () => {
+  const reset = {
+    eventId: "a".repeat(64),
+    available: 2,
+    provider: "openai-codex",
+    window: "weekly",
+    unblockAt: 7_200_000,
+    expiresAt: 180_000,
+  } as const;
+  const operator = { canManageProviders: true };
+  const openReset = Effect.fnUntraced(function* () {
+    const { service, commands, reopen } = yield* fixture();
+    const pending = yield* service.confirmBankedReset(reset).pipe(Effect.forkChild);
+    const { requests } = yield* service
+      .listPending({}, operator)
+      .pipe(Effect.repeat({ until: (result) => result.requests.length > 0, times: 1000 }));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.threadId).toBeUndefined();
+    expect(commands).toEqual([]);
+    return { service, pending, requestId: requests[0]!.requestId, reopen };
+  });
+
+  it.effect("allows one explicit decision by a provider manager without waking any thread", () =>
+    Effect.gen(function* () {
+      const { service, pending, requestId, reopen } = yield* openReset();
+      expect((yield* service.listPending()).requests).toEqual([]);
+      expect(yield* Effect.isFailure(service.status({ requestId }))).toBe(true);
+      expect(yield* service.confirmBankedReset(reset)).toBe(false);
+      const answer = { requestId, status: "submitted", actionId: "use-one" } as const;
+      expect(yield* Effect.isFailure(service.answer(answer))).toBe(true);
+      yield* service.answer(answer, operator);
+      expect(yield* Fiber.join(pending)).toBe(true);
+      expect(yield* Effect.isFailure(service.answer(answer, operator))).toBe(true);
+      expect(yield* (yield* reopen()).confirmBankedReset(reset)).toBe(false);
+    }),
+  );
+
+  it.effect("keeps a decline across chats and server restarts for this block only", () =>
+    Effect.gen(function* () {
+      const { service, pending, requestId, reopen } = yield* openReset();
+      yield* service.answer({ requestId, status: "declined", actionId: "not-now" }, operator);
+      expect(yield* Fiber.join(pending)).toBe(false);
+      const restarted = yield* reopen();
+      expect(yield* restarted.confirmBankedReset(reset)).toBe(false);
+      expect((yield* restarted.listPending({}, operator)).requests).toEqual([]);
+    }),
+  );
+
+  it.effect("never treats a generic submit or a late answer as consent", () =>
+    Effect.gen(function* () {
+      const { service, pending, requestId } = yield* openReset();
+      yield* service.answer({ requestId, status: "submitted" }, operator);
+      expect(yield* Fiber.join(pending)).toBe(false);
+      yield* TestClock.adjust(reset.expiresAt);
+      expect(yield* service.confirmBankedReset({ ...reset, eventId: "b".repeat(64) })).toBe(false);
+    }),
+  );
+
+  it.effect("withdraws abandoned reset requests instead of keeping an async card", () =>
+    Effect.gen(function* () {
+      const { service, pending, requestId } = yield* openReset();
+      yield* Fiber.interrupt(pending);
+      expect((yield* service.status({ requestId }, operator)).status).toBe("cancelled");
+      expect((yield* service.listPending({}, operator)).requests).toEqual([]);
+    }),
+  );
+
+  it.effect("expires unanswered consent without an async wake", () =>
+    Effect.gen(function* () {
+      const { service, pending } = yield* openReset();
+      yield* TestClock.adjust(reset.expiresAt);
+      expect(yield* Fiber.join(pending)).toBe(false);
+      expect((yield* service.listPending({}, operator)).requests).toEqual([]);
+    }),
+  );
+
   it.effect("expires overdue requests on read, list, or decision without waking the thread", () =>
     Effect.gen(function* () {
       const { service, commands } = yield* fixture();

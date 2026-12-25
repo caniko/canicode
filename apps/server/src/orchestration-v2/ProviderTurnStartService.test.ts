@@ -77,6 +77,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
+import { OperatorRequests } from "../operatorRequests/OperatorRequests.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
@@ -175,6 +176,7 @@ function startWithMissingWorktree(
     Layer.provide(
       Layer.mergeAll(
         ProviderAdapterRegistry.layerFromAdapters([]),
+        Layer.mock(OperatorRequests)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: () => Effect.succeed({ status: "no-script" }),
@@ -1440,6 +1442,7 @@ function makeLocalCommandHarness(input: {
     Layer.provide(
       Layer.mergeAll(
         ProviderAdapterRegistry.layerFromAdapters([]),
+        Layer.mock(OperatorRequests)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({
           listWorktreePaths: () => Effect.succeed(input.registeredWorktrees ?? []),
         }),

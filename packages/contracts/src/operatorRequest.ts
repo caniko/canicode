@@ -47,6 +47,8 @@ const Metadata = Schema.Record(Schema.String, Schema.Unknown)
       "Non-secret JSON metadata (up to 4096 bytes). Never include credentials or private answers.",
   });
 
+export const BANKED_RESET_ISSUER = "provider:banked-reset";
+
 export const OperatorRequestKind = Schema.Literals(["vagrant", "agenix", "ops", "custom"]);
 export type OperatorRequestKind = typeof OperatorRequestKind.Type;
 export const OperatorRequestPrivilege = Schema.Literals([

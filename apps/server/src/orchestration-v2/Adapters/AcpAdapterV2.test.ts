@@ -9,6 +9,7 @@ import {
 import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
 import { AcpRegistryCatalog } from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import {
+  extractOmpBankedReset,
   extractOmpSubagentUpdate,
   makeOmpSubagentTranscriptReader,
 } from "@t3tools/provider-ohmypi/testing";
@@ -927,6 +928,8 @@ const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
 const runFormElicitation = (input: {
   readonly name: string;
   readonly requestedSchema: unknown;
+  readonly resetEvent?: string;
+  readonly confirmBankedReset?: ProviderAdapter.ProviderAdapterV2TurnInput["confirmBankedReset"];
   readonly answer: (
     questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
   ) => ProviderUserInputAnswers | undefined;
@@ -946,11 +949,13 @@ const runFormElicitation = (input: {
       flavor: {
         driver: ACP_TEST_DRIVER,
         capabilities: AcpProviderCapabilitiesV2,
+        bankedResetOffer: extractOmpBankedReset,
         makeRuntime: makeMockRuntime({
           childProcessSpawner,
           mockAgentPath,
           environment: {
             T3_ACP_EMIT_ELICITATION: "1",
+            ...(input.resetEvent && { T3_ACP_BANKED_RESET: input.resetEvent }),
             T3_ACP_ELICITATION_SCHEMA: JSON.stringify(input.requestedSchema),
             T3_ACP_ELICITATION_RESPONSE_LOG_PATH: responseLog,
           },
@@ -972,15 +977,16 @@ const runFormElicitation = (input: {
       runtimePolicy,
     });
     const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
-    yield* runtime.startTurn(
-      makeTurnInput({
+    yield* runtime.startTurn({
+      ...makeTurnInput({
         threadId,
         providerThread,
         instanceId,
         runtimePolicy,
         now: yield* DateTime.now,
       }),
-    );
+      ...(input.confirmBankedReset && { confirmBankedReset: input.confirmBankedReset }),
+    });
     const first = Option.getOrThrow(
       yield* runtime.events.pipe(
         Stream.filter(
@@ -7648,6 +7654,37 @@ describe("AcpAdapterV2", () => {
       });
       assert.isUndefined(questions);
       assert.deepStrictEqual(response, { action: "decline" });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("routes only valid banked reset offers to the global decision, never to the chat", () =>
+    Effect.gen(function* () {
+      const eventId = "a".repeat(64);
+      const seen: string[] = [];
+      for (const resetEvent of [eventId, "invalid"]) {
+        const { questions, response } = yield* runFormElicitation({
+          name: `reset-${resetEvent.slice(0, 7)}`,
+          resetEvent,
+          requestedSchema: {
+            type: "object",
+            properties: { eventId: { type: "string", enum: [resetEvent] } },
+            required: ["eventId"],
+          },
+          confirmBankedReset: (offer) => {
+            seen.push(offer.eventId);
+            return Effect.succeed(true);
+          },
+          answer: () => assert.fail("reset must not ask in the thread"),
+        });
+        assert.isUndefined(questions);
+        assert.deepStrictEqual(
+          response,
+          resetEvent === eventId
+            ? { action: "accept", content: { eventId } }
+            : { action: "decline" },
+        );
+      }
+      assert.deepStrictEqual(seen, [eventId]);
     }).pipe(Effect.provide(layerTest)),
   );
 

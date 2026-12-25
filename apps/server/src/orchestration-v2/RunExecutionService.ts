@@ -639,6 +639,7 @@ export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly commandId: CommandId;
+  readonly confirmBankedReset?: ProviderAdapter.ProviderAdapterV2TurnInput["confirmBankedReset"];
   readonly appThread: OrchestrationV2AppThread;
   readonly providerSessionId: ProviderSessionId;
   readonly session: ProviderAdapter.ProviderAdapterV2SessionRuntime;
@@ -2325,6 +2326,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
+          ...(input.confirmBankedReset && { confirmBankedReset: input.confirmBankedReset }),
           ...(appContext.length === 0 ? {} : { appContext }),
         };
         // Check after the context read: ingestion can settle the run while

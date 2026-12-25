@@ -1,4 +1,11 @@
-import { EnvironmentId, ThreadId, type OperatorRequestRecord } from "@t3tools/contracts";
+import "~/index.css";
+import {
+  BANKED_RESET_ISSUER,
+  EnvironmentId,
+  ThreadId,
+  type OperatorRequestRecord,
+} from "@t3tools/contracts";
+import { page } from "vite-plus/test/browser";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -102,6 +109,59 @@ it("counts connected environments' requests, filters by kind, and links only lin
   await screen.getByRole("button", { name: "Ops 0" }).click();
   await expect.element(screen.getByText("No pending Ops requests.")).toBeInTheDocument();
 });
+
+it.each([
+  { width: 390, choice: "Not now", actionId: "not-now", status: "declined" },
+  { width: 1440, choice: "Use one reset", actionId: "use-one", status: "submitted" },
+])(
+  "offers a single threadless reset decision at $width px",
+  async ({ width, choice, actionId, status }) => {
+    setup();
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(width, 844);
+    await using _restore = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    mocks.entries = [
+      {
+        environmentId: primary,
+        request: {
+          requestId: "reset",
+          issuerNamespace: BANKED_RESET_ISSUER,
+          title: "Use one banked Codex reset?",
+          reason:
+            "The weekly limit blocks this account for about 2 h. Banked resets: 2. Your choice applies to all chats using this account for this limit.",
+          kind: "custom",
+          privilege: "user",
+          status: "pending",
+          createdAt,
+          updatedAt: createdAt,
+          waitPolicy: { mode: "sync", onTimeout: "cancel" },
+          surfaces: {
+            inlineForm: {
+              quickActions: [
+                { id: "use-one", label: "Use one reset", style: "primary" },
+                { id: "not-now", label: "Not now" },
+              ],
+            },
+          },
+        },
+      },
+    ];
+    await using screen = await render(<OperatorRequestsInbox />);
+    await expect.element(screen.getByText("1 pending", { exact: true })).toBeInTheDocument();
+    await expect.element(screen.getByRole("link", { name: "Open thread" })).not.toBeInTheDocument();
+    expect(Array.from(document.querySelectorAll("article button"), (b) => b.textContent)).toEqual([
+      "Use one reset",
+      "Not now",
+    ]);
+    await screen.getByRole("button", { name: choice }).click();
+    expect(mocks.answer).toHaveBeenCalledWith({
+      environmentId: primary,
+      input: { requestId: "reset", status, actionId, decidedVia: "inline" },
+    });
+  },
+);
 
 it("routes inline resolution and cancellation to each request's own environment", async () => {
   setup();

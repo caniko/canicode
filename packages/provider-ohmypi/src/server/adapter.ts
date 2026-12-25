@@ -49,6 +49,7 @@ import { composeWorkspaceConsumerEnv } from "@t3tools/provider-core/server/works
 
 import { OhMyPiSettings } from "../settings.ts";
 import {
+  extractOmpBankedReset,
   extractOmpPlanApprovalElicitation,
   extractOmpProposedPlanMarkdown,
   extractOmpSubagentUpdate,
@@ -56,6 +57,7 @@ import {
   makeOmpSessionMetadataReader,
   makeOmpSubagentTranscriptReader,
   ompPromptFailure,
+  OMP_BANKED_RESET,
   OMP_MODE_OPTION_ID,
   registerOmpAcpExtensions,
 } from "./acp.ts";
@@ -584,6 +586,10 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
       pullRequestLinking: options.settings.instructionPullRequestLinking,
     },
     extractElicitationForm: extractOmpAskElicitationForm,
+    ...(!managed && {
+      clientCapabilitiesMeta: { [OMP_BANKED_RESET]: 1 },
+      bankedResetOffer: extractOmpBankedReset,
+    }),
     isUserInputTool: isOmpAskToolCall,
     extractProposedPlanMarkdown: extractOmpProposedPlanMarkdown,
     planApprovalElicitation: extractOmpPlanApprovalElicitation,

@@ -557,6 +557,10 @@ export interface AcpAdapterV2Flavor {
   readonly extractElicitationForm?: (
     request: EffectAcpSchema.CreateElicitationRequest,
   ) => ElicitationQuestionForm | undefined;
+  /** Undefined for ordinary elicitation, null for a malformed reset request. */
+  readonly bankedResetOffer?: (
+    request: EffectAcpSchema.CreateElicitationRequest,
+  ) => ProviderAdapter.BankedResetOffer | null | undefined;
   /** Matches a native plan-approval form so plan-mode runs end with a T3 proposed plan instead. */
   readonly planApprovalElicitation?: (
     request: EffectAcpSchema.CreateElicitationRequest,
@@ -4129,7 +4133,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               },
               terminal: clientTerminals !== undefined,
               elicitation: { form: {}, ...(onUrlElicitation ? { url: {} } : {}) },
-              ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
+              // An isolated worker has no global operator callback. It must not claim a reset.
+              ...(flavor.clientCapabilitiesMeta && !(worker && flavor.bankedResetOffer)
+                ? { _meta: flavor.clientCapabilitiesMeta }
+                : {}),
             },
             clientInfo: { name: "t3-code", version: "0.0.0" },
             onTermination: (error) =>
@@ -10239,6 +10246,57 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
               const transportRequestId = requestContext.requestId;
+              const offer = flavor.bankedResetOffer?.(params);
+              if (offer !== undefined) {
+                const decline = { action: "decline" } as const;
+                if (
+                  offer === null ||
+                  transportRequestId.startsWith("mcp_tool_call_approval_") ||
+                  unknownRecord(params._meta)?.codex_approval_kind !== undefined
+                )
+                  return decline;
+                const admitted = yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Ref.get(activeTurn),
+                );
+                if (Option.isNone(admitted)) return yield* Effect.never;
+                const context = admitted.value;
+                if (
+                  context === null ||
+                  context.finalized ||
+                  context.interrupted ||
+                  !("sessionId" in params) ||
+                  params.sessionId !== context.nativeThreadId ||
+                  context.input.confirmBankedReset === undefined
+                )
+                  return decline;
+                // Never hold the runtime callback permit across a human decision.
+                const approved = yield* Effect.raceFirst(
+                  context.input.confirmBankedReset(offer),
+                  Deferred.await(context.completed).pipe(Effect.as(false)),
+                );
+                const current = yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    if (
+                      (yield* Ref.get(activeTurn)) !== context ||
+                      context.finalized ||
+                      context.interrupted
+                    )
+                      return false;
+                    yield* registerNativeResponseAcknowledgement(
+                      handlerGeneration,
+                      transportRequestId,
+                      yield* Deferred.make<void, EffectAcpErrors.AcpError>(),
+                    );
+                    return approved;
+                  }),
+                );
+                if (Option.isNone(current)) return yield* Effect.never;
+                return current.value
+                  ? ({ action: "accept", content: { eventId: offer.eventId } } as const)
+                  : decline;
+              }
               if (
                 params.mode === "form" &&
                 (unknownRecord(params._meta)?.codex_approval_kind === "mcp_tool_call" ||

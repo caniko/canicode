@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  BANKED_RESET_ISSUER,
   isOperatorRequestTerminalStatus,
   type EnvironmentId,
   type OperatorRequestAnswerInput,
@@ -218,6 +219,7 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
   const gt = useGT();
   const m = useMessages();
   const inlineForm = request.surfaces?.inlineForm;
+  const bankedReset = request.issuerNamespace === BANKED_RESET_ISSUER;
   const formId = useId();
   const [answers, setAnswers] = useState<Record<string, unknown>>(() =>
     Object.fromEntries((inlineForm?.fields ?? []).map((field) => [field.id, defaultValue(field)])),
@@ -320,7 +322,7 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
               className="space-y-3"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (busy || !canAnswer) return;
+                if (bankedReset || busy || !canAnswer) return;
                 const missing = inlineForm.fields?.find((field) => {
                   const value = answers[field.id];
                   return (
@@ -358,7 +360,7 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
                         }
                         onClick={() =>
                           void submit({
-                            status: "submitted",
+                            status: bankedReset && action.id === "not-now" ? "declined" : "submitted",
                             actionId: action.id,
                             ...(action.payload && { answers: action.payload }),
                           })
@@ -386,7 +388,7 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
               </fieldset>
             </form>
           )}
-          <div className="flex flex-wrap items-center gap-2">
+          {!bankedReset && <div className="flex flex-wrap items-center gap-2">
             {inlineForm && (
               <Button type="submit" form={formId} size="sm" disabled={!canAnswer || busy}>
                 {gt`Submit`}
@@ -502,7 +504,7 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
                 )
               }
             >{gt`Cancel request`}</Button>
-          </div>
+          </div>}
           {cliCommand && (
             <div className="flex items-center gap-2">
               <code className="rounded bg-muted px-2 py-1 text-xs break-all">{cliCommand}</code>
