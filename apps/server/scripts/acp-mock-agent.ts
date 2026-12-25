@@ -54,6 +54,7 @@ const emitMcpToolApprovalElicitation =
   process.env.T3_ACP_EMIT_MCP_TOOL_APPROVAL_ELICITATION === "1";
 const emitElicitation = process.env.T3_ACP_EMIT_ELICITATION === "1";
 const elicitationSchema = process.env.T3_ACP_ELICITATION_SCHEMA;
+const bankedReset = process.env.T3_ACP_BANKED_RESET;
 const decodeElicitationSchema = Schema.decodeUnknownSync(
   Schema.fromJsonString(AcpSchema.ElicitationSchema),
 );
@@ -1749,6 +1750,18 @@ const program = Effect.gen(function* () {
           sessionId: requestedSessionId,
           message: "Approve this request?",
           mode: "form",
+          ...(bankedReset && {
+            _meta: {
+              "canicode.dev/bankedReset": {
+                eventId: bankedReset,
+                provider: "openai-codex",
+                window: "weekly",
+                available: 2,
+                unblockAt: 7_200_000,
+                expiresAt: 180_000,
+              },
+            },
+          }),
           requestedSchema: elicitationSchema
             ? decodeElicitationSchema(elicitationSchema)
             : {

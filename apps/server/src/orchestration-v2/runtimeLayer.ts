@@ -186,25 +186,6 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   ),
 );
 
-const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
-      layerContextHandoffServiceProvided,
-      layerEventSink,
-      GitVcsDriver.layer,
-      IdAllocator.layer,
-      ProjectionStore.layer,
-      layerProviderSessionManagerProvided,
-      layerProviderAuthServiceProvided,
-      layerRunExecutionServiceProvided,
-      layerRuntimePolicyProvided,
-      TurnItemPositionStore.layer,
-      layerThreadWorktreeRestore,
-    ),
-  ),
-);
-
 const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -268,6 +249,30 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSwitchServiceProvided,
       layerRunExecutionServiceProvided,
       ThreadForkService.layer,
+    ),
+  ),
+);
+
+export const layerOperatorRequests = OperatorRequests.layer.pipe(
+  Layer.provide(Layer.merge(layerOrchestratorProvided, ProjectionStore.layer)),
+);
+
+const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+      layerContextHandoffServiceProvided,
+      layerEventSink,
+      GitVcsDriver.layer,
+      IdAllocator.layer,
+      ProjectionStore.layer,
+      layerOperatorRequests,
+      layerProviderSessionManagerProvided,
+      layerProviderAuthServiceProvided,
+      layerRunExecutionServiceProvided,
+      layerRuntimePolicyProvided,
+      TurnItemPositionStore.layer,
+      layerThreadWorktreeRestore,
     ),
   ),
 );
@@ -450,10 +455,6 @@ export const layer = Layer.mergeAll(
   layerProviderRuntimeRecoveryProvided,
   ProjectionMaintenance.layer,
   layerLegacyV1ThreadImporterProvided,
-);
-
-export const layerOperatorRequests = OperatorRequests.layer.pipe(
-  Layer.provide(Layer.merge(layerOrchestratorProvided, ProjectionStore.layer)),
 );
 
 export const layerProduction = Layer.mergeAll(

@@ -97,6 +97,28 @@ const nonEmptyString = (value: unknown): string | undefined =>
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
+export const OMP_BANKED_RESET = "canicode.dev/bankedReset";
+const isBankedResetOffer = Schema.is(
+  Schema.Struct({
+    eventId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+    provider: Schema.Literals(["openai-codex", "anthropic"]),
+    window: Schema.Literals(["5h", "weekly", "fable", "usage"]),
+    available: Schema.Int.check(Schema.isGreaterThan(0)),
+    unblockAt: Schema.Int,
+    expiresAt: Schema.Int,
+  }),
+);
+
+export const extractOmpBankedReset: NonNullable<AcpAdapterV2Flavor["bankedResetOffer"]> = (
+  request,
+) => {
+  const offer = asRecord(request._meta)?.[OMP_BANKED_RESET];
+  if (offer === undefined) return undefined;
+  return request.mode === "form" && isBankedResetOffer(offer) && offer.expiresAt <= offer.unblockAt
+    ? offer
+    : null;
+};
+
 export const ompPromptFailure = (cause: unknown) => {
   if (!isAcpRequestError(cause)) return makeProviderFailure({ cause, class: "provider_error" });
   const rawDetails = asRecord(cause.data)?.details;

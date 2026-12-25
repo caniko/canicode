@@ -649,6 +649,16 @@ export interface ProviderAdapterV2EnsureThreadInput {
   readonly forceNewNativeThread?: boolean;
 }
 
+/** One blocked provider account. Only an opaque event key crosses the provider boundary. */
+export interface BankedResetOffer {
+  readonly eventId: string;
+  readonly provider: "openai-codex" | "anthropic";
+  readonly window: "5h" | "weekly" | "fable" | "usage";
+  readonly available: number;
+  readonly unblockAt: number;
+  readonly expiresAt: number;
+}
+
 export interface ProviderAdapterV2TurnInput {
   readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
@@ -669,6 +679,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   /** Run inside the adapter's turn-start lock, before installing credentials or sending a prompt. */
   readonly refreshRunMcpCredential?: Effect.Effect<void, ProviderAdapterProtocolError>;
+  readonly confirmBankedReset?: (offer: BankedResetOffer) => Effect.Effect<boolean>;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
     readonly text: string;

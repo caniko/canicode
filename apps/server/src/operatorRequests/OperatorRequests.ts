@@ -1,6 +1,7 @@
 import * as ServerActivity from "../background/ServerActivity.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- POSIX ownership checks, private atomic writes, and detached Unix desktop launch.
 import {
+  BANKED_RESET_ISSUER,
   CommandId,
   isOperatorRequestDue,
   isOperatorRequestTerminalStatus,
@@ -23,6 +24,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import type { BankedResetOffer } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -63,11 +65,13 @@ type RequestScope = {
   /** Null disables standalone access; omitted preserves legacy local ownership. */
   readonly ownerPrincipal?: string | null;
   readonly issuerNamespace?: string | undefined;
+  readonly canManageProviders?: boolean;
   readonly issuerGrantId?: string | undefined;
   readonly withdrawOwn?: boolean;
   readonly allowThread?: (threadId: ThreadId) => Effect.Effect<boolean, { readonly _tag: string }>;
 };
 type OperatorRequestService = {
+  readonly confirmBankedReset: (offer: BankedResetOffer) => Effect.Effect<boolean>;
   readonly create: (
     input: OperatorRequestCreateInput,
     scope?: RequestScope,
@@ -425,7 +429,11 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
         : matches;
     if (duplicate !== undefined)
       return yield* failure("invalid_request", "Operator request identifier is ambiguous.");
-    if (record === undefined) return yield* failure("not_found", "Operator request was not found.");
+    if (
+      record === undefined ||
+      (record.issuerNamespace === BANKED_RESET_ISSUER && !scope?.canManageProviders)
+    )
+      return yield* failure("not_found", "Operator request was not found.");
     return record;
   });
 
@@ -570,6 +578,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       record.demotedToAsync === true
     )
       return record;
+    // Reset approval is valid only for the live provider call, never as an async receipt.
+    if (record.issuerNamespace === BANKED_RESET_ISSUER)
+      return yield* decide(record, { status: "cancelled", wakeThread: false });
     const updated = {
       ...record,
       demotedToAsync: true,
@@ -1138,6 +1149,42 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
     },
   );
 
+  const confirmBankedReset: OperatorRequestService["confirmBankedReset"] = Effect.fn(
+    "OperatorRequests.confirmBankedReset",
+  )(
+    function* (offer) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      if (offer.expiresAt <= now || offer.expiresAt > now + 180_000) return false;
+      const provider = offer.provider === "anthropic" ? "Claude" : "Codex";
+      const minutes = Math.ceil((offer.unblockAt - now) / 60_000);
+      const wait = minutes < 60 ? `${minutes} min` : `${Math.ceil(minutes / 60)} h`;
+      // A fresh request id makes an existing externalId a conflict, not a replayable approval.
+      const record = yield* create(
+        {
+          requestId: yield* random.uuidV4(),
+          externalId: offer.eventId,
+          kind: "custom",
+          privilege: "user",
+          title: `Use one banked ${provider} reset?`,
+          reason: `The ${offer.window} limit blocks this account for about ${wait}. Banked resets: ${offer.available}. Your choice applies to all chats using this account for this limit.`,
+          waitPolicy: { mode: "sync", onTimeout: "cancel" },
+          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(offer.expiresAt)),
+          surfaces: {
+            inlineForm: {
+              quickActions: [
+                { id: "use-one", label: "Use one reset", style: "primary" },
+                { id: "not-now", label: "Not now" },
+              ],
+            },
+          },
+        },
+        { issuerNamespace: BANKED_RESET_ISSUER, canManageProviders: true },
+      );
+      return record.status === "submitted" && record.receipt?.actionId === "use-one";
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const launchDesktop: OperatorRequestService["launchDesktop"] = Effect.fn(
     "OperatorRequests.launchDesktop",
   )(function* (input, scope) {
@@ -1217,6 +1264,9 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
       Effect.map((records) => ({
         requests: records
           .filter(
+            (record) => record.issuerNamespace !== BANKED_RESET_ISSUER || scope?.canManageProviders,
+          )
+          .filter(
             (record) =>
               input.includeTerminal === true ||
               (!isOperatorRequestTerminalStatus(record.status) &&
@@ -1250,6 +1300,7 @@ export const make = Effect.fn("OperatorRequests.make")(function* (options: {
   for (const { record } of standalone.values()) yield* demote(record);
 
   return OperatorRequests.of({
+    confirmBankedReset,
     create,
     status,
     readPrivateReceipt,

@@ -7,17 +7,22 @@ import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { requestGuarded } from "../rpc/client.ts";
+import { type BankedResetHost, watchBankedResetPrompts } from "./bankedResetPrompts.ts";
 import {
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   provideCommandPermissions,
+  runAtomCommand,
 } from "./runtime.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 
 export function createOperatorRequestEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  pendingOptions: { readonly refreshIntervalMs?: number; readonly idleTtlMs?: number } = {},
 ) {
   const revision = Atom.family((_environmentId: EnvironmentId) => Atom.make(0));
   const listPending = createEnvironmentQueryAtomFamily(runtime, {
+    ...pendingOptions,
     label: "environment-data:operator-requests:list-pending",
     execute: (input: OperatorRequestListPendingInput) =>
       Effect.flatMap(AtomRegistry.AtomRegistry, (registry) =>
@@ -56,4 +61,28 @@ export function createOperatorRequestEnvironmentAtoms<R, E>(
       tag: WS_METHODS.operatorRequestsGetPreviewUrl,
     }),
   };
+}
+
+/** Native clients have no operator inbox. Watch once per app, never once per thread. */
+export function installBankedResetPrompts<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  host: BankedResetHost,
+) {
+  const requests = createOperatorRequestEnvironmentAtoms(runtime, {
+    refreshIntervalMs: 15_000,
+    idleTtlMs: 0,
+  });
+  return watchBankedResetPrompts(host, {
+    session: createEnvironmentSessionAtoms(runtime).sessionStateValueAtom,
+    pending: (environmentId) => requests.listPending({ environmentId, input: { kind: "custom" } }),
+    answer: async (environmentId, input) => {
+      const result = await runAtomCommand(
+        host.registry,
+        requests.answer,
+        { environmentId, input },
+        { reportFailure: false },
+      );
+      return result._tag === "Success";
+    },
+  });
 }

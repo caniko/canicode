@@ -47,6 +47,7 @@ import { withTurnStartReservation, withWorkspaceLease } from "../workspace/works
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { OperatorRequests } from "../operatorRequests/OperatorRequests.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import { ProviderAdapterRegistryV2, resolveDriverKind } from "./ProviderAdapterRegistry.ts";
@@ -417,6 +418,7 @@ export const layer: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | ProviderAdapterRegistryV2
+  | OperatorRequests
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
   | TurnItemPositionStore.TurnItemPositionStoreV2
@@ -439,6 +441,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const providerAdapters = yield* ProviderAdapterRegistryV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+    const operatorRequests = yield* OperatorRequests;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
@@ -2920,6 +2923,11 @@ export const layer: Layer.Layer<
         : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
+        ...(session.driver === "ohmypi" &&
+          !paperclipPolicy &&
+          !worker && {
+            confirmBankedReset: operatorRequests.confirmBankedReset,
+          }),
         appThread: projection.thread,
         providerSessionId,
         session: deliverySession,

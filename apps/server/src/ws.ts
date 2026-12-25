@@ -2510,6 +2510,7 @@ export const layerWsRpc = (
       });
 
       const operatorRequestScope = {
+        canManageProviders: currentSession.scopes.includes(AuthProvidersManageScope),
         allowThread: (threadId: ThreadId) =>
           threadManagement
             .getThreadShell(threadId)
