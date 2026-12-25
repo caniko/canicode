@@ -1,6 +1,7 @@
 import { digest, isUnrestrictedWriteScope, type Child } from "../orchestration-v2/CoreLedger.ts";
 import {
   isolatedDelegationRuntimeMode,
+  isolationEfforts,
   type IsolationProfile,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
@@ -2041,6 +2042,7 @@ const make = Effect.gen(function* () {
     instanceId: ModelSelection["instanceId"],
     kind: "readOnlyProfile" | "scopedProfile",
   ) {
+    if (instanceId !== "ohmypi") return;
     const adapter = yield* providerAdapters.get(instanceId).pipe(Effect.option);
     if (Option.isNone(adapter) || adapter.value.driver !== "ohmypi") return;
     const profile = adapter.value[kind];
@@ -3982,16 +3984,18 @@ const make = Effect.gen(function* () {
                   const scoped = scopedProfiles.get(provider.instanceId);
                   const canScope = scoped?.model === model.slug;
                   const profile = canScope ? scoped : readOnlyProfiles.get(provider.instanceId);
+                  const reviewerEfforts = profile && isolationEfforts(profile, true);
                   const readOnlyIsolation =
-                    profile?.model === model.slug && !profile.readOnlyDisabled
+                    profile?.model === model.slug && reviewerEfforts
                       ? {
                           localOnly: true as const,
                           ...(!canScope ||
                           (!confined &&
-                            (scoped.readOnlyRoot !== undefined || scoped.worktreeRoot !== undefined))
+                            (scoped.readOnlyRoot !== undefined ||
+                              scoped.worktreeRoot !== undefined))
                             ? { existingWorktree: true as const }
                             : {}),
-                          efforts: profile.efforts,
+                          efforts: reviewerEfforts,
                           defaultEffort: profile.defaultEffort,
                         }
                       : undefined;
@@ -4288,7 +4292,8 @@ const make = Effect.gen(function* () {
             const { profile } = binding;
             const fs = Option.getOrUndefined(fileSystemOption);
             const root = project?.workspaceRoot;
-            if (!fs || !root || profile.model !== model || (readOnly && profile.readOnlyDisabled))
+            const allowedEfforts = isolationEfforts(profile, readOnly);
+            if (!fs || !root || profile.model !== model || !allowedEfforts)
               return yield* cannotEnforce();
             const cwd = worktreePath ?? root;
             const scopedReadOnly =
@@ -4296,7 +4301,9 @@ const make = Effect.gen(function* () {
               readOnly &&
               !owner &&
               (profile.readOnlyRoot !== undefined || profile.worktreeRoot !== undefined);
-            const allowedRoot = scopedReadOnly ? (profile.readOnlyRoot ?? profile.root) : profile.root;
+            const allowedRoot = scopedReadOnly
+              ? (profile.readOnlyRoot ?? profile.root)
+              : profile.root;
             if (
               (binding.scoped &&
                 !scopedReadOnly &&
@@ -4346,7 +4353,7 @@ const make = Effect.gen(function* () {
                 : undefined;
             const effort =
               input.target?.options?.[0]?.value ??
-              (binding.scoped
+              (binding.scoped && !readOnly
                 ? inheritedOptions?.find(({ id }) => id === "thinking")?.value
                 : undefined) ??
               profile.defaultEffort;
@@ -4355,7 +4362,7 @@ const make = Effect.gen(function* () {
               meta.type !== "Directory" ||
               Option.isNone(meta.ino) ||
               typeof effort !== "string" ||
-              !profile.efforts.includes(effort)
+              !allowedEfforts.includes(effort)
             )
               return yield* cannotEnforce();
             const mounts: Array<{ path: string; identity: string }> = [];

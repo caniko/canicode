@@ -36,6 +36,39 @@ pub(super) fn commission(dir:&Path)->TestResult {
 }
 
 #[test]
+fn reviewer_effort_requires_isolation_and_primary_binding_support() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    commission(dir.path())?;
+    let mut pack = Pack::load(dir.path())?;
+    let mut req: RouteRequest = serde_json::from_value(json!({
+        "role":"reviewer", "mode":"standard", "effort":"low",
+        "grant":false, "isolated_read_only":true
+    }))?;
+    assert!(matches!(pack.route(&req), Err("CAPABILITY_UNSUPPORTED")));
+    let primary = pack.capabilities.routes.iter_mut().find(|r| r.route_id == "primary").ok_or("primary")?;
+    primary.allowed_efforts.push(EffortLevel::Low);
+    primary.persistent_verified = true;
+    for effort in [EffortLevel::Low, EffortLevel::Medium, EffortLevel::High, EffortLevel::Xhigh] {
+        req.effort = effort;
+        req.isolated_read_only = true;
+        assert_eq!(pack.route(&req)?.route, "primary");
+        req.isolated_read_only = false;
+        assert!(matches!(pack.route(&req), Err("CAPABILITY_UNSUPPORTED")));
+    }
+    req.isolated_read_only = true;
+    req.model = Some(pack.binding("budget")?.display_model_id.clone());
+    req.effort = EffortLevel::Medium;
+    assert!(matches!(pack.route(&req), Err("BUDGET_ROUTE_INELIGIBLE")));
+    req.model = Some(pack.binding("primary")?.display_model_id.clone());
+    req.grant = true;
+    for effort in [EffortLevel::Max, EffortLevel::Persistent] {
+        req.effort = effort;
+        assert!(matches!(pack.route(&req), Err("CAPABILITY_UNSUPPORTED")));
+    }
+    Ok(())
+}
+
+#[test]
 fn activation_requires_pins_capability_and_slow_modes()->TestResult {
     let dir=tempfile::tempdir()?;commission(dir.path())?;
     let mut pack=Pack::load(dir.path())?;

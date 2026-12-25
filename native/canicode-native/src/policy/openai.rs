@@ -112,7 +112,13 @@ impl Pack {
             Some(m) if m==primary.display_model_id || m==primary.provider_model_id => primary,
             _=>return Err("UNKNOWN_MODEL"),
         };
-        if !self.supports(binding,&req.mode) || !binding.allowed_roles.contains(&req.role) || !binding.allowed_efforts.contains(&req.effort) || (req.effort==EffortLevel::Persistent && !binding.persistent_verified) || (req.role==Role::Reviewer && (req.effort!=EffortLevel::High || !req.isolated_read_only)){return Err("CAPABILITY_UNSUPPORTED")}
+        if !self.supports(binding,&req.mode) || !binding.allowed_roles.contains(&req.role) || !binding.allowed_efforts.contains(&req.effort) || (req.effort==EffortLevel::Persistent && !binding.persistent_verified) {
+            return Err("CAPABILITY_UNSUPPORTED");
+        }
+        if req.role == Role::Reviewer && (binding.route_id != "primary" || !req.isolated_read_only ||
+            !matches!(req.effort, EffortLevel::Low | EffortLevel::Medium | EffortLevel::High | EffortLevel::Xhigh)) {
+            return Err("CAPABILITY_UNSUPPORTED");
+        }
         if (binding.requires_grant.contains(&req.effort) || matches!(req.effort,EffortLevel::Max|EffortLevel::Persistent)) && !req.grant {return Err("AUTHORIZATION_REQUIRED")}
         Ok(Plan{driver:"ohmypi",route:binding.route_id.clone(),model:binding.display_model_id.clone(),inspection:binding.route_id=="budget",prediction:economics})
     }

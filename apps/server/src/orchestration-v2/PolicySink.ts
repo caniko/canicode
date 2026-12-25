@@ -129,6 +129,13 @@ export const Admission = Schema.Struct({
   assessment: Schema.optionalKey(assessment),
 });
 export type Admission = typeof Admission.Type;
+const isReviewerInput = Schema.is(
+  Schema.Struct({
+    role: Schema.Literal("reviewer"),
+    isolated_read_only: Schema.Literal(true),
+    effort: Schema.String,
+  }),
+);
 const stateSchema = Schema.Struct({
   spec: Schema.Struct({
     name: Schema.String,
@@ -324,7 +331,8 @@ export function policySink(
     if (child.role === "reviewer") {
       if (
         child.scope.isolation !== "read_only" ||
-        child.effort !== "high" ||
+        !isReviewerInput(admission.input) ||
+        child.effort !== admission.input.effort ||
         child.route !== "primary"
       )
         return yield* denied("INVALID_REVIEWER");

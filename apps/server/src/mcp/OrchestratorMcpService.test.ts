@@ -4116,7 +4116,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const cases = [
           { name: "scoped coordinators", target: {}, parent: astra, expected: astra },
           { name: "worktree reviews", target: {}, expected: inherited },
-          { name: "scoped read-only root", target: {}, expected: inherited },
+          { name: "scoped read-only root", target: {}, parent: astra, expected: astra },
           {
             name: "partial override",
             target: { options: override },
@@ -4424,6 +4424,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                     launcher: "/nix/store/test-omp-scoped/bin/omp-scoped",
                     model: astra.model,
                     efforts: ["medium", "high", "xhigh"],
+                    ...(worktreeRoot ? { reviewerEfforts: ["low", "high", "xhigh"] } : {}),
                   })),
             ),
             Layer.mock(ProjectService.ProjectService)({
@@ -4525,7 +4526,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             }
             assert.deepEqual(
               capabilities.inheritedOptions,
-              "commissioned" in testCase ? primary.options : inherited.options,
+              "parent" in testCase ? testCase.parent.options : inherited.options,
             );
             if (testCase.name === "worktree reviews") {
               const target = { providerInstanceId: ompId, model: neon };
@@ -4625,7 +4626,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.deepEqual(model?.readOnlyDelegation, {
                 localOnly: true,
                 existingWorktree: true,
-                efforts: ["medium", "high", "xhigh"],
+                efforts: ["low", "high", "xhigh"],
                 defaultEffort: "high",
               });
               assert.deepEqual(model?.scopedDelegation, {
@@ -4647,6 +4648,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 .find((p) => p.providerInstanceId === ompId)
                 ?.models.find((m) => m.id === astra.model);
               assert.isUndefined(reviewer?.readOnlyDelegation?.existingWorktree);
+              assert.deepEqual(reviewer?.readOnlyDelegation?.efforts, ["low", "high", "xhigh"]);
               const target = {
                 providerInstanceId: ompId,
                 model: astra.model,
@@ -4675,13 +4677,24 @@ describe("OrchestratorMcpService provider resolution", () => {
                 );
                 assert.equal(refusal.code, "capability_denied");
               }
+              for (const thinking of ["medium", "max", "persistent"]) {
+                const refusal = yield* Effect.flip(
+                  service.delegateTask(scope, {
+                    task: "Read without write access",
+                    role: "research",
+                    target: yield* decodeTarget({ ...target, options: { thinking } }),
+                    writeScope: { isolation: "read_only", paths: [] },
+                  }),
+                );
+                assert.equal(refusal.code, "capability_denied");
+              }
               assert.deepEqual(commands, []);
               const sink = yield* core;
               yield* service.delegateTask(scope, {
                 clientRequestId: "astra-ancestor-root-review",
                 task: "Review ancestor root",
-                role: "reviewer",
-                target: yield* decodeTarget(target),
+                role: "research",
+                target: yield* decodeTarget({ ...target, options: { thinking: "low" } }),
                 writeScope: { isolation: "read_only", paths: [] },
               });
               const rootCmd = commands.pop() as Extract<
@@ -4694,13 +4707,13 @@ describe("OrchestratorMcpService provider resolution", () => {
                 projectId,
                 cwd: root,
                 model: astra.model,
-                effort: "xhigh",
+                effort: "low",
               });
               yield* service.delegateTask(scope, {
                 clientRequestId: "astra-worktree-review",
                 task: "Review worktree under ancestor root",
                 role: "reviewer",
-                target: yield* decodeTarget(target),
+                target: yield* decodeTarget({ model: astra.model, providerInstanceId: ompId }),
                 isolation: "existing_worktree",
                 worktreePath: checkout,
                 writeScope: { isolation: "read_only", paths: [] },
@@ -4720,7 +4733,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 worktreeProjectRoot: root,
                 cwd: checkout,
                 model: astra.model,
-                effort: "xhigh",
+                effort: "high",
               });
               const linked = `${worktreeRoot}/linked`;
               yield* fs.makeDirectory(linked);
