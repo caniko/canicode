@@ -16,7 +16,7 @@
     "visual": "prompts/visual.md"
   },
   "fileDigests": {
-    "policy.json": "3a20dfb1d04757de19be379dcd4dd9f94090e0b9df74343f3dc50ccf96a5aeb9",
+    "policy.json": "f50de7b0fbbdbe01e1d569e50c4985900b405de39406ad19baddc514d191d9e8",
     "capabilities.json": "e4bbecffdbb5f4e57cd197505cbd30dcdee847e7c9019e7243680eb4abb393f3",
     "rates.json": "25523255eebedf93749502ac60d73bff843b941169e52da888a0b0a9a9820629",
     "prompts/main.md": "c4fe6cbb63f909ccefafe87de27cfcec40a91612f6d9f2b22787f3cb71e6664d",

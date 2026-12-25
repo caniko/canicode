@@ -107,7 +107,13 @@ export interface IsolationProfile {
   readonly readOnlyDisabled?: true;
   readonly model: string;
   readonly efforts: readonly string[];
+  readonly reviewerEfforts?: readonly string[];
   readonly defaultEffort: string;
+}
+
+export function isolationEfforts(profile: IsolationProfile, readOnly: boolean) {
+  if (!readOnly) return profile.efforts;
+  return profile.readOnlyDisabled ? undefined : (profile.reviewerEfforts ?? profile.efforts);
 }
 
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({

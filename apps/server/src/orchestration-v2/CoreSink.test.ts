@@ -1332,9 +1332,9 @@ const policyRig = Effect.gen(function* () {
     id: string,
     reviewer = false,
     fs?: FileSystem.FileSystem,
+    effort = reviewer ? "high" : "medium",
   ) {
     const role = reviewer ? "reviewer" : "leaf";
-    const effort = reviewer ? "high" : "medium";
     const plan = yield* ctx.core.policy.plan(
       id,
       undefined,
@@ -1510,7 +1510,16 @@ policyTest(
       assert.isTrue(yield* Effect.isFailure(core.reserve(batch(yield* assess("cosmetic")))));
       assert.deepStrictEqual((yield* db.blockers("parent")).gates, []);
       yield* fs.writeFileString(path, JSON.stringify([{ objective: "parent", scope }]));
-      const reviewer = yield* assess("reviewer");
+      const reviewer = yield* planned("reviewer", true, fs, "xhigh").pipe(
+        Effect.provideService(HostProcess.Environment, host),
+      );
+      assert.ok(reviewer.admission);
+      const mismatch = core.policy.record(
+        "parent",
+        { ...reviewer, effort: "high" },
+        reviewer.admission,
+      );
+      assert.equal((yield* Effect.flip(sql.withTransaction(mismatch))).message, "INVALID_REVIEWER");
       const request = batch(reviewer);
       yield* db.advance("parent", "moved");
       assert.isTrue(yield* Effect.isFailure(core.reserve(request)));

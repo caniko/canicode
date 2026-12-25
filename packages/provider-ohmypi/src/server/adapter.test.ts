@@ -23,9 +23,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type { Word } from "effect/process/CommandLine";
 
 import { OhMyPiSettings } from "../settings.ts";
 import { makeOhMyPiAdapterV2 } from "./adapter.ts";
@@ -107,10 +109,17 @@ it.live("only advertises Neon Extra when the host grants it to the read-only lau
       CANICODE_OMP_READ_ONLY_LAUNCHER: launcher,
       CANICODE_OMP_READ_ONLY_ROOT: root,
     };
-    const environment = { ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "low,high,xhigh" };
+    const environment = { ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "high,xhigh" };
     for (const [hostEnvironment, expected] of [
       [host, ["low", "high"]],
-      [environment, ["low", "high", "xhigh"]],
+      [environment, ["high", "xhigh"]],
+      [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "high" }, ["high"]],
+      [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "low,high" }, undefined],
+      [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "medium,high" }, undefined],
+      [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "high,high" }, undefined],
+      [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "xhigh" }, undefined],
+      [{ ...environment, CANICODE_POLICY_PACK: "pack" }, undefined],
+      [{ ...environment, CANICODE_OMP_WIRE_PROFILE: "profile" }, undefined],
       [{ ...host, CANICODE_OMP_READ_ONLY_EFFORTS: "high,max" }, undefined],
     ] as const) {
       const adapter = yield* makeOhMyPiAdapterV2({
@@ -234,7 +243,7 @@ it.live("validates optional CANICODE_OMP_SCOPED_READ_ONLY_ROOT as an ancestor di
   ),
 );
 
-it.live("rejects unsafe reviewer pools without granting them to mutable workers", () =>
+it.live("keeps scoped writes independent of reviewer grants, sockets and worktree pools", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
@@ -242,15 +251,19 @@ it.live("rejects unsafe reviewer pools without granting them to mutable workers"
     const uid = Option.getOrThrow(info.uid);
     const launcher = `/nix/store/${"a".repeat(32)}-omp-scoped/bin/omp-scoped`;
     const socket = `/run/user/${uid}/fleetix-agent-proxy/paperclip-omp.sock`;
+    const reviewerSocket = `/run/user/${uid}/fleetix-agent-proxy/astra-reviewer.sock`;
+    const socketInfo = { ...info, type: "Socket" as const, mode: 0o600 };
+    let reviewerInfo: FileSystem.File.Info | undefined = socketInfo;
     const root = `${home}/owned`;
     const pool = `${home}/worktrees`;
     yield* fs.makeDirectory(root);
     yield* fs.makeDirectory(pool, { mode: 0o700 });
     yield* fs.symlink(pool, `${home}/alias`);
     const settings = yield* decodeSettings({});
-    const resolve = (path: string) =>
+    const instanceId = ProviderInstanceId.make("ohmypi");
+    const make = (path: string, grants?: string, instance = instanceId) =>
       makeOhMyPiAdapterV2({
-        instanceId: ProviderInstanceId.make("ohmypi"),
+        instanceId: instance,
         settings,
         environment: { HOME: home, CANICODE_OMP_WORKTREE_ROOT: pool },
         hostEnvironment: {
@@ -258,19 +271,24 @@ it.live("rejects unsafe reviewer pools without granting them to mutable workers"
           CANICODE_OMP_SCOPED_LAUNCHER: launcher,
           CANICODE_OMP_SCOPED_ROOT: root,
           CANICODE_OMP_WORKTREE_ROOT: path,
+          CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS: grants,
         },
         selfInvocation: { command: process.execPath, entrypoint: undefined },
       }).pipe(
-        Effect.flatMap((adapter) => adapter.scopedProfile),
         Effect.provideService(HostProcess.Platform, "linux"),
         Effect.provideService(HostProcess.UserId, uid),
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           realPath: (p) =>
-            [socket, launcher, `${home}/foreign`].includes(p) ? Effect.succeed(p) : fs.realPath(p),
+            [socket, reviewerSocket, launcher, `${home}/foreign`].includes(p)
+              ? Effect.succeed(p)
+              : fs.realPath(p),
           stat: (p) => {
-            if (p === socket) return Effect.succeed({ ...info, type: "Socket" as const, mode: 0o600 });
-            if (p === launcher) return Effect.succeed({ ...info, type: "File" as const, mode: 0o555 });
+            if (p === socket) return Effect.succeed(socketInfo);
+            if (p === reviewerSocket)
+              return reviewerInfo ? Effect.succeed(reviewerInfo) : fs.stat(`${home}/missing`);
+            if (p === launcher)
+              return Effect.succeed({ ...info, type: "File" as const, mode: 0o555 });
             if (p === `${home}/foreign`)
               return Effect.succeed({ ...info, uid: Option.some(uid + 1), mode: 0o700 });
             return fs.stat(p);
@@ -278,6 +296,92 @@ it.live("rejects unsafe reviewer pools without granting them to mutable workers"
         }),
         Effect.provide(Layer.merge(Layer.mock(AcpRegistryCatalog)({}), providerHost(home))),
       );
+    const resolve = (path: string, grants?: string) =>
+      Effect.flatMap(make(path, grants), (adapter) => adapter.scopedProfile);
+    const grants = "low,medium,high,xhigh";
+    const other = yield* make(pool, grants, ProviderInstanceId.make("other-omp"));
+    expect(yield* other.scopedProfile).toBeUndefined();
+    expect(yield* resolve(pool, grants)).toMatchObject({
+      model: "openai-codex/gpt-6.3-astra",
+      efforts: ["medium", "high", "xhigh"],
+      reviewerEfforts: ["low", "medium", "high", "xhigh"],
+      defaultEffort: "high",
+    });
+    for (const invalid of [
+      "",
+      "low",
+      "high,",
+      "high, high",
+      "high,high",
+      "high,max",
+      "high,persistent",
+    ]) {
+      expect(yield* resolve(pool, invalid)).toMatchObject({ readOnlyDisabled: true });
+    }
+    const threadId = ThreadId.make("scoped");
+    const model = "openai-codex/gpt-6.3-astra";
+    const launches: Array<readonly Word[]> = [];
+    const adapter = yield* make(pool, "low,high").pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) => {
+          if (command._tag === "StandardCommand") launches.push([command.command, ...command.args]);
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "ChildProcess",
+              method: "spawn",
+            }),
+          );
+        }),
+      ),
+    );
+    const launch = (effort: string, writable = false) =>
+      adapter
+        .openSession({
+          providerSessionId: ProviderSessionId.make("scoped-omp"),
+          threadId,
+          modelSelection: { instanceId, model, options: [{ id: "thinking", value: effort }] },
+          runtimePolicy: ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: root,
+            disableNativeSubagents: true,
+            requireExactModelSelection: true,
+            isolatedDelegation: {
+              version: 1,
+              threadId,
+              projectId: "project",
+              instanceId,
+              cwd: root,
+              directoryId: "1:2",
+              model,
+              effort,
+              launcher,
+              interactionMode: "default",
+              scope: { role: "leaf", mounts: writable ? [{ path: "src", identity: "3:4" }] : [] },
+            },
+          }),
+        })
+        .pipe(Effect.flip);
+    yield* launch("low");
+    yield* launch("low", true);
+    yield* launch("medium");
+    for (const invalid of [
+      { ...socketInfo, mode: 0o660 },
+      { ...socketInfo, uid: Option.some(uid + 1) },
+      info,
+      undefined,
+    ]) {
+      reviewerInfo = invalid;
+      expect(yield* adapter.scopedProfile).toMatchObject({ readOnlyDisabled: true });
+      yield* launch("high");
+    }
+    yield* launch("medium", true);
+    expect(launches).toEqual([
+      [launcher, root, "1:2", "low", "reviewer", "-"],
+      [launcher, root, "1:2", "medium", "leaf", "-", "src", "3:4"],
+    ]);
     expect(yield* resolve(pool)).toMatchObject({ root, worktreeRoot: pool });
     for (const invalid of ["/tmp", `${home}/alias`, `${home}/missing`, `${home}/foreign`]) {
       expect(yield* resolve(invalid)).toMatchObject({ root, readOnlyDisabled: true });

@@ -4,6 +4,7 @@ import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/node
 import { ThreadId } from "@t3tools/contracts";
 import {
   isolatedDelegationRuntimeMode,
+  isolationEfforts,
   type IsolationProfile,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { coordinatorRelay } from "./coordinatorRelay.ts";
@@ -60,7 +61,7 @@ import {
 } from "./acp.ts";
 import { makeAnsiFilter, type AnsiFilter } from "./ansi.ts";
 import { extractOmpAskElicitationForm, isOmpAskToolCall } from "./ask.ts";
-import { OHMYPI_DRIVER_KIND } from "./kind.ts";
+import { OHMYPI_DEFAULT_INSTANCE_ID, OHMYPI_DRIVER_KIND } from "./kind.ts";
 import { toAcpRegistrySettings } from "./registrySettings.ts";
 import {
   applyOmpPinnedProfileEffect,
@@ -134,6 +135,15 @@ function setOmpEnvironmentValue(
   env[name] = value;
 }
 
+function reviewerGrant(csv: string, tiers: readonly string[]) {
+  const efforts = csv.split(",");
+  return efforts.includes("high") &&
+    efforts.length === new Set(efforts).size &&
+    efforts.every((effort) => tiers.includes(effort))
+    ? efforts
+    : undefined;
+}
+
 // Only service configuration can enable this profile, never a provider or workspace override.
 function isolationProfile(
   env: NodeJS.ProcessEnv | undefined,
@@ -162,24 +172,32 @@ function isolationProfile(
     uid === undefined
   )
     return Effect.undefined;
-  // Older launchers only enforce low/high. Never infer worker grants from interactive models.
+  const scopedGrant = scoped ? env?.CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS : undefined;
+  const reviewerEfforts =
+    scopedGrant === undefined
+      ? undefined
+      : reviewerGrant(scopedGrant, ["low", "medium", "high", "xhigh"]);
+  // Older Neon launchers enforce low/high. Interactive model settings never grant access.
   const efforts = scoped
     ? ["medium", "high", "xhigh"]
-    : (env?.CANICODE_OMP_READ_ONLY_EFFORTS ?? "low,high").split(",");
-  if (
-    !scoped &&
-    (!efforts.includes("high") || efforts.some((e) => !["low", "high", "xhigh"].includes(e)))
-  )
-    return Effect.undefined;
-  const socket = `/run/user/${uid}/fleetix-agent-proxy/${scoped ? "paperclip-omp" : "worker-google"}.sock`;
-  return Effect.gen(function* () {
+    : env?.CANICODE_OMP_READ_ONLY_EFFORTS === undefined
+      ? ["low", "high"]
+      : reviewerGrant(env.CANICODE_OMP_READ_ONLY_EFFORTS, ["high", "xhigh"]);
+  if (!efforts) return Effect.undefined;
+  const privateSocket = Effect.fnUntraced(function* (name: string) {
+    const socket = `/run/user/${uid}/fleetix-agent-proxy/${name}.sock`;
     const info = yield* fs.stat(socket);
+    return (
+      info.type === "Socket" &&
+      Option.getOrUndefined(info.uid) === uid &&
+      (info.mode & 0o7777) === 0o600 &&
+      (yield* fs.realPath(socket)) === socket
+    );
+  });
+  return Effect.gen(function* () {
     const executable = yield* fs.stat(launcher);
     if (
-      info.type !== "Socket" ||
-      Option.getOrUndefined(info.uid) !== uid ||
-      (info.mode & 0o7777) !== 0o600 ||
-      (yield* fs.realPath(socket)) !== socket ||
+      !(yield* privateSocket(scoped ? "paperclip-omp" : "worker-google")) ||
       (yield* fs.realPath(root)) !== root ||
       (yield* fs.stat(root)).type !== "Directory" ||
       (yield* fs.realPath(launcher)) !== launcher ||
@@ -208,15 +226,18 @@ function isolationProfile(
       );
     }).pipe(Effect.orElseSucceed(() => false));
     if (!privatePool && !scoped) return undefined;
+    const canReview =
+      privatePool &&
+      (scopedGrant === undefined ||
+        (reviewerEfforts !== undefined &&
+          (yield* privateSocket("astra-reviewer").pipe(Effect.orElseSucceed(() => false)))));
     return {
       launcher,
       root,
       ...(readOnlyRoot !== undefined ? { readOnlyRoot } : {}),
-      ...(worktreeRoot === undefined
-        ? {}
-        : privatePool
-          ? { worktreeRoot }
-          : { readOnlyDisabled: true as const }),
+      ...(canReview && worktreeRoot !== undefined ? { worktreeRoot } : {}),
+      ...(!canReview ? { readOnlyDisabled: true as const } : {}),
+      ...(canReview && reviewerEfforts ? { reviewerEfforts } : {}),
       model: scoped ? "openai-codex/gpt-6.3-astra" : "antigravity/gemini-4-neon",
       efforts,
       defaultEffort: "high",
@@ -259,15 +280,14 @@ function makeOmpRuntime(
         const authorized = binding
           ? sandbox === undefined &&
             worker !== undefined &&
-            (!worker.readOnlyDisabled || !!binding.scope?.mounts.length) &&
+            isolationEfforts(worker, !binding.scope?.mounts.length)?.includes(binding.effort) &&
             binding.launcher === launcher &&
             binding.threadId === input.threadId &&
             binding.cwd === input.cwd &&
             binding.instanceId === options.instanceId &&
             binding.model === worker.model &&
             binding.model === input.modelSelection?.model &&
-            binding.effort === selectedEffort(input.modelSelection) &&
-            worker.efforts.includes(binding.effort)
+            binding.effort === selectedEffort(input.modelSelection)
           : sandbox &&
             launcher &&
             /^\/nix\/store\/[a-z0-9]{32}-[\w.+-]+\/bin\/paperclip-omp$/.test(launcher);
@@ -520,7 +540,10 @@ export const makeOhMyPiAdapterV2 = Effect.fn("makeOhMyPiAdapterV2")(function* (
   const governed = liveHostEnvironment.CANICODE_POLICY_PACK !== undefined;
   const managed = governed || liveHostEnvironment.CANICODE_OMP_WIRE_PROFILE !== undefined;
   const uid =
-    !managed && platform === "linux" && !options.makeRuntime
+    !managed &&
+    platform === "linux" &&
+    !options.makeRuntime &&
+    options.instanceId === OHMYPI_DEFAULT_INSTANCE_ID
       ? yield* HostProcess.UserId
       : undefined;
   const profile = isolationProfile(options.hostEnvironment, fileSystem, uid, false);

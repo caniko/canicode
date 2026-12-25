@@ -94,7 +94,7 @@
       }
     },
     {
-      "id": "reviewer-requires-primary-high",
+      "id": "reviewer-requires-isolated-primary",
       "hook": "before_delegate_task",
       "when": {
         "op": "all",
@@ -116,8 +116,13 @@
                 },
                 {
                   "op": "eq",
+                  "path": "/input/write_scope/isolation",
+                  "value": "read_only"
+                },
+                {
+                  "op": "in",
                   "path": "/input/target/effort",
-                  "value": "high"
+                  "values": ["low", "medium", "high", "xhigh"]
                 }
               ]
             }
@@ -127,7 +132,7 @@
       "effect": {
         "action": "deny",
         "code": "REVIEW_ROUTE_DENIED",
-        "reason": "This policy uses one isolated primary-route high-effort second pass."
+        "reason": "Review requires an isolated primary-route second pass at low, medium, high or xhigh."
       }
     },
     {
