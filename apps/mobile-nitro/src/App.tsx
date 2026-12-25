@@ -11,6 +11,7 @@ import {
 
 import pullRequestIcon from "./assets/pull-request.png";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator.tsx";
+import { installResetPrompts } from "./features/connection/resetPrompts.ts";
 import { HomeScreen } from "./features/home/HomeScreen.tsx";
 import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
@@ -155,9 +156,11 @@ export function App() {
     void startThreadOutbox();
     const stopShortcuts = installAppShortcuts();
     const stopShares = installIncomingShareRuntime();
+    const stopResetPrompts = installResetPrompts();
     const stopSplitSync = subscribeTabSplitLayout(syncComposeTabVisibility);
     return () => {
       stopShortcuts();
+      stopResetPrompts();
       stopShares();
       stopSplitSync();
     };
