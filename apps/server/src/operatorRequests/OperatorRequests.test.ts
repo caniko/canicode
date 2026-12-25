@@ -176,9 +176,12 @@ describe("OperatorRequests", () => {
   const openReset = Effect.fnUntraced(function* () {
     const { service, commands, reopen } = yield* fixture();
     const pending = yield* service.confirmBankedReset(reset).pipe(Effect.forkChild);
-    const { requests } = yield* service
-      .listPending({}, operator)
-      .pipe(Effect.repeat({ until: (result) => result.requests.length > 0, times: 1000 }));
+    // Standalone requests become visible after an async file rename. Let I/O run between
+    // reads without advancing the simulated deadline used by the consent tests.
+    const { requests } = yield* TestClock.withLive(Effect.sleep("1 millis")).pipe(
+      Effect.andThen(service.listPending({}, operator)),
+      Effect.repeat({ until: (result) => result.requests.length > 0, times: 1000 }),
+    );
     expect(requests).toHaveLength(1);
     expect(requests[0]!.threadId).toBeUndefined();
     expect(commands).toEqual([]);
