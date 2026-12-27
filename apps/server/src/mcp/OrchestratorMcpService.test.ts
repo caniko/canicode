@@ -4812,6 +4812,22 @@ describe("OrchestratorMcpService provider resolution", () => {
                 efforts: ["low", "high", "xhigh"],
                 defaultEffort: "high",
               });
+              // Medium is an interactive option, not an isolated reviewer grant.
+              for (const search of [
+                "neon-4",
+                "neon-4 high",
+                "Neon-4 Extra",
+                "gemini-neon-4 extra",
+                "ohmypi neon-4 xhigh",
+                "neon-4 medium",
+              ]) {
+                const result = yield* service.capabilities(scope, { search });
+                assert.deepEqual(result.providers.flatMap((p) => p.models), [neonModel]);
+              }
+              for (const search of ["neon-5", "other-neon-4", "neon-4 max"]) {
+                const result = yield* service.capabilities(scope, { search });
+                assert.deepEqual(result.providers.flatMap((p) => p.models), []);
+              }
               for (const invalid of [
                 { writeScope: { ...readOnly, paths: ["src"] } },
                 { target: { ...target, options: [{ id: "thinking", value: "medium" }] } },
