@@ -360,6 +360,24 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 const LISTED_MODEL_LIMIT = 8;
 
+// Search spellings only. Delegation still requires the advertised slug and wire effort.
+function matchesOmpSearchTerm(model: ServerProviderModel, term: string) {
+  // OMP slugs put the version before the codename (gemini-4-neon, gpt-6.3-astra).
+  const shorthand = /^(?:([a-z][a-z0-9]*)-)?([a-z][a-z0-9]*)-(\d+(?:\.\d+)*)$/.exec(term);
+  if (shorthand) {
+    const [, family, codename, version] = shorthand;
+    const suffix = `-${version}-${codename}`;
+    return model.slug.endsWith(family ? `/${family}${suffix}` : suffix);
+  }
+  const effort = term === "extra" ? "xhigh" : term;
+  return model.capabilities?.optionDescriptors?.some(
+    (option) =>
+      option.id === "thinking" &&
+      option.type === "select" &&
+      option.options.some((choice) => choice.id === effort),
+  );
+}
+
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
@@ -394,7 +412,9 @@ function listCapabilityModels(input: {
   if (modelTerms.length > 0) {
     const matches = visible.filter((model) => {
       const text = modelText(model);
-      return modelTerms.every((term) => text.includes(term));
+      return modelTerms.every(
+        (term) => text.includes(term) || (driver === "ohmypi" && matchesOmpSearchTerm(model, term)),
+      );
     });
     const listed = matches.slice(0, LISTED_MODEL_LIMIT);
     return { listed, omitted: matches.length - listed.length };
