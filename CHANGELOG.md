@@ -28,6 +28,8 @@
 - Pushing a correction to an upstream port now starts a separate review for the new commit, even if the original review is already open. Other ports can still advance.
 - Automatic integration waits for missing artifact listings even when a recent scan is cached.
 - Read-only Neon 4 reviews can use Extra thinking when the host’s isolated Oh My Pi worker supports it.
+- Searching `orchestrator_capabilities` for `neon-4` or `neon-4 extra` now finds the Oh My Pi model and shows its actual review permissions.
+- “Pass ONLY” limits the review prompt without blocking read-only checkout access. Explicit supplied-only reviews still require no checkout or tools.
 - Scoped Oh My Pi coordinators can discover and call delegation tools when the client uses stateless MCP.
 - On Linux, clicking or dragging the right scrollbar no longer resizes the window.
 - The `OPs` badge clears when Canix starts an operation, even if the operation never reports a result. It returns if Canix queues the operation for approval again.
