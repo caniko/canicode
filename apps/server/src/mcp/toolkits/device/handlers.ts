@@ -15,6 +15,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import { normalizeScreenshotPng } from "../../../device/ScreenshotNormalizer.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -409,12 +410,26 @@ const handlers = {
         });
       }
       const shot = yield* devices.screenshot(target);
+      const { png, width, height } = yield* Effect.tryPromise({
+        try: () =>
+          normalizeScreenshotPng(
+            Buffer.from(shot.png.buffer, shot.png.byteOffset, shot.png.byteLength),
+          ),
+        catch: (error) =>
+          new DeviceToolUnavailableError({
+            reason:
+              error instanceof Error && "code" in error && error.code === "PNG_TOO_LARGE"
+                ? "The device screenshot exceeds the PNG size limit."
+                : "The device returned an invalid PNG screenshot.",
+          }),
+      });
       return {
         device: shot.device,
         screenshot: {
           mimeType: "image/png" as const,
-          data: Buffer.from(shot.png).toString("base64"),
-          ...pngDimensions(shot.png),
+          data: png.toString("base64"),
+          width,
+          height,
         },
       };
     }).pipe(Effect.mapError(toolError)),
@@ -445,18 +460,6 @@ const handlers = {
     }).pipe(Effect.mapError(toolError)),
   ),
 } satisfies McpToolAccess.Handlers<typeof DeviceToolkit.tools>;
-
-function pngDimensions(png: Uint8Array): { width: number; height: number } {
-  if (png.length < 24) return { width: 0, height: 0 };
-  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-  const isPng =
-    view.getUint32(0) === 0x89504e47 &&
-    view.getUint32(4) === 0x0d0a1a0a &&
-    view.getUint32(12) === 0x49484452;
-  return isPng
-    ? { width: view.getUint32(16), height: view.getUint32(20) }
-    : { width: 0, height: 0 };
-}
 
 const { device_screenshot, ...standardHandlers } = handlers;
 

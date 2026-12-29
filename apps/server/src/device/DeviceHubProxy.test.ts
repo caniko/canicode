@@ -14,7 +14,9 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import type * as DeviceHost from "./DeviceHost.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
+import { readScreenshotFixture } from "./__fixtures__/screenshots.ts";
 
+const screenshotPng = await readScreenshotFixture("small-landscape.png");
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
@@ -25,8 +27,9 @@ const fixture = (
   fail = false,
   authError?: EnvironmentAuth.ServerAuthCredentialError | EnvironmentAuth.ServerAuthInternalError,
   upstream?: DeviceHost.DeviceHostReady["upstream"],
-  stream?: ReadableStream<Uint8Array>,
+  response?: Response,
   invalidated?: Promise<void>,
+  disconnected?: AbortSignal,
 ) => {
   let finalized = 0;
   const requests: string[] = [];
@@ -42,9 +45,10 @@ const fixture = (
         finalized++;
       });
       if (fail) return yield* Effect.die(new Error("upstream failed"));
+      if (response) return HttpClientResponse.fromWeb(request, response);
       return HttpClientResponse.fromWeb(
         request,
-        new Response(stream ?? "frame", {
+        new Response("frame", {
           headers: {
             "set-cookie": "upstream=1",
             "clear-site-data": '"*"',
@@ -78,6 +82,7 @@ const fixture = (
               nodePath: "node",
               hub: { origin: "http://hub.test", token: "hub-token" },
               devices: {
+                ...(disconnected ? { disconnected } : {}),
                 list: unexpectedOperation,
                 boot: () => unexpectedOperation,
                 attach: () => unexpectedOperation,
@@ -101,7 +106,7 @@ const fixture = (
                   booted: true,
                   physical: false,
                 },
-                png: new Uint8Array([137, 80, 78, 71]),
+                png: screenshotPng,
               };
             }),
         }),
@@ -148,7 +153,7 @@ describe("device hub proxy", () => {
       false,
       undefined,
       undefined,
-      stream,
+      new Response(stream),
       invalidated.promise,
     );
     const response = await handler(
@@ -158,6 +163,57 @@ describe("device hub proxy", () => {
     const reader = response.body!.getReader();
     expect(await reader.read()).toEqual({ done: false, value: new Uint8Array([1]) });
     invalidated.resolve();
+    expect((await reader.read()).done).toBe(true);
+    expect(finalized()).toBe(1);
+  });
+
+  it.each([401, 403, 502, 302])("strips authenticated hub diagnostics on %i", async (status) => {
+    const token = "private-control-token";
+    const { handler, headers, finalized } = fixture(
+      [AuthOrchestrationReadScope],
+      false,
+      undefined,
+      (path) =>
+        Effect.succeed({
+          url: `http://hub.test${path}`,
+          headers: { authorization: `Bearer ${token}` },
+          protocols: [],
+        }),
+      new Response(`Bearer ${token}`, {
+        status,
+        headers: { location: `/retry?token=${token}`, "x-hub-error": token },
+      }),
+    );
+    const response = await handler(
+      new Request(
+        "http://t3.test/api/device-hub/vendor/serve-sim/helper/id/stream.avcc?hostId=x86sim:local",
+      ),
+    );
+    expect(headers[0]?.authorization).toBe(`Bearer ${token}`);
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe("");
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-hub-error")).toBeNull();
+    expect(finalized()).toBe(1);
+  });
+
+  it("releases a live HTTP stream when the host generation stops", async () => {
+    const host = new AbortController();
+    const { handler, finalized } = fixture(
+      [AuthOrchestrationReadScope],
+      false,
+      undefined,
+      undefined,
+      new Response(new ReadableStream({ start: (c) => c.enqueue(Uint8Array.of(42)) })),
+      undefined,
+      host.signal,
+    );
+    const response = await handler(
+      new Request("http://t3.test/api/device-hub/vendor/serve-sim/helper/id/stream.avcc"),
+    );
+    const reader = response.body!.getReader();
+    expect((await reader.read()).value).toEqual(Uint8Array.of(42));
+    host.abort();
     expect((await reader.read()).done).toBe(true);
     expect(finalized()).toBe(1);
   });
@@ -289,9 +345,7 @@ describe("device hub proxy", () => {
       );
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toBe("image/png");
-      expect(new Uint8Array(await response.arrayBuffer())).toEqual(
-        new Uint8Array([137, 80, 78, 71]),
-      );
+      expect(screenshotPng.equals(new Uint8Array(await response.arrayBuffer()))).toBe(true);
       expect(requests).toEqual([]);
       expect(screenshots).toEqual([{ hostId: "pool", deviceId: "udid-1" }]);
     },

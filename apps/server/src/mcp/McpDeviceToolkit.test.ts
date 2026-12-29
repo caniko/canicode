@@ -1,3 +1,4 @@
+import { readScreenshotFixture } from "../device/__fixtures__/screenshots.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -80,12 +81,7 @@ const state = {
   hubBasePath: "/api/device-hub",
   revision: 1,
 };
-const png = new Uint8Array(24);
-new DataView(png.buffer).setUint32(0, 0x89504e47);
-new DataView(png.buffer).setUint32(4, 0x0d0a1a0a);
-new DataView(png.buffer).setUint32(12, 0x49484452);
-new DataView(png.buffer).setUint32(16, 1206);
-new DataView(png.buffer).setUint32(20, 2622);
+const png = await readScreenshotFixture("high-dpi-portrait.png");
 
 const unused = Effect.die("not used");
 const readiness = {
@@ -204,8 +200,12 @@ it.effect("registers the device tools and returns the screenshot as image conten
       expect(shot.isError).toBe(false);
       expect(shot.content.map((entry) => entry.type)).toEqual(["text", "image"]);
       expect(shot.structuredContent).toMatchObject({
-        screenshot: { mimeType: "image/png", width: 1206, height: 2622 },
+        screenshot: { mimeType: "image/png", width: 727, height: 1600 },
       });
+      const image = shot.content[1];
+      if (image?.type !== "image") throw new Error("Missing screenshot");
+      const bytes = Buffer.from(image.data);
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([727, 1600]);
 
       const foreign = yield* server
         .callTool({ name: "device_screenshot", arguments: { deviceId: "UDID-2" } })
@@ -566,6 +566,21 @@ describe("device targeting across hosts", () => {
         expect(byLabel.isError).toBe(false);
         expect(byLabel.structuredContent).toMatchObject({ device: { hostId: "mac-mini" } });
       }),
+    ),
+  );
+
+  it.effect("rejects a truncated screenshot without sending image content", () =>
+    run(
+      [session("mac-mini", "MAC-UDID", "ios")],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_screenshot", { deviceId: "MAC-UDID" });
+          expect(result.isError).toBe(true);
+          expect(result.content).toEqual([
+            { type: "text", text: "The device returned an invalid PNG screenshot." },
+          ]);
+        }),
+      { screenshot: () => Effect.succeed({ device, png: png.subarray(0, 33) }) },
     ),
   );
 

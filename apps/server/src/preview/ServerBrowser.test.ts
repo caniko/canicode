@@ -1,4 +1,5 @@
 import * as NodeEvents from "node:events";
+import { readScreenshotFixture } from "../device/__fixtures__/screenshots.ts";
 import * as NodeVM from "node:vm";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
@@ -93,13 +94,7 @@ function makeFrame() {
   return frame;
 }
 
-const PNG_HEADER = (() => {
-  const header = Buffer.alloc(24);
-  header.write("IHDR", 12);
-  header.writeUInt32BE(1280, 16);
-  header.writeUInt32BE(800, 20);
-  return header.toString("base64");
-})();
+const screenshotPng = (await readScreenshotFixture("small-landscape.png")).toString("base64");
 
 function makeSession(
   frame: ReturnType<typeof makeFrame> | undefined,
@@ -119,12 +114,12 @@ function makeSession(
       if (method === "Page.getNavigationHistory") return { currentIndex: 0, entries: [{}] };
       if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0 } };
       if (method === "Page.captureScreenshot") {
-        if ((input as { format: string }).format === "jpeg" && heldStill) await heldStill();
-        // A snapshot sizes its screenshot from the PNG header; viewers get JPEG frames as-is.
-        return { data: (input as { format: string }).format === "png" ? PNG_HEADER : "ZnJhbWU=" };
+        const format =
+          input && typeof input === "object" && "format" in input ? input.format : null;
+        if (format === "jpeg" && heldStill) await heldStill();
+        return { data: format === "png" ? screenshotPng : "ZnJhbWU=" };
       }
-      // Snapshots shrink their screenshot in the page; the header stands in for the result.
-      if (method === "Runtime.callFunctionOn") return { result: { value: PNG_HEADER } };
+      if (method === "Runtime.callFunctionOn") return { result: { value: screenshotPng } };
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") {
         const worldContexts: Record<string, number> = {

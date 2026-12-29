@@ -704,8 +704,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const retryHost: DeviceService["Service"]["retryHost"] = Effect.fn("DeviceService.retryHost")(
     function* (hostId) {
-      yield* resolveHost(hostId);
+      const host = yield* resolveHost(hostId);
       if (!(yield* readDeviceSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
+      if (host.resetForRetry) yield* lifecycleLock.withPermit(host.resetForRetry);
       yield* Effect.gen(function* () {
         const ready =
           (yield* agentReadinessIfSupported(hostId)) ?? (yield* readinessIfSupported(hostId));
@@ -1342,9 +1343,7 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const scope = yield* Scope.Scope;
-  const hosts = new Map<DeviceHostId, DeviceHost.DeviceHost["Service"]>([
-    [localHost.id, localHost],
-  ]);
+  const hosts = yield* DeviceHost.makeDeviceHostRegistry(localHost);
   const digest = yield* Digest.Digest;
   const configPath = (hostId: DeviceHostId, deviceId?: DeviceId) =>
     agentDeviceConfigPath(config.stateDir, hostId, path, deviceId).pipe(

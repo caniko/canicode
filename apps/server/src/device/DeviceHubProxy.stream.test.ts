@@ -19,7 +19,12 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
 
-it.effect("preserves binary input and admission frames through the real socket proxy", () =>
+const hostGeneration = () => {
+  const lifetime = new AbortController();
+  return { disconnected: lifetime.signal, stop: () => lifetime.abort() };
+};
+
+it.effect.each(["session", "host"])("preserves binary input until %s revocation", (revocation) =>
   Effect.gen(function* () {
     const hub = yield* Effect.acquireRelease(
       Effect.sync(() => new NodeWS.WebSocketServer({ port: 0 })),
@@ -51,6 +56,7 @@ it.effect("preserves binary input and admission frames through the real socket p
       socket.on("message", (data, binary) => socket.send(data, { binary }));
     });
     const invalidated = yield* Deferred.make<void>();
+    const host = hostGeneration();
     const services = yield* Layer.build(
       HttpRouter.serve(DeviceHubProxy.layer, { disableListenLog: true }).pipe(
         Layer.provideMerge(NodeHttpServer.layerTest),
@@ -78,6 +84,7 @@ it.effect("preserves binary input and admission frames through the real socket p
               Effect.succeed({
                 hostId: LOCAL_DEVICE_HOST_ID,
                 hub: { origin: `http://127.0.0.1:${address.port}` },
+                devices: { disconnected: host.disconnected },
               }),
           } as DeviceService.DeviceService["Service"]),
         ),
@@ -123,7 +130,8 @@ it.effect("preserves binary input and admission frames through the real socket p
     const closed = new Promise<void>((resolve) =>
       client.addEventListener("close", () => resolve(), { once: true }),
     );
-    yield* Deferred.succeed(invalidated, undefined);
+    if (revocation === "host") host.stop();
+    else yield* Deferred.succeed(invalidated, undefined);
     yield* Effect.promise(() => Promise.all([closed, upstreamClosed.promise]));
   }),
 );

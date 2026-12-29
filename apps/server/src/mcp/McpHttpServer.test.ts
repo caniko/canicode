@@ -1,5 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Sign admission fixtures with a disposable Ed25519 key.
 import * as NodeCrypto from "node:crypto";
+import { readScreenshotFixture } from "../device/__fixtures__/screenshots.ts";
 import * as Paperclip from "../orchestration-v2/PaperclipDispatchPolicy.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -2087,9 +2088,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         disabledTool,
       );
       const reads = McpToolAccess.reads(() => Effect.succeed({ ok: true }));
-      const pngBytes = new Uint8Array([
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-      ]);
+      const pngBytes = yield* Effect.promise(() => readScreenshotFixture("small-landscape.png"));
       const serverLayer = McpHttpServer.layerMcpTransport(
         Layer.mergeAll(
           McpHttpServer.toolkitRegistration(
@@ -2112,6 +2111,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.provide(
           Layer.mock(DeviceService.DeviceService)({
             locateSession: () => Effect.succeedNone,
+            checkDisconnect: () => Effect.void,
             sessionsForThread: (tid) =>
               Effect.succeed([
                 {
