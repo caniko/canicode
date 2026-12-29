@@ -669,21 +669,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ),
   installTool?: (tool: "hub" | "agent") => Effect.Effect<unknown, DeviceError>,
   launchers?: AgentDeviceLaunchers,
-  options?: MobileOptions,
+  mobile: MobileOptions = {},
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
   const lifecycleLock = yield* Semaphore.make(1);
   const serviceScope = yield* Effect.scope;
-  const mobile: MobileOptions = options ?? {
-    fragpipeBin: yield* Config.String("CANICODE_FRAGPIPE_BIN").pipe(
-      Effect.orElseSucceed(() => undefined),
-    ),
-    runtimeBuild: yield* Config.String("CANICODE_X86SIM_RUNTIME_BUILD").pipe(
-      Effect.orElseSucceed(() => undefined),
-    ),
-    ...Option.getOrUndefined(yield* Effect.serviceOption(MobileDevicePolicy)),
-  };
   const fragpipe = makeFragpipe(mobile.fragpipeBin ?? "", mobile.start);
   const bound = new Map<DeviceSession, MobileBinding>();
   const disconnected = new Map<ThreadId, DeviceSession>();
@@ -2291,7 +2282,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   return service;
 });
 
-/** @public */
+// The server owns the executable. A thread workspace supplies only mobile.toml.
+const packagedFragpipe = "/nix/store/9kz9d8rbsnv88wd4c1j713gk9pc6cf02-fragpipe-0.1.0/bin/fragpipe";
+
 /** @public */
 export const make = Effect.gen(function* () {
   const localHost = yield* DeviceHost.DeviceHost;
@@ -2493,6 +2486,16 @@ export const make = Effect.gen(function* () {
         ),
       ),
     launchers,
+    {
+      runtimeBuild: yield* Config.String("CANICODE_X86SIM_RUNTIME_BUILD").pipe(
+        Effect.orElseSucceed(() => undefined),
+      ),
+      ...Option.getOrUndefined(yield* Effect.serviceOption(MobileDevicePolicy)),
+      fragpipeBin:
+        (yield* HostProcess.Platform) === "linux" && (yield* fs.exists(packagedFragpipe))
+          ? packagedFragpipe
+          : undefined,
+    },
   );
   const hostContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.make>>>();
