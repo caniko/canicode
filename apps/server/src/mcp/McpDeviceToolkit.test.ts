@@ -124,6 +124,7 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
     }),
 
   sessionsForThread: (id) => Effect.succeed(id === threadId ? [openSession] : []),
+  checkDisconnect: () => Effect.void,
   agentClaims: () => Effect.succeed([]),
   locateSession: (input) =>
     Effect.succeed(
@@ -355,6 +356,7 @@ describe("device targeting across hosts", () => {
           return session(input.hostId ?? "local", input.deviceId, input.platform);
         }),
       sessionsForThread: () => Effect.succeed(sessions),
+      checkDisconnect: () => Effect.void,
       agentClaims: () => Effect.succeed([]),
       locateDevice: (input) =>
         Effect.succeed(

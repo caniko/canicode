@@ -1,8 +1,10 @@
+import * as NodeOS from "node:os";
 import {
   DeviceBootError,
   type DeviceHostId,
   DeviceOperationError,
   type DevicePlatform,
+  DeviceToolUnavailableError,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -13,6 +15,8 @@ import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
+import type { AndroidShareSnapshot } from "./AndroidShareReservation.ts";
+import { identifyPhysicalDevice } from "./PhysicalDeviceIdentity.ts";
 
 const BOOT_TIMEOUT = Duration.minutes(3);
 const ANDROID_BOOT_COMPLETED_TIMEOUT = Duration.minutes(2);
@@ -95,6 +99,352 @@ const errorHead = (error: string) => {
 const vendorPrefix = (platform: DevicePlatform) =>
   platform === "ios" ? "/vendor/serve-sim" : "/vendor/serve-emu";
 
+// Only the wire row goes to Fragpipe. The ADB transport generation stays private.
+type MobileRow = {
+  id: string;
+  resourceId: string;
+  name: string;
+  model: string;
+  abi: string;
+  authorized: boolean;
+  locked: boolean;
+  busy: boolean;
+  blockers: readonly string[];
+  state: "running" | "stopped";
+} & (
+  | {
+      platform: "android";
+      kind: "physical";
+      provider: "adb";
+      transport: "wifi" | "usb";
+      hardwareId: string;
+      serial: string;
+    }
+  | {
+      platform: "android";
+      kind: "emulator";
+      provider: "avd";
+      transport: "emulator";
+      avd: string;
+      serial: string | null;
+    }
+  | {
+      platform: "ios";
+      kind: "simulator";
+      provider: "x86sim";
+      transport: "x86sim";
+      udid: string;
+      runtime: string;
+    }
+);
+
+export interface MobileRoute {
+  readonly row: MobileRow;
+  readonly device: HostDevice;
+  /** Verified adb transport number or Harbor simulator folder. Never sent to Fragpipe. */
+  readonly transportId?: number | string;
+}
+
+export interface MobileDiscovery {
+  readonly shares?: {
+    readonly registry: {
+      reconcile(
+        rows: readonly MobileRow[],
+        shares: readonly AndroidShareSnapshot[],
+      ): readonly MobileRow[];
+    };
+    /** Null until the authoritative queue has been read, including at startup. */
+    readonly snapshot: () => readonly AndroidShareSnapshot[] | null;
+    readonly revoked?: (resourceId: string) => AbortSignal;
+  };
+  /** Harbor build, not the OS label shown by the hub. */
+  readonly runtimeBuild?: string | undefined;
+  readonly workerAvds?: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+export const avdResourceId = (host: string, avd: string) =>
+  `avd:${host}:${encodeURIComponent(avd).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  )}`;
+
+export const runningAvdName = (run: DeviceHostReady["run"], serial: string) =>
+  run("adb", ["-s", serial, "emu", "avd", "name"], { timeoutMs: 5000 }).pipe(
+    Effect.map(({ code, stdout }) => {
+      const name = stdout.split(/\r?\n/)[0]?.trim();
+      return code === 0 && name && name !== "OK" && !name.startsWith("KO") ? name : undefined;
+    }),
+  );
+
+export const mobileHostId = Effect.fn("DeviceHubOperations.mobileHostId")(function* (
+  id: string,
+  run: DeviceHostReady["run"],
+) {
+  if (id === "local" || id === "x86sim:local") return NodeOS.hostname().split(".")[0]!;
+  // The settings id can be any SSH alias. Never key a lease by that alias.
+  const result = yield* run("hostname", ["-s"], { timeoutMs: 5000 });
+  const name = result.stdout.trim();
+  if (result.code !== 0 || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(name) || name === "local")
+    return yield* new DeviceToolUnavailableError({ reason: "Unknown mobile host identity." });
+  return name;
+});
+
+export const workerSerial = (host: string, serial: string) =>
+  host.toLowerCase() === "nomad" &&
+  /^(?:emulator-555[48]|(?:127\.0\.0\.1|localhost):555[59])$/.test(serial);
+
+// The hub accepts only a platform, name and id. Passing it an extra 'port' would
+// silently fall back to the first free console, including a stopped worker's.
+export const checkEmulatorBoot = (host: string, deviceId: string) =>
+  host.toLowerCase() === "nomad"
+    ? Effect.fail(
+        new DeviceBootError({
+          hostId: host,
+          deviceId,
+          reason: "launch_failed",
+          diagnostics:
+            "Nomad requires an explicit non-worker console port; the hub cannot pin one.",
+          cause: "worker_port_reserved",
+        }),
+      )
+    : Effect.void;
+
+const parseProperties = (text: string) =>
+  Object.fromEntries(
+    text.split(/\r?\n/).flatMap((line) => {
+      const match = GETPROP_LINE.exec(line.trim());
+      return match ? [[match[1]!, match[2]!]] : [];
+    }),
+  ) as Record<string, string>;
+
+const lockState = (text: string) => {
+  const states = [
+    ...text.matchAll(
+      /\b(?:isKeyguardShowing|mKeyguardShowing|showingLockscreen|mShowingLockscreen)\s*[:=]\s*(true|false)\b/gi,
+    ),
+  ];
+  return states.length ? states.some((s) => s[1]!.toLowerCase() === "true") : undefined;
+};
+
+const runningAndroid = Effect.fn("DeviceHubOperations.runningAndroid")(function* (
+  run: DeviceHostReady["run"],
+  host: string,
+  serial: string,
+  transportId: number,
+): Effect.fn.Return<MobileRoute | undefined> {
+  if (!Number.isSafeInteger(transportId) || transportId < 1) return;
+  const shell = (...args: string[]) =>
+    run("adb", ["-t", String(transportId), "shell", ...args], { timeoutMs: 5000 });
+  const props = yield* shell("getprop");
+  if (props.code !== 0) return;
+  const properties = parseProperties(props.stdout);
+  const model = properties["ro.product.model"];
+  const abi = properties["ro.product.cpu.abi"];
+  if (!model || !abi) return;
+  const emulator = properties["ro.kernel.qemu"] === "1" || properties["ro.boot.qemu"] === "1";
+  const version = properties["ro.build.version.release"];
+  const device = {
+    id: serial,
+    platform: "android" as const,
+    booted: true,
+    physical: !emulator,
+    version: version ? `Android ${version}` : "Android",
+  };
+  const base = {
+    id: serial,
+    platform: "android" as const,
+    model,
+    abi,
+    serial,
+    state: "running" as const,
+    authorized: true,
+    busy: false,
+    blockers: [],
+  };
+  if (emulator) {
+    if (!EMULATOR_SERIAL.test(serial)) return;
+    const avd = yield* runningAvdName(run, serial);
+    if (!avd) return;
+    return {
+      transportId,
+      device: { ...device, name: avd },
+      row: {
+        ...base,
+        name: avd,
+        kind: "emulator",
+        provider: "avd",
+        transport: "emulator",
+        locked: false,
+        avd,
+        resourceId: avdResourceId(host, avd),
+      },
+    };
+  }
+  const transport = /:\d+$|_adb-tls-connect\._tcp\.?$/.test(serial) ? "wifi" : "usb";
+  const identity = identifyPhysicalDevice({
+    transport,
+    serial,
+    transportId,
+    model,
+    state: "device",
+    properties: { ...properties, transportId },
+  });
+  if (!identity) return;
+  const policy = yield* shell("dumpsys", "window", "policy");
+  const locked = lockState(policy.stdout);
+  if (policy.code !== 0 || locked === undefined) return;
+  return {
+    transportId,
+    device: { ...device, name: model },
+    row: {
+      ...base,
+      ...identity,
+      name: model,
+      kind: "physical",
+      provider: "adb",
+      transport,
+      locked,
+    },
+  };
+});
+
+export function reconcileMobileRoutes(routes: readonly MobileRoute[], options: MobileDiscovery) {
+  const rows = routes.map(({ row }) => row);
+  const shares = options.shares;
+  const snapshot = shares?.snapshot();
+  if (shares && snapshot) return shares.registry.reconcile(rows, snapshot);
+  return rows.map((row) =>
+    row.kind !== "physical"
+      ? row
+      : {
+          ...row,
+          busy: true,
+          blockers: [...row.blockers, "reservation_unreconciled"],
+        },
+  );
+}
+
+/** Never use the panel's last-known list for acquisition. A probe of one live
+ * route deliberately does not enumerate stopped AVDs or touch another phone. */
+export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(function* (
+  ready: DeviceHostReady & { hostId: string },
+  host: string,
+  platform: DevicePlatform,
+  options: MobileDiscovery,
+  probe?: string,
+) {
+  const routes: MobileRoute[] = [];
+  const listed = platform === "ios" || !probe ? yield* ready.devices.list : undefined;
+  let complete = !listed?.incompletePlatforms?.includes(platform);
+  if (platform === "ios") {
+    const runtime = options.runtimeBuild;
+    // This is the authenticated operations provider's id, not a settings
+    // host id. A normal CoreSimulator list is not a Harbor inventory.
+    const simulator: DeviceOperations & {
+      readonly id?: string;
+      agentFolder?(id: string): string | undefined;
+    } = ready.devices;
+    if (simulator.id !== "x86sim:local" || !runtime || !simulator.agentFolder)
+      return { routes, complete: false };
+    for (const device of listed!.devices) {
+      if (device.platform !== "ios" || device.physical) continue;
+      const { id, name } = device;
+      const transportId = simulator.agentFolder(id);
+      if (!transportId) return { routes: [], complete: false };
+      routes.push({
+        transportId,
+        device,
+        row: {
+          id,
+          name,
+          model: name,
+          resourceId: `x86sim:${host}:${id}`,
+          platform,
+          kind: "simulator",
+          provider: "x86sim",
+          transport: "x86sim",
+          abi: "x86_64",
+          udid: id,
+          runtime,
+          authorized: true,
+          locked: false,
+          busy: false,
+          blockers: [],
+          state: device.booted ? "running" : "stopped",
+        },
+      });
+    }
+    return { routes, complete };
+  }
+  const adb = yield* ready.run("adb", ["devices", "-l"], { timeoutMs: 5000 });
+  if (adb.code !== 0 || !/^List of devices attached/m.test(adb.stdout))
+    return { routes, complete: false };
+  const workers = options.workerAvds?.get(host);
+  if (listed?.androidDiscoveryIncomplete) complete = false;
+  const seen = new Set<number>();
+  for (const line of adb.stdout.split(/\r?\n/)) {
+    const [serial, state, ...fields] = line.trim().split(/\s+/);
+    if (!serial || line.startsWith("List of devices attached") || (probe && serial !== probe))
+      continue;
+    if (workerSerial(host, serial)) continue;
+    const transportId = Number(fields.find((f) => f.startsWith("transport_id:"))?.slice(13));
+    const route =
+      state === "device" && !seen.has(transportId)
+        ? yield* runningAndroid(ready.run, host, serial, transportId)
+        : undefined;
+    if (!route) {
+      complete = false;
+      continue;
+    }
+    seen.add(transportId);
+    if (route.row.provider !== "avd" || !workers?.has(route.row.avd)) routes.push(route);
+  }
+  const stopped = listed?.devices.filter(
+    (d) =>
+      d.platform === "android" &&
+      !d.physical &&
+      !d.booted &&
+      !workers?.has(d.name) &&
+      !routes.some(({ row }) => row.provider === "avd" && row.avd === d.name),
+  );
+  if (stopped?.length) {
+    const profiles = yield* ready.run("avdmanager", ["list", "avd"], { timeoutMs: 10000 });
+    const blocks = profiles.stdout.split(/^\s*-{3,}\s*$/m);
+    for (const device of stopped) {
+      const avd = device.name;
+      const profile = blocks.find((block) => /^\s*Name:\s*(.+)$/m.exec(block)?.[1]?.trim() === avd);
+      const abi = profile && /(?:Tag\/ABI|ABI):\s*(?:[^/\s]+\/)?([^\s/]+)/.exec(profile)?.[1];
+      const model = profile && /^\s*Device:\s*(.+)$/m.exec(profile)?.[1]?.trim();
+      if (profiles.code !== 0 || !abi || !model) {
+        complete = false;
+        continue;
+      }
+      routes.push({
+        device,
+        row: {
+          id: device.id,
+          name: avd,
+          avd,
+          platform,
+          kind: "emulator",
+          provider: "avd",
+          transport: "emulator",
+          serial: null,
+          resourceId: avdResourceId(host, avd),
+          model,
+          abi,
+          state: "stopped",
+          authorized: true,
+          locked: false,
+          busy: false,
+          blockers: host.toLowerCase() === "nomad" ? ["worker_port_reserved"] : [],
+        },
+      });
+    }
+  }
+  return { routes, complete };
+});
+
 /** Device operations for a host that runs expo-device-hub at `origin`. */
 export const makeDeviceHubOperations = (options: {
   readonly hostId: DeviceHostId;
@@ -166,22 +516,17 @@ export const makeDeviceHubOperations = (options: {
     return yield* Effect.forEach(serials, (serial) =>
       Effect.gen(function* () {
         const getprop = yield* run("adb", ["-s", serial, "shell", "getprop"]);
-        const props = new Map(
-          getprop.stdout.split(/\r?\n/).flatMap((line) => {
-            const match = GETPROP_LINE.exec(line.trim());
-            return match ? [[match[1]!, match[2]!] as const] : [];
-          }),
-        );
-        const emulator = props.get("ro.kernel.qemu") === "1" || props.get("ro.boot.qemu") === "1";
+        const props = parseProperties(getprop.stdout);
+        const emulator = props["ro.kernel.qemu"] === "1" || props["ro.boot.qemu"] === "1";
         const avdName = emulator
           ? (yield* run("adb", ["-s", serial, "emu", "avd", "name"])).stdout
               .split(/\r?\n/)
               .map((line) => line.trim())
               .find((line) => line && line !== "OK" && !line.startsWith("KO"))
           : undefined;
-        const model = props.get("ro.product.model");
-        const manufacturer = props.get("ro.product.manufacturer");
-        const release = props.get("ro.build.version.release");
+        const model = props["ro.product.model"];
+        const manufacturer = props["ro.product.manufacturer"];
+        const release = props["ro.build.version.release"];
         return {
           id: serial,
           name: emulator
@@ -475,6 +820,20 @@ export const makeDeviceHubOperations = (options: {
   });
 
   const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
+    if (device.platform === "android" && !device.physical) {
+      const owner = yield* mobileHostId(hostId, run).pipe(
+        Effect.mapError(
+          (cause) =>
+            new DeviceBootError({
+              hostId,
+              deviceId: device.id,
+              reason: "launch_failed",
+              cause,
+            }),
+        ),
+      );
+      yield* checkEmulatorBoot(owner, device.id);
+    }
     const result = yield* postJson(
       "/api/devices/boot",
       { platform: device.platform, id: device.id, name: device.name },

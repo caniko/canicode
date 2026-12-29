@@ -14,6 +14,7 @@ import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import { normalizeScreenshotPng } from "../../../device/ScreenshotNormalizer.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -264,7 +265,9 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
   return holders;
 });
 
-const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
+const isToolFailure = Schema.is(DeviceToolUnavailableError);
+const toolError = (error: DeviceError | DeviceToolUnavailableError) =>
+  error._tag === "DeviceOperationError" && isToolFailure(error.cause) ? error.cause : error;
 
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
@@ -302,6 +305,26 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
+      if (input.selection !== undefined) {
+        if (input.deviceId !== undefined)
+          return yield* new DeviceToolUnavailableError({
+            reason: "Choose either deviceId or selection.",
+            mobile: { code: "invalid_request", retryable: false, sessionEnded: false },
+          });
+        const hostId = yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+        const threadId = scope.thread.threadId;
+        const opened = yield* devices.openSelected({
+          threadId,
+          hostId: hostId ?? LOCAL_DEVICE_HOST_ID,
+          platform: input.platform,
+          selection: input.selection,
+          workspaceRoot: yield* threadWorkspaceRoot(threadId),
+        });
+        return {
+          ...opened,
+          quickStart: agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
+        };
+      }
       const state = yield* devices.list;
       if (state.hostStatus === "disabled") {
         return yield* new DeviceToolUnavailableError({
@@ -401,6 +424,7 @@ const handlers = {
                 .locateSession({ threadId, deviceId: input.deviceId, hostId })
                 .pipe(mapLocateErrors),
             );
+      yield* devices.checkDisconnect(threadId, hostId, input.deviceId);
       if (!target) {
         return yield* new DeviceToolUnavailableError({
           reason:
