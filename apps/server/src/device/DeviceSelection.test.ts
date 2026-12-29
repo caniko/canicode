@@ -251,9 +251,11 @@ function fixture(...machines: ReturnType<typeof machine>[]) {
   const hosts = new Map(machines.map(({ host }) => [host.id, host]));
   const revoked = new AbortController();
   const signals: AbortSignal[] = [];
+  const boundTargets = new Map<string, readonly string[]>();
   const launchers: AgentDeviceLaunchers = {
-    bind: ({ backend, session }) =>
+    bind: ({ backend, session, targetArgs }) =>
       Effect.sync(() => {
+        boundTargets.set(session, targetArgs);
         if (backend) signals.push(backend.signal);
         return `/launcher/${session}`;
       }),
@@ -280,7 +282,7 @@ function fixture(...machines: ReturnType<typeof machine>[]) {
   };
   const make = () =>
     makeWithHosts(hosts, undefined, () => Effect.succeed("/config"), undefined, launchers, options);
-  return { ...proc, make, signals, revoked, shares, launchers, hosts };
+  return { ...proc, make, signals, revoked, shares, launchers, hosts, boundTargets };
 }
 
 const request = (hostId = "atlas") => ({
@@ -399,7 +401,8 @@ it.live("arbitrates contenders, binds the booted serial, and holds the AVD throu
         mobile: { code: "device_busy" },
       });
       const win = results.find((r) => r._tag === "Success")!.success;
-      expect(win.agentDevice.targetArgs).toContain("emulator-5562");
+      expect(win.agentDevice.targetArgs).toEqual([]);
+      expect(f.boundTargets.get(win.agentDevice.session)).toContain("emulator-5562");
       expect(win.device.id).toBe("emulator-5562");
       const [session] = (yield* service.state).sessions;
       expect(session?.deviceId).toBe(win.device.id);

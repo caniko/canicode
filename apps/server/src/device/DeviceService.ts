@@ -1753,7 +1753,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                 return yield* mobileFailure("device_disconnected");
               return {
                 device,
-                agentDevice: { command: launcher.value, targetArgs, session: agent.session },
+                agentDevice: { command: launcher.value, targetArgs: [], session: agent.session },
                 selectionMeta: { ...meta, deviceId: device.id },
               };
             }),

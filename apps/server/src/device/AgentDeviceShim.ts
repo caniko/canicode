@@ -592,7 +592,20 @@ if (socketPath && name === "screenshot" && !informational) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (index === commandIndex || arg === "--" || arg === "--json") continue;
-    if (arg === "--annotate") { flags.push(arg); continue; }
+    if (arg === "--annotate" || (reply.stock && arg === "--overlay-refs")) {
+      flags.push(arg);
+      continue;
+    }
+    if (reply.stock && (arg === "--pixel-density" || arg.startsWith("--pixel-density="))) {
+      const density = arg === "--pixel-density" ? args[++index] : arg.slice("--pixel-density=".length);
+      const value = Number(density);
+      if (!Number.isFinite(value) || value <= 0) {
+        console.error("Expected a positive --pixel-density value");
+        process.exit(1);
+      }
+      flags.push("--pixel-density", density);
+      continue;
+    }
     const output = arg === "--out" ? args[++index] : arg.startsWith("--out=") ? arg.slice(6) : arg;
     if (!output || output.startsWith("-") || path) {
       console.error("Expected screenshot [path | --out path] [--json]");

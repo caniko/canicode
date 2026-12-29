@@ -173,18 +173,8 @@ it.effect("registers the device tools and returns the screenshot as image conten
         agentDevice: { command: string; targetArgs: ReadonlyArray<string>; session: string };
         quickStart: string;
       };
-      // Callers that pass the target flags, like test-t3-mobile's pair-client.sh, keep working.
       expect(openedContent.agentDevice).toMatchObject({
-        targetArgs: [
-          "--platform",
-          "ios",
-          "--udid",
-          "SIM-UDID",
-          "--config",
-          "/host.json",
-          "--session",
-          "thread-device",
-        ],
+        targetArgs: [],
         session: "thread-device",
       });
       expect(openedContent.quickStart).toContain(
@@ -430,6 +420,50 @@ describe("device targeting across hosts", () => {
 
   const localOpen = { hostId: device.hostId, deviceId: device.id };
   const macOpen = { hostId: macIphone.hostId, deviceId: macIphone.id };
+
+  it.effect(
+    "guides a selected x86Sim session through coordinate input instead of stock iOS commands",
+    () =>
+      run(
+        [],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_open", {
+              platform: "ios",
+              selection: { policy: "fragpipe" },
+            });
+            expect(result.isError).toBe(false);
+            const { quickStart } = result.structuredContent as { quickStart: string };
+            expect(quickStart).toContain("'/device tools/agent-device' open <bundleId>");
+            expect(quickStart).toContain("tap X Y");
+            expect(quickStart).toContain("swipe X1 Y1 X2 Y2");
+            expect(quickStart).toContain('keyboard "text"');
+            expect(quickStart).not.toMatch(/snapshot|press |fill |@e\d|XCTest/);
+          }),
+        {
+          openSelected: () => {
+            const id = DeviceId.make("01234567-89ab-cdef-0123-456789abcdef");
+            return Effect.succeed({
+              device: { ...device, id },
+              agentDevice: {
+                command: "/device tools/agent-device",
+                targetArgs: [],
+                session: "sim",
+              },
+              selectionMeta: {
+                schema: 1,
+                action: "use",
+                hostId: "atlas",
+                revision: 1,
+                deviceId: id,
+                resourceId: `x86sim:atlas:${id}`,
+                bootTimeoutSeconds: 30,
+              },
+            });
+          },
+        },
+      ),
+  );
 
   it.effect.each([{ selection: "without a host filter", args: {}, open: [localOpen, macOpen] }])(
     "lists open devices for the current thread $selection",

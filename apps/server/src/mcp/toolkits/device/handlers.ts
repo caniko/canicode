@@ -32,6 +32,18 @@ function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
 const shellWord = (value: string) =>
   /^[a-zA-Z0-9_./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
 
+function x86SimQuickStart(command: string): string {
+  const executable = shellWord(command);
+  return [
+    `Use ${executable} for this x86Sim session without target flags. Run ${executable} help for supported commands.`,
+    `List apps with ${executable} apps, then run ${executable} open <bundleId> before input.`,
+    "Use device_screenshot to look. Interact by coordinates, not accessibility references:",
+    `  ${executable} tap X Y`,
+    `  ${executable} swipe X1 Y1 X2 Y2 [duration]`,
+    `  ${executable} keyboard "text"`,
+  ].join("\n");
+}
+
 /** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
 function agentDeviceQuickStart(
   device: DeviceSummary,
@@ -322,7 +334,9 @@ const handlers = {
         });
         return {
           ...opened,
-          quickStart: agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
+          quickStart: opened.selectionMeta?.resourceId.startsWith("x86sim:")
+            ? x86SimQuickStart(opened.agentDevice.command)
+            : agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
         };
       }
       const state = yield* devices.list;
@@ -381,7 +395,7 @@ const handlers = {
       const command = launcher.value;
       return {
         device,
-        agentDevice: { command, targetArgs, session: agent.session },
+        agentDevice: { command, targetArgs: [], session: agent.session },
         quickStart: [
           ...(holders.length > 0
             ? [

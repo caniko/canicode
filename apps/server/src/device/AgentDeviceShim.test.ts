@@ -46,9 +46,12 @@ beforeEach(async () => {
   await NodeFSP.writeFile(
     NodePath.join(stateDir, "cli.mjs"),
     `
-    import { copyFileSync } from "node:fs";
+    import { copyFileSync, writeFileSync } from "node:fs";
     const args = process.argv.slice(2);
-    if (args[0] === "screenshot") copyFileSync(new URL("./screen.png", import.meta.url), args[1]);
+    if (args[0] === "screenshot") {
+      writeFileSync(new URL("./capture.json", import.meta.url), JSON.stringify(args.slice(2)));
+      copyFileSync(new URL("./screen.png", import.meta.url), args[1]);
+    }
     console.log(JSON.stringify(args));
     if (args[0] === "wait") process.stdin.resume();
   `,
@@ -293,7 +296,13 @@ describe("bound launcher", () => {
             const out = NodePath.join(stateDir, file);
             const { stdout } = await exec(
               cli,
-              ["screenshot", ...(cli === stock ? [file] : ["--out", out]), "--json"],
+              [
+                "screenshot",
+                ...(cli === stock
+                  ? [file, "--pixel-density", "3", "--overlay-refs"]
+                  : ["--out", out]),
+                "--json",
+              ],
               { cwd: stateDir },
             );
             expect(JSON.parse(stdout)).toEqual({
@@ -306,6 +315,30 @@ describe("bound launcher", () => {
             });
             const saved = await NodeFSP.readFile(out);
             expect([saved.readUInt32BE(16), saved.readUInt32BE(20)]).toEqual([720, 1600]);
+          }
+          const capture = NodePath.join(stateDir, "capture.json");
+          expect(JSON.parse(await NodeFSP.readFile(capture, "utf8"))).toEqual([
+            "--pixel-density",
+            "3",
+            "--overlay-refs",
+            "--config",
+            NodePath.join(stateDir, "config"),
+            "--session",
+            "stock",
+            "--serial",
+            "stock",
+          ]);
+          await exec(stock, ["--pixel-density=2", "screenshot", "--out", "inline.png"], {
+            cwd: stateDir,
+          });
+          expect(JSON.parse(await NodeFSP.readFile(capture, "utf8")).slice(0, 2)).toEqual([
+            "--pixel-density",
+            "2",
+          ]);
+          for (const suffix of [[], ["--overlay-refs"], ["--session", "other"]]) {
+            await expect(
+              exec(stock, ["screenshot", "--pixel-density", ...suffix], { cwd: stateDir }),
+            ).rejects.toMatchObject({ code: 1 });
           }
         });
       }),
