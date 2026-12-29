@@ -11,12 +11,13 @@ import type {
   DeviceMobileStatus,
   DevicePlatform,
 } from "@t3tools/contracts";
-import { DeviceOperationError, DeviceToolUnavailableError } from "@t3tools/contracts";
+import { DeviceToolUnavailableError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import { deviceSelectionInstructions } from "../mcp/toolkits/device/instructions.ts";
 import { AndroidDebugFileOp, type AndroidDebugMarker } from "./AndroidDebugFileOp.ts";
 import { normalizeScreenshotPng } from "./ScreenshotNormalizer.ts";
@@ -689,7 +690,13 @@ export const bindAgentDeviceLauncher = Effect.fn("AgentDeviceShim.bind")(functio
   const session = yield* Effect.tryPromise({
     try: () => bindSession(socket, cleanup, dir, input.targetArgs, input.backend),
     catch: (cause) =>
-      new DeviceOperationError({ operation: "bind launcher", reason: "request_failed", cause }),
+      PlatformError.systemError({
+        module: "Socket",
+        method: "listen",
+        _tag: "Unknown",
+        pathOrDescriptor: socket,
+        cause,
+      }),
   }).pipe(
     Effect.onError(() => cleanup),
     Effect.uninterruptible,
