@@ -193,10 +193,85 @@ export const workerSerial = (host: string, serial: string) =>
   host.toLowerCase() === "nomad" &&
   /^(?:emulator-555[48]|(?:127\.0\.0\.1|localhost):555[59])$/.test(serial);
 
-// The hub accepts only a platform, name and id. Passing it an extra 'port' would
-// silently fall back to the first free console, including a stopped worker's.
+// Resolve on the device host (including SSH), never relative to its working
+// directory. Run exactly one executable: a broken PATH tool is not a miss.
+const listAvdProfiles = String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const dirs = (process.env.PATH || "").split(path.delimiter).filter(path.isAbsolute);
+function executable(file) {
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+  try { fs.accessSync(file, fs.constants.X_OK); return true; }
+  catch (error) { if (error.code !== "EACCES") throw error; return false; }
+}
+function onPath(name) {
+  for (const dir of dirs) {
+    const file = path.join(dir, name);
+    if (executable(file)) return file;
+  }
+}
+function* roots() {
+  yield process.env.ANDROID_SDK_ROOT;
+  yield process.env.ANDROID_HOME;
+  // Keep the composed SDK path as well as the Nix symlink target.
+  for (const [name, subdir] of [["adb", "platform-tools"], ["emulator", "emulator"]]) {
+    const file = onPath(name);
+    if (!file) continue;
+    for (const bin of [file, fs.realpathSync(file)]) {
+      const dir = path.dirname(bin);
+      if (path.basename(dir) === subdir) yield path.dirname(dir);
+    }
+  }
+}
+function fromSdk() {
+  const seen = new Set();
+  for (const root of roots()) {
+    if (!root || !path.isAbsolute(root) || seen.has(root)) continue;
+    seen.add(root);
+    const tools = path.join(root, "cmdline-tools");
+    const latest = path.join(tools, "latest", "bin", "avdmanager");
+    if (executable(latest)) return latest;
+    if (fs.existsSync(tools)) {
+      for (const version of fs.readdirSync(tools).sort()) {
+        if (!/^\d+(?:\.\d+)*$/.test(version)) continue;
+        const file = path.join(tools, version, "bin", "avdmanager");
+        if (executable(file)) return file;
+      }
+    }
+    const legacy = path.join(root, "tools", "bin", "avdmanager");
+    if (executable(legacy)) return legacy;
+  }
+}
+const file = onPath("avdmanager") || fromSdk();
+if (!file) process.exit(127);
+const result = spawnSync(file, ["list", "avd"], { stdio: "inherit", timeout: 9000, killSignal: "SIGKILL" });
+process.exitCode = result.status ?? 1;`;
+
+// The hub always allocates the first free console, even if it belongs to a
+// stopped worker. Only Canix's dedicated user unit may boot this AVD on Nomad.
+const NOMAD_AVD = "canix-pixel7-api35";
+const NOMAD_PORT = 5560;
+const NOMAD_UNIT = "mobile-emulator.service";
+const nomadUnitPinned = (run: DeviceHostReady["run"]) =>
+  run("systemctl", ["--user", "show", "--property=ExecStart", "--value", NOMAD_UNIT], {
+    timeoutMs: 5000,
+  }).pipe(
+    Effect.map(({ code, stdout }) => {
+      const [path, argv] = stdout.split(" ; ");
+      const binary = path?.match(/^\{ path=(\/\S+\/emulator\/emulator)$/)?.[1];
+      return (
+        code === 0 &&
+        binary !== undefined &&
+        argv ===
+          `argv[]=${binary} -avd ${NOMAD_AVD} -port ${NOMAD_PORT} -no-window -no-audio -no-boot-anim` &&
+        !stdout.includes("\n{")
+      );
+    }),
+  );
+
 export const checkEmulatorBoot = (host: string, deviceId: string) =>
-  host.toLowerCase() === "nomad"
+  host.toLowerCase() === "nomad" && deviceId !== NOMAD_AVD
     ? Effect.fail(
         new DeviceBootError({
           hostId: host,
@@ -382,11 +457,21 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
     return { routes, complete: false };
   const workers = options.workerAvds?.get(host);
   if (listed?.androidDiscoveryIncomplete) complete = false;
+  let workerMayOwnAvd = false;
   const seen = new Set<number>();
   for (const line of adb.stdout.split(/\r?\n/)) {
     const [serial, state, ...fields] = line.trim().split(/\s+/);
-    if (!serial || line.startsWith("List of devices attached") || workerSerial(host, serial))
+    if (!serial || line.startsWith("List of devices attached")) continue;
+    if (workerSerial(host, serial)) {
+      // The hub may have missed a worker that appeared after its snapshot.
+      // Never infer that the managed AVD is stopped from its absence alone.
+      if (listed) {
+        const worker = listed.devices.find((d) => d.id === serial && d.booted && !d.physical);
+        if (!worker?.name || worker.name === serial || worker.name === NOMAD_AVD)
+          workerMayOwnAvd = true;
+      }
       continue;
+    }
     const transportId = Number(fields.find((f) => f.startsWith("transport_id:"))?.slice(13));
     if (probe && serial !== probe) {
       // Reconcile global reservations without running shell commands on another
@@ -419,14 +504,26 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
       !routes.some(({ row }) => row.provider === "avd" && row.avd === d.name),
   );
   if (stopped?.length) {
-    const profiles = yield* ready.run("avdmanager", ["list", "avd"], { timeoutMs: 10000 });
+    const profiles = yield* ready.run(ready.nodePath, ["-e", listAvdProfiles], {
+      timeoutMs: 10000,
+    });
+    if (profiles.code !== 0) return { routes, complete: false };
+    const nomad = host.toLowerCase() === "nomad";
+    const managed = nomad
+      ? stopped.find((device) => device.id === NOMAD_AVD && device.name === NOMAD_AVD)
+      : undefined;
+    const pinned =
+      managed &&
+      !workerMayOwnAvd &&
+      !routes.some(({ row }) => row.id === `emulator-${NOMAD_PORT}`) &&
+      (yield* nomadUnitPinned(ready.run));
     const blocks = profiles.stdout.split(/^\s*-{3,}\s*$/m);
     for (const device of stopped) {
       const avd = device.name;
       const profile = blocks.find((block) => /^\s*Name:\s*(.+)$/m.exec(block)?.[1]?.trim() === avd);
       const abi = profile && /(?:Tag\/ABI|ABI):\s*(?:[^/\s]+\/)?([^\s/]+)/.exec(profile)?.[1];
       const model = profile && /^\s*Device:\s*(.+)$/m.exec(profile)?.[1]?.trim();
-      if (profiles.code !== 0 || !abi || !model) {
+      if (!abi || !model) {
         complete = false;
         continue;
       }
@@ -448,7 +545,7 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
           authorized: true,
           locked: false,
           busy: false,
-          blockers: host.toLowerCase() === "nomad" ? ["worker_port_reserved"] : [],
+          blockers: nomad && (!pinned || device !== managed) ? ["worker_port_reserved"] : [],
         },
       });
     }
@@ -520,11 +617,21 @@ export const makeDeviceHubOperations = (options: {
   const listAdbDevices = Effect.gen(function* () {
     const listed = yield* run("adb", ["devices", "-l"]);
     if (listed.code !== 0) return undefined;
-    const serials = listed.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim().split(/\s+/))
-      .flatMap(([serial, state]) => (serial && state === "device" ? [serial] : []));
-    return yield* Effect.forEach(serials, (serial) =>
+    const entries = listed.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/));
+    // This fallback precedes mobile inventory filtering. Resolve SSH aliases
+    // before sending even a read-only command to a possible worker.
+    let hiddenWorkers = false;
+    if (entries.some(([serial]) => serial && workerSerial("nomad", serial))) {
+      const owner = yield* mobileHostId(hostId, run).pipe(Effect.option);
+      if (Option.isNone(owner)) return undefined;
+      hiddenWorkers = owner.value.toLowerCase() === "nomad";
+    }
+    const serials = entries.flatMap(([serial, state]) =>
+      serial && state === "device" && !(hiddenWorkers && workerSerial("nomad", serial))
+        ? [serial]
+        : [],
+    );
+    const devices = yield* Effect.forEach(serials, (serial) =>
       Effect.gen(function* () {
         const getprop = yield* run("adb", ["-s", serial, "shell", "getprop"]);
         const props = parseProperties(getprop.stdout);
@@ -554,6 +661,7 @@ export const makeDeviceHubOperations = (options: {
         } satisfies HostDevice;
       }),
     );
+    return { devices, hiddenWorkers };
   });
 
   const list: DeviceOperations["list"] = Effect.gen(function* () {
@@ -606,11 +714,17 @@ export const makeDeviceHubOperations = (options: {
           androidDiscoveryIncomplete = true;
           details.push("Could not list Android devices (adb devices -l).");
         } else {
-          devices.push(...adbDevices);
+          devices.push(...adbDevices.devices);
+          // -list-avds includes running AVDs. Without worker names it cannot
+          // distinguish a stopped profile from one already on a reserved port.
+          if (avdsAvailable && adbDevices.hiddenWorkers) {
+            androidDiscoveryIncomplete = true;
+            details.push("Cannot identify stopped AVDs while worker names are unavailable.");
+          }
         }
       }
     }
-    if (avdsAvailable) {
+    if (avdsAvailable && !androidDiscoveryIncomplete) {
       const avds = yield* run("emulator", ["-list-avds"]);
       // Discovered devices stay listed; the AVDs that could not be listed are a warning.
       if (avds.code !== 0) {
@@ -830,7 +944,7 @@ export const makeDeviceHubOperations = (options: {
     }
   });
 
-  const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
+  const bootId = Effect.fn("DeviceHubOperations.bootId")(function* (device: HostDevice) {
     if (device.platform === "android" && !device.physical) {
       const owner = yield* mobileHostId(hostId, run).pipe(
         Effect.mapError(
@@ -844,6 +958,23 @@ export const makeDeviceHubOperations = (options: {
         ),
       );
       yield* checkEmulatorBoot(owner, device.id);
+      if (owner.toLowerCase() === "nomad") {
+        const serial = `emulator-${NOMAD_PORT}`;
+        const failed = (cause: unknown) =>
+          new DeviceBootError({ hostId, deviceId: device.id, reason: "launch_failed", cause });
+        if (device.name !== NOMAD_AVD || !(yield* nomadUnitPinned(run)))
+          return yield* failed("worker_port_reserved");
+        const start = yield* run("systemctl", ["--user", "start", NOMAD_UNIT], {
+          timeoutMs: 10000,
+        });
+        if (start.code !== 0) return yield* failed("mobile_emulator_start_failed");
+        const online = yield* run("adb", ["-s", serial, "wait-for-device"], {
+          timeoutMs: Duration.toMillis(BOOT_TIMEOUT),
+        });
+        if (online.code !== 0 || (yield* runningAvdName(run, serial)) !== NOMAD_AVD)
+          return yield* failed("mobile_emulator_identity_unconfirmed");
+        return serial;
+      }
     }
     const result = yield* postJson(
       "/api/devices/boot",
@@ -872,7 +1003,11 @@ export const makeDeviceHubOperations = (options: {
         cause: result,
       });
     }
-    const bootedId = result.serial ?? result.id ?? device.id;
+    return result.serial ?? result.id ?? device.id;
+  });
+
+  const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
+    const bootedId = yield* bootId(device);
     if (device.platform === "ios") {
       yield* attachIosStream(device.id, "boot");
     } else if (
