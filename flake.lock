@@ -230,6 +230,74 @@
         "url": "https://github.com/caniko/harbor.git"
       }
     },
+    "harbor-android": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796584662,
+        "narHash": "sha256-NTOoLhq4nfJBjyesrpU2bEjtk+PzEn0IA+sHEWWM6yE=",
+        "owner": "caniko",
+        "repo": "harbor-android",
+        "rev": "fe7cc6268c66df0d34b0f6b8f1c013097aa5368f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "caniko",
+        "repo": "harbor-android",
+        "rev": "fe7cc6268c66df0d34b0f6b8f1c013097aa5368f",
+        "type": "github"
+      }
+    },
+    "harbor-js": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796584662,
+        "narHash": "sha256-sgZYVZhZgwD6fEqLi2CetP1nvr2cyi41TJn/GhyRZ2M=",
+        "owner": "caniko",
+        "repo": "harbor-js",
+        "rev": "a61e1f3c51c266a76bd6b143eb6c88bf5cf4fa29",
+        "type": "github"
+      },
+      "original": {
+        "owner": "caniko",
+        "repo": "harbor-js",
+        "rev": "a61e1f3c51c266a76bd6b143eb6c88bf5cf4fa29",
+        "type": "github"
+      }
+    },
+    "harbor-meta": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796584662,
+        "narHash": "sha256-ptBveQ4UunRJ9LGGuhoLOr9bAX4fKy2nn/e93xuCmUw=",
+        "owner": "caniko",
+        "repo": "harbor-meta",
+        "rev": "c3a9059165c0c54041a191c76cd69f6ba4a7a5b2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "caniko",
+        "repo": "harbor-meta",
+        "rev": "c3a9059165c0c54041a191c76cd69f6ba4a7a5b2",
+        "type": "github"
+      }
+    },
+    "harbor-rs": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796584662,
+        "narHash": "sha256-paQUGtPqZgD6DqBA0bm41ewk5nIb0wQ6CtEecxJrdmU=",
+        "owner": "caniko",
+        "repo": "harbor-rs",
+        "rev": "8bc6651265b2490b2889d2fbcc450160424afb4b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "caniko",
+        "repo": "harbor-rs",
+        "rev": "8bc6651265b2490b2889d2fbcc450160424afb4b",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -496,6 +564,10 @@
     "root": {
       "inputs": {
         "harbor": "harbor",
+        "harbor-android": "harbor-android",
+        "harbor-js": "harbor-js",
+        "harbor-meta": "harbor-meta",
+        "harbor-rs": "harbor-rs",
         "preview-nixpkgs": "preview-nixpkgs"
       }
     },
