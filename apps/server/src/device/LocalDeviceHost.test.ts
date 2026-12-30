@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -75,8 +76,14 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     yield* fs.makeDirectory(stateDir, { recursive: true });
     yield* fs.writeFileString(path.join(stateDir, "daemon.json"), JSON.stringify(previousDaemon));
   }
-  const host = yield* LocalDeviceHost.make().pipe(
-    Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+  const createHost = LocalDeviceHost.make().pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ServerConfig.layerTest(baseDir, baseDir),
+        NetService.layer,
+        NodeCrypto.layerDigest,
+      ),
+    ),
     Effect.provideService(HostProcess.Environment, environment ?? { HOME: baseDir, PATH: "" }),
     Effect.provideService(HostProcess.IsExecutable, false),
     Effect.provideService(HostProcess.Platform, "darwin"),
@@ -158,8 +165,9 @@ const agentFixture = Effect.fn("agentFixture")(function* (
       ),
     ),
   );
+  const host = yield* createHost;
   yield* host.ensureReady(() => Effect.void);
-  return { host, fs, baseDir, stateDir, hub, daemonHealthy, daemonStopRequested, runs };
+  return { host, createHost, fs, baseDir, stateDir, hub, daemonHealthy, daemonStopRequested, runs };
 });
 
 describe("scrcpy encoder selection", () => {
@@ -200,6 +208,36 @@ describe("scrcpy encoder selection", () => {
 });
 
 describe("AgentDevice startup", () => {
+  it.effect(
+    "recovers a guarded daemon after restart but never trusts a replacement on the same port",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const registration = { httpPort: 12345, token: "original", pid: 4321 };
+        const { host, createHost, stateDir, runs } = yield* agentFixture((dir) =>
+          fs
+            .writeFileString(`${dir}/daemon.json`, JSON.stringify(registration))
+            .pipe(Effect.orDie, Effect.as(processOutput(0))),
+        );
+        const first = yield* host.ensureAgentReady(() => Effect.void);
+        const dir = first.agentDevice?.adbGuardDir;
+        expect(dir).toBe(`${stateDir}/adb-guard`);
+        expect(runs.find((r) => r.args.includes("devices"))?.env?.PATH?.split(":")[0]).toBe(dir);
+        const restarted = yield* createHost;
+        expect(
+          (yield* restarted.ensureAgentReady(() => Effect.void)).agentDevice?.adbGuardDir,
+        ).toBe(dir);
+        yield* fs.writeFileString(
+          `${stateDir}/daemon.json`,
+          JSON.stringify({ ...registration, token: "replacement" }),
+        );
+        expect(
+          (yield* restarted.ensureAgentReady(() => Effect.void)).agentDevice?.adbGuardDir,
+        ).toBeNull();
+        expect(runs.filter((r) => r.args.includes("devices"))).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("restarts a cached daemon that no longer answers its health check", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -455,7 +493,13 @@ it.effect("keeps local Android and iOS available without ffmpeg", () =>
         Effect.provideService(HostProcess.Platform, "darwin"),
       );
     const host = yield* LocalDeviceHost.make().pipe(
-      Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(baseDir, baseDir),
+          NetService.layer,
+          NodeCrypto.layerDigest,
+        ),
+      ),
       onTestHost,
       Effect.provideService(
         HttpClient.HttpClient,
@@ -487,7 +531,13 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-consent-" });
       const host = yield* LocalDeviceHost.make().pipe(
-        Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+        Effect.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(baseDir, baseDir),
+            NetService.layer,
+            NodeCrypto.layerDigest,
+          ),
+        ),
         Effect.provideService(HostProcess.Environment, { HOME: baseDir, PATH: "" }),
         Effect.provideService(HostProcess.Platform, "linux"),
         Effect.provideService(

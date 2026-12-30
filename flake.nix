@@ -1,17 +1,62 @@
 {
   description = "Canicode: WireGuard-first coding agent workspace";
-  inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/canicode-helpers&rev=198818eea03ed3d8817c0534fbc706bdc834ecbd&submodules=1";
+  inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/harbor-monorepo-components&rev=55cb6193437399261944f10afdc0f6f28284b003&submodules=1";
+  # The mobile Harbor release lacks Canicode's guardrail, Node, Tauri and
+  # Expo helpers. Keep their previous gitlinks as sources, not extra flakes.
+  inputs.harbor-meta = {
+    url = "github:caniko/harbor-meta/c3a9059165c0c54041a191c76cd69f6ba4a7a5b2";
+    flake = false;
+  };
+  inputs.harbor-js = {
+    url = "github:caniko/harbor-js/a61e1f3c51c266a76bd6b143eb6c88bf5cf4fa29";
+    flake = false;
+  };
+  inputs.harbor-rs = {
+    url = "github:caniko/harbor-rs/8bc6651265b2490b2889d2fbcc450160424afb4b";
+    flake = false;
+  };
+  inputs.harbor-android = {
+    url = "github:caniko/harbor-android/fe7cc6268c66df0d34b0f6b8f1c013097aa5368f";
+    flake = false;
+  };
   # Pin the Linux desktop runtime independently of Harbor's build toolchain.
   inputs.preview-nixpkgs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
 
   outputs = {
     self,
     harbor,
+    harbor-meta,
+    harbor-js,
+    harbor-rs,
+    harbor-android,
     preview-nixpkgs,
   }: let
     inherit (harbor.inputs) nixpkgs nixpkgs-darwin treefmt-nix git-hooks;
-    inherit (harbor.lib) core rust;
     inherit (nixpkgs) lib;
+    core =
+      harbor.lib.core
+      // {
+        mkGuardrailCheck = import "${harbor-meta}/lib/guardrail-check.nix" {inherit lib;};
+      };
+    node = import "${harbor-js}/lib/node.nix" {
+      inherit lib;
+      metaDevShell = core.devShell;
+    };
+    android = import "${harbor-android}/lib" {harbor-meta = core;};
+    rust =
+      harbor.lib.rust
+      // {
+        inherit
+          (import "${harbor-rs}/lib" {
+            inherit (harbor.inputs) crane osxcross;
+            harbor-meta = core;
+          })
+          mkTauriNativeLibraries
+          mkTauriPackage
+          mkReleaseArchive
+          mkReleaseBundle
+          ;
+      };
     systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin"];
     perSystem = lib.genAttrs systems (system: let
       selectedNixpkgs =
@@ -33,7 +78,6 @@
         inherit pkgs system;
         macosSdkStorePath = harbor.lib.pins.macosSdk.storePath;
       };
-      node = harbor.lib.javascript.node;
       packageJson = ./package.json;
       inherit (import ./nix/node.nix {inherit pkgs node packageJson;}) nodejs pnpm;
       nodeShell = node.mkNodeDevShell {
@@ -80,7 +124,7 @@
         buildToolsVersions = ["37.0.0"];
         ndkVersions = ["27.1.12297006"];
       };
-      androidSdk = harbor.lib.android.mkAndroidSdk (androidSdkArgs // {inherit pkgs;});
+      androidSdk = android.mkAndroidSdk (androidSdkArgs // {inherit pkgs;});
       # Linux ARM development can use adb; the composed Android build SDK uses x86_64 host tools.
       useAndroidSdk = system == "x86_64-linux";
       androidEnv = lib.optionalAttrs useAndroidSdk {
@@ -111,7 +155,11 @@
       };
     in {
       packages = import ./nix/packages.nix {
-        inherit pkgs desktopPkgs system self harbor craneLib cross extraTauriLibraries gstPluginPath gstDmabufFormats androidEnv androidSdk androidSdkArgs nodejs pnpm;
+        inherit pkgs desktopPkgs system self craneLib cross extraTauriLibraries gstPluginPath gstDmabufFormats androidEnv androidSdk androidSdkArgs nodejs pnpm;
+        harbor.lib = {
+          inherit android rust;
+          javascript = {inherit node;};
+        };
       };
       devShells = {
         default = core.devShell.mkShell {

@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import {
   type DeviceError,
   type DeviceHostId,
@@ -116,6 +117,10 @@ const requireDeviceAccess = McpInvocationContext.requireThreadMcpCapability("dev
 const slicePrefix = (text: string, max: number) =>
   text.slice(0, splitsSurrogatePair(text, max) ? max - 1 : max);
 
+// Fragpipe keys local leases by hostname, not the panel's "local" route.
+// Only expose that name when close and the post-close list route back to us.
+const localOwner = NodeOS.hostname().split(".")[0]!;
+
 export const resolveHostId = Effect.fn("handlers.resolveHostId")(function* (
   hosts: ReadonlyArray<DeviceHostSummary>,
   hostId: string | undefined,
@@ -125,6 +130,12 @@ export const resolveHostId = Effect.fn("handlers.resolveHostId")(function* (
   if (exact) return exact.id;
   const labelMatches = hosts.filter((host) => host.label.toLowerCase() === hostId.toLowerCase());
   if (labelMatches.length === 1) return labelMatches[0]!.id;
+  if (
+    !labelMatches.length &&
+    hostId === localOwner &&
+    hosts.some((host) => host.id === LOCAL_DEVICE_HOST_ID)
+  )
+    return LOCAL_DEVICE_HOST_ID;
   const candidates = labelMatches.length > 1 ? labelMatches : hosts;
   const listed = [
     ...candidates.slice(0, 10).map((host) => `${slicePrefix(host.label, 64)} (${host.id})`),
@@ -297,8 +308,17 @@ const openSelected = Effect.fn("handlers.openSelected")(function* (
     selection,
     workspaceRoot: yield* threadWorkspaceRoot(threadId),
   });
+  const { device, selectionMeta } = opened;
+  const localAndroid =
+    device.platform === "android" &&
+    device.hostId === LOCAL_DEVICE_HOST_ID &&
+    selectionMeta?.hostId === localOwner &&
+    !(yield* devices.state).hosts.some(
+      (host) => host.id === localOwner || host.label.toLowerCase() === localOwner.toLowerCase(),
+    );
   return {
     ...opened,
+    device: localAndroid ? { ...device, hostId: localOwner } : device,
     quickStart: opened.selectionMeta?.resourceId.startsWith("x86sim:")
       ? x86SimQuickStart(opened.agentDevice.command)
       : agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
@@ -318,21 +338,29 @@ const handlers = {
         });
       }
       const hostId = yield* resolveHostId(state.hosts, input?.hostId);
+      const byOwner = hostId === LOCAL_DEVICE_HOST_ID && input?.hostId === localOwner;
+      const hosts = hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts;
+      const listed = hostId
+        ? state.devices.filter((device) => device.hostId === hostId)
+        : state.devices;
       const open = state.sessions
         .filter(
           (session) =>
             session.threadId === scope.thread.threadId &&
             (hostId === undefined || session.hostId === hostId),
         )
-        .map((session) => ({ hostId: session.hostId, deviceId: session.deviceId }));
+        .map((session) => ({
+          hostId: byOwner ? localOwner : session.hostId,
+          deviceId: session.deviceId,
+        }));
       return {
         hostStatuses: Object.fromEntries(
-          Object.entries(state.hostStatuses).filter(([id]) => !hostId || id === hostId),
+          Object.entries(state.hostStatuses)
+            .filter(([id]) => !hostId || id === hostId)
+            .map(([id, status]) => [byOwner ? localOwner : id, status]),
         ),
-        hosts: hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts,
-        devices: hostId
-          ? state.devices.filter((device) => device.hostId === hostId)
-          : state.devices,
+        hosts: byOwner ? hosts.map((host) => ({ ...host, id: localOwner })) : hosts,
+        devices: byOwner ? listed.map((device) => ({ ...device, hostId: localOwner })) : listed,
         open,
       };
     }).pipe(Effect.mapError(toolError)),
@@ -518,6 +546,9 @@ const handlers = {
         ...(deviceId === undefined ? {} : { deviceId }),
         ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
       });
+      // V1 success is exactly {}. Do not turn a lost holder (already absent
+      // from the device list) into an apparently successful idempotent close.
+      yield* devices.checkDisconnect(scope.thread.threadId, hostId, deviceId);
       return {};
     }).pipe(Effect.mapError(toolError)),
   ),

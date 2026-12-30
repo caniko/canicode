@@ -77,6 +77,8 @@ export interface AgentDeviceEndpoint {
   readonly baseUrl: string;
   readonly token: string;
   readonly entryPath: string;
+  /** Host-local wrapper directory; null when a managed daemon predates transport pinning. */
+  readonly adbGuardDir?: string | null;
 }
 
 export type HostDevice = Omit<DeviceSummary, "hostId">;

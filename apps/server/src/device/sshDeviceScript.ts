@@ -1,3 +1,4 @@
+import { androidTransportGuard } from "./AndroidTransportGuard.ts";
 import { deviceHubVideoPreload } from "./deviceHubVideo.ts";
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
@@ -30,6 +31,7 @@ const mode = ${JSON.stringify(mode)};
 const hubVersion = ${JSON.stringify(DEVICE_HUB_VERSION)};
 const agentVersion = ${JSON.stringify(AGENT_DEVICE_VERSION)};
 const videoPreload = ${JSON.stringify(deviceHubVideoPreload)};
+const adbWrapper = ${JSON.stringify(androidTransportGuard)};
 ` +
   deviceToolMaintenanceScript +
   String.raw`
@@ -245,9 +247,13 @@ async function install(name, version, entry) {
   let agentResult = {};
   if (mode === 'agent-start') {
   const agentEntry = await install('agent-device', agentVersion, 'bin/agent-device.mjs');
-  const previousAgent = read(agentFile)?.entryPath;
+  const previous = read(agentFile);
+  const previousAgent = previous?.entryPath;
+  const adbGuardDir = path.join(state, 'adb-guard');
+  const guardIdentity = file => require('node:crypto').createHash('sha256')
+    .update(JSON.stringify([file.pid, file.httpPort, file.token, adbGuardDir, adbWrapper])).digest('hex');
   let daemon = read(daemonFile);
-  if (daemon && (previousAgent !== agentEntry || !await healthy(daemon.httpPort, '/health'))) {
+  if (daemon && (previousAgent !== agentEntry || previous.guardIdentity !== guardIdentity(daemon) || !await healthy(daemon.httpPort, '/health'))) {
     const stopped = run(process.execPath, [previousAgent || agentEntry, 'daemon', 'stop', '--state-dir', state]);
     if (stopped.status !== 0) throw Error('Could not stop the previous agent-device version.');
     fs.rmSync(daemonFile, { force: true });
@@ -255,14 +261,18 @@ async function install(name, version, entry) {
   }
   if (!daemon) {
     fs.rmSync(daemonFile, { force: true });
+    fs.mkdirSync(adbGuardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(adbGuardDir, 'adb'), adbWrapper, { mode: 0o700 });
     const env = { ...process.env, AGENT_DEVICE_STATE_DIR: state, AGENT_DEVICE_DAEMON_SERVER_MODE: 'http', AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: '0', AGENT_DEVICE_NO_UPDATE_NOTIFIER: '1' };
+    env.CANICODE_ADB_PATH = env.PATH;
+    env.PATH = adbGuardDir + ':' + env.PATH;
     delete env.AGENT_DEVICE_DAEMON_BASE_URL; delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN; delete env.AGENT_DEVICE_CONFIG;
     run(process.execPath, [agentEntry, 'devices', '--json'], { env });
     daemon = read(daemonFile);
   }
   if (!daemon || !await healthy(daemon.httpPort, '/health')) throw Error('agent-device daemon did not become ready in ' + state);
-  write(agentFile, { entryPath: agentEntry });
-  agentResult = { daemonPort: daemon.httpPort, token: daemon.token, entryPath: agentEntry };
+  write(agentFile, { entryPath: agentEntry, guardIdentity: guardIdentity(daemon) });
+  agentResult = { daemonPort: daemon.httpPort, token: daemon.token, entryPath: agentEntry, adbGuardDir };
   }
   const vendor = path.resolve(path.dirname(hubEntry), '../../vendor/serve-sim/dist');
   const optional = file => fs.existsSync(file) ? file : null;

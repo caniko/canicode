@@ -82,6 +82,7 @@ const Started = Schema.Struct({
   daemonPort: Schema.optionalKey(Schema.Int),
   token: Schema.optionalKey(Schema.String),
   entryPath: Schema.optionalKey(Schema.String),
+  adbGuardDir: Schema.optionalKey(Schema.String),
   helpers: Schema.Struct({
     serveSimAxSettings: Schema.NullOr(Schema.String),
     serveSimCli: Schema.NullOr(Schema.String),
@@ -497,6 +498,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               baseUrl: `http://127.0.0.1:${daemonPort}`,
               token: remote.token,
               entryPath: remote.entryPath,
+              adbGuardDir: remote.adbGuardDir ?? null,
             },
           }
         : {}),
