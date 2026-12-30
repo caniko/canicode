@@ -421,17 +421,37 @@ describe("device targeting across hosts", () => {
   const localOpen = { hostId: device.hostId, deviceId: device.id };
   const macOpen = { hostId: macIphone.hostId, deviceId: macIphone.id };
 
-  it.effect(
-    "guides a selected x86Sim session through coordinate input instead of stock iOS commands",
-    () =>
+  const simHost = { ...macHost, id: "x86sim:local", kind: "local" as const, label: "x86Sim" };
+  const sim = {
+    ...device,
+    hostId: simHost.id,
+    id: DeviceId.make("01234567-89ab-cdef-0123-456789abcdef"),
+  };
+  const simState = {
+    ...multiHostState,
+    hosts: [...multiHostState.hosts, simHost],
+    devices: [...multiHostState.devices, sim],
+    hostStatuses: { ...multiHostState.hostStatuses, [simHost.id]: { status: "ready" as const } },
+  };
+
+  it.effect.each(["selection", "listed id"])(
+    "opens x86Sim by %s with coordinate input instead of stock iOS commands",
+    (mode) =>
       run(
         [],
-        ({ call }) =>
+        ({ call, opened }) =>
           Effect.gen(function* () {
-            const result = yield* call("device_open", {
-              platform: "ios",
-              selection: { policy: "fragpipe" },
-            });
+            const list = yield* call("device_list", { hostId: simHost.id });
+            const { devices } = list.structuredContent as { devices: (typeof sim)[] };
+            const { hostId, id } = devices[0]!;
+            const result = yield* call(
+              "device_open",
+              mode === "selection"
+                ? { hostId, platform: "ios", selection: { policy: "fragpipe" } }
+                : { hostId, deviceId: id },
+            );
+            expect(opened).toEqual([]);
+            expect(result.structuredContent).toMatchObject({ device: { hostId, id } });
             expect(result.isError).toBe(false);
             const { quickStart } = result.structuredContent as { quickStart: string };
             expect(quickStart).toContain("'/device tools/agent-device' open <bundleId>");
@@ -441,10 +461,18 @@ describe("device targeting across hosts", () => {
             expect(quickStart).not.toMatch(/snapshot|press |fill |@e\d|XCTest/);
           }),
         {
-          openSelected: () => {
-            const id = DeviceId.make("01234567-89ab-cdef-0123-456789abcdef");
+          list: Effect.succeed(simState),
+          state: Effect.succeed(simState),
+          locateDevice: ({ hostId, deviceId }) =>
+            Effect.succeed(
+              hostId === sim.hostId && deviceId === sim.id ? Option.some(sim) : Option.none(),
+            ),
+          openSelected: ({ hostId, platform, selection }) => {
+            expect(hostId).toBe(sim.hostId);
+            expect(platform).toBe("ios");
+            if (mode === "listed id") expect(selection.simulator).toBe(sim.id);
             return Effect.succeed({
-              device: { ...device, id },
+              device: sim,
               agentDevice: {
                 command: "/device tools/agent-device",
                 targetArgs: [],
@@ -455,8 +483,8 @@ describe("device targeting across hosts", () => {
                 action: "use",
                 hostId: "atlas",
                 revision: 1,
-                deviceId: id,
-                resourceId: `x86sim:atlas:${id}`,
+                deviceId: sim.id,
+                resourceId: `x86sim:atlas:${sim.id}`,
                 bootTimeoutSeconds: 30,
               },
             });

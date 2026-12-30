@@ -332,6 +332,7 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
   platform: DevicePlatform,
   options: MobileDiscovery,
   probe?: string,
+  otherPhones?: ReadonlyMap<string, MobileRoute>,
 ) {
   const routes: MobileRoute[] = [];
   const listed = platform === "ios" || !probe ? yield* ready.devices.list : undefined;
@@ -384,10 +385,20 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
   const seen = new Set<number>();
   for (const line of adb.stdout.split(/\r?\n/)) {
     const [serial, state, ...fields] = line.trim().split(/\s+/);
-    if (!serial || line.startsWith("List of devices attached") || (probe && serial !== probe))
+    if (!serial || line.startsWith("List of devices attached") || workerSerial(host, serial))
       continue;
-    if (workerSerial(host, serial)) continue;
     const transportId = Number(fields.find((f) => f.startsWith("transport_id:"))?.slice(13));
+    if (probe && serial !== probe) {
+      // Reconcile global reservations without running shell commands on another
+      // phone. Only carry its verified identity while the same route is live.
+      const peer = otherPhones?.get(serial);
+      if (peer && state === "device" && peer.transportId === transportId) {
+        if (seen.has(transportId)) complete = false;
+        seen.add(transportId);
+        routes.push(peer);
+      }
+      continue;
+    }
     const route =
       state === "device" && !seen.has(transportId)
         ? yield* runningAndroid(ready.run, host, serial, transportId)

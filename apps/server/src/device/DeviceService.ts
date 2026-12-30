@@ -1532,6 +1532,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       meta.hostId !== owner ||
       meta.revision !== first.inventory.revision ||
       !selected ||
+      (selection.simulator !== undefined && selected.id !== selection.simulator) ||
       selected.resourceId !== resourceId ||
       selected.platform !== platform ||
       (meta.action === "boot") !== (selected.state === "stopped")
@@ -1574,11 +1575,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             return yield* mobileFailure("device_busy");
           if (!route || fresh.inventory.revision !== meta.revision)
             return yield* mobileFailure("device_disconnected");
-          const ids = new Set(
-            fresh.routes
-              .filter(({ row }) => row.resourceId === resourceId)
-              .map(({ row }) => row.id),
-          );
+          const ids = new Set<string>();
+          const otherPhones =
+            selected.kind === "physical" ? new Map<string, MobileRoute>() : undefined;
+          for (const candidate of fresh.routes) {
+            const { row } = candidate;
+            if (row.resourceId === resourceId) ids.add(row.id);
+            if (row.kind === "physical" && row.id !== selected.id)
+              otherPhones?.set(row.id, candidate);
+          }
           if (selected.provider === "avd") {
             ids.add(selected.avd);
             if (meta.action === "boot") yield* checkEmulatorBoot(owner, selected.id);
@@ -1644,7 +1649,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           const readRoute = Effect.fn("DeviceService.readRoute")(
             function* (id: string | undefined) {
               yield* checkHost;
-              const next = yield* discoverMobile(ready, owner, platform, mobile, id);
+              const next = yield* discoverMobile(ready, owner, platform, mobile, id, otherPhones);
               yield* checkHost;
               const matches = next.routes.filter(
                 ({ row }) =>

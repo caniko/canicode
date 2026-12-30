@@ -13,11 +13,15 @@ import {
   ThreadId,
   type DevicePlatform,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { makeAndroidShareReservations } from "./AndroidShareReservation.ts";
+import {
+  makeAndroidShareReservations,
+  type AndroidShareSnapshot,
+} from "./AndroidShareReservation.ts";
 import { bindAgentDeviceLauncher, pruneAgentDeviceLaunchers } from "./AgentDeviceShim.ts";
 import { makeFragpipe, makeWithHosts, type AgentDeviceLaunchers } from "./DeviceService.ts";
 import type { MobileRoute } from "./DeviceHubOperations.ts";
@@ -143,6 +147,8 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
     status: "device",
     locked: false,
     hardware: "USB42",
+    peer: "",
+    peerProbes: 0,
     hub: "ready",
     boots: 0,
     boot: Effect.void,
@@ -214,9 +220,18 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
             "List of devices attached\n" +
               (state.serial
                 ? `${state.serial} ${state.status} transport_id:${state.transport}\n`
-                : ""),
+                : "") +
+              state.peer,
           );
         if (args[2] === "emu") return ok(`${state.avd}\nOK\n`);
+        if (args[1] === "8" && state.peer) {
+          state.peerProbes++;
+          return ok(
+            args[3] === "dumpsys"
+              ? "isKeyguardShowing=false"
+              : "[ro.serialno]: [USB88]\n[ro.product.model]: [Pixel]\n[ro.product.cpu.abi]: [x86_64]",
+          );
+        }
         expect(args.slice(0, 3)).toEqual(["-t", String(state.transport), "shell"]);
         if (args[3] === "dumpsys") return ok(`isKeyguardShowing=${state.locked}`);
         return ok(
@@ -270,7 +285,7 @@ function fixture(...machines: ReturnType<typeof machine>[]) {
   };
   const shares = {
     registry: makeAndroidShareReservations(makeFragpipe(binary, proc.start).hold),
-    snapshot: (): [] | null => [],
+    snapshot: (): readonly AndroidShareSnapshot[] | null => [],
     revoked: () => revoked.signal,
   };
   const options = {
@@ -291,6 +306,50 @@ const request = (hostId = "atlas") => ({
   workspaceRoot: "/project",
   selection: { policy: "fragpipe" as const },
 });
+
+it.live("releases a failed x86Sim launcher before retrying the listed UDID", () =>
+  run(
+    Effect.gen(function* () {
+      const simulator = machine("x86sim:local", "ios");
+      simulator.state.serial = udid;
+      const f = fixture(simulator);
+      let fail = true;
+      const service = yield* makeWithHosts(
+        f.hosts,
+        undefined,
+        () => Effect.die("Simulator must not use stock daemon credentials"),
+        undefined,
+        {
+          ...f.launchers,
+          bind: (input) =>
+            fail
+              ? Effect.fail(
+                  new DeviceOperationError({
+                    operation: "mobile",
+                    reason: "request_failed",
+                    cause: "bind failed",
+                  }),
+                )
+              : f.launchers.bind(input),
+        },
+        { fragpipeBin: binary, start: f.start, runtimeBuild: "23A1" },
+      );
+      const input = {
+        ...request(simulator.host.id),
+        selection: { policy: "fragpipe" as const, simulator: udid },
+      };
+      expect(yield* service.openSelected(input).pipe(Effect.flip)).toMatchObject({
+        cause: "bind failed",
+      });
+      expect((yield* service.state).sessions).toEqual([]);
+      expect(f.held.size).toBe(0);
+      fail = false;
+      const opened = yield* service.openSelected(input);
+      expect(opened.device.id).toBe(udid);
+      expect(f.boundTargets.get(opened.agentDevice.session)).toEqual([]);
+    }),
+  ),
+);
 
 it.live.each(["folder reassignment", "host retry"])(
   "dispatches without a stock daemon and invalidates the simulator on %s",
@@ -674,6 +733,79 @@ it.live.each(["", "emulator-5554", "emulator-5558"])(
         expect(f.held.size).toBe(0);
       }),
     ),
+);
+
+it.live.each([
+  { event: "vanishes", changed: "" },
+  { event: "goes offline", changed: "USB88 offline transport_id:8\n" },
+  { event: "changes transport", changed: "USB88 device transport_id:9\n" },
+])("probes only the selected phone until a reserved peer $event", ({ changed }) =>
+  run(
+    Effect.gen(function* () {
+      const atlas = machine();
+      atlas.state.serial = "USB42";
+      atlas.state.peer = "USB88 device transport_id:8\n";
+      const f = fixture(atlas);
+      const policy = { enabled: true, peerId: "phone", phoneAddress: "10.0.0.8" };
+      const owner = { deviceId: policy.peerId, threadId: "share", reservationId: "held" };
+      const expiresAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 }));
+      const adbEndpoint = { host: "127.0.0.1", port: 12345, serial: "127.0.0.1:12345" };
+      const active = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<void>();
+      f.shares.snapshot = () => [{ ...policy, reservationId: owner.reservationId }];
+      const reservation = f.shares.registry.withReservation({
+        policy: { ...policy, projectRoot: "/project", sessionDurationSeconds: 120 },
+        session: {
+          deviceId: owner.deviceId,
+          peerIp: policy.phoneAddress,
+          proofKeyThumbprint: "proof",
+          expiresAt,
+          adbEndpoint,
+          readPhone: async () => ({
+            transport: "wifi",
+            serial: adbEndpoint.serial,
+            transportId: 1,
+            state: "device",
+            model: "Pixel",
+            properties: { transportId: 1, "ro.serialno": "USB88" },
+          }),
+        },
+        offer: { ...owner, claimExpiresAt: expiresAt },
+        target: { ...owner, projectRoot: "/project" },
+        revoked: f.revoked.signal,
+        claim: async () => ({ ...owner, expiresAt }),
+        use: async () => {
+          active.resolve();
+          await done.promise;
+        },
+        cleanup: async () => {
+          f.shares.snapshot = () => [];
+        },
+      });
+      try {
+        yield* Effect.promise(() => Promise.race([active.promise, reservation]));
+        const service = yield* f.make();
+        const opened = yield* service.openSelected(request());
+        expect(opened.device.id).toBe("USB42");
+        expect(f.held.size).toBe(2);
+        expect(f.inventories[0]?.devices[1]).toMatchObject({
+          busy: true,
+          blockers: ["android_share_reserved"],
+        });
+        // Only the two complete inventories may issue getprop and dumpsys on USB88.
+        expect(atlas.state.peerProbes).toBe(4);
+        atlas.state.peer = changed;
+        expect(yield* f.released).toBe(opened.selectionMeta!.resourceId);
+        expect(f.held.size).toBe(1);
+        expect(yield* service.checkDisconnect(threadId).pipe(Effect.flip)).toMatchObject({
+          mobile: disconnected,
+        });
+      } finally {
+        done.resolve();
+        yield* Effect.promise(() => reservation);
+      }
+    }),
+  ),
 );
 
 it.live(

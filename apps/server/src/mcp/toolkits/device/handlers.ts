@@ -4,6 +4,7 @@ import {
   type DeviceHostSummary,
   type DeviceId,
   type DevicePlatform,
+  type DeviceSelection,
   type DeviceServiceState,
   type DeviceSummary,
   DeviceToolUnavailableError,
@@ -17,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import { normalizeScreenshotPng } from "../../../device/ScreenshotNormalizer.ts";
+import { X86SimDeviceHost } from "../../../device/X86SimDeviceHost.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -281,6 +283,28 @@ const isToolFailure = Schema.is(DeviceToolUnavailableError);
 const toolError = (error: DeviceError | DeviceToolUnavailableError) =>
   error._tag === "DeviceOperationError" && isToolFailure(error.cause) ? error.cause : error;
 
+const openSelected = Effect.fn("handlers.openSelected")(function* (
+  threadId: ThreadId,
+  hostId: DeviceHostId,
+  platform: DevicePlatform | undefined,
+  selection: DeviceSelection,
+) {
+  const devices = yield* DeviceService.DeviceService;
+  const opened = yield* devices.openSelected({
+    threadId,
+    hostId,
+    platform,
+    selection,
+    workspaceRoot: yield* threadWorkspaceRoot(threadId),
+  });
+  return {
+    ...opened,
+    quickStart: opened.selectionMeta?.resourceId.startsWith("x86sim:")
+      ? x86SimQuickStart(opened.agentDevice.command)
+      : agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
+  };
+});
+
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
@@ -324,20 +348,12 @@ const handlers = {
             mobile: { code: "invalid_request", retryable: false, sessionEnded: false },
           });
         const hostId = yield* resolveHostId((yield* devices.state).hosts, input.hostId);
-        const threadId = scope.thread.threadId;
-        const opened = yield* devices.openSelected({
-          threadId,
-          hostId: hostId ?? LOCAL_DEVICE_HOST_ID,
-          platform: input.platform,
-          selection: input.selection,
-          workspaceRoot: yield* threadWorkspaceRoot(threadId),
-        });
-        return {
-          ...opened,
-          quickStart: opened.selectionMeta?.resourceId.startsWith("x86sim:")
-            ? x86SimQuickStart(opened.agentDevice.command)
-            : agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
-        };
+        return yield* openSelected(
+          scope.thread.threadId,
+          hostId ?? LOCAL_DEVICE_HOST_ID,
+          input.platform,
+          input.selection,
+        );
       }
       const state = yield* devices.list;
       if (state.hostStatus === "disabled") {
@@ -348,6 +364,14 @@ const handlers = {
       }
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
       const target = yield* pickDevice(state, { ...input, hostId });
+      // Listed x86Sim targets have no stock daemon. Pin the resolved UDID before
+      // opening so the adapter, launcher and lease share one cleanup path.
+      if (target.hostId === X86SimDeviceHost.id) {
+        return yield* openSelected(scope.thread.threadId, target.hostId, target.platform, {
+          policy: "fragpipe",
+          simulator: target.id,
+        });
+      }
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
         return yield* new DeviceToolUnavailableError({
