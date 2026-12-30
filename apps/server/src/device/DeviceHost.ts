@@ -8,10 +8,12 @@ import type {
   DevicePlatformAvailability,
   DeviceSummary,
 } from "@t3tools/contracts";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
+import { X86SimDeviceHost } from "./X86SimDeviceHost.ts";
 
 export class DeviceHostError extends Schema.TaggedError<DeviceHostError>()("DeviceHostError", {
   hostId: Schema.String,
@@ -106,6 +108,8 @@ export interface HubUpstream {
 
 /** Discovery and lifecycle for the devices a ready host can run. */
 export interface DeviceOperations {
+  /** Aborts when this host generation can no longer authorize device commands. */
+  readonly disconnected?: AbortSignal;
   readonly list: Effect.Effect<
     {
       readonly devices: ReadonlyArray<HostDevice>;
@@ -208,8 +212,75 @@ export class DeviceHost extends Context.Service<
       DeviceHostError | DeviceHostTimeoutError | AgentDeviceStartError | NodeRuntimeUnavailableError
     >;
     readonly current: Effect.Effect<DeviceHostReady | null>;
+    /** Drop a pinned upstream generation only on an explicit host retry. */
+    readonly resetForRetry?: Effect.Effect<void>;
     readonly stopAgent: Effect.Effect<void>;
     /** Stops helpers. Devices themselves keep running; the user owns those. */
     readonly stop: Effect.Effect<void>;
   }
 >()("t3/device/DeviceHost") {}
+
+/** Per-service registry. Neither settings reconciliation nor a running hub implies opt-in. */
+export const makeDeviceHostRegistry = Effect.fn("DeviceHost.makeDeviceHostRegistry")(function* (
+  local: DeviceHost["Service"],
+) {
+  const hosts = new Map<DeviceHostId, DeviceHost["Service"]>([[local.id, local]]);
+  const enabled = yield* Config.String("CANICODE_X86SIM_ENABLED").pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (enabled !== "1") return hosts;
+
+  const id = X86SimDeviceHost.id;
+  const label = "x86Sim";
+  const ios = { platform: "ios", available: true } as const;
+  let ready: (DeviceHostAgentReady & { devices: X86SimDeviceHost }) | null = null;
+  const stop = Effect.sync(() => {
+    ready?.devices.close();
+    ready = null;
+  });
+  yield* Effect.addFinalizer(() => stop);
+
+  // DeviceService serializes readiness and stop under the lifecycle lock. Keep the
+  // same inventory for discovery, the restricted agent adapter and proxy routing.
+  const ensure = Effect.fn("DeviceHost.x86SimReady")(function* () {
+    if (ready) return ready;
+    const devices = yield* X86SimDeviceHost.open({ enabled: true }).pipe(
+      Effect.mapError(
+        (error) =>
+          new DeviceHostError({ hostId: id, step: "connecting to x86Sim", cause: error.reason }),
+      ),
+    );
+    ready = {
+      devices,
+      upstream: devices.upstream,
+      hub: { origin: devices.origin },
+      nodePath: process.execPath,
+      agentDevice: null,
+      helpers: { serveSimAxSettings: null, serveSimCli: null },
+      run: () =>
+        Effect.succeed({ code: 126, stdout: "", stderr: "x86Sim does not allow host commands." }),
+    };
+    return ready;
+  });
+  hosts.set(id, {
+    id,
+    label,
+    summary: Effect.sync(() => ({
+      id,
+      label,
+      kind: "local" as const,
+      platforms: [ios],
+      hubInstalled: ready !== null,
+      agentDeviceInstalled: false,
+    })),
+    platformAvailability: (platform) =>
+      Effect.succeed(platform === "ios" ? ios : { platform, available: false }),
+    ensureReady: ensure,
+    ensureAgentReady: ensure,
+    current: Effect.sync(() => ready),
+    resetForRetry: stop,
+    stopAgent: Effect.void,
+    stop,
+  });
+  return hosts;
+});

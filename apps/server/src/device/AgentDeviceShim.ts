@@ -1,9 +1,26 @@
 // @effect-diagnostics globalJsonInEffect:off - JSON string literals embed paths safely into generated JavaScript.
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The private Unix socket or named pipe must forcibly close active CLI connections.
+import * as NodeHttp from "node:http";
+import type {
+  DeviceMobileCapability,
+  DeviceMobileError,
+  DeviceMobileLogs,
+  DeviceMobileStatus,
+  DevicePlatform,
+} from "@t3tools/contracts";
+import { DeviceToolUnavailableError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import { deviceSelectionInstructions } from "../mcp/toolkits/device/instructions.ts";
+import { AndroidDebugFileOp, type AndroidDebugMarker } from "./AndroidDebugFileOp.ts";
+import { normalizeScreenshotPng } from "./ScreenshotNormalizer.ts";
 
 const SHIM_DIR = "device/bin";
 const TARGETS_DIR = "device/targets";
@@ -11,6 +28,239 @@ const STALE_RUNTIME =
   "This agent-device command is out of date because T3 Code moved or updated its runtime. Call device_open again for a fresh one.";
 
 const quoteShell = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+interface SessionStatus extends DeviceMobileStatus {
+  readonly healthy: boolean;
+  readonly renderer: string | null;
+  readonly locked: boolean;
+  readonly launchedAtMs: number | null;
+}
+
+/** One device_open binding. Abort on disconnect; omit unsupported capabilities. */
+export interface SessionCommandBackend {
+  readonly signal: AbortSignal;
+  readonly platform: DevicePlatform;
+  /** Recheck this generation after parsing the request and before dispatch. */
+  validate?(): Promise<void>;
+  invalidate?(): void;
+  status?(): Promise<SessionStatus>;
+  logs?(launch: { launchId: string; pid: number; launchedAtMs: number }): Promise<{
+    complete: boolean;
+    lines: readonly { pid: number; timestampMs: number; text: string }[];
+  }>;
+  readonly debugMarker?: AndroidDebugMarker;
+  screenshot?(): Promise<Buffer>;
+  /** A restricted adapter owns all commands, including its own mobile launch history. */
+  execute?(argv: readonly string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+}
+
+const disconnected = {
+  code: "device_disconnected",
+  retryable: true,
+  sessionEnded: true,
+} satisfies DeviceMobileError;
+
+const isToolFailure = Schema.is(DeviceToolUnavailableError);
+class InvalidCommand extends Schema.TaggedError<InvalidCommand>()("InvalidCommand", {
+  message: Schema.String,
+}) {}
+const isInvalidCommand = Schema.is(InvalidCommand);
+
+function unsupported(capability: DeviceMobileCapability): never {
+  throw {
+    code: "unsupported_capability",
+    capability,
+    retryable: false,
+    sessionEnded: false,
+  } satisfies DeviceMobileError;
+}
+
+async function mobileCommand(
+  backend: SessionCommandBackend | undefined,
+  marker: AndroidDebugFileOp | undefined,
+  argv: readonly string[],
+) {
+  const [, command, flag, launchId, format] = argv;
+  if (command === "status" && argv.length === 3 && flag === "--json") {
+    if (!backend?.status) unsupported("mobile.status");
+    return backend.status();
+  }
+  if (
+    command === "logs" &&
+    flag === "--launch-id" &&
+    launchId &&
+    launchId === launchId.trim() &&
+    (argv.length === 4 || (argv.length === 5 && format === "--json"))
+  ) {
+    if (!backend?.status || !backend.logs) unsupported("mobile.logs");
+    const launch = await backend.status();
+    const { pid, launchedAtMs } = launch;
+    if (launch.launchId !== launchId || pid === null || launchedAtMs === null) {
+      throw new InvalidCommand({ message: "Unknown launch in this device session" });
+    }
+    backend.signal.throwIfAborted();
+    const { complete, lines } = await backend.logs({ launchId, pid, launchedAtMs });
+    const until = DateTime.nowUnsafe().epochMilliseconds;
+    return {
+      schema: 1,
+      launchId,
+      complete,
+      lines: lines
+        .filter(
+          (line) =>
+            line.pid === pid && line.timestampMs >= launchedAtMs && line.timestampMs <= until,
+        )
+        .map((line) => line.text),
+    } satisfies DeviceMobileLogs;
+  }
+  if (command === "debug-file") {
+    if (!backend?.status || !marker) unsupported("mobile.debug-file");
+    const { appId } = await backend.status();
+    backend.signal.throwIfAborted();
+    return marker.execute(appId, argv.slice(2));
+  }
+  throw new InvalidCommand({ message: "Invalid mobile command or arguments" });
+}
+
+// Keep callbacks, ownership and the PNG decoder in the server, not in generated JS.
+// Each launcher gets a private, non-reusable socket. Losing the server fails closed.
+const bindings = new Map<string, () => void>();
+
+async function bindSession(
+  socket: string,
+  cleanup: Effect.Effect<void>,
+  dir: string,
+  targetArgs: readonly string[],
+  backend?: SessionCommandBackend,
+) {
+  const pinned = new Set(targetArgs.filter((_, index) => index % 2 === 0));
+  const marker =
+    backend?.platform === "android" && backend.debugMarker
+      ? new AndroidDebugFileOp(backend.debugMarker)
+      : undefined;
+  const server = NodeHttp.createServer(async (req, res) => {
+    const json = (value: unknown) => res.end(JSON.stringify(value));
+    try {
+      if (req.method !== "POST") throw new InvalidCommand({ message: "Expected POST" });
+      const capture = req.url === "/png";
+      const limit = capture ? 32 * 1024 * 1024 : 128 * 1024;
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > limit) throw new InvalidCommand({ message: "Device request too large" });
+        chunks.push(chunk);
+      }
+      if (!server.listening || backend?.signal.aborted) return json({ error: disconnected });
+      const body = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
+      let png: Buffer;
+      if (capture) {
+        png = body;
+      } else {
+        const argv: unknown = JSON.parse(body.toString());
+        if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) {
+          throw new InvalidCommand({ message: "Expected device arguments" });
+        }
+        const name = boundCommand(argv, pinned);
+        if (backend?.validate && (name !== "mobile" || backend.execute)) {
+          await backend.validate();
+          if (!server.listening || backend.signal.aborted) return json({ error: disconnected });
+        }
+        if (name === "help" && argv[1] === "mobile" && !backend?.execute) {
+          return json({
+            output: { code: 0, stdout: deviceSelectionInstructions + "\n", stderr: "" },
+          });
+        }
+        if (name === "mobile" && !backend?.execute) {
+          return json({ result: await mobileCommand(backend, marker, argv) });
+        }
+        const screenshot =
+          name === "screenshot" && !argv.includes("--help") && !argv.includes("-h");
+        if (screenshot && backend?.screenshot) {
+          png = await backend.screenshot();
+        } else if (backend?.execute) {
+          if (screenshot)
+            throw new InvalidCommand({ message: "Adapter does not support screenshots" });
+          const output = await backend.execute(argv);
+          if (name === "close" && output.code === 0 && backend.invalidate) {
+            // The caller can disappear while close drains the console. A live
+            // response must flush first, but a destroyed one never emits finish.
+            if (res.destroyed) backend.invalidate();
+            else res.once("close", backend.invalidate);
+          }
+          return json({ output });
+        } else {
+          if (backend) {
+            // Hold the response open until the stock CLI exits. An abort closes
+            // this connection even if the command has already passed validation.
+            res.setHeader("x-device-stock", "1");
+            res.flushHeaders();
+            return;
+          }
+          return json({ stock: true });
+        }
+      }
+      const { png: normalized, ...dimensions } = await normalizeScreenshotPng(png);
+      // The stock CLI uploads its capture in a separate request. Recheck the
+      // generation after capture and normalization, before returning any pixels.
+      if (backend?.validate) await backend.validate();
+      if (!server.listening || backend?.signal.aborted) return json({ error: disconnected });
+      res.setHeader("x-dimensions", JSON.stringify(dimensions));
+      res.end(normalized);
+    } catch (cause) {
+      const error = isToolFailure(cause)
+        ? (cause.mobile ?? { code: "unsupported_capability", sessionEnded: false })
+        : cause;
+      if (error && typeof error === "object" && "code" in error && "sessionEnded" in error) {
+        if (error.sessionEnded === true) {
+          json({ error: disconnected });
+          backend?.invalidate?.();
+          stop();
+        } else {
+          const { code } = error;
+          json({
+            error: {
+              code,
+              sessionEnded: false,
+              retryable: "retryable" in error && error.retryable === true,
+              ...("capability" in error && { capability: error.capability }),
+            },
+          });
+        }
+        return;
+      }
+      // Transport failures can contain a complete run-as command; never echo them.
+      const message = isInvalidCommand(error) ? error.message : undefined;
+      json({
+        error: {
+          code: message ? "invalid_request" : "unavailable",
+          retryable: false,
+          sessionEnded: false,
+          message,
+        },
+      });
+    }
+  });
+  const stop = () => {
+    if (bindings.get(dir) !== stop) return;
+    bindings.delete(dir);
+    backend?.signal.removeEventListener("abort", stop);
+    server.close();
+    server.closeAllConnections();
+  };
+  server.once("close", () => Effect.runFork(cleanup));
+  const listening = Promise.withResolvers<void>();
+  server.once("error", listening.reject);
+  server.listen(socket, listening.resolve);
+  await listening.promise;
+  server.off("error", listening.reject);
+  server.unref();
+  bindings.get(dir)?.();
+  bindings.set(dir, stop);
+  if (backend?.signal.aborted) stop();
+  else backend?.signal.addEventListener("abort", stop, { once: true });
+  return { socket, stop };
+}
 
 /** agent-device 0.21.41's flags that take a value, so the launcher can find the command past them. */
 const VALUE_FLAGS: ReadonlyArray<string> = [
@@ -157,30 +407,134 @@ const VALUE_FLAGS: ReadonlyArray<string> = [
   "--wait",
 ];
 
+function boundCommand(argv: readonly string[], pinned: ReadonlySet<string>) {
+  for (const arg of argv) {
+    if (!arg.startsWith("-")) continue;
+    const option = arg.split("=", 1)[0]!;
+    const key = option.toLowerCase().replaceAll(/[-_]/g, "").replace(/^no/, "");
+    if (
+      pinned.has(option) ||
+      /^-[^-]*[sdup]/i.test(option) ||
+      option.startsWith("-H") ||
+      /^(?:host|phone|device(?!(?:orientation|baseline)$)|udid|serial|target(?!app$)|session|platform|daemon|config|remote|provider|lease|tenant|transport|simulator|emulator)/.test(
+        key,
+      ) ||
+      /^(?:android|ios|awsdevice|runtimefile|statedir|proxybaseurl|publicbaseurl|endpoint|connection|server|avd|model|pick$|os$|osversion|port$|physical|tablet|ipad|iphone)/.test(
+        key,
+      )
+    ) {
+      throw new InvalidCommand({ message: "Cannot override a bound device target or session" });
+    }
+  }
+  let index = 0;
+  for (; index < argv.length; index++) {
+    const arg = argv[index]!;
+    if (arg === "--") {
+      index++;
+      break;
+    }
+    if (!arg.startsWith("-")) break;
+    if (VALUE_FLAGS.includes(arg) && ++index === argv.length)
+      throw new InvalidCommand({ message: "Missing option value" });
+  }
+  const name = argv[index];
+  if (name === "mobile" && index !== 0)
+    throw new InvalidCommand({ message: "Start the command with mobile" });
+  if (
+    ["connect", "disconnect", "daemon", "auth", "device", "cdp"].includes(name ?? "") &&
+    !argv.includes("--help") &&
+    !argv.includes("-h")
+  ) {
+    throw new InvalidCommand({ message: "T3 Code manages this device connection" });
+  }
+  return name;
+}
+
 // Help gets no bound flags (agent-device reads --config even for help); only args before `--` are flags.
 // agent-device 0.21.31 refuses some bound flags per command; connect/disconnect/auth/daemon would
 // replace T3's connection; device status reads this machine's claims. It reports a sandboxed shell and a
 // dropped tunnel alike, so check first, at --daemon-base-url if given, as agent-device prefers it.
-const launcherSource = (node: string, entryPath: string, boundArgs: ReadonlyArray<string>) =>
+const launcherSource = (
+  node: string,
+  entryPath: string | undefined,
+  boundArgs: ReadonlyArray<string>,
+  socket?: string,
+) =>
   `import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { connect } from "node:net";
 const entry = ${JSON.stringify(entryPath)};
 const bound = ${JSON.stringify(boundArgs)};
+const socketPath = ${JSON.stringify(socket)};
+const disconnected = ${JSON.stringify(disconnected)};
+const session = new AbortController();
+let watch;
+const rpc = async (path, body) => {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const call = request({ socketPath, path, method: "POST", agent: false }, res => {
+    if (res.headers["x-device-stock"]) {
+      watch = res;
+      res.on("error", () => session.abort());
+      res.on("close", () => session.abort());
+      resolve({ stock: true });
+      return;
+    }
+    const chunks = [];
+    res.on("data", chunk => chunks.push(chunk));
+    res.on("error", reject);
+    res.on("end", () => {
+      const data = Buffer.concat(chunks);
+      const meta = res.headers["x-dimensions"];
+      resolve(meta ? { png: data, dimensions: JSON.parse(meta) } : JSON.parse(data));
+    });
+  });
+  call.on("error", reject);
+  call.end(body);
+  const reply = await promise.catch(() => ({ error: disconnected }));
+  if (reply.error) {
+    console.error(JSON.stringify(reply.error));
+    process.exitCode = 1;
+    return;
+  }
+  return reply;
+};
 const refused = new Map([["cdp", ["--platform", "--udid", "--config", "--session"]], ["connection", ["--platform", "--udid"]]]);
 const managed = ["connect", "disconnect", "auth", "daemon"];
 const args = process.argv.slice(2);
 const end = args.indexOf("--");
-const options = end < 0 ? args : args.slice(0, end);
+const options = end < 0 ? args.slice() : args.slice(0, end);
 const valued = new Set(${JSON.stringify(VALUE_FLAGS)});
-let name = "";
-for (let index = 0; index < args.length; index++) {
-  const arg = args[index];
-  if (arg === "--") { name = args[index + 1] ?? ""; break; }
-  if (!arg.startsWith("-")) { name = arg; break; }
-  if (!arg.includes("=") && valued.has(arg)) index++;
+let commandIndex = 0;
+for (; commandIndex < args.length; commandIndex++) {
+  const arg = args[commandIndex];
+  if (arg === "--") { commandIndex++; break; }
+  if (!arg.startsWith("-")) break;
+  if (!arg.includes("=") && valued.has(arg)) commandIndex++;
 }
+const name = args[commandIndex] ?? "";
 const informational = args.length === 0 || ["help", "--help", "-h", "--version", "version"].includes(args[0]) || options.includes("--help") || options.includes("-h");
+if (!entry && name === "install" && args.length === 2 && !args[1].startsWith("-")) {
+  args[1] = resolve(args[1]);
+}
+const reply = socketPath ? await rpc("/", JSON.stringify(args)) : { stock: true };
+if (!reply) process.exit(1);
+if (reply.result) {
+  console.log(JSON.stringify(reply.result));
+} else if (reply.output) {
+  process.stdout.write(reply.output.stdout);
+  process.stderr.write(reply.output.stderr);
+  process.exitCode = reply.output.code;
+} else {
+  try {
+    await runStock();
+  } finally {
+    watch?.destroy();
+  }
+}
+async function runStock() {
 if (!informational && managed.includes(name)) {
   console.error("T3 Code manages this command's connection to the device, so \`" + name + "\` is not available through it.");
   process.exit(1);
@@ -190,20 +544,20 @@ if (!informational && name === "device") {
   process.exit(1);
 }
 const skip = refused.get(name) ?? [];
-if (!informational) for (let index = 0; index + 1 < bound.length; index += 2) if (!skip.includes(bound[index]) && !options.some(arg => arg === bound[index] || arg.startsWith(bound[index] + "="))) options.push(bound[index], bound[index + 1]);
+if (!informational) for (let index = 0; index + 1 < bound.length; index += 2) if (!skip.includes(bound[index])) options.push(bound[index], bound[index + 1]);
 const command = end < 0 ? options : [...options, ...args.slice(end)];
 const hasValue = flag => { const index = options.indexOf(flag); return options.some(arg => arg.startsWith(flag + "=") && arg.length > flag.length + 1) || (index >= 0 && !!options[index + 1] && !options[index + 1].startsWith("--")); };
-if (!informational && !skip.includes("--session") && !(hasValue("--config") && hasValue("--session"))) {
-  console.error("Call device_open first and run the agent-device command it returns.");
+if (!reply.png && !informational && !skip.includes("--session") && !(hasValue("--config") && hasValue("--session"))) {
+  console.error("Call device_open first and run the agent-device command it returns. " + ${JSON.stringify(deviceSelectionInstructions)});
   process.exit(1);
 }
-if (!existsSync(entry)) {
+if (!reply.png && !existsSync(entry)) {
   console.error(${JSON.stringify(STALE_RUNTIME)});
   process.exit(1);
 }
 const valueOf = flag => { const inline = options.find(arg => arg.startsWith(flag + "=")); if (inline) return inline.slice(flag.length + 1); const index = options.indexOf(flag); return index >= 0 ? options[index + 1] : undefined; };
 const endpoint = () => { try { const url = new URL(valueOf("--daemon-base-url") ?? JSON.parse(readFileSync(valueOf("--config"), "utf8")).daemonBaseUrl); return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.port ? url : undefined; } catch { return undefined; } };
-const local = informational || refused.has(name) ? undefined : endpoint();
+const local = reply.png || informational || refused.has(name) ? undefined : endpoint();
 if (local) {
   const failure = await new Promise(resolve => {
     const socket = connect({ host: local.hostname.replace(/^\\[|\\]$/g, ""), port: Number(local.port) });
@@ -221,19 +575,82 @@ if (local) {
   }
 }
 const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-delete env.AGENT_DEVICE_DAEMON_BASE_URL;
-delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
-delete env.AGENT_DEVICE_CONFIG;
-const child = spawn(${JSON.stringify(node)}, [entry, ...command], { stdio: "inherit", env });
-child.on("error", error => { console.error(error.message); process.exitCode = 1; });
-child.on("exit", code => { process.exitCode = code ?? 1; });
+for (const key of Object.keys(env)) if (/^AGENT_DEVICE_/i.test(key)) delete env[key];
+const run = async (argv, stdio) => {
+  if (session.signal.aborted) {
+    console.error(JSON.stringify(disconnected));
+    return 1;
+  }
+  const child = spawn(${JSON.stringify(node)}, [entry, ...argv], { stdio, env });
+  const { promise, resolve } = Promise.withResolvers();
+  const abort = () => child.kill("SIGKILL");
+  session.signal.addEventListener("abort", abort, { once: true });
+  child.once("error", error => { console.error(error.message); resolve(1); });
+  child.once("exit", code => resolve(code ?? 1));
+  const code = await promise;
+  session.signal.removeEventListener("abort", abort);
+  if (!session.signal.aborted) return code;
+  console.error(JSON.stringify(disconnected));
+  return 1;
+};
+if (socketPath && name === "screenshot" && !informational) {
+  let path;
+  const flags = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (index === commandIndex || arg === "--" || arg === "--json") continue;
+    if (arg === "--annotate" || (reply.stock && arg === "--overlay-refs")) {
+      flags.push(arg);
+      continue;
+    }
+    if (reply.stock && (arg === "--pixel-density" || arg.startsWith("--pixel-density="))) {
+      const density = arg === "--pixel-density" ? args[++index] : arg.slice("--pixel-density=".length);
+      const value = Number(density);
+      if (!Number.isFinite(value) || value <= 0) {
+        console.error("Expected a positive --pixel-density value");
+        process.exit(1);
+      }
+      flags.push("--pixel-density", density);
+      continue;
+    }
+    const output = arg === "--out" ? args[++index] : arg.startsWith("--out=") ? arg.slice(6) : arg;
+    if (!output || output.startsWith("-") || path) {
+      console.error("Expected screenshot [path | --out path] [--json]");
+      process.exit(1);
+    }
+    path = output;
+  }
+  const destination = resolve(path ?? "screenshot-" + Date.now() + ".png");
+  let image = reply;
+  if (reply.stock) {
+    const dir = mkdtempSync(join(tmpdir(), "t3-capture-"));
+    try {
+      const raw = join(dir, "raw.png");
+      process.exitCode = await run(["screenshot", raw, ...flags, ...bound], ["inherit", "ignore", "inherit"]);
+      if (process.exitCode === 0) {
+        if (statSync(raw).size > 32 * 1024 * 1024) throw new Error("Screenshot exceeds 32 MiB");
+        image = await rpc("/png", readFileSync(raw));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  if (image?.png) {
+    writeFileSync(destination, image.png);
+    console.log(JSON.stringify({ path: destination, ...image.dimensions }));
+  }
+} else {
+  process.exitCode = await run(command, "inherit");
+}
+}
 `;
 
 /** Writes a launcher into `dir` and returns the executable agents run. */
 const writeLauncher = Effect.fn("AgentDeviceShim.writeLauncher")(function* (input: {
   readonly dir: string;
-  readonly entryPath: string;
+  readonly entryPath: string | undefined;
   readonly boundArgs: ReadonlyArray<string>;
+  readonly socket?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -241,7 +658,10 @@ const writeLauncher = Effect.fn("AgentDeviceShim.writeLauncher")(function* (inpu
   const node = yield* resolveNodeExecutable("Device automation");
   yield* fs.makeDirectory(input.dir, { recursive: true });
   const launcherPath = path.join(input.dir, "agent-device-launcher.mjs");
-  yield* fs.writeFileString(launcherPath, launcherSource(node, input.entryPath, input.boundArgs));
+  yield* fs.writeFileString(
+    launcherPath,
+    launcherSource(node, input.entryPath, input.boundArgs, input.socket),
+  );
   if (platform === "win32") {
     const script = `@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\nif not exist "${node}" (echo ${STALE_RUNTIME} 1>&2 & exit /b 1)\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${node}" "${launcherPath}" %*\r\n`;
     const scriptPath = path.join(input.dir, "agent-device.cmd");
@@ -271,17 +691,42 @@ export const ensureAgentDeviceShim = Effect.fn("AgentDeviceShim.ensure")(functio
  * agents pass none, and a shell that does not word-split a variable cannot mangle them.
  */
 export const bindAgentDeviceLauncher = Effect.fn("AgentDeviceShim.bind")(function* (input: {
-  readonly entryPath: string;
+  readonly entryPath: string | undefined;
   readonly stateDir: string;
   readonly session: string;
   readonly targetArgs: ReadonlyArray<string>;
+  readonly backend?: SessionCommandBackend;
 }) {
   const path = yield* Path.Path;
+  const dir = path.join(input.stateDir, TARGETS_DIR, input.session);
+  const platform = yield* HostProcess.Platform;
+  const fs = yield* FileSystem.FileSystem;
+  const root =
+    platform === "win32" ? undefined : yield* fs.makeTempDirectory({ prefix: "t3-device-" });
+  const socket = root
+    ? path.join(root, "rpc")
+    : `\\\\.\\pipe\\t3-device-${SecureRandom.uuidV4Unsafe()}`;
+  const cleanup = root ? fs.remove(root, { force: true }).pipe(Effect.ignore) : Effect.void;
+  const session = yield* Effect.tryPromise({
+    try: () => bindSession(socket, cleanup, dir, input.targetArgs, input.backend),
+    catch: (cause) =>
+      PlatformError.systemError({
+        module: "Socket",
+        method: "listen",
+        _tag: "Unknown",
+        pathOrDescriptor: socket,
+        cause,
+      }),
+  }).pipe(
+    Effect.onError(() => cleanup),
+    Effect.uninterruptible,
+  );
   return yield* writeLauncher({
-    dir: path.join(input.stateDir, TARGETS_DIR, input.session),
+    dir,
     entryPath: input.entryPath,
     boundArgs: input.targetArgs,
-  });
+    socket: session.socket,
+  }).pipe(Effect.onError(() => Effect.sync(session.stop)));
 });
 
 /** Removes the bound launchers of agent-device sessions not in `live`. */
@@ -295,7 +740,11 @@ export const pruneAgentDeviceLaunchers = Effect.fn("AgentDeviceShim.prune")(func
   const sessions = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
   yield* Effect.forEach(
     sessions.filter((session) => !input.live.has(session)),
-    (session) => fs.remove(path.join(dir, session), { recursive: true, force: true }),
+    (session) => {
+      const target = path.join(dir, session);
+      bindings.get(target)?.();
+      return fs.remove(target, { recursive: true, force: true });
+    },
     { discard: true },
   ).pipe(Effect.ignore);
 });

@@ -1,3 +1,4 @@
+import { readScreenshotFixture } from "../device/__fixtures__/screenshots.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -80,12 +81,7 @@ const state = {
   hubBasePath: "/api/device-hub",
   revision: 1,
 };
-const png = new Uint8Array(24);
-new DataView(png.buffer).setUint32(0, 0x89504e47);
-new DataView(png.buffer).setUint32(4, 0x0d0a1a0a);
-new DataView(png.buffer).setUint32(12, 0x49484452);
-new DataView(png.buffer).setUint32(16, 1206);
-new DataView(png.buffer).setUint32(20, 2622);
+const png = await readScreenshotFixture("high-dpi-portrait.png");
 
 const unused = Effect.die("not used");
 const readiness = {
@@ -128,6 +124,7 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
     }),
 
   sessionsForThread: (id) => Effect.succeed(id === threadId ? [openSession] : []),
+  checkDisconnect: () => Effect.void,
   agentClaims: () => Effect.succeed([]),
   locateSession: (input) =>
     Effect.succeed(
@@ -176,18 +173,8 @@ it.effect("registers the device tools and returns the screenshot as image conten
         agentDevice: { command: string; targetArgs: ReadonlyArray<string>; session: string };
         quickStart: string;
       };
-      // Callers that pass the target flags, like test-t3-mobile's pair-client.sh, keep working.
       expect(openedContent.agentDevice).toMatchObject({
-        targetArgs: [
-          "--platform",
-          "ios",
-          "--udid",
-          "SIM-UDID",
-          "--config",
-          "/host.json",
-          "--session",
-          "thread-device",
-        ],
+        targetArgs: [],
         session: "thread-device",
       });
       expect(openedContent.quickStart).toContain(
@@ -204,8 +191,12 @@ it.effect("registers the device tools and returns the screenshot as image conten
       expect(shot.isError).toBe(false);
       expect(shot.content.map((entry) => entry.type)).toEqual(["text", "image"]);
       expect(shot.structuredContent).toMatchObject({
-        screenshot: { mimeType: "image/png", width: 1206, height: 2622 },
+        screenshot: { mimeType: "image/png", width: 727, height: 1600 },
       });
+      const image = shot.content[1];
+      if (image?.type !== "image") throw new Error("Missing screenshot");
+      const bytes = Buffer.from(image.data);
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([727, 1600]);
 
       const foreign = yield* server
         .callTool({ name: "device_screenshot", arguments: { deviceId: "UDID-2" } })
@@ -355,6 +346,7 @@ describe("device targeting across hosts", () => {
           return session(input.hostId ?? "local", input.deviceId, input.platform);
         }),
       sessionsForThread: () => Effect.succeed(sessions),
+      checkDisconnect: () => Effect.void,
       agentClaims: () => Effect.succeed([]),
       locateDevice: (input) =>
         Effect.succeed(
@@ -428,6 +420,78 @@ describe("device targeting across hosts", () => {
 
   const localOpen = { hostId: device.hostId, deviceId: device.id };
   const macOpen = { hostId: macIphone.hostId, deviceId: macIphone.id };
+
+  const simHost = { ...macHost, id: "x86sim:local", kind: "local" as const, label: "x86Sim" };
+  const sim = {
+    ...device,
+    hostId: simHost.id,
+    id: DeviceId.make("01234567-89ab-cdef-0123-456789abcdef"),
+  };
+  const simState = {
+    ...multiHostState,
+    hosts: [...multiHostState.hosts, simHost],
+    devices: [...multiHostState.devices, sim],
+    hostStatuses: { ...multiHostState.hostStatuses, [simHost.id]: { status: "ready" as const } },
+  };
+
+  it.effect.each(["selection", "listed id"])(
+    "opens x86Sim by %s with coordinate input instead of stock iOS commands",
+    (mode) =>
+      run(
+        [],
+        ({ call, opened }) =>
+          Effect.gen(function* () {
+            const list = yield* call("device_list", { hostId: simHost.id });
+            const { devices } = list.structuredContent as { devices: (typeof sim)[] };
+            const { hostId, id } = devices[0]!;
+            const result = yield* call(
+              "device_open",
+              mode === "selection"
+                ? { hostId, platform: "ios", selection: { policy: "fragpipe" } }
+                : { hostId, deviceId: id },
+            );
+            expect(opened).toEqual([]);
+            expect(result.structuredContent).toMatchObject({ device: { hostId, id } });
+            expect(result.isError).toBe(false);
+            const { quickStart } = result.structuredContent as { quickStart: string };
+            expect(quickStart).toContain("'/device tools/agent-device' open <bundleId>");
+            expect(quickStart).toContain("tap X Y");
+            expect(quickStart).toContain("swipe X1 Y1 X2 Y2");
+            expect(quickStart).toContain('keyboard "text"');
+            expect(quickStart).not.toMatch(/snapshot|press |fill |@e\d|XCTest/);
+          }),
+        {
+          list: Effect.succeed(simState),
+          state: Effect.succeed(simState),
+          locateDevice: ({ hostId, deviceId }) =>
+            Effect.succeed(
+              hostId === sim.hostId && deviceId === sim.id ? Option.some(sim) : Option.none(),
+            ),
+          openSelected: ({ hostId, platform, selection }) => {
+            expect(hostId).toBe(sim.hostId);
+            expect(platform).toBe("ios");
+            if (mode === "listed id") expect(selection.simulator).toBe(sim.id);
+            return Effect.succeed({
+              device: sim,
+              agentDevice: {
+                command: "/device tools/agent-device",
+                targetArgs: [],
+                session: "sim",
+              },
+              selectionMeta: {
+                schema: 1,
+                action: "use",
+                hostId: "atlas",
+                revision: 1,
+                deviceId: sim.id,
+                resourceId: `x86sim:atlas:${sim.id}`,
+                bootTimeoutSeconds: 30,
+              },
+            });
+          },
+        },
+      ),
+  );
 
   it.effect.each([{ selection: "without a host filter", args: {}, open: [localOpen, macOpen] }])(
     "lists open devices for the current thread $selection",
@@ -566,6 +630,21 @@ describe("device targeting across hosts", () => {
         expect(byLabel.isError).toBe(false);
         expect(byLabel.structuredContent).toMatchObject({ device: { hostId: "mac-mini" } });
       }),
+    ),
+  );
+
+  it.effect("rejects a truncated screenshot without sending image content", () =>
+    run(
+      [session("mac-mini", "MAC-UDID", "ios")],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_screenshot", { deviceId: "MAC-UDID" });
+          expect(result.isError).toBe(true);
+          expect(result.content).toEqual([
+            { type: "text", text: "The device returned an invalid PNG screenshot." },
+          ]);
+        }),
+      { screenshot: () => Effect.succeed({ device, png: png.subarray(0, 33) }) },
     ),
   );
 

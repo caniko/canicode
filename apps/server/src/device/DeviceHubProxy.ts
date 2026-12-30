@@ -180,6 +180,14 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
         }),
   );
   const response = yield* httpClient.execute(upstreamRequest);
+  // An authenticated hub can echo its control token in an error body or redirect.
+  // Viewers need the status (notably 401/403), not the hub's diagnostics.
+  if (response.status >= 300 && extraHeaders.authorization !== undefined) {
+    return HttpServerResponse.empty({
+      status: response.status,
+      headers: { "cache-control": "no-store" },
+    });
+  }
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(response.headers)) {
     // A cookie from an upstream such as an Expo Simulators session's preview host would land on T3's origin.
@@ -210,6 +218,14 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   });
 });
 
+const awaitDisconnect = (signal: AbortSignal) =>
+  Effect.callback<void>((resume) => {
+    if (signal.aborted) return resume(Effect.void);
+    const onAbort = () => resume(Effect.void);
+    signal.addEventListener("abort", onAbort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", onAbort));
+  });
+
 const handler = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -236,7 +252,7 @@ const handler = Effect.gen(function* () {
     controlsDevice ? AuthOrchestrationOperateScope : AuthOrchestrationReadScope,
   );
   const sessions = yield* SessionStore.SessionStore;
-  const invalidated = sessions.awaitInvalidation(session.sessionId).pipe(
+  const sessionEnded = sessions.awaitInvalidation(session.sessionId).pipe(
     Effect.catchTags({
       SessionCredentialVerificationError: (error) =>
         failEnvironmentInternal("internal_error", error).pipe(Effect.ignore),
@@ -268,6 +284,11 @@ const handler = Effect.gen(function* () {
   if (routed === null) {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
+  const disconnected = ready.devices.disconnected;
+  if (disconnected?.aborted) return HttpServerResponse.empty({ status: 503 });
+  const invalidated = disconnected
+    ? Effect.raceFirst(sessionEnded, awaitDisconnect(disconnected))
+    : sessionEnded;
   const upstreamUrl = routed?.url ?? `${ready.hub.origin}${hubPath}${search}`;
   const upstreamHeaders =
     routed?.headers ??

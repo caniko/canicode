@@ -552,11 +552,83 @@ export const DeviceToolListResult = Schema.Struct({
 });
 export type DeviceToolListResult = typeof DeviceToolListResult.Type;
 
-export const DeviceToolOpenInput = Schema.Struct({
+const BootTimeoutSeconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3600 }));
+const SimulatorUdid = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
+);
+const isSimulatorUdid = Schema.is(SimulatorUdid);
+
+// Fragpipe leaves only RFC 3986 unreserved bytes literal. Reject alternate spellings of a lease.
+function isResourceComponent(value: string): boolean {
+  if (!value.includes("%")) return /^[A-Za-z0-9._~-]+$/.test(value);
+  try {
+    const raw = decodeURIComponent(value);
+    return (
+      raw.trim() === raw &&
+      encodeURIComponent(raw).replace(/[!'()*]/g, (char) =>
+        `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+      ) === value
+    );
+  } catch (error) {
+    if (error instanceof URIError) return false;
+    throw error;
+  }
+}
+
+/** Explicit overrides for mobile-target v1. Fragpipe resolves mobile.toml and platform defaults. */
+export const DeviceSelection = Schema.Struct({
+  policy: Schema.Literal("fragpipe"),
+  target: Schema.optional(Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"])),
+  transport: Schema.optional(Schema.Literals(["auto", "usb", "wifi", "emulator", "worker", "x86sim"])),
+  serial: Schema.optional(TrimmedNonEmptyString),
+  preferSerials: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(
+      Schema.makeFilter((serials) => new Set(serials).size === serials.length || "Duplicate serial."),
+    ),
+  ),
+  model: Schema.optional(TrimmedNonEmptyString),
+  avd: Schema.optional(TrimmedNonEmptyString),
+  simulator: Schema.optional(SimulatorUdid),
+  bootTimeoutSeconds: Schema.optional(BootTimeoutSeconds),
+});
+export type DeviceSelection = typeof DeviceSelection.Type;
+
+/** Successful mobile-target result, before boot. resourceId is the lease key, not an adb serial. */
+export const DeviceSelectionMeta = Schema.Struct({
+  schema: Schema.Literal(1),
+  action: Schema.Literals(["use", "boot"]),
+  hostId: ConfiguredDeviceHostId,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  deviceId: DeviceId,
+  resourceId: TrimmedNonEmptyString,
+  bootTimeoutSeconds: BootTimeoutSeconds,
+}).check(
+  Schema.makeFilter(({ action, hostId, resourceId }) => {
+    const [kind, owner, key, extra] = resourceId.split(":", 4);
+    if (!key || extra !== undefined) return false;
+    if (kind === "android") return owner === "hw" && action === "use" && isResourceComponent(key);
+    if (owner !== hostId) return false;
+    if (kind === "x86sim") return isSimulatorUdid(key);
+    return (kind === "avd" || kind === "worker") && isResourceComponent(key);
+  }),
+);
+export type DeviceSelectionMeta = typeof DeviceSelectionMeta.Type;
+
+export const DeviceMobileCapability = Schema.Literals([
+  "mobile.status",
+  "mobile.logs",
+  "mobile.debug-file",
+]);
+export type DeviceMobileCapability = typeof DeviceMobileCapability.Type;
+
+const DeviceToolOpenRequest = Schema.Struct({
   deviceId: Schema.optional(
     DeviceId.annotate({
-      description: "Device id from `device_list`. Default: the booted or last used device.",
+      description: "Device id from `device_list`. Without id or selection: booted or last used.",
     }),
+  ),
+  selection: Schema.optional(
+    DeviceSelection.annotate({ description: "Fragpipe policy instead of an explicit deviceId." }),
   ),
   platform: Schema.optional(
     DevicePlatform.annotate({
@@ -567,6 +639,15 @@ export const DeviceToolOpenInput = Schema.Struct({
     DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
   ),
 });
+
+export const DeviceToolOpenInput = DeviceToolOpenRequest.pipe(
+  Schema.refine(
+    (input): input is typeof DeviceToolOpenRequest.Type &
+      ({ readonly selection?: undefined } | { readonly deviceId?: undefined }) =>
+      input.deviceId === undefined || input.selection === undefined,
+    { message: "Choose either deviceId or selection." },
+  ),
+);
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 
 export const DeviceToolOpenResult = Schema.Struct({
@@ -577,8 +658,122 @@ export const DeviceToolOpenResult = Schema.Struct({
     session: Schema.String,
   }),
   quickStart: Schema.String,
-});
+  selectionMeta: Schema.optional(DeviceSelectionMeta),
+  /** Absent means no mobile extensions. Only Android sessions may advertise debug-file. */
+  capabilities: Schema.optional(Schema.Array(DeviceMobileCapability)),
+}).check(
+  Schema.makeFilter(
+    ({ device, capabilities }) =>
+      device.platform === "android" ||
+      !capabilities?.includes("mobile.debug-file") ||
+      "The debug marker is Android-only.",
+  ),
+  Schema.makeFilter(({ device, selectionMeta }) => {
+    if (!selectionMeta) return true;
+    if (selectionMeta.deviceId !== device.id) return "Selection does not match the opened device.";
+    const { resourceId } = selectionMeta;
+    if (device.platform === "ios") return !device.physical && resourceId.startsWith("x86sim:");
+    return device.physical
+      ? resourceId.startsWith("android:hw:")
+      : resourceId.startsWith("avd:") || resourceId.startsWith("worker:");
+  }),
+);
 export type DeviceToolOpenResult = typeof DeviceToolOpenResult.Type;
+
+/** Append argv to the returned agentDevice command and targetArgs, in the same session. */
+export const DeviceMobileCommand = Schema.Union([
+  Schema.Struct({
+    platform: DevicePlatform,
+    capability: Schema.Literal("mobile.status"),
+    argv: Schema.Tuple([Schema.Literal("mobile"), Schema.Literal("status"), Schema.Literal("--json")]),
+  }),
+  Schema.Struct({
+    platform: DevicePlatform,
+    capability: Schema.Literal("mobile.logs"),
+    argv: Schema.Tuple([
+      Schema.Literal("mobile"),
+      Schema.Literal("logs"),
+      Schema.Literal("--launch-id"),
+      TrimmedNonEmptyString,
+    ]),
+  }),
+  Schema.Struct({
+    platform: Schema.Literal("android"),
+    capability: Schema.Literal("mobile.debug-file"),
+    // Only the app's fixed diagnostic marker. Never accept arbitrary paths or contents.
+    argv: Schema.Tuple([
+      Schema.Literal("mobile"),
+      Schema.Literal("debug-file"),
+      Schema.Literals(["create", "remove"]),
+      Schema.Literal("--app-id"),
+      TrimmedNonEmptyString,
+    ]),
+  }),
+]);
+export type DeviceMobileCommand = typeof DeviceMobileCommand.Type;
+
+/** Status of the session's most recent app launch. Null identifiers mean no observed launch. */
+export const DeviceMobileStatus = Schema.Struct({
+  schema: Schema.Literal(1),
+  appId: Schema.NullOr(TrimmedNonEmptyString),
+  launchId: Schema.NullOr(TrimmedNonEmptyString),
+  pid: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  running: Schema.Boolean,
+  foreground: Schema.Boolean,
+});
+export type DeviceMobileStatus = typeof DeviceMobileStatus.Type;
+
+/** Only this session's requested launch, from launch through the read. */
+export const DeviceMobileLogs = Schema.Struct({
+  schema: Schema.Literal(1),
+  launchId: TrimmedNonEmptyString,
+  complete: Schema.Boolean,
+  lines: Schema.Array(Schema.String),
+});
+export type DeviceMobileLogs = typeof DeviceMobileLogs.Type;
+
+/** create reports present=true; remove reports present=false. */
+export const DeviceMobileDebugFile = Schema.Struct({
+  schema: Schema.Literal(1),
+  appId: TrimmedNonEmptyString,
+  present: Schema.Boolean,
+});
+export type DeviceMobileDebugFile = typeof DeviceMobileDebugFile.Type;
+
+/** A retryable disconnect requires a new device_open, never reuse the old session. */
+export const DeviceMobileError = Schema.Union([
+  Schema.Struct({
+    code: Schema.Literal("device_disconnected"),
+    retryable: Schema.Boolean,
+    sessionEnded: Schema.Literal(true),
+  }),
+  Schema.Struct({
+    code: Schema.Literal("unsupported_capability"),
+    capability: DeviceMobileCapability,
+    retryable: Schema.Literal(false),
+    sessionEnded: Schema.Literal(false),
+  }),
+  Schema.Struct({
+    code: Schema.Literals([
+      "device_locked",
+      "device_busy",
+      "target_not_found",
+      "ambiguous_target",
+      "identity_conflict",
+      "inventory_incomplete",
+      "unavailable",
+      "offline",
+      "unauthorized",
+      "invalid_request",
+      "invalid_config",
+      "invalid_schema",
+      "internal",
+    ]),
+    retryable: Schema.Boolean,
+    sessionEnded: Schema.Boolean,
+  }),
+]);
+export type DeviceMobileError = typeof DeviceMobileError.Type;
 
 export const DeviceToolTargetInput = Schema.Struct({
   deviceId: Schema.optional(
@@ -620,6 +815,8 @@ export class DeviceToolUnavailableError extends Schema.TaggedError<DeviceToolUna
   "DeviceToolUnavailableError",
   {
     reason: Schema.String,
+    /** Structured policy or session failure; keep the existing tag and readable reason. */
+    mobile: Schema.optional(DeviceMobileError),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

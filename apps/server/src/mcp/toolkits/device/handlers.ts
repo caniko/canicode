@@ -4,6 +4,7 @@ import {
   type DeviceHostSummary,
   type DeviceId,
   type DevicePlatform,
+  type DeviceSelection,
   type DeviceServiceState,
   type DeviceSummary,
   DeviceToolUnavailableError,
@@ -14,7 +15,10 @@ import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import { normalizeScreenshotPng } from "../../../device/ScreenshotNormalizer.ts";
+import { X86SimDeviceHost } from "../../../device/X86SimDeviceHost.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -29,6 +33,18 @@ function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
 
 const shellWord = (value: string) =>
   /^[a-zA-Z0-9_./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+function x86SimQuickStart(command: string): string {
+  const executable = shellWord(command);
+  return [
+    `Use ${executable} for this x86Sim session without target flags. Run ${executable} help for supported commands.`,
+    `List apps with ${executable} apps, then run ${executable} open <bundleId> before input.`,
+    "Use device_screenshot to look. Interact by coordinates, not accessibility references:",
+    `  ${executable} tap X Y`,
+    `  ${executable} swipe X1 Y1 X2 Y2 [duration]`,
+    `  ${executable} keyboard "text"`,
+  ].join("\n");
+}
 
 /** `targetArgs` are the flags the command still needs; a bound launcher needs none. */
 function agentDeviceQuickStart(
@@ -263,7 +279,31 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
   return holders;
 });
 
-const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
+const isToolFailure = Schema.is(DeviceToolUnavailableError);
+const toolError = (error: DeviceError | DeviceToolUnavailableError) =>
+  error._tag === "DeviceOperationError" && isToolFailure(error.cause) ? error.cause : error;
+
+const openSelected = Effect.fn("handlers.openSelected")(function* (
+  threadId: ThreadId,
+  hostId: DeviceHostId,
+  platform: DevicePlatform | undefined,
+  selection: DeviceSelection,
+) {
+  const devices = yield* DeviceService.DeviceService;
+  const opened = yield* devices.openSelected({
+    threadId,
+    hostId,
+    platform,
+    selection,
+    workspaceRoot: yield* threadWorkspaceRoot(threadId),
+  });
+  return {
+    ...opened,
+    quickStart: opened.selectionMeta?.resourceId.startsWith("x86sim:")
+      ? x86SimQuickStart(opened.agentDevice.command)
+      : agentDeviceQuickStart(opened.device, [], opened.agentDevice.command),
+  };
+});
 
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
@@ -301,6 +341,20 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
+      if (input.selection !== undefined) {
+        if (input.deviceId !== undefined)
+          return yield* new DeviceToolUnavailableError({
+            reason: "Choose either deviceId or selection.",
+            mobile: { code: "invalid_request", retryable: false, sessionEnded: false },
+          });
+        const hostId = yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+        return yield* openSelected(
+          scope.thread.threadId,
+          hostId ?? LOCAL_DEVICE_HOST_ID,
+          input.platform,
+          input.selection,
+        );
+      }
       const state = yield* devices.list;
       if (state.hostStatus === "disabled") {
         return yield* new DeviceToolUnavailableError({
@@ -310,6 +364,14 @@ const handlers = {
       }
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
       const target = yield* pickDevice(state, { ...input, hostId });
+      // Listed x86Sim targets have no stock daemon. Pin the resolved UDID before
+      // opening so the adapter, launcher and lease share one cleanup path.
+      if (target.hostId === X86SimDeviceHost.id) {
+        return yield* openSelected(scope.thread.threadId, target.hostId, target.platform, {
+          policy: "fragpipe",
+          simulator: target.id,
+        });
+      }
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
         return yield* new DeviceToolUnavailableError({
@@ -357,7 +419,7 @@ const handlers = {
       const command = launcher.value;
       return {
         device,
-        agentDevice: { command, targetArgs, session: agent.session },
+        agentDevice: { command, targetArgs: [], session: agent.session },
         quickStart: [
           ...(holders.length > 0
             ? [
@@ -400,6 +462,7 @@ const handlers = {
                 .locateSession({ threadId, deviceId: input.deviceId, hostId })
                 .pipe(mapLocateErrors),
             );
+      yield* devices.checkDisconnect(threadId, hostId, input.deviceId);
       if (!target) {
         return yield* new DeviceToolUnavailableError({
           reason:
@@ -409,12 +472,26 @@ const handlers = {
         });
       }
       const shot = yield* devices.screenshot(target);
+      const { png, width, height } = yield* Effect.tryPromise({
+        try: () =>
+          normalizeScreenshotPng(
+            Buffer.from(shot.png.buffer, shot.png.byteOffset, shot.png.byteLength),
+          ),
+        catch: (error) =>
+          new DeviceToolUnavailableError({
+            reason:
+              error instanceof Error && "code" in error && error.code === "PNG_TOO_LARGE"
+                ? "The device screenshot exceeds the PNG size limit."
+                : "The device returned an invalid PNG screenshot.",
+          }),
+      });
       return {
         device: shot.device,
         screenshot: {
           mimeType: "image/png" as const,
-          data: Buffer.from(shot.png).toString("base64"),
-          ...pngDimensions(shot.png),
+          data: png.toString("base64"),
+          width,
+          height,
         },
       };
     }).pipe(Effect.mapError(toolError)),
@@ -445,18 +522,6 @@ const handlers = {
     }).pipe(Effect.mapError(toolError)),
   ),
 } satisfies McpToolAccess.Handlers<typeof DeviceToolkit.tools>;
-
-function pngDimensions(png: Uint8Array): { width: number; height: number } {
-  if (png.length < 24) return { width: 0, height: 0 };
-  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-  const isPng =
-    view.getUint32(0) === 0x89504e47 &&
-    view.getUint32(4) === 0x0d0a1a0a &&
-    view.getUint32(12) === 0x49484452;
-  return isPng
-    ? { width: view.getUint32(16), height: view.getUint32(20) }
-    : { width: 0, height: 0 };
-}
 
 const { device_screenshot, ...standardHandlers } = handlers;
 

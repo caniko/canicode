@@ -2,6 +2,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import { readScreenshotFixture } from "../device/__fixtures__/screenshots.ts";
 import * as NodeFSP from "node:fs/promises";
 import {
   AssetAccessError,
@@ -52,12 +53,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const layerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-asset-access-test-",
 });
-const screenshotPng = new Uint8Array(24);
-screenshotPng.set([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
-]);
-new DataView(screenshotPng.buffer).setUint32(16, 390);
-new DataView(screenshotPng.buffer).setUint32(20, 844);
+const screenshotPng = await readScreenshotFixture("small-landscape.png");
 const screenshotItem = {
   id: TurnItemId.make("tool-screenshot"),
   type: "dynamic_tool" as const,
@@ -80,7 +76,7 @@ const screenshotItem = {
         source: {
           type: "base64",
           media_type: "image/png",
-          data: Buffer.from(screenshotPng).toString("base64"),
+          data: screenshotPng.toString("base64"),
         },
       },
     ],
@@ -181,13 +177,13 @@ describe("AssetAccess", () => {
         index: 0,
       };
       const result = yield* issueAssetUrl({ resource });
-      expect(result.imageDimensions).toEqual({ width: 390, height: 844 });
+      expect(result.imageDimensions).toEqual({ width: 800, height: 600 });
       const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const separator = suffix.indexOf("/");
       expect(yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1))).toEqual({
         kind: "bytes",
         mimeType: "image/png",
-        bytes: Buffer.from(screenshotPng),
+        bytes: screenshotPng,
       });
       const missing = yield* issueAssetUrl({ resource: { ...resource, index: 1 } }).pipe(
         Effect.flip,

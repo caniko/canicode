@@ -1,3 +1,4 @@
+import { readScreenshotFixture } from "./__fixtures__/screenshots.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -11,6 +12,7 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -42,24 +44,7 @@ import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarg
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
-const pngChunk = (type: string, length: number) => {
-  const chunk = new Uint8Array(12 + length);
-  new DataView(chunk.buffer).setUint32(0, length);
-  chunk.set(new TextEncoder().encode(type), 4);
-  return chunk;
-};
-const minimalPng = Uint8Array.from([
-  137,
-  80,
-  78,
-  71,
-  13,
-  10,
-  26,
-  10,
-  ...pngChunk("IHDR", 13),
-  ...pngChunk("IEND", 0),
-]);
+const screenshotPng = await readScreenshotFixture("small-landscape.png");
 
 // regression: #30629 hosts with only Platform-Tools listed no connected phones
 it.effect.each([{ emulatorTooling: false, adbFails: false }])(
@@ -161,7 +146,7 @@ const fixture = Effect.fn("fixture")(function* (
   const androidAvailable = yield* Ref.make(true);
   const iosAvailable = yield* Ref.make(true);
   const encoderResult = yield* Ref.make({ code: 0, stdout: " V....D libx264", stderr: "" });
-  const screenshotBody = yield* Ref.make(minimalPng);
+  const screenshotBody = yield* Ref.make(screenshotPng);
   const listing = { hangs: false, requested: yield* Deferred.make<void>() };
   let booted = false;
   let shutDown = false;
@@ -625,7 +610,7 @@ describe("device discovery after server restart", () => {
       expect((yield* service.state).devices).toEqual([]);
       const capture = yield* service.screenshot({ deviceId: DeviceId.make("Pixel_API_35") });
       expect(capture.device.id).toBe("Pixel_API_35");
-      expect(capture.png).toEqual(minimalPng);
+      expect(screenshotPng.equals(capture.png)).toBe(true);
       expect(requests.some((url) => url.endsWith("/api/devices"))).toBe(true);
     }),
   );
@@ -1166,8 +1151,9 @@ it.effect(
     }),
 );
 
-it.effect("reconciles SSH host settings without publishing no-op changes", () =>
+it.effect.each([undefined, "1"])("reconciles SSH settings with x86Sim flag %s", (flag) =>
   Effect.gen(function* () {
+    const builtins = flag ? [LOCAL_DEVICE_HOST_ID, "x86sim:local"] : [LOCAL_DEVICE_HOST_ID];
     const fs = yield* FileSystem.FileSystem;
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-reconcile-" });
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -1193,6 +1179,10 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
       stopAgent: Effect.void,
     };
     const service = yield* DeviceService.make.pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({ CANICODE_X86SIM_ENABLED: flag }),
+      ),
       Effect.provideService(DeviceHost.DeviceHost, localHost),
       Effect.provideService(ServerSettings.ServerSettingsService, {
         ...settings,
@@ -1253,6 +1243,8 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
     });
 
     const initial = yield* service.state;
+    expect(initial.hosts.map((entry) => entry.id)).toEqual(builtins);
+    expect(yield* service.currentReadiness("x86sim:local")).toBeNull();
     expect(yield* update([])).toEqual(initial);
 
     const host: SshDeviceHostConfig = {
@@ -1262,12 +1254,12 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
       target: "remote-fixture",
     };
     const added = yield* update([host]);
-    expect(added.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID, host.id]);
+    expect(added.hosts.map((entry) => entry.id)).toEqual([...builtins, host.id]);
     expect(yield* update([{ ...host }])).toEqual(added);
 
     yield* service.setHostStatus(host.id, { status: "failed", detail: "stale" });
     const removed = yield* update([]);
-    expect(removed.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
+    expect(removed.hosts.map((entry) => entry.id)).toEqual(builtins);
     expect(removed.hostStatuses[host.id]).toBeUndefined();
     expect(removedFiles).toHaveLength(1);
   }).pipe(
