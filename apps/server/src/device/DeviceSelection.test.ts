@@ -471,6 +471,72 @@ it.live.each(["explicit", "selected"])(
     ),
 );
 
+it.live("keeps the active screenshot target when an older session disconnects", () =>
+  run(
+    Effect.gen(function* () {
+      const nomad = machine("nomad");
+      nomad.state.serial = "emulator-5562";
+      const f = fixture(machine(), nomad);
+      const service = yield* f.make();
+      const old = yield* service.openSelected(request());
+      yield* service.openSelected(request("nomad"));
+      f.hosts.delete("atlas");
+      yield* service.refreshHosts;
+      yield* service.checkDisconnect(threadId);
+      yield* service.checkDisconnect(threadId, "nomad");
+      expect((yield* service.sessionsForThread(threadId)).at(-1)?.hostId).toBe("nomad");
+      expect(
+        yield* service.checkDisconnect(threadId, "atlas", old.device.id).pipe(Effect.flip),
+      ).toMatchObject({ mobile: disconnected });
+    }),
+  ),
+);
+
+it.live("keeps Android inventory valid across an interleaved local x86Sim open", () =>
+  run(
+    Effect.gen(function* () {
+      const simulator = machine("x86sim:local", "ios");
+      simulator.state.serial = udid;
+      const f = fixture(machine("local"), simulator);
+      const paused = Promise.withResolvers<NodeStream.Readable>();
+      const service = yield* makeWithHosts(
+        f.hosts,
+        undefined,
+        () => Effect.succeed("/config"),
+        undefined,
+        f.launchers,
+        {
+          fragpipeBin: binary,
+          runtimeBuild: "23A1",
+          start: (...args) => {
+            const child = f.start(...args);
+            if (args[1][0] === "mobile-lease" && args[1][3]?.startsWith("avd:"))
+              paused.resolve(child.stdout.pause());
+            return child;
+          },
+        },
+      );
+      const [android, ios] = yield* Effect.all(
+        [
+          service.openSelected(request("local")),
+          Effect.gen(function* () {
+            const receipt = yield* Effect.promise(() => paused.promise);
+            try {
+              return yield* service.openSelected(request("x86sim:local"));
+            } finally {
+              receipt.resume();
+            }
+          }),
+        ],
+        { concurrency: 2 },
+      );
+      expect(android.device.id).toBe("emulator-5562");
+      expect(ios.device.id).toBe(udid);
+      expect(f.held.size).toBe(2);
+    }),
+  ),
+);
+
 it.live("reports host removal instead of selecting the previous screenshot target", () =>
   run(
     Effect.gen(function* () {

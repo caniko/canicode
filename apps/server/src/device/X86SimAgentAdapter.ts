@@ -333,13 +333,23 @@ export class X86SimAgentAdapter {
   }
 
   async #command(...args: string[]) {
-    this.#session.signal.throwIfAborted();
-    const { stdout } = await exec("harbor-x86sim", [...this.#prefix, ...args], {
-      signal: this.#session.signal,
+    const { signal } = this.#session;
+    signal.throwIfAborted();
+    // execFile's signal option rejects before the child exits. Kill directly so
+    // the command stays pending until close and retirement retains the lease.
+    const command = exec("harbor-x86sim", [...this.#prefix, ...args], {
+      killSignal: "SIGKILL",
       timeout: 30_000,
       maxBuffer: 1024 * 1024,
     });
-    return { stdout };
+    const cancel = () => command.child.kill("SIGKILL");
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const { stdout } = await command;
+      return { stdout };
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
   }
 
   async #status(guest?: Guest): Promise<DeviceMobileStatus> {

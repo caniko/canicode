@@ -33,7 +33,7 @@ vi.mock("node:child_process", async (load) => {
       [NodeUtil.promisify.custom]: (
         file: string,
         args: string[],
-        options: { signal: AbortSignal },
+        options: NodeChildProcess.ExecFileOptions,
       ) => (file === "python3" ? exec(file, args, options) : harbor.exec(file, args, options)),
     }),
   };
@@ -226,8 +226,42 @@ describe("restricted session", () => {
     expect(harbor.exec).toHaveBeenCalledWith(
       "harbor-x86sim",
       [...prefix, ...args],
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      expect.anything(),
     );
+  });
+
+  it("keeps disconnect pending until a TERM-resistant Harbor command exits", async () => {
+    const real = await vi.importActual<typeof NodeChildProcess>("node:child_process");
+    const started = Promise.withResolvers<void>();
+    let processHandle: NodeChildProcess.ChildProcess | undefined;
+    let exited = false;
+    harbor.exec.mockImplementationOnce((_file, _args, options) => {
+      const pending = NodeUtil.promisify(real.execFile)(
+        process.execPath,
+        [
+          "-e",
+          'process.on("SIGTERM", () => {}); process.stdin.resume(); process.stdout.write("ready");',
+        ],
+        options,
+      );
+      processHandle = pending.child;
+      pending.child.stdout!.once("data", () => started.resolve());
+      pending.child.once("close", () => {
+        exited = true;
+      });
+      return pending;
+    });
+    const command = expect(adapter.run(["home"])).rejects.toMatchObject({
+      code: "device_disconnected",
+    });
+    try {
+      await started.promise;
+      await adapter.disconnect();
+      expect(exited).toBe(true);
+      await command;
+    } finally {
+      processHandle?.stdin?.end();
+    }
   });
 
   it("installs only a simulator directory with a real plist and bundle-local executable", async () => {

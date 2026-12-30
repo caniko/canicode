@@ -183,7 +183,10 @@ async function bindSession(
             throw new InvalidCommand({ message: "Adapter does not support screenshots" });
           const output = await backend.execute(argv);
           if (name === "close" && output.code === 0 && backend.invalidate) {
-            res.once("finish", backend.invalidate);
+            // The caller can disappear while close drains the console. A live
+            // response must flush first, but a destroyed one never emits finish.
+            if (res.destroyed) backend.invalidate();
+            else res.once("close", backend.invalidate);
           }
           return json({ output });
         } else {
@@ -198,6 +201,10 @@ async function bindSession(
         }
       }
       const { png: normalized, ...dimensions } = await normalizeScreenshotPng(png);
+      // The stock CLI uploads its capture in a separate request. Recheck the
+      // generation after capture and normalization, before returning any pixels.
+      if (backend?.validate) await backend.validate();
+      if (!server.listening || backend?.signal.aborted) return json({ error: disconnected });
       res.setHeader("x-dimensions", JSON.stringify(dimensions));
       res.end(normalized);
     } catch (cause) {

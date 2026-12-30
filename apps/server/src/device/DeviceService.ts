@@ -677,7 +677,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const serviceScope = yield* Effect.scope;
   const fragpipe = makeFragpipe(mobile.fragpipeBin ?? "", mobile.start);
   const bound = new Map<DeviceSession, MobileBinding>();
-  const disconnected = new Map<ThreadId, DeviceSession>();
+  // Preserve target order across unexpected losses until the next open. An
+  // unqualified screenshot must neither fall back nor lose a newer live target.
+  const targetsBeforeLoss = new Map<ThreadId, readonly DeviceSession[]>();
   const legacyResources = new WeakMap<DeviceSession, string>();
   const ended = new WeakSet<DeviceSession>();
   const pendingOpens = new Map<
@@ -790,8 +792,21 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const retired = state.sessions.filter((session) => !next.sessions.includes(session));
       const mobileRetired = retired.flatMap((session) => {
         const binding = bound.get(session);
+        const { threadId } = session;
+        const targets = targetsBeforeLoss.get(threadId);
+        if (intentional || !binding) {
+          if (targets)
+            targetsBeforeLoss.set(
+              threadId,
+              targets.filter((s) => s !== session),
+            );
+        } else if (!targets) {
+          targetsBeforeLoss.set(
+            threadId,
+            state.sessions.filter((s) => s.threadId === threadId),
+          );
+        }
         if (!binding) return [];
-        if (!intentional) disconnected.set(session.threadId, session);
         ended.add(session);
         binding.stop.abort(mobileFailure("device_disconnected").mobile);
         return [binding];
@@ -1413,7 +1428,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         }));
       }),
     );
-    disconnected.delete(input.threadId);
+    targetsBeforeLoss.delete(input.threadId);
     return session;
   });
 
@@ -1459,12 +1474,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       devices,
       routes.map((route) => route.transportId),
     ]);
-    const previous = revisions.get(hostId);
+    const inventoryKey = `${platform}:${hostId}`;
+    const previous = revisions.get(inventoryKey);
     const revision =
       previous?.fingerprint === fingerprint
         ? previous.revision
         : Math.max(yield* Clock.currentTimeMillis, (previous?.revision ?? 0) + 1);
-    revisions.set(hostId, { fingerprint, revision });
+    revisions.set(inventoryKey, { fingerprint, revision });
     const inventory: Inventory = { schema: 1, hostId, revision, complete, devices };
     return { inventory, routes };
   });
@@ -1718,7 +1734,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               if (signal.aborted) return yield* mobileFailure("device_disconnected");
               published = binding;
               bound.set(session, binding);
-              disconnected.delete(threadId);
+              targetsBeforeLoss.delete(threadId);
               yield* publish((s) => ({
                 ...s,
                 sessions: [...s.sessions, session],
@@ -2099,9 +2115,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ...DeviceService.of({
       openSelected,
       checkDisconnect: Effect.fn("DeviceService.checkDisconnect")(function* (thread, host, id) {
-        const ended = disconnected.get(thread);
-        if (ended && (!host || host === ended.hostId) && (!id || id === ended.deviceId))
-          return yield* mobileFailure("device_disconnected");
+        const target = targetsBeforeLoss
+          .get(thread)
+          ?.findLast(
+            (session) => (!host || host === session.hostId) && (!id || id === session.deviceId),
+          );
+        if (target && ended.has(target)) return yield* mobileFailure("device_disconnected");
       }),
       testHost,
       updateTool: Effect.fn("DeviceService.updateTool")(function (tool) {

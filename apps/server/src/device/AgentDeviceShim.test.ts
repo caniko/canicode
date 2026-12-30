@@ -214,6 +214,59 @@ describe("bound launcher", () => {
     }),
   );
 
+  it.live.each(["connected", "gone"])("retires a closed adapter when the CLI is %s", (caller) =>
+    Effect.gen(function* () {
+      const started = Promise.withResolvers<void>();
+      const drained = Promise.withResolvers<void>();
+      const retired = Promise.withResolvers<void>();
+      const cli = yield* bind("closing", {
+        ...backend,
+        async execute() {
+          started.resolve();
+          await drained.promise;
+          return { code: 0, stdout: "closed", stderr: "" };
+        },
+        invalidate() {
+          controller.abort();
+          retired.resolve();
+        },
+      });
+      yield* Effect.promise(async () => {
+        const closing = exec(cli, ["close"]);
+        await started.promise;
+        if (caller === "gone") {
+          closing.child.kill("SIGKILL");
+          await expect(closing).rejects.toMatchObject({ killed: true });
+        }
+        drained.resolve();
+        if (caller === "connected") expect((await closing).stdout).toBe("closed");
+        await retired.promise;
+        await expect(exec(cli, ["home"])).rejects.toMatchObject({
+          stderr: expect.stringContaining("device_disconnected"),
+        });
+      });
+    }),
+  );
+
+  it.live("discards a stock capture if the serial changes before upload", () =>
+    Effect.gen(function* () {
+      const cli = yield* bind("capture", {
+        ...backend,
+        async validate() {
+          if ((await NodeFSP.readdir(stateDir)).includes("capture.json")) controller.abort();
+        },
+      });
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(NodePath.join(stateDir, "screen.png"), screenshotPng(2, 2));
+        const out = NodePath.join(stateDir, "stale.png");
+        await expect(exec(cli, ["screenshot", out])).rejects.toMatchObject({
+          stderr: expect.stringContaining("device_disconnected"),
+        });
+        await expect(NodeFSP.stat(out)).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    }),
+  );
+
   it.live("retires the binding when a backend reports the session ended", () =>
     Effect.gen(function* () {
       const cli = yield* bind("ended", {
