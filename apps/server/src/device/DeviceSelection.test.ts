@@ -17,6 +17,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { expect, it } from "@effect/vitest";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
@@ -30,12 +31,13 @@ import {
   packagedFragpipe,
   type AgentDeviceLaunchers,
 } from "./DeviceService.ts";
-import type { MobileRoute } from "./DeviceHubOperations.ts";
+import { makeDeviceHubOperations, type MobileRoute } from "./DeviceHubOperations.ts";
 
 const binary = `/nix/store/${"a".repeat(32)}-fragpipe-1/bin/fragpipe`;
 const threadId = ThreadId.make("one");
 const second = ThreadId.make("two");
 const udid = "01234567-89ab-cdef-0123-456789abcdef";
+const managedAvd = "canix-pixel7-api35";
 const disconnected = { code: "device_disconnected", retryable: true, sessionEnded: true };
 const isOpenInput = Schema.is(DeviceToolOpenInput);
 const isOpenResult = Schema.is(DeviceToolOpenResult);
@@ -227,8 +229,8 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
         const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
         if (command === "hostname") return ok(state.owner);
         if (command === "sh") return ok("");
-        if (command === "avdmanager")
-          return ok("Name: Pixel\nDevice: Pixel\nTag/ABI: default/x86_64\n");
+        if (command === "node")
+          return ok(`Name: ${state.avd}\nDevice: Pixel\nTag/ABI: default/x86_64\n`);
         if (args[0] === "devices")
           return ok(
             "List of devices attached\n" +
@@ -272,7 +274,7 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
     stop: Effect.void,
     stopAgent: Effect.void,
   };
-  return { host, state };
+  return { host, state, ready };
 }
 
 function fixture(...machines: ReturnType<typeof machine>[]) {
@@ -752,6 +754,171 @@ it.live("does not serialize unrelated hosts behind a boot or alias equally named
       expect([...f.held.keys()]).toEqual(["avd:atlas:Pixel", "avd:nomad:Pixel"]);
       yield* service.close({ threadId, hostId: "atlas" });
       expect([...f.held.keys()]).toEqual(["avd:nomad:Pixel"]);
+    }),
+  ),
+);
+
+it.live.each([
+  "PATH",
+  "ANDROID_SDK_ROOT",
+  "ANDROID_HOME",
+  "legacy",
+  "adb",
+  "emulator",
+  "missing",
+  "failed",
+])("resolves stopped profiles on the device host: %s", (source) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "avd-lookup-" });
+    const sdk = `${cwd}/sdk with spaces`;
+    const bin = `${cwd}/bin`;
+    const env: NodeJS.ProcessEnv = { PATH: `.:${bin}` };
+    const executable = Effect.fnUntraced(function* (dir: string, name: string, body: string) {
+      yield* fs.makeDirectory(dir, { recursive: true });
+      yield* fs.writeFileString(`${dir}/${name}`, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    });
+    const profile = `[ "$*" = "list avd" ] || exit 1
+echo 'Name: ${managedAvd}
+Device: pixel_7 (Google)
+Based on: Android 15.0 Tag/ABI: default/x86_64'`;
+    yield* executable(cwd, "avdmanager", profile);
+    if (source === "adb" || source === "emulator") {
+      const dir = `${sdk}/${source === "adb" ? "platform-tools" : "emulator"}`;
+      yield* executable(dir, source, "exit 1");
+      yield* fs.makeDirectory(bin);
+      yield* fs.symlink(`${dir}/${source}`, `${bin}/${source}`);
+    } else if (source === "ANDROID_HOME") {
+      env.ANDROID_HOME = sdk;
+    } else {
+      env.ANDROID_SDK_ROOT = sdk;
+    }
+    if (source === "PATH" || source === "failed") {
+      yield* executable(bin, "avdmanager", source === "PATH" ? profile : `${profile}\nexit 1`);
+    }
+    if (source !== "missing") {
+      const tools =
+        source === "legacy"
+          ? "tools"
+          : source === "ANDROID_HOME"
+            ? "cmdline-tools/23.0"
+            : "cmdline-tools/latest";
+      yield* executable(
+        `${sdk}/${tools}/bin`,
+        "avdmanager",
+        source === "PATH" ? "exit 1" : profile,
+      );
+    }
+    const atlas = machine();
+    atlas.state.avd = managedAvd;
+    const original = atlas.ready.run;
+    atlas.ready.run = (command, args) =>
+      command !== atlas.ready.nodePath
+        ? original(command, args)
+        : Effect.sync(() => {
+            const result = NodeChildProcess.spawnSync(process.execPath, args, {
+              cwd,
+              env,
+              encoding: "utf8",
+            });
+            return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+          });
+    const f = fixture(atlas);
+    yield* run(
+      Effect.gen(function* () {
+        const service = yield* f.make();
+        if (source === "missing" || source === "failed") {
+          expect(yield* service.openSelected(request()).pipe(Effect.flip)).toMatchObject({
+            mobile: { code: "inventory_incomplete" },
+          });
+          expect(f.inventories[0]).toMatchObject({ complete: false, devices: [] });
+          expect(f.calls.some(([cmd]) => cmd === "mobile-lease")).toBe(false);
+          expect(atlas.state.boots).toBe(0);
+        } else {
+          yield* service.openSelected(request());
+          expect(f.inventories[0]).toMatchObject({
+            complete: true,
+            devices: [
+              { state: "stopped", avd: managedAvd, model: "pixel_7 (Google)", abi: "x86_64" },
+            ],
+          });
+          yield* service.close({ threadId });
+        }
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before leasing", (port) =>
+  run(
+    Effect.gen(function* () {
+      const nomad = machine("ssh-alias");
+      const { state, ready } = nomad;
+      state.owner = "nomad";
+      state.avd = managedAvd;
+      state.peer = "emulator-5554 device transport_id:8\nemulator-5558 device transport_id:9\n";
+      const f = fixture(nomad);
+      const original = ready.run;
+      const key = `avd:nomad:${managedAvd}`;
+      ready.run = (command, args) => {
+        const ok = (stdout: string) => Effect.succeed({ code: 0, stdout, stderr: "" });
+        if (command === "systemctl") {
+          if (args[1] === "show") {
+            const exe = "/nix/store/android-sdk/emulator/emulator";
+            return ok(
+              `{ path=${exe} ; argv[]=${exe} -avd ${managedAvd} -port ${port} -no-window -no-audio -no-boot-anim ; ignore_errors=no ; }\n`,
+            );
+          }
+          expect(args).toEqual(["--user", "start", "mobile-emulator.service"]);
+          expect(f.held.has(key)).toBe(true);
+          state.boots++;
+          state.serial = `emulator-${port}`;
+          return ok("");
+        }
+        if (command === "adb" && args[0] === "-s") {
+          expect(args[1]).toBe("emulator-5560");
+          if (args[2] === "wait-for-device") return ok("");
+          if (args.includes("sys.boot_completed")) return ok("1");
+        }
+        return original(command, args);
+      };
+      const ops = makeDeviceHubOperations({
+        hostId: nomad.host.id,
+        origin: ready.hub.origin,
+        platformAvailable: () => Effect.succeed(true),
+        run: ready.run,
+        http: HttpClient.make((req) => {
+          expect(req.url).toBe(`${ready.hub.origin}/vendor/serve-emu/health?device=emulator-5560`);
+          return Effect.succeed(HttpClientResponse.fromWeb(req, Response.json({ ok: true })));
+        }),
+      });
+      Object.assign(ready.devices, { boot: ops.boot });
+      const service = yield* f.make();
+      const open = service.openSelected(request(nomad.host.id));
+      if (port === 5560) {
+        const result = yield* open;
+        expect(result.device.id).toBe("emulator-5560");
+        expect(f.boundTargets.get(result.agentDevice.session)).toContain("emulator-5560");
+        expect(state.boots).toBe(1);
+        yield* service.close({ threadId });
+        expect(f.events.at(-1)).toBe(`release:${key}`);
+      } else {
+        expect(yield* open.pipe(Effect.flip)).toMatchObject({ mobile: { code: "unavailable" } });
+        expect(f.calls.some(([cmd]) => cmd === "mobile-lease")).toBe(false);
+        expect(state.boots).toBe(0);
+      }
+      expect(f.inventories[0]).toMatchObject({
+        hostId: "nomad",
+        complete: true,
+        devices: [
+          {
+            avd: managedAvd,
+            state: "stopped",
+            blockers: port === 5560 ? [] : ["worker_port_reserved"],
+          },
+        ],
+      });
+      expect(state.peerProbes).toBe(0);
     }),
   ),
 );
