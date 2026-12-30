@@ -251,12 +251,23 @@ type StartFragpipe = (
 ) => NodeChildProcess.ChildProcess &
   Pick<NodeChildProcess.ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr">;
 
-/** Server packaging supplies the immutable executable. Only mobile-target reads
- * the thread's mobile.toml; neither process searches that workspace for tools. */
+const fragpipePath =
+  /^\/nix\/store\/[0-9abcdfghijklmnpqrsvwxyz]{32}-fragpipe(?:-[\w.+-]+)?\/bin\/fragpipe$/;
+
+/** Resolve the server's package once, before any thread supplies a working directory. */
+export const packagedFragpipe = Effect.gen(function* () {
+  if ((yield* HostProcess.Platform) !== "linux") return undefined;
+  const binary = (yield* HostProcess.Environment).CANICODE_FRAGPIPE_BIN;
+  if (!binary || !fragpipePath.test(binary)) return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  if ((yield* fs.realPath(binary)) !== binary) return undefined;
+  const info = yield* fs.stat(binary);
+  return info.type === "File" && (info.mode & 0o111) !== 0 ? binary : undefined;
+}).pipe(Effect.orElseSucceed(() => undefined));
+
 export function makeFragpipe(binary: string, start: StartFragpipe = NodeChildProcess.spawn) {
   const run = async (args: string[], cwd: string, inventory?: Inventory, resourceId?: string) => {
-    if (!/^\/nix\/store\/[a-z0-9]{32}-fragpipe[^/]*\/bin\/fragpipe$/.test(binary))
-      throw mobileFailure("unavailable");
+    if (!fragpipePath.test(binary)) throw mobileFailure("unavailable");
     const child = start(binary, args, { cwd });
     const receipt = Promise.withResolvers<unknown>();
     const closed = Promise.withResolvers<void>();
@@ -2306,9 +2317,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   return service;
 });
 
-// The server owns the executable. A thread workspace supplies only mobile.toml.
-const packagedFragpipe = "/nix/store/9kz9d8rbsnv88wd4c1j713gk9pc6cf02-fragpipe-0.1.0/bin/fragpipe";
-
 /** @public */
 export const make = Effect.gen(function* () {
   const localHost = yield* DeviceHost.DeviceHost;
@@ -2515,10 +2523,7 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       ),
       ...Option.getOrUndefined(yield* Effect.serviceOption(MobileDevicePolicy)),
-      fragpipeBin:
-        (yield* HostProcess.Platform) === "linux" && (yield* fs.exists(packagedFragpipe))
-          ? packagedFragpipe
-          : undefined,
+      fragpipeBin: yield* packagedFragpipe,
     },
   );
   const hostContext =

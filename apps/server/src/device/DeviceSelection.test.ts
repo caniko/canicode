@@ -13,6 +13,7 @@ import {
   ThreadId,
   type DevicePlatform,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -23,7 +24,12 @@ import {
   type AndroidShareSnapshot,
 } from "./AndroidShareReservation.ts";
 import { bindAgentDeviceLauncher, pruneAgentDeviceLaunchers } from "./AgentDeviceShim.ts";
-import { makeFragpipe, makeWithHosts, type AgentDeviceLaunchers } from "./DeviceService.ts";
+import {
+  makeFragpipe,
+  makeWithHosts,
+  packagedFragpipe,
+  type AgentDeviceLaunchers,
+} from "./DeviceService.ts";
 import type { MobileRoute } from "./DeviceHubOperations.ts";
 
 const binary = `/nix/store/${"a".repeat(32)}-fragpipe-1/bin/fragpipe`;
@@ -1012,6 +1018,36 @@ it("reaps a lease that acknowledges a different holder PID", async () => {
   });
   expect(f.held.size).toBe(0);
 });
+
+it.live("binds only the canonical executable selected by the Linux server package", () =>
+  Effect.gen(function* () {
+    const resolve = (
+      path: string | undefined,
+      platform: NodeJS.Platform = "linux",
+      realPath = path,
+      mode = 0o555,
+    ) =>
+      packagedFragpipe.pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(HostProcess.Environment, { CANICODE_FRAGPIPE_BIN: path }),
+        Effect.provide(
+          FileSystem.layerNoop({
+            realPath: (candidate) => Effect.succeed(realPath ?? candidate),
+            stat: () => Effect.succeed({ type: "File", mode } as FileSystem.File.Info),
+          }),
+        ),
+      );
+    const rebuilt = `/nix/store/${"z".repeat(32)}-fragpipe-0.1.0/bin/fragpipe`;
+    expect(yield* resolve(binary)).toBe(binary);
+    expect(yield* resolve(rebuilt)).toBe(rebuilt);
+    expect(yield* resolve(binary, "darwin")).toBeUndefined();
+    expect(yield* resolve(binary, "linux", "/project/fragpipe")).toBeUndefined();
+    expect(yield* resolve(binary, "linux", binary, 0o444)).toBeUndefined();
+    for (const path of [undefined, "fragpipe", "/project/fragpipe", binary.replace("-1", "fake")]) {
+      expect(yield* resolve(path)).toBeUndefined();
+    }
+  }),
+);
 
 it("rejects mixed selectors and never executes a workspace binary", async () => {
   expect(isOpenInput({ ...request(), deviceId: "Pixel" })).toBe(false);

@@ -112,7 +112,7 @@
     APP_VERSION = version;
   };
   webBuild = ''pnpm exec vp run --filter './apps/web' build'';
-  canicode-server =
+  mkServer = {fragpipe ? null}:
     if !(serverManifest.bin ? canicode)
     then unavailable "canicode-server" "canicode" "apps/server/package.json must expose the canicode executable"
     else
@@ -138,6 +138,7 @@
               --add-flags "$out/libexec/canicode/${serverManifest.bin.canicode}" \
               --prefix PATH : ${lib.makeBinPath [pkgs.git nodejs]} ${xdgWrapperArgs} \
               --suffix PATH : ${lib.makeBinPath [pkgs.curl pkgs.openssh]} \
+              ${lib.optionalString (isLinux && fragpipe != null) "--set CANICODE_FRAGPIPE_BIN ${lib.getExe' fragpipe "fragpipe"}"} \
               ${lib.optionalString hasNative "--set-default CANICODE_NATIVE_BIN ${lib.getExe canicode-native}"} --set-default DO_NOT_TRACK 1
             ln -s canicode "$out/bin/c2"
             runHook postInstall
@@ -145,6 +146,7 @@
           meta.mainProgram = "canicode";
           meta.platforms = [system];
         });
+  canicode-server = lib.makeOverridable mkServer {};
   # The npm launcher downloads a release; Nix installs the corresponding runtime directly.
   canicode-cli = pkgs.symlinkJoin {
     name = "canicode-cli-${version}";
