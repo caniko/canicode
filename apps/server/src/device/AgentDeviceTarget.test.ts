@@ -122,30 +122,20 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
         "-i",
         ...target,
       ]);
-      // A flag the agent passes itself wins over the bound one.
-      expect(yield* Effect.promise(() => launch(bound, ["open", "--session", "mine"]))).toEqual([
-        "open",
-        "--session",
-        "mine",
-        "--platform",
-        "ios",
-        "--udid",
-        "UDID-1",
-        "--config",
-        "/h.json",
-      ]);
-      expect(yield* Effect.promise(() => launch(bound, ["snapshot", "--session=mine"]))).toEqual([
-        "snapshot",
-        "--session=mine",
-        "--platform",
-        "ios",
-        "--udid",
-        "UDID-1",
-        "--config",
-        "/h.json",
-      ]);
-      // After `--` everything is text: no help, no overrides, and bound flags go before it.
-      for (const text of [["--help"], ["literal text", "--session", "mine"]]) {
+      for (const args of [
+        ["open", "--session", "mine"],
+        ["snapshot", "--session=mine"],
+        ["fill", "@e5", "--", "literal text", "--session", "mine"],
+      ]) {
+        yield* Effect.promise(() =>
+          expect(launch(bound, args)).rejects.toMatchObject({
+            code: 1,
+            stderr: expect.stringContaining("Cannot override a bound device target or session"),
+          }),
+        );
+      }
+      // Literal help after `--` must not bypass the binding.
+      for (const text of [["--help"], ["literal text", "mine"]]) {
         expect(yield* Effect.promise(() => launch(bound, ["fill", "@e5", "--", ...text]))).toEqual([
           "fill",
           "@e5",

@@ -52,6 +52,7 @@ import {
 } from "./DeviceToolchain.ts";
 import {
   agentDeviceCloseOutcome,
+  androidSessionBackend,
   bindAgentDeviceLauncher,
   ensureAgentDeviceShim,
   pruneAgentDeviceLaunchers,
@@ -270,33 +271,49 @@ export function makeFragpipe(binary: string, start: StartFragpipe = NodeChildPro
     if (!fragpipePath.test(binary)) throw mobileFailure("unavailable");
     const child = start(binary, args, { cwd });
     const receipt = Promise.withResolvers<unknown>();
-    const closed = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<boolean>();
     const lost = new AbortController();
     let response: unknown;
     let buffer = "";
     let releasing = false;
+    let failed = false;
     const fail = (code: PolicyCode = "unavailable") => {
       if (releasing) return;
       lost.abort(mobileFailure("device_disconnected").mobile);
       receipt.reject(mobileFailure(code));
     };
     const cancelDeadline = deviceDeadline(10000, () => fail());
-    const release = async () => {
+    const stop = async () => {
       if (releasing) return closed.promise;
       releasing = true;
       child.stdin.end();
-      const cancelKill = deviceDeadline(1000, () => child.kill("SIGKILL"));
-      await closed.promise;
+      const cancelKill = deviceDeadline(1000, () => {
+        failed = true;
+        child.kill("SIGKILL");
+        closed.resolve(false);
+      });
+      const confirmed = await closed.promise;
       cancelKill();
+      return confirmed;
     };
-    const lease: MobileLease = { resourceId: resourceId ?? "", lost: lost.signal, release };
+    const lease: MobileLease = {
+      resourceId: resourceId ?? "",
+      lost: lost.signal,
+      async release() {
+        if (!(await stop())) throw mobileFailure("device_disconnected");
+      },
+    };
     child.stderr.resume();
-    child.on("error", () => fail());
-    child.stdin.on("error", () => fail());
-    child.stdout.on("error", () => fail());
+    const ioFailed = () => {
+      failed = true;
+      fail();
+    };
+    child.on("error", ioFailed);
+    child.stdin.on("error", ioFailed);
+    child.stdout.on("error", ioFailed);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
-      if (response !== undefined || buffer.length + chunk.length > 16384) return fail();
+      if (response !== undefined || buffer.length + chunk.length > 16384) return ioFailed();
       buffer += chunk;
       if (!buffer.includes("\n")) return;
       if (buffer.indexOf("\n") !== buffer.length - 1) return fail();
@@ -344,7 +361,9 @@ export function makeFragpipe(binary: string, start: StartFragpipe = NodeChildPro
       });
     }
     child.once("close", (code) => {
-      closed.resolve();
+      closed.resolve(
+        releasing && !failed && !lost.signal.aborted && child.stdin.writableFinished && code === 0,
+      );
       if (resourceId) return fail();
       if (policyError(response) && Object.keys(response).length === 3) return fail(response.code);
       if (code !== 0 || !isDecision(response) || Object.keys(response).length !== 7) return fail();
@@ -356,7 +375,7 @@ export function makeFragpipe(binary: string, start: StartFragpipe = NodeChildPro
       if (lost.signal.aborted) throw mobileFailure("unavailable");
       return value;
     } catch (error) {
-      await release();
+      await stop();
       throw error;
     } finally {
       cancelDeadline();
@@ -409,6 +428,7 @@ interface MobileOptions extends MobileDiscovery {
 
 interface MobileBinding {
   readonly session: DeviceSession;
+  readonly route: MobileRoute;
   readonly name: string;
   readonly ready: DeviceAgentReadiness;
   readonly lease: MobileLease;
@@ -416,7 +436,7 @@ interface MobileBinding {
   readonly stop: AbortController;
   readonly signal: AbortSignal;
   readonly claim: symbol;
-  readonly drained: PromiseWithResolvers<void>;
+  readonly drained: PromiseWithResolvers<boolean>;
   readonly pending: Set<Promise<void>>;
   readonly validate: Effect.Effect<MobileRoute, DeviceToolUnavailableError>;
   readonly adapter: X86SimAgentAdapter | undefined;
@@ -463,22 +483,44 @@ function sessionBackend(binding: MobileBinding): SessionCommandBackend {
       },
     };
   }
+  const { route, ready, pending } = binding;
+  const transport = route.transportId;
+  if (session.platform !== "android" || typeof transport !== "number") throw interrupted();
   return {
     ...common,
-    async status() {
-      const live = await check();
-      return {
-        schema: 1,
-        healthy: true,
-        locked: live.row.locked,
-        renderer: null,
-        appId: null,
-        launchId: null,
-        launchedAtMs: null,
-        pid: null,
-        running: false,
-        foreground: false,
-      };
+    pending,
+    ...androidSessionBackend({
+      serial: session.deviceId,
+      sessionId: binding.name,
+      hostId: session.hostId,
+      signal,
+      leaseHeld: () => !binding.authority.aborted,
+      async runAdb(argv, { timeout, maxBuffer, stdin }) {
+        signal.throwIfAborted();
+        if (argv[0] !== "-s" || argv[1] !== session.deviceId) throw interrupted();
+        // A serial can be recycled between validation and dispatch. Address
+        // the original transport on the selected host, never the server's adb.
+        const result = await Effect.runPromise(
+          ready.run("adb", ["-t", String(transport), ...argv.slice(2)], {
+            timeoutMs: timeout,
+            maxOutputBytes: maxBuffer,
+            ...(stdin !== undefined && { stdin }),
+          }),
+          { signal },
+        );
+        if (result.code === 255 || /transport id .+not found/i.test(result.stderr)) invalidate();
+        signal.throwIfAborted();
+        if (result.code !== 0) throw result;
+        if (Buffer.byteLength(result.stdout) > maxBuffer)
+          throw new Error("Android output overflow");
+        return result;
+      },
+    }),
+    async screenshot() {
+      const bytes = await Effect.runPromise(ready.devices.screenshot(route.device), { signal });
+      const png = extractPng(bytes);
+      if (!png) throw new Error("Incomplete Android capture");
+      return Buffer.from(png.buffer, png.byteOffset, png.byteLength);
     },
   };
 }
@@ -846,10 +888,19 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                 mobileRetired,
                 (binding) =>
                   Effect.promise(async () => {
-                    await binding.lease.release();
+                    const released = await binding.lease.release().then(
+                      () => true,
+                      () => false,
+                    );
+                    if (!released) {
+                      const { threadId } = binding.session;
+                      const previous = targetsBeforeLoss.get(threadId) ?? [];
+                      if (!previous.includes(binding.session))
+                        targetsBeforeLoss.set(threadId, [...previous, binding.session]);
+                    }
                     pendingOpens.delete(binding.claim);
                     bound.delete(binding.session);
-                    binding.drained.resolve();
+                    binding.drained.resolve(released);
                   }),
                 { discard: true },
               ),
@@ -1722,6 +1773,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           }
           const binding: MobileBinding = {
             session,
+            route: resolved,
             name,
             ready,
             lease,
@@ -1733,7 +1785,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             adapter,
             invalidate: () => fault.abort(mobileFailure("device_disconnected").mobile),
             pending: new Set(),
-            drained: Promise.withResolvers<void>(),
+            drained: Promise.withResolvers<boolean>(),
           };
           yield* lifecycleLock.withPermit(
             Effect.gen(function* () {
@@ -1786,6 +1838,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               return {
                 device,
                 agentDevice: { command: launcher.value, targetArgs: [], session: agent.session },
+                capabilities:
+                  adapter?.capabilities ??
+                  (["mobile.status", "mobile.logs", "mobile.debug-file"] as const),
                 selectionMeta: { ...meta, deviceId: device.id },
               };
             }),
@@ -1799,7 +1854,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         Effect.gen(function* () {
           if (!published) {
             pendingOpens.delete(claim);
-            if (lease) yield* Effect.promise(lease.release);
+            if (lease)
+              yield* Effect.tryPromise({
+                try: lease.release,
+                catch: () => mobileFailure("device_disconnected"),
+              }).pipe(Effect.ignore);
           } else if (Exit.isFailure(exit)) {
             yield* retire(published, published.signal.aborted);
             yield* Effect.promise(() => published!.drained.promise);
@@ -1837,12 +1896,14 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const closing = yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
           const { state } = yield* SynchronizedRef.get(stateRef);
-          const closing = state.sessions.filter(
-            (session) =>
-              session.threadId === input.threadId &&
-              (input.hostId === undefined || session.hostId === input.hostId) &&
-              (input.deviceId === undefined || session.deviceId === input.deviceId),
-          );
+          const matches = (session: DeviceSession) =>
+            session.threadId === input.threadId &&
+            (input.hostId === undefined || session.hostId === input.hostId) &&
+            (input.deviceId === undefined || session.deviceId === input.deviceId);
+          const closing = state.sessions.filter(matches);
+          // A disconnect can already have removed the session from state while
+          // its holder is still draining. Join that exact generation as well.
+          const receipts = [...bound.values()].filter(({ session }) => matches(session));
           // Retain the exact generation across all awaits. A monitor can retire a
           // later target while the first device is still shutting down.
           const targets = closing.map((session) => ({ session, binding: bound.get(session) }));
@@ -1918,6 +1979,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             }),
             true,
           );
+          for (const binding of receipts) {
+            if (!(yield* Effect.promise(() => binding.drained.promise))) {
+              return yield* new DeviceOperationError({
+                operation: "release mobile lease",
+                reason: "request_failed",
+                cause: mobileFailure("device_disconnected"),
+              });
+            }
+          }
           return closing;
         }),
       );

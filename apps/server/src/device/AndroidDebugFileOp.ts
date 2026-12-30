@@ -1,5 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - ADB needs a non-PTY stdin pipe and a bounded exit receipt.
 import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Observe the child stdin pipe finishing or failing before accepting the marker receipt.
 import * as NodeStreamPromises from "node:stream/promises";
 import * as NodeUtil from "node:util";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -33,6 +34,11 @@ export interface AndroidDebugMarker {
   readonly serial: string;
   readonly signal: AbortSignal;
   readonly adbPath: string;
+  /** Selected hosts route through their own SDK and pinned transport, including over SSH. */
+  readonly runAdb?: (
+    argv: readonly string[],
+    options: { signal: AbortSignal; timeout: number; maxBuffer: number; stdin: string },
+  ) => Promise<{ stdout: string; stderr: string }>;
   readonly appId: string;
   readonly debuggable: boolean;
   readonly path: string;
@@ -80,18 +86,26 @@ for part in ${["files", ...parts].join(" ")}; do
 done`;
   }
 
+  private async invoke(args: string[], stdin: string) {
+    const { adbPath, signal, runAdb } = this.marker;
+    const options = { signal, timeout: 15_000, maxBuffer: 4096 };
+    if (runAdb) return runAdb(args, { ...options, stdin });
+    const command = exec(adbPath, args, options);
+    const stream = command.child.stdin!;
+    const written = NodeStreamPromises.finished(stream);
+    stream.end(stdin);
+    const [result] = await Promise.all([command, written]);
+    return result;
+  }
+
   private async runAs(script: string, input: string) {
-    const { adbPath, serial, appId, signal } = this.marker;
+    const { serial, appId, signal } = this.marker;
     // adb shell joins its arguments into one remote command. Scripts contain only
     // fixed syntax, validated path components and server-generated identifiers.
     const args = ["-s", serial, "shell", "-T", "run-as", appId, "sh", "-c", `'${script}'`];
     this.busy = true;
     try {
-      const command = exec(adbPath, args, { signal, timeout: 15_000, maxBuffer: 4096 });
-      const stdin = command.child.stdin!;
-      const written = NodeStreamPromises.finished(stdin);
-      stdin.end(input);
-      const [{ stdout, stderr }] = await Promise.all([command, written]);
+      const { stdout, stderr } = await this.invoke(args, input);
       if (signal.aborted || transportLost.test(stderr)) throw disconnected;
       return stdout.trim();
     } catch (error) {

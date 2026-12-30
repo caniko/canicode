@@ -4,6 +4,9 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The private Unix socket or named pipe must forcibly close active CLI connections.
 import * as NodeHttp from "node:http";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Keep the trusted install receipt inside the session and drain the child on revocation.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeUtil from "node:util";
 import type {
   DeviceMobileCapability,
   DeviceMobileError,
@@ -20,6 +23,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import { deviceSelectionInstructions } from "../mcp/toolkits/device/instructions.ts";
 import { AndroidDebugFileOp, type AndroidDebugMarker } from "./AndroidDebugFileOp.ts";
+import { AndroidSessionLaunch, type AndroidSessionBinding } from "./AndroidSessionLaunch.ts";
 import { normalizeScreenshotPng } from "./ScreenshotNormalizer.ts";
 
 const SHIM_DIR = "device/bin";
@@ -43,6 +47,8 @@ export interface SessionCommandBackend {
   /** Recheck this generation after parsing the request and before dispatch. */
   validate?(): Promise<void>;
   invalidate?(): void;
+  readonly android?: AndroidSessionLaunch;
+  readonly pending?: Set<Promise<void>>;
   status?(): Promise<SessionStatus>;
   logs?(launch: { launchId: string; pid: number; launchedAtMs: number }): Promise<{
     complete: boolean;
@@ -52,6 +58,33 @@ export interface SessionCommandBackend {
   screenshot?(): Promise<Buffer>;
   /** A restricted adapter owns all commands, including its own mobile launch history. */
   execute?(argv: readonly string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+}
+
+export function androidSessionBackend(
+  binding: Omit<AndroidSessionBinding, "runAdb"> & {
+    runAdb(
+      argv: readonly string[],
+      options: { signal: AbortSignal; timeout: number; maxBuffer: number; stdin?: string },
+    ): Promise<{ stdout: string; stderr: string }>;
+  },
+) {
+  const android = new AndroidSessionLaunch(binding);
+  return {
+    android,
+    status: () => android.status(),
+    logs: (request) => android.logs(request),
+    debugMarker: {
+      sessionId: binding.sessionId,
+      signal: binding.signal,
+      serial: binding.serial,
+      adbPath: "adb",
+      runAdb: binding.runAdb,
+      appId: "com.veyr.pandaclimber.smoke",
+      debuggable: true,
+      path: "files/veyr-spatial-diagnostics",
+      value: "auto",
+    },
+  } satisfies Partial<SessionCommandBackend>;
 }
 
 const disconnected = {
@@ -65,6 +98,45 @@ class InvalidCommand extends Schema.TaggedError<InvalidCommand>()("InvalidComman
   message: Schema.String,
 }) {}
 const isInvalidCommand = Schema.is(InvalidCommand);
+
+const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+const isInstall = Schema.is(
+  Schema.Struct({
+    success: Schema.Literal(true),
+    data: Schema.Struct({ platform: Schema.Literal("android"), appId: Schema.String }),
+  }),
+);
+
+// agent-device detects the package from the APK. Never accept a client-supplied
+// package receipt, or infer the installed app from a filename.
+async function installAndroid(
+  android: AndroidSessionLaunch,
+  node: string,
+  entry: string,
+  targetArgs: readonly string[],
+  apk: string,
+) {
+  const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  for (const key of Object.keys(env)) if (/^AGENT_DEVICE_/i.test(key)) delete env[key];
+  android.signal.throwIfAborted();
+  const command = exec(node, [entry, "install", apk, "--json", ...targetArgs], {
+    env,
+    timeout: 115_000,
+    killSignal: "SIGKILL",
+  });
+  const abort = () => command.child.kill("SIGKILL");
+  android.signal.addEventListener("abort", abort, { once: true });
+  try {
+    const { stdout } = await command;
+    const receipt: unknown = JSON.parse(stdout);
+    if (!isInstall(receipt)) throw new Error("Missing Android install receipt");
+    const { appId } = receipt.data;
+    android.installed(appId);
+    return { ...receipt.data, installed: true };
+  } finally {
+    android.signal.removeEventListener("abort", abort);
+  }
+}
 
 function unsupported(capability: DeviceMobileCapability): never {
   throw {
@@ -116,6 +188,8 @@ async function mobileCommand(
   if (command === "debug-file") {
     if (!backend?.status || !marker) unsupported("mobile.debug-file");
     const { appId } = await backend.status();
+    if (backend.android && appId !== backend.debugMarker?.appId)
+      throw new InvalidCommand({ message: "Expected the bound Android package" });
     backend.signal.throwIfAborted();
     return marker.execute(appId, argv.slice(2));
   }
@@ -131,15 +205,20 @@ async function bindSession(
   cleanup: Effect.Effect<void>,
   dir: string,
   targetArgs: readonly string[],
+  node: string,
+  entryPath: string | undefined,
   backend?: SessionCommandBackend,
 ) {
   const pinned = new Set(targetArgs.filter((_, index) => index % 2 === 0));
+  const android = backend?.android;
+  let busy = false;
   const marker =
     backend?.platform === "android" && backend.debugMarker
       ? new AndroidDebugFileOp(backend.debugMarker)
       : undefined;
   const server = NodeHttp.createServer(async (req, res) => {
     const json = (value: unknown) => res.end(JSON.stringify(value));
+    let done: PromiseWithResolvers<void> | undefined;
     try {
       if (req.method !== "POST") throw new InvalidCommand({ message: "Expected POST" });
       const capture = req.url === "/png";
@@ -162,9 +241,33 @@ async function bindSession(
           throw new InvalidCommand({ message: "Expected device arguments" });
         }
         const name = boundCommand(argv, pinned);
-        if (backend?.validate && (name !== "mobile" || backend.execute)) {
+        if (android && busy) {
+          return json({ error: { code: "device_busy", retryable: true, sessionEnded: false } });
+        }
+        if (android) {
+          busy = true;
+          done = Promise.withResolvers<void>();
+          backend?.pending?.add(done.promise);
+        }
+        if (backend?.validate) {
           await backend.validate();
           if (!server.listening || backend.signal.aborted) return json({ error: disconnected });
+        }
+        if (android && (name === "open" || name === "install")) {
+          const args = argv.at(-1) === "--json" ? argv.slice(0, -1) : argv;
+          const target = args[1];
+          if (name === "open" && args.includes("--relaunch")) {
+            if (args.length !== 3 || args[0] !== "open" || args[2] !== "--relaunch" || !target)
+              throw new InvalidCommand({ message: "Expected open <package> --relaunch" });
+            return json({ result: await android.relaunch(target) });
+          }
+          if (name === "install" && args.length === 2 && args[0] === "install" && entryPath) {
+            if (!target || target.startsWith("-") || !target.endsWith(".apk"))
+              throw new InvalidCommand({ message: "Expected install <apk>" });
+            const result = await installAndroid(android, node, entryPath, targetArgs, target);
+            await backend?.validate?.();
+            return json({ result });
+          }
         }
         if (name === "help" && argv[1] === "mobile" && !backend?.execute) {
           return json({
@@ -239,6 +342,12 @@ async function bindSession(
           message,
         },
       });
+    } finally {
+      if (done) {
+        busy = false;
+        backend?.pending?.delete(done.promise);
+        done.resolve();
+      }
     }
   });
   const stop = () => {
@@ -516,7 +625,8 @@ for (; commandIndex < args.length; commandIndex++) {
 }
 const name = args[commandIndex] ?? "";
 const informational = args.length === 0 || ["help", "--help", "-h", "--version", "version"].includes(args[0]) || options.includes("--help") || options.includes("-h");
-if (!entry && name === "install" && args.length === 2 && !args[1].startsWith("-")) {
+if (socketPath && args[0] === "install" && args[1] && !args[1].startsWith("-") &&
+    (args.length === 2 || (args.length === 3 && args[2] === "--json"))) {
   args[1] = resolve(args[1]);
 }
 const reply = socketPath ? await rpc("/", JSON.stringify(args)) : { stock: true };
@@ -647,6 +757,7 @@ if (socketPath && name === "screenshot" && !informational) {
 
 /** Writes a launcher into `dir` and returns the executable agents run. */
 const writeLauncher = Effect.fn("AgentDeviceShim.writeLauncher")(function* (input: {
+  readonly node: string;
   readonly dir: string;
   readonly entryPath: string | undefined;
   readonly boundArgs: ReadonlyArray<string>;
@@ -655,7 +766,7 @@ const writeLauncher = Effect.fn("AgentDeviceShim.writeLauncher")(function* (inpu
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const node = yield* resolveNodeExecutable("Device automation");
+  const { node } = input;
   yield* fs.makeDirectory(input.dir, { recursive: true });
   const launcherPath = path.join(input.dir, "agent-device-launcher.mjs");
   yield* fs.writeFileString(
@@ -682,7 +793,8 @@ export const ensureAgentDeviceShim = Effect.fn("AgentDeviceShim.ensure")(functio
 }) {
   const path = yield* Path.Path;
   const shimDir = path.join(input.stateDir, SHIM_DIR);
-  yield* writeLauncher({ dir: shimDir, entryPath: input.entryPath, boundArgs: [] });
+  const node = yield* resolveNodeExecutable("Device automation");
+  yield* writeLauncher({ node, dir: shimDir, entryPath: input.entryPath, boundArgs: [] });
   return shimDir;
 });
 
@@ -698,6 +810,7 @@ export const bindAgentDeviceLauncher = Effect.fn("AgentDeviceShim.bind")(functio
   readonly backend?: SessionCommandBackend;
 }) {
   const path = yield* Path.Path;
+  const node = yield* resolveNodeExecutable("Device automation");
   const dir = path.join(input.stateDir, TARGETS_DIR, input.session);
   const platform = yield* HostProcess.Platform;
   const fs = yield* FileSystem.FileSystem;
@@ -708,7 +821,8 @@ export const bindAgentDeviceLauncher = Effect.fn("AgentDeviceShim.bind")(functio
     : `\\\\.\\pipe\\t3-device-${SecureRandom.uuidV4Unsafe()}`;
   const cleanup = root ? fs.remove(root, { force: true }).pipe(Effect.ignore) : Effect.void;
   const session = yield* Effect.tryPromise({
-    try: () => bindSession(socket, cleanup, dir, input.targetArgs, input.backend),
+    try: () =>
+      bindSession(socket, cleanup, dir, input.targetArgs, node, input.entryPath, input.backend),
     catch: (cause) =>
       PlatformError.systemError({
         module: "Socket",
@@ -722,6 +836,7 @@ export const bindAgentDeviceLauncher = Effect.fn("AgentDeviceShim.bind")(functio
     Effect.uninterruptible,
   );
   return yield* writeLauncher({
+    node,
     dir,
     entryPath: input.entryPath,
     boundArgs: input.targetArgs,
