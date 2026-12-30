@@ -3,13 +3,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Bound adb requires argv, cancellation and a hard output cap.
-import { execFile } from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Preserve execFile's exit code and stderr on failure.
-import { promisify } from "node:util";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeUtil from "node:util";
 import type { SessionCommandBackend } from "./AgentDeviceShim.ts";
 import { captureAndroidLogs, type AndroidLaunch } from "./AndroidLogCapture.ts";
 
-const exec = promisify(execFile);
+const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 const transportLost =
   /device (?:['"][^'"]+['"] )?(?:not found|offline|unauthorized|disconnected)|no devices?\/emulators?|transport (?:error|closed)|error: closed|connection (?:reset|closed)|broken pipe|protocol fault|failed to read response/i;
 const disconnected = {
