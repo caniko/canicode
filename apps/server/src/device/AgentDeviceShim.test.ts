@@ -56,17 +56,28 @@ beforeEach(async () => {
     if (args[0] === "wait") process.stdin.resume();
   `,
   );
+  controller = new AbortController();
+  const adbPath = NodePath.join(stateDir, "adb");
+  await NodeFSP.writeFile(
+    adbPath,
+    `#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+[ "$5" = run-as ] && [ "$6" = "${appId}" ] || exit 1
+shift 6
+exec sh -c "$*"`,
+    { mode: 0o700 },
+  );
   marker = {
+    adbPath,
+    sessionId: "shim-test",
+    serial: "emulator-5554",
+    signal: controller.signal,
     appId,
     debuggable: true,
     path,
     value,
-    async runAs(id, script) {
-      expect(id).toBe(appId);
-      await exec("sh", ["-c", script], { cwd: stateDir });
-    },
   };
-  controller = new AbortController();
   backend = {
     platform: "android",
     signal: controller.signal,
