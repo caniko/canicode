@@ -605,10 +605,17 @@ export const makeDeviceHubOperations = (options: {
   const listAdbDevices = Effect.gen(function* () {
     const listed = yield* run("adb", ["devices", "-l"]);
     if (listed.code !== 0) return undefined;
-    const serials = listed.stdout
+    let serials = listed.stdout
       .split(/\r?\n/)
       .map((line) => line.trim().split(/\s+/))
       .flatMap(([serial, state]) => (serial && state === "device" ? [serial] : []));
+    // This fallback precedes mobile inventory filtering. Resolve SSH aliases
+    // before sending even a read-only command to a possible worker.
+    if (serials.some((serial) => workerSerial("nomad", serial))) {
+      const owner = yield* mobileHostId(hostId, run).pipe(Effect.option);
+      if (Option.isNone(owner)) return undefined;
+      serials = serials.filter((serial) => !workerSerial(owner.value, serial));
+    }
     return yield* Effect.forEach(serials, (serial) =>
       Effect.gen(function* () {
         const getprop = yield* run("adb", ["-s", serial, "shell", "getprop"]);

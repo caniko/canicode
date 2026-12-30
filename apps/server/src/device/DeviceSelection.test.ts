@@ -875,10 +875,12 @@ it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before lea
           state.serial = `emulator-${port}`;
           return ok("");
         }
+        if (command === "emulator" && args[0] === "-list-avds") return ok(managedAvd);
         if (command === "adb" && args[0] === "-s") {
           expect(args[1]).toBe("emulator-5560");
           if (args[2] === "wait-for-device") return ok("");
           if (args.includes("sys.boot_completed")) return ok("1");
+          if (args.includes("getprop")) return ok("[ro.kernel.qemu]: [1]");
         }
         return original(command, args);
       };
@@ -888,11 +890,19 @@ it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before lea
         platformAvailable: () => Effect.succeed(true),
         run: ready.run,
         http: HttpClient.make((req) => {
+          if (req.url === `${ready.hub.origin}/api/devices`) {
+            const list = {
+              simulators: [],
+              emulators: [],
+              errors: [{ message: "[android-utils] Failed to run `avdmanager list avd`:" }],
+            };
+            return Effect.succeed(HttpClientResponse.fromWeb(req, Response.json(list)));
+          }
           expect(req.url).toBe(`${ready.hub.origin}/vendor/serve-emu/health?device=emulator-5560`);
           return Effect.succeed(HttpClientResponse.fromWeb(req, Response.json({ ok: true })));
         }),
       });
-      Object.assign(ready.devices, { boot: ops.boot });
+      Object.assign(ready.devices, { list: ops.list, boot: ops.boot });
       const service = yield* f.make();
       const open = service.openSelected(request(nomad.host.id));
       if (port === 5560) {
